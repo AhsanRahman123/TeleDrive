@@ -284,8 +284,16 @@ fun archivePreviewPagerTarget(pagerSize: Int, position: Int, delta: Int): Int? {
     return (position + delta).takeIf { it in 0 until pagerSize }
 }
 
-/** Largest entry offered an in-archive text preview: 2 MiB of extracted text. */
-const val ARCHIVE_TEXT_PREVIEW_MAX_BYTES: Long = 2L * 1024 * 1024
+/**
+ * Largest entry offered an in-archive text preview: 10 MiB of extracted text
+ * (vc189, Note 27 — raised from 2 MiB after Pranto hit the cap on a 6.0 MB
+ * in-zip JSON). Extraction is cheap at any size; the guarded cost is the text
+ * viewer loading and laying out the full text, and giant single-line JSON is
+ * where layout cost explodes — 10 MiB is 5x headroom over the old cap, covers
+ * his file, and stays clear of viewer-slowness territory on his phone class.
+ * Above the cap the behaviour is unchanged: no preview, "Download it instead".
+ */
+const val ARCHIVE_TEXT_PREVIEW_MAX_BYTES: Long = 10L * 1024 * 1024
 
 /** Largest entry offered an in-archive PDF preview: 50 MiB of extracted PDF. */
 const val ARCHIVE_PDF_PREVIEW_MAX_BYTES: Long = 50L * 1024 * 1024

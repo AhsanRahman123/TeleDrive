@@ -74,12 +74,20 @@ class ArchiveSelectionTest {
 
     @Test
     fun `text entries preview only within the size cap`() {
+        // vc189 (Note 27): the cap itself is pinned at 10 MiB (was 2 MiB) —
+        // the boundary assertions below follow the constant, this one pins
+        // the value Pranto's 6.0 MB in-zip JSON required.
+        assertEquals(10L * 1024 * 1024, ARCHIVE_TEXT_PREVIEW_MAX_BYTES)
         assertEquals(ArchiveEntryTapAction.PREVIEW_TEXT, archiveEntryTapAction(entry("notes.txt")))
         assertEquals(ArchiveEntryTapAction.PREVIEW_TEXT, archiveEntryTapAction(entry("readme.md")))
         assertEquals(ArchiveEntryTapAction.PREVIEW_TEXT, archiveEntryTapAction(entry("run.log")))
         assertTrue(archiveEntryTextPreviewable(entry("notes.txt", size = ARCHIVE_TEXT_PREVIEW_MAX_BYTES)))
         assertFalse(
             archiveEntryTextPreviewable(entry("notes.txt", size = ARCHIVE_TEXT_PREVIEW_MAX_BYTES + 1))
+        )
+        // The field case: a 6.0 MB JSON (over the old 2 MiB cap) previews now.
+        assertTrue(
+            archiveEntryTextPreviewable(entry("library_files.json", size = 6L * 1024 * 1024))
         )
         // A huge image is not a text preview candidate at any size.
         assertFalse(archiveEntryTextPreviewable(entry("photo.png", size = 1)))
