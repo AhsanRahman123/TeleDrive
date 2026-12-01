@@ -56,6 +56,7 @@ import com.drdisagree.teledrive.desktop.window.WindowsF11Shortcut
 import com.drdisagree.teledrive.domain.model.AppTheme
 import com.drdisagree.teledrive.core.logging.DebugLogController
 import com.drdisagree.teledrive.data.repository.FolderOwnershipRepair
+import com.drdisagree.teledrive.data.repository.MediaCategoryRepair
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.repository.TransferRepository
@@ -101,6 +102,8 @@ fun main() {
         runCatching { getKoin().get<TransferRepository>().recoverOrphanedTransfers() }
         runCatching { getKoin().get<FileRepository>().sweepImportOrphans() }
         runCatching { getKoin().get<FolderOwnershipRepair>().refileStrayFiles() }
+        // vc190 Note 3: same audio/video heal pass as Android app start.
+        runCatching { getKoin().get<MediaCategoryRepair>().repairMisclassifiedAudio() }
         getKoin().get<PublishScheduler>().kick()
         runCatching { getKoin().get<TrashRepository>().repairTrashTree() }
     }

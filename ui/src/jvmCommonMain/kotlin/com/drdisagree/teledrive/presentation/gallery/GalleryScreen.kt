@@ -84,6 +84,9 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.Image as OutlinedImage
+import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Share
@@ -1370,11 +1373,48 @@ fun GalleryScreen(
                 when {
                     media.isInitialLoad || !state.loaded -> LoadingState()
 
-                    media.itemCount == 0 -> EmptyState(
-                        icon = Icons.Outlined.Photo,
-                        title = stringResource(Res.string.gallery_no_media),
-                        description = stringResource(Res.string.gallery_photos_videos_appear_here)
-                    )
+                    // vc190 Note 3: the empty copy names the section the user
+                    // is actually in. The effective section is the tab, or —
+                    // inside an album, where the tab is stuck at ALL — the
+                    // active media-type filter chip. The Albums tab keeps its
+                    // own AlbumGrid empty state and never reaches this branch.
+                    media.itemCount == 0 -> {
+                        val emptyMediaType = if (state.isAlbumView) {
+                            state.filters.mediaType
+                        } else {
+                            when (state.tab) {
+                                GalleryTab.PHOTOS -> GalleryMediaType.PHOTOS
+                                GalleryTab.VIDEOS -> GalleryMediaType.VIDEOS
+                                GalleryTab.AUDIO -> GalleryMediaType.AUDIO
+                                else -> GalleryMediaType.ALL
+                            }
+                        }
+                        when (emptyMediaType) {
+                            GalleryMediaType.PHOTOS -> EmptyState(
+                                icon = OutlinedImage,
+                                title = stringResource(Res.string.gallery_no_photos),
+                                description = stringResource(Res.string.gallery_photos_appear_here)
+                            )
+
+                            GalleryMediaType.VIDEOS -> EmptyState(
+                                icon = Icons.Outlined.VideoFile,
+                                title = stringResource(Res.string.gallery_no_videos),
+                                description = stringResource(Res.string.gallery_videos_appear_here)
+                            )
+
+                            GalleryMediaType.AUDIO -> EmptyState(
+                                icon = Icons.Outlined.AudioFile,
+                                title = stringResource(Res.string.gallery_no_audio),
+                                description = stringResource(Res.string.gallery_audio_appear_here)
+                            )
+
+                            GalleryMediaType.ALL -> EmptyState(
+                                icon = Icons.Outlined.Photo,
+                                title = stringResource(Res.string.gallery_no_media),
+                                description = stringResource(Res.string.gallery_photos_videos_appear_here)
+                            )
+                        }
+                    }
 
                     state.viewMode == ViewMode.LIST -> Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(

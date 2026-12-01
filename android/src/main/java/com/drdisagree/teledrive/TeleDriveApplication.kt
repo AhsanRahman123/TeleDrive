@@ -16,6 +16,7 @@ import com.drdisagree.teledrive.core.transfer.MediaStoreWatcher
 import com.drdisagree.teledrive.core.transfer.UploadCopyCleanupService
 import com.drdisagree.teledrive.di.appModules
 import com.drdisagree.teledrive.data.repository.FolderOwnershipRepair
+import com.drdisagree.teledrive.data.repository.MediaCategoryRepair
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.repository.TransferRepository
@@ -49,6 +50,7 @@ class TeleDriveApplication : Application(), SingletonImageLoader.Factory {
     private val telegramClient: TelegramClient by inject()
 
     private val folderOwnershipRepair: FolderOwnershipRepair by inject()
+    private val mediaCategoryRepair: MediaCategoryRepair by inject()
 
     private val trashRepository: TrashRepository by inject()
 
@@ -107,6 +109,10 @@ class TeleDriveApplication : Application(), SingletonImageLoader.Factory {
             runCatching { uploadCopyCleanup.retryPending("app-start") }
             folderOwnershipRepair.runOnce()
             folderOwnershipRepair.refileStrayFiles()
+            // vc190 Note 3: heal rows stored as AUDIO whose local file is
+            // really an MP4 with a video track. Bounded and idempotent;
+            // runs inside this background startup scope, never on a UI path.
+            runCatching { mediaCategoryRepair.repairMisclassifiedAudio() }
             publishScheduler.kick()
             trashRepository.repairTrashTree()
             val prefs = settingsRepository.preferences.first()

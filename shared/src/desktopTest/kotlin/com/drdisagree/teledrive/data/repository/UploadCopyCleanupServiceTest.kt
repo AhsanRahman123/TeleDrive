@@ -10,6 +10,8 @@ import com.drdisagree.teledrive.core.files.Hashing
 import com.drdisagree.teledrive.core.files.LocalCleanup
 import com.drdisagree.teledrive.core.files.LocalCopyDeleter
 import com.drdisagree.teledrive.core.files.NoteStore
+import com.drdisagree.teledrive.core.media.MediaInfo
+import com.drdisagree.teledrive.core.media.MediaMetadataExtractor
 import com.drdisagree.teledrive.core.transfer.UploadCleanupAttemptResult
 import com.drdisagree.teledrive.core.transfer.UploadCopyCleanupService
 import com.drdisagree.teledrive.data.local.entity.FileEntity
@@ -76,7 +78,10 @@ class UploadCopyCleanupServiceTest {
         wrappedKeyRepository = unused<WrappedKeyRepository>(),
         settingsRepository = harness.settings,
         fileImporter = unused<FileImporter>(),
-        storagePaths = harness.storagePaths
+        storagePaths = harness.storagePaths,
+        mediaMetadataExtractor = object : MediaMetadataExtractor {
+            override fun extract(file: File, mimeType: String) = MediaInfo(null, null, null)
+        }
     )
 
     private fun service(fileRepository: FileRepository = repository()) = UploadCopyCleanupService(

@@ -25,6 +25,7 @@ val repositoryModule = module {
     singleOf(::ActiveChannel)
     singleOf(::ChannelOwnership)
     singleOf(::FolderOwnershipRepair)
+    singleOf(::MediaCategoryRepair)
     singleOf(::FileManifestPublisher)
     singleOf(::FolderPathResolver)
     singleOf(::FolderMerger)
