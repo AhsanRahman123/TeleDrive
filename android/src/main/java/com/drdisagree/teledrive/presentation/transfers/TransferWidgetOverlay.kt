@@ -71,6 +71,7 @@ import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetStyle
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.bubble_active_count
 import com.drdisagree.teledrive.resources.bubble_cancel_all
@@ -420,7 +421,7 @@ private fun TransferBubble(
                 onDragStart, onDragDelta, onDragFinished, onDragCancelled, onClick
             ),
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shadowElevation = 6.dp
     ) {
         Box(Modifier.fillMaxSize()) {
@@ -520,11 +521,11 @@ private fun TransferBubbleTab(
             )
             .clickable(onClick = onClick),
         shape = if (onLeftEdge) {
-            RoundedCornerShape(topEnd = 14.dp, bottomEnd = 14.dp)
+            RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
         } else {
-            RoundedCornerShape(topStart = 14.dp, bottomStart = 14.dp)
+            RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)
         },
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shadowElevation = 6.dp
     ) {
         Column(
@@ -571,11 +572,11 @@ private fun TransferBubblePanel(
             }
             .width(widthDp.dp)
             .onSizeChanged(onSizeChanged),
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surface,
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainer,
         shadowElevation = 8.dp
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.padding(space.lg)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
@@ -590,7 +591,7 @@ private fun TransferBubblePanel(
                         tint = onAccentColor(accent)
                     )
                 }
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(space.md))
                 Text(
                     text = stringResource(Res.string.transfers),
                     style = MaterialTheme.typography.titleMedium,
@@ -651,7 +652,7 @@ private fun TransferBubblePanel(
                 totalBytes = summary.downloadingTotalBytes,
                 progress = summary.downloadingProgress
             )
-            HorizontalDivider(Modifier.padding(vertical = 12.dp))
+            HorizontalDivider(Modifier.padding(vertical = space.md))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = stringResource(
@@ -700,7 +701,7 @@ private fun TransferBubblePanel(
                     modifier = Modifier.padding(top = 10.dp)
                 )
             } else {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(space.sm))
                 LazyColumn(
                     modifier = Modifier.heightIn(max = PANEL_LIST_MAX_HEIGHT_DP.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -722,7 +723,7 @@ private fun TransferBubblePanel(
                         text = stringResource(Res.string.bubble_more, extra),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp)
+                        modifier = Modifier.padding(top = space.xs)
                     )
                 }
             }
@@ -739,7 +740,7 @@ private fun TransferBubblePanel(
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(space.sm))
                 Text(text = stringResource(Res.string.bubble_open_transfers))
             }
         }
@@ -780,7 +781,7 @@ private fun BubbleDirectionRow(
                 }
             )
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(space.md))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -826,7 +827,7 @@ private fun BubbleDirectionRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(space.xs))
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier.fillMaxWidth().height(6.dp),
@@ -854,7 +855,7 @@ private fun BubbleTransferRow(
             modifier = Modifier.size(16.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(space.sm))
         Column(Modifier.weight(1f)) {
             Text(
                 text = task.displayName,
@@ -1043,8 +1044,8 @@ private fun StripShell(
                 .width(stripWidth.dp)
                 .height(TransferStripLayout.BAR_HEIGHT_DP.dp)
                 .clickable { panelOpen = !panelOpen },
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface,
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shadowElevation = 8.dp
         ) {
             Row(

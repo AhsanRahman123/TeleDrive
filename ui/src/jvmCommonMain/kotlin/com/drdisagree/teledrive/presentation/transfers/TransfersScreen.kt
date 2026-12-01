@@ -100,6 +100,7 @@ import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollecti
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.platform.LocalFileOpener
 import com.drdisagree.teledrive.presentation.platform.LocalFileRevealer
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_actions
 import com.drdisagree.teledrive.resources.common_back
@@ -198,7 +199,7 @@ fun TransfersScreen(
             onDismissRequest = { showTransferSettings = false },
             title = { Text("Transfer concurrency") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
                     Text("Maximum simultaneous Telegram transfer jobs: $concurrencyDraft of 6")
                     Slider(
                         value = concurrencyDraft.toFloat(),
@@ -542,11 +543,11 @@ fun TransfersScreen(
                     onSelectAll = { selectedTransferIds = selectedTransferIds + visibleIds; true }
                 )
                 .keyboardCollection(keyboard, rows.count { it != null }, shortcuts),
-            contentPadding = padding.add(horizontal = 16.dp, top = 16.dp, bottom = 16.dp),
+            contentPadding = padding.add(horizontal = space.lg, top = space.lg, bottom = space.lg),
             verticalArrangement = Arrangement.spacedBy(10.dp)
 ) {
             item(key = "transfer-toolbar") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
                     if (speedLimitDirection >= 0) {
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Text(
@@ -555,7 +556,7 @@ fun TransfersScreen(
                                 } else {
                                     "Telegram has signalled an account-level upload speed limit. This is applied by Telegram, not by Pranto Drive."
                                 },
-                                modifier = Modifier.padding(12.dp),
+                                modifier = Modifier.padding(space.md),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -563,7 +564,7 @@ fun TransfersScreen(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(space.sm),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedTextField(
@@ -637,7 +638,7 @@ fun TransfersScreen(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(space.sm),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Checkbox(
@@ -718,7 +719,7 @@ fun TransfersScreen(
                 item(key = "transfer-empty-filter") {
                     Text(
                         "No transfers match the current search or filter.",
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = space.xl),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -856,8 +857,8 @@ private fun TransferDetailsDialog(
         onDismissRequest = onDismiss,
         title = { Text(transfer.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(space.sm)) {
                     TextButton(onClick = { tab = "GENERAL" }) {
                         Text(if (tab == "GENERAL") "● General" else "General")
                     }
@@ -913,10 +914,10 @@ private fun LazyListScope.section(
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(top = 8.dp, bottom = 2.dp)
+                    .padding(top = space.sm, bottom = 2.dp)
                     .semantics { heading() }
             )
             headerActions?.invoke()
@@ -939,7 +940,7 @@ private fun LazyListScope.section(
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 2.dp, bottom = 4.dp)
+                    .padding(top = 2.dp, bottom = space.xs)
             )
         }
     }
@@ -1035,10 +1036,10 @@ private fun TransferRow(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(space.xs))
                 }
                 TransferThumbnail(transfer = transfer)
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(space.md))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = transfer.displayName,
