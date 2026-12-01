@@ -444,6 +444,10 @@ fun PlayerControls(
                     )
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
+                    // vc189 Note 23 (PORTRAIT ONLY): raise the seekbar a little
+                    // for one-handed thumb reach; touch target unchanged.
+                    // Landscape is governed by Note 7 compact, not this note.
+                    .padding(bottom = if (isLandscape) 0.dp else 12.dp)
             ) {
                 if (audioOnly) {
                     AudioActionRow(
