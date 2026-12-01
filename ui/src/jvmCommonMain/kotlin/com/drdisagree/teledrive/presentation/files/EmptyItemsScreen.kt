@@ -2,6 +2,7 @@ package com.drdisagree.teledrive.presentation.files
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,19 +14,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -49,6 +50,8 @@ import com.drdisagree.teledrive.domain.model.DriveFile
 import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
 import com.drdisagree.teledrive.domain.repository.FileRepository
+import com.drdisagree.teledrive.presentation.components.EmptyState
+import com.drdisagree.teledrive.presentation.theme.space
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import org.koin.compose.koinInject
@@ -71,7 +74,6 @@ private data class PendingEmptyScanFolder(
 @Composable
 fun EmptyItemsScreen(
     folderId: String?,
-    onBack: () -> Unit,
     onMoveSelected: (List<String>, List<String>) -> Unit,
     onCopySelected: (List<String>, List<String>) -> Unit,
     onDeleteSelected: (List<String>, List<String>) -> Unit,
@@ -127,29 +129,38 @@ fun EmptyItemsScreen(
     val emptyFileCount = results.count { !it.isFolder }
     val emptyFolderCount = results.count { it.isFolder }
 
+    // vc189 Note 43 redesign (Demo 3): this screen draws NO header of its own.
+    // The Files shell's Scaffold TopAppBar (FilesScreen) is the one header —
+    // title "Empty items" plus the single back affordance in its
+    // navigationIcon slot, exactly like Trash / Transfers / Free up space.
+    // The old hand-rolled header row that lived here carried a second
+    // ArrowBack IconButton at this column's 18 dp inset, duplicating the
+    // shell's back at a different inset in the same top-left corner.
+    // What remains here is the top shelf: scope line + Scan again on the
+    // theme spacing rhythm (space tokens), then the unchanged body.
     Column(
-        modifier = modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        modifier = modifier.fillMaxSize().padding(horizontal = space.lg, vertical = space.md),
+        verticalArrangement = Arrangement.spacedBy(space.md)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Empty items", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    "Searching in " + scopeName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+            Text(
+                "Searching in " + scopeName,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = { refreshToken++ }, enabled = !scanning) {
+                Icon(
+                    Icons.Filled.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
                 )
-            }
-            IconButton(onClick = { refreshToken++ }, enabled = !scanning) {
-                Icon(Icons.Filled.Refresh, contentDescription = "Scan again")
+                Spacer(modifier = Modifier.size(space.xs))
+                Text("Scan again")
             }
         }
 
@@ -157,7 +168,7 @@ fun EmptyItemsScreen(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             shape = RoundedCornerShape(12.dp)
         ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+            Column(modifier = Modifier.fillMaxWidth().padding(space.md)) {
                 Text(
                     "Find zero-byte files and folders with no files or subfolders.",
                     style = MaterialTheme.typography.bodyMedium
@@ -228,24 +239,27 @@ fun EmptyItemsScreen(
             Spacer(modifier = Modifier.weight(1f))
         }
 
+        // Buttons keep their intrinsic width and the row scrolls sideways
+        // rather than squeezing a label on narrow screens (the Note 41/42
+        // action-row squeeze family); when the row fits, the scroll is a no-op.
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(space.sm)
         ) {
             OutlinedButton(
                 enabled = selectedItems.isNotEmpty(),
                 onClick = { onMoveSelected(selectedFileIds, selectedFolderIds) }
-            ) { Text("Move") }
+            ) { Text("Move", maxLines = 1) }
             OutlinedButton(
                 enabled = selectedItems.isNotEmpty(),
                 onClick = { onCopySelected(selectedFileIds, selectedFolderIds) }
-            ) { Text("Copy") }
+            ) { Text("Copy", maxLines = 1) }
             Button(
                 enabled = selectedItems.isNotEmpty(),
                 onClick = { onDeleteSelected(selectedFileIds, selectedFolderIds) }
             ) {
                 Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("Move to Trash")
+                Text("Move to Trash", maxLines = 1)
             }
         }
 
@@ -258,32 +272,44 @@ fun EmptyItemsScreen(
                     CircularProgressIndicator()
                 }
             }
-            !scanning && matchingResults.isEmpty() -> {
+            !scanning && matchingResults.isEmpty() && error != null -> {
                 Box(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        when {
-                            error != null -> "Scan failed."
-                            results.isEmpty() -> "No empty files or folders were found."
-                            else -> "No empty items match this search."
-                        },
+                        "Scan failed.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
+            !scanning && matchingResults.isEmpty() -> {
+                // The shared Demo 3 empty state (StatusStates.EmptyState), with
+                // the section's own FolderOff icon — the same composable and
+                // icon Files itself uses for an empty folder. Same words as
+                // before; the icon lives here, centred, nowhere near the
+                // top-left corner.
+                EmptyState(
+                    icon = Icons.Outlined.FolderOff,
+                    title = if (results.isEmpty()) {
+                        "No empty files or folders were found."
+                    } else {
+                        "No empty items match this search."
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
             else -> {
                 LazyColumn(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(space.sm)
                 ) {
                     items(matchingResults, key = { it.key }) { item ->
                         val selected = item.key in selectedKeys
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     if (selected) MaterialTheme.colorScheme.secondaryContainer
                                     else MaterialTheme.colorScheme.surfaceContainerLow
@@ -292,7 +318,7 @@ fun EmptyItemsScreen(
                                     selectedKeys = if (selected) selectedKeys - item.key
                                     else selectedKeys + item.key
                                 }
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                                .padding(horizontal = space.md, vertical = space.sm),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Checkbox(

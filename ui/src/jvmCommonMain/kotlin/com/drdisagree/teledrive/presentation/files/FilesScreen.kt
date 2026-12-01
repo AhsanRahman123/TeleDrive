@@ -752,8 +752,33 @@ fun FilesScreen(
             Scaffold(
                 snackbarHost = {},
                 topBar = {
-                    if (showDuplicateManager || showEmptyItems) {
+                    if (showDuplicateManager) {
                         // The active utility screen provides its own title and back control.
+                    } else if (showEmptyItems) {
+                        // vc189 Note 43: the shell owns the Empty items header, like
+                        // every healthy section (Trash, Transfers, Free up space all
+                        // draw exactly one TopAppBar with the back affordance in its
+                        // navigationIcon slot). EmptyItemsScreen no longer draws a
+                        // second back button of its own in the same corner — its old
+                        // hand-rolled header row sat at a different inset (18 dp
+                        // column padding vs the TopAppBar slot), so the corner
+                        // carried two back affordances from two layers. This back
+                        // flips the same state the screen's own back flipped.
+                        TopAppBar(
+                            colors = liftedTopAppBarColors(lifted),
+                            title = { Text("Empty items") },
+                            navigationIcon = {
+                                TooltipIconButton(
+                                    tooltip = stringResource(Res.string.common_back),
+                                    onClick = { showEmptyItems = false }
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = stringResource(Res.string.common_back)
+                                    )
+                                }
+                            }
+                        )
                     } else if (selectionMode) {
                         TopAppBar(
                             colors = liftedTopAppBarColors(lifted),
@@ -1055,7 +1080,6 @@ fun FilesScreen(
                     } else if (showEmptyItems) {
                         EmptyItemsScreen(
                             folderId = state.folderId,
-                            onBack = { showEmptyItems = false },
                             onMoveSelected = { fileIds, folderIds ->
                                 viewModel.selectItems(fileIds, folderIds)
                                 showEmptyItems = false
