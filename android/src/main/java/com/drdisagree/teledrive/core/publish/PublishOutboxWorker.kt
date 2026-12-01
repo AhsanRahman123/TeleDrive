@@ -9,7 +9,9 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import com.drdisagree.teledrive.R
 import com.drdisagree.teledrive.core.common.AppNotifications
+import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.core.telegram.TelegramSession
+import kotlinx.coroutines.CancellationException
 
 class PublishOutboxWorker(
     appContext: Context,
@@ -55,6 +57,15 @@ class PublishOutboxWorker(
                 }
                 else -> Result.retry()
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // vc190 Note 9 fix 4: an exception escaping the drainer used to
+            // propagate out of doWork() and be recorded by WorkManager as a
+            // silent FAILURE (no backoff retry). Log it under the publish tag
+            // and return retry() so the queue is rescheduled instead.
+            SafeLog.e(TAG, "Publish worker run failed; scheduling a retry", e)
+            Result.retry()
         } finally {
             // The banner this worker posts has no other owner and no other removal
             // path: whatever made this run end — drained, retrying, failed, or an
@@ -105,6 +116,7 @@ class PublishOutboxWorker(
 
     companion object {
         const val UNIQUE_NAME = "publish-outbox"
+        private const val TAG = "PublishOutbox"
         private const val FOREGROUND_MIN_FILES = 10
         private const val REQUEST_CODE = 6
     }

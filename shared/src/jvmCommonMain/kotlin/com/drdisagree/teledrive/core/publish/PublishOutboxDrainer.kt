@@ -18,6 +18,7 @@ import com.drdisagree.teledrive.data.repository.FolderStateSynchronizer
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -65,9 +66,18 @@ class PublishOutboxDrainer(
     ): DrainOutcome {
         var lastPublished = 0
         var lastTotal = 0
+        // vc190 Note 9 fix 5: log all three counts at drain start. The banner
+        // counts every pending row while the fetch skips dead-lettered ones,
+        // so logging only the pending total made "129 pending / 0 fetchable"
+        // invisible in logs. Fetchable = pending - failed (the attempt cap
+        // partitions the pending set exactly).
+        val pendingAtStart = fileDao.pendingPublishCount()
+        val failedAtStart = fileDao.failedPublishCount()
         SafeLog.d(
             TAG,
-            "Drain started: ${fileDao.pendingPublishCount()} files and " +
+            "Drain started: $pendingAtStart files pending " +
+                "(${pendingAtStart - failedAtStart} fetchable, " +
+                "$failedAtStart failed/dead-lettered) and " +
                 "${folderDao.pendingPublishCount()} folders pending"
         )
         val result = drainOutbox(
@@ -111,13 +121,47 @@ class PublishOutboxDrainer(
         // attempt counter grows by at most one per drain and the loop always
         // terminates even when nothing in a batch could be published.
         val attempted = mutableSetOf<String>()
+        // vc190 Note 9 fix 3 (deadline half): a soft per-drain deadline safely
+        // under WorkManager's ~10-minute run limit. Batches of slow 45 s
+        // timeouts must end the drain with a recorded outcome (the worker
+        // then retries / re-kicks) instead of being killed mid-batch.
+        val drainStartedMs = System.currentTimeMillis()
+        val deadlineExceeded = {
+            System.currentTimeMillis() - drainStartedMs >= DRAIN_DEADLINE_MS
+        }
+        // vc190 Note 9 fix 2b: one dead-letter revival per drain (see below).
+        var revivedDeadLetter = false
         while (true) {
-            if (isStopped()) return DrainResult(false, permanentFailures)
-            val batch = fileDao.pendingPublish(BATCH_SIZE).filter { it.id !in attempted }
-            if (batch.isEmpty()) break
+            if (isStopped() || deadlineExceeded()) return DrainResult(false, permanentFailures)
+            val fetched = fileDao.pendingPublish(BATCH_SIZE)
+            val batch = fetched.filter { it.id !in attempted }
+            if (batch.isEmpty()) {
+                // vc190 Note 9 fix 2b: the fetch came back empty while rows
+                // are still pending, so every pending row is dead-lettered
+                // (attempts at the cap). Reset the counters once and refetch
+                // within this drain instead of parking the queue forever;
+                // the revived rows get a fresh set of attempts, and rows
+                // that fail permanently again are re-recorded as before.
+                if (fetched.isEmpty() && !revivedDeadLetter &&
+                    fileDao.pendingPublishCount() > 0
+                ) {
+                    revivedDeadLetter = true
+                    SafeLog.w(
+                        TAG,
+                        "Drain fallback: ${fileDao.pendingPublishCount()} files pending " +
+                            "but none fetchable (all dead-lettered); resetting failed " +
+                            "attempts and refetching once"
+                    )
+                    fileDao.resetFailedPublishAttempts()
+                    continue
+                }
+                break
+            }
             attempted += batch.map { it.id }
             onProgress(published.get(), published.get() + fileDao.pendingPublishCount())
-            val batchResult = publishBatch(batch, published, isStopped, onProgress, onWaiting)
+            val batchResult = publishBatch(
+                batch, published, isStopped, onProgress, onWaiting, deadlineExceeded
+            )
             permanentFailures += batchResult.permanentFailures
             deferredTotal += batchResult.deferred
             if (batchResult.stopDrain) return DrainResult(false, permanentFailures)
@@ -163,7 +207,9 @@ class PublishOutboxDrainer(
      * and holds an account-wide flood deadline, and [clearIfUnchanged] seals each file
      * inside its own transaction. Per-file outcomes (vc189 Note 1): success — including
      * "caption already correct" — seals and clears the row, a short rate limit waits and
-     * retries the same file, a permanent rejection is recorded on that row alone
+     * retries the same file (bounded per file per drain, vc190 Note 9), a synthetic
+     * 408 timeout is transient and stops the drain without burning an attempt, a
+     * permanent rejection is recorded on that row alone
      * (attempt counter + last error, dead-lettered at the cap) and never blocks the
      * rest of the batch, and only a transient failure or an over-long rate limit stops
      * the drain with unstarted files still flagged for the next run.
@@ -173,7 +219,8 @@ class PublishOutboxDrainer(
         published: AtomicInteger,
         isStopped: () -> Boolean,
         onProgress: suspend (published: Int, total: Int) -> Unit,
-        onWaiting: suspend (secondsLeft: Int) -> Unit
+        onWaiting: suspend (secondsLeft: Int) -> Unit,
+        deadlineExceeded: () -> Boolean = { false }
     ): BatchResult = coroutineScope {
         val slots = Semaphore(MAX_PARALLEL_PUBLISHES)
         // Only drain-wide conditions (transient failure, over-long rate limit,
@@ -192,13 +239,43 @@ class PublishOutboxDrainer(
         val jobs = batch.map { entity ->
             async {
                 slots.withPermit {
+                    // vc190 Note 9 fix 3: inline rate-limit waits for this
+                    // file in this drain are bounded (count and total), so a
+                    // standing FLOOD_WAIT cannot loop one file forever.
+                    var inlineWaits = 0
+                    var inlineWaitedSeconds = 0
                     while (true) {
                         if (aborted.get() || isStopped()) return@withPermit
+                        if (deadlineExceeded()) {
+                            aborted.set(true)
+                            return@withPermit
+                        }
                         if (!awaitInteractionWindow(isStopped)) {
                             aborted.set(true)
                             return@withPermit
                         }
-                        when (val result = manifestPublisher.publish(entity)) {
+                        // vc190 Note 9 fix 4 (drainer half): the publisher
+                        // catches only TelegramException; any other throw
+                        // (resolver/codec/DAO) used to escape the batch and
+                        // kill the worker as a silent failure. Record it as
+                        // this drain's transient abort instead — no attempt
+                        // burn, the worker-level catch remains the backstop.
+                        val result = try {
+                            manifestPublisher.publish(entity)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            SafeLog.w(
+                                TAG,
+                                "Caption publish threw for ${entity.id} " +
+                                    "(message ${entity.messageId}); stopping this " +
+                                    "drain without recording a permanent failure",
+                                e
+                            )
+                            aborted.set(true)
+                            return@withPermit
+                        }
+                        when (result) {
                             is AppResult.Success -> {
                                 clearIfUnchanged(entity, accepted = true)
                                 reportProgress()
@@ -208,12 +285,31 @@ class PublishOutboxDrainer(
                                 val error = result.error
                                 if (error is AppError.RateLimited) {
                                     if (error.retryAfterSeconds > INLINE_WAIT_LIMIT ||
+                                        inlineWaits >= MAX_INLINE_WAITS_PER_FILE ||
+                                        inlineWaitedSeconds + error.retryAfterSeconds >
+                                        MAX_INLINE_WAIT_SECONDS_PER_FILE ||
                                         !waitOut(error.retryAfterSeconds + 1, isStopped, onWaiting)
                                     ) {
                                         aborted.set(true)
                                         return@withPermit
                                     }
+                                    inlineWaits++
+                                    inlineWaitedSeconds += error.retryAfterSeconds + 1
                                     // Waited out: loop retries the same file.
+                                } else if (isTimeout(error)) {
+                                    // vc190 Note 9 fix 1: the synthetic 408
+                                    // is the app's own 45 s request timeout,
+                                    // not a server rejection. It is transient:
+                                    // stop this drain (backoff/re-kick will
+                                    // retry) and never burn a publish attempt.
+                                    SafeLog.w(
+                                        TAG,
+                                        "Caption publish timed out for ${entity.id} " +
+                                            "(message ${entity.messageId}); treating " +
+                                            "as transient and stopping this drain: $error"
+                                    )
+                                    aborted.set(true)
+                                    return@withPermit
                                 } else if (error is AppError.TelegramError &&
                                     error.code == FileManifestPublisher.LOCAL_ONLY_CODE
                                 ) {
@@ -400,6 +496,16 @@ class PublishOutboxDrainer(
     private fun isPermanent(error: AppError): Boolean =
         error is AppError.TelegramError && error.code in PERMANENT_CODES
 
+    /**
+     * vc190 Note 9 fix 1: code 408 here is synthetic — both TDLib clients set
+     * `REQUEST_TIMEOUT_CODE = 408` when Telegram does not answer within 45 s.
+     * That is a local stall, not a server rejection, so it must never enter
+     * the permanent band even though 408 sits inside 400..499 numerically.
+     * Genuine server 400s (MESSAGE_ID_INVALID etc.) are unaffected.
+     */
+    private fun isTimeout(error: AppError): Boolean =
+        error is AppError.TelegramError && error.code == TIMEOUT_CODE
+
     private companion object {
         const val TAG = "PublishOutbox"
         const val BATCH_SIZE = 100
@@ -412,5 +518,12 @@ class PublishOutboxDrainer(
         const val INTERACTION_POLL_MS = 200L
         const val MAX_INTERACTION_WAIT_MS = 30_000L
         val PERMANENT_CODES = 400..499
+        /** Synthetic local request-timeout code (see [isTimeout]). */
+        const val TIMEOUT_CODE = 408
+        /** vc190 Note 9 fix 3: per-file inline rate-limit wait bounds, per drain. */
+        const val MAX_INLINE_WAITS_PER_FILE = 3
+        const val MAX_INLINE_WAIT_SECONDS_PER_FILE = 120
+        /** Soft drain deadline, safely under WorkManager's ~10-minute limit. */
+        const val DRAIN_DEADLINE_MS = 420_000L
     }
 }

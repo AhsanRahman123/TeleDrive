@@ -226,7 +226,20 @@ class HomeViewModel(
     ) { files, folders, failed -> PendingSync(files, folders > 0, failed) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PendingSync())
 
-    fun syncNow() = publishScheduler.kick()
+    /**
+     * vc190 Note 9 fix 2a: an explicit "Sync now" is a real retry — it also
+     * revives dead-lettered rows (attempts at the cap) before kicking, the
+     * same reset the separate "Retry failed" button performs. Previously a
+     * kick alone fetched nothing once every row was dead-lettered, so Sync
+     * now looked like a no-op. The failed-items surface and its Retry failed
+     * button are unchanged; this reset is additive.
+     */
+    fun syncNow() {
+        viewModelScope.launch {
+            fileDao.resetFailedPublishAttempts()
+            publishScheduler.kick()
+        }
+    }
 
     /** Manual retry for dead-lettered rows: reset their counters and re-kick. */
     fun retryFailedSync() {
