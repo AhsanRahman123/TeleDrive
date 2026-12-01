@@ -16,6 +16,10 @@ interface ThumbnailDao {
     @Query("SELECT * FROM thumbnails WHERE fileId = :fileId")
     suspend fun byFileId(fileId: String): ThumbnailEntity?
 
+    /** Every index row; the vc188 measured snapshot uses these as an index, never as a measure. */
+    @Query("SELECT * FROM thumbnails")
+    suspend fun allThumbnails(): List<ThumbnailEntity>
+
     @Query("UPDATE thumbnails SET lastAccessAt = :accessedAt WHERE fileId = :fileId")
     suspend fun touch(fileId: String, accessedAt: Long)
 

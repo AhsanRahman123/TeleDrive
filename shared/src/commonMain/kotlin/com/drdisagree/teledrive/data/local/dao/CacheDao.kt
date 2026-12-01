@@ -33,6 +33,10 @@ interface CacheDao {
     @Query("SELECT * FROM cache_entries WHERE type = :type")
     suspend fun byType(type: CacheEntryType): List<CacheEntryEntity>
 
+    /** Every index row; the vc188 measured snapshot uses these as an index, never as a measure. */
+    @Query("SELECT * FROM cache_entries")
+    suspend fun allEntries(): List<CacheEntryEntity>
+
     @Query("DELETE FROM cache_entries WHERE path = :path")
     suspend fun delete(path: String)
 

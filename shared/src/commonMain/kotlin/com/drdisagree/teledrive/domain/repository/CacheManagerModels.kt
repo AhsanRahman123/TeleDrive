@@ -33,7 +33,9 @@ data class CacheManagerSummary(
     val tempBytes: Long = 0L,
     val thumbnailBytes: Long = 0L,
     val thumbnailEntries: Int = 0,
-    val untrackedBytes: Long = 0L
+    val untrackedBytes: Long = 0L,
+    /** vc188: index rows whose file is gone from disk; they contribute 0 bytes to every figure. */
+    val staleIndexRows: Int = 0
 )
 
 data class CacheRemovalResult(

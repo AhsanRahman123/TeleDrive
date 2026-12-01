@@ -87,6 +87,10 @@ interface FileDao {
     @Query("SELECT * FROM files WHERE id IN (:ids)")
     suspend fun byIds(ids: List<String>): List<FileEntity>
 
+    /** File → folder index for the vc188 measured cache snapshot. */
+    @Query("SELECT id AS id, COALESCE(folderId, preTrashFolderId) AS folderId FROM files")
+    suspend fun fileFolderRefs(): List<FileFolderRef>
+
     @Query("SELECT * FROM files WHERE id IN (:ids)")
     fun observeByIds(ids: List<String>): Flow<List<FileEntity>>
 

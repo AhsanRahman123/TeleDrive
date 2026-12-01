@@ -54,28 +54,71 @@ class CacheRepositoryImpl(
 
     override fun observeStats(): Flow<CacheStats> = stats
 
-    override suspend fun refreshStats() {
-        val thumbnailBytes = thumbnailDao.totalSizeBytes()
-        val previewBytes = cacheDao.sizeByType(CacheEntryType.PREVIEW)
-        val streamBytes = cacheDao.sizeByType(CacheEntryType.STREAM)
-        val indexedTempBytes = cacheDao.sizeByType(CacheEntryType.TEMP)
-        // Walking TDLib and temporary cache directories can touch thousands of files.
-        // Keep this work off the UI dispatcher during startup and cache-stat refreshes.
-        val (workingBytes, tdlibBytes) = withContext(Dispatchers.IO) {
-            (stagingSize() + partSize() + archiveThumbsSize()) to
-                storageInspector.directorySize(tdlibFilesDir())
+    /**
+     * vc188 Note 5: the ONE measured on-disk snapshot every cache number is
+     * derived from. The DB supplies only the index (path → bucket / file /
+     * folder); every byte figure is measured on disk in a single walk of the
+     * explicit measured roots, so the Settings subtitle, the Cache Manager
+     * headline and the folder rows can never disagree by construction.
+     * Walking the roots can touch thousands of files, so it stays on IO.
+     */
+    private suspend fun measuredSnapshot(): CacheSnapshot {
+        val folderByFileId = fileDao.fileFolderRefs().associate { it.id to it.folderId }
+        val indexed = buildList {
+            thumbnailDao.allThumbnails().forEach { thumbnail ->
+                add(
+                    IndexedCacheFile(
+                        path = thumbnail.path,
+                        bucket = CacheBucket.THUMBNAIL,
+                        fileId = thumbnail.fileId,
+                        folderId = folderByFileId[thumbnail.fileId]
+                    )
+                )
+            }
+            cacheDao.allEntries().forEach { entry ->
+                add(
+                    IndexedCacheFile(
+                        path = entry.path,
+                        bucket = when (entry.type) {
+                            CacheEntryType.PREVIEW -> CacheBucket.PREVIEW
+                            CacheEntryType.STREAM -> CacheBucket.STREAM
+                            CacheEntryType.TEMP -> CacheBucket.TEMP
+                        },
+                        fileId = entry.fileId,
+                        folderId = entry.fileId?.let { folderByFileId[it] }
+                    )
+                )
+            }
         }
+        return withContext(Dispatchers.IO) {
+            buildCacheSnapshot(
+                previewDir = previewDir(),
+                thumbnailDir = thumbnailDir(),
+                workingDirs = listOf(
+                    stagingDir(),
+                    partsDir(),
+                    assemblyDir(),
+                    File(storagePaths.cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME)
+                ),
+                tdlibFilesDir = tdlibFilesDir(),
+                indexed = indexed
+            )
+        }
+    }
+
+    override suspend fun refreshStats() {
+        val snapshot = measuredSnapshot()
         stats.value = CacheStats(
-            thumbnailBytes = thumbnailBytes,
-            previewBytes = previewBytes,
-            streamBytes = streamBytes,
-            tempBytes = indexedTempBytes + workingBytes,
-            tdlibBytes = tdlibBytes
+            thumbnailBytes = snapshot.thumbnailBytes,
+            previewBytes = snapshot.previewBytes,
+            streamBytes = snapshot.streamBytes,
+            tempBytes = snapshot.tempBytes + snapshot.untrackedWorkingBytes,
+            tdlibBytes = snapshot.untrackedTdlibBytes
         )
     }
 
     private suspend fun refreshThumbnailStats() {
-        stats.value = stats.value.copy(thumbnailBytes = thumbnailDao.totalSizeBytes())
+        stats.value = stats.value.copy(thumbnailBytes = measuredSnapshot().thumbnailBytes)
     }
 
     override suspend fun clearThumbnails() {
@@ -136,30 +179,37 @@ class CacheRepositoryImpl(
     }
 
     override suspend fun cacheManagerSummary(): CacheManagerSummary {
-        val previewBytes = cacheDao.sizeByType(CacheEntryType.PREVIEW)
-        val streamBytes = cacheDao.sizeByType(CacheEntryType.STREAM)
-        val tempBytes = cacheDao.sizeByType(CacheEntryType.TEMP)
-        val thumbnailBytes = thumbnailDao.totalSizeBytes()
-        val untrackedBytes = withContext(Dispatchers.IO) {
-            stagingSize() + partSize() + archiveThumbsSize() +
-                storageInspector.directorySize(tdlibFilesDir())
-        }
+        val snapshot = measuredSnapshot()
         return CacheManagerSummary(
-            totalBytes = previewBytes + streamBytes + tempBytes + thumbnailBytes + untrackedBytes,
-            entryCount = cacheDao.entryCount() + thumbnailDao.count(),
-            previewBytes = previewBytes,
-            streamBytes = streamBytes,
-            tempBytes = tempBytes,
-            thumbnailBytes = thumbnailBytes,
-            thumbnailEntries = thumbnailDao.count(),
-            untrackedBytes = untrackedBytes
+            totalBytes = snapshot.totalBytes,
+            entryCount = snapshot.entryCount,
+            previewBytes = snapshot.previewBytes,
+            streamBytes = snapshot.streamBytes,
+            tempBytes = snapshot.tempBytes,
+            thumbnailBytes = snapshot.thumbnailBytes,
+            thumbnailEntries = snapshot.thumbnailEntries,
+            untrackedBytes = snapshot.untrackedBytes,
+            staleIndexRows = snapshot.staleIndexRows
         )
     }
 
     override suspend fun cacheFolders(
         parentId: String?,
         sortOrder: String
-    ): List<CacheFolderUsage> = cacheDao.managerFolders(parentId, sortOrder)
+    ): List<CacheFolderUsage> {
+        // Derived from the same measured snapshot as the headline total, so a
+        // folder row can never exceed the total (vc188 Note 5).
+        val snapshot = measuredSnapshot()
+        val nodes = folderDao.allFoldersAnyOwner().map { folder ->
+            CacheFolderNode(
+                id = folder.id,
+                name = folder.name,
+                parentId = folder.parentId,
+                trashed = folder.trashedAt != null
+            )
+        }
+        return snapshot.folderUsage(nodes, parentId, sortOrder)
+    }
 
     override suspend fun cacheEntries(
         folderId: String?,
@@ -1056,27 +1106,13 @@ class CacheRepositoryImpl(
 
     private fun thumbnailDir(): File = File(storagePaths.cacheDir, "thumbnails")
 
-    private fun stagingDir(): File = File(storagePaths.cacheDir, "staging")
+    private fun previewDir(): File = File(storagePaths.cacheDir, "previews")
 
-    private fun stagingSize(): Long = storageInspector.directorySize(stagingDir())
+    private fun stagingDir(): File = File(storagePaths.cacheDir, "staging")
 
     private fun partsDir(): File = File(storagePaths.cacheDir, "parts")
 
     private fun assemblyDir(): File = File(storagePaths.cacheDir, "assembly")
-
-    private fun partSize(): Long =
-        storageInspector.directorySize(partsDir()) +
-                storageInspector.directorySize(assemblyDir())
-
-    /**
-     * vc182 item 6: generated archive-entry thumbnails (cacheDir/archive-thumbs).
-     * The store caps this dir itself at 32 MiB; here it is only accounted as
-     * untracked/temp bytes so the cache totals stay honest. The dir does not
-     * exist on platforms or installs that never opened a remote archive.
-     */
-    private fun archiveThumbsSize(): Long = storageInspector.directorySize(
-        File(storagePaths.cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME)
-    )
 
     private fun tdlibFilesDir(): File = File(File(storagePaths.filesDir, "tdlib"), "files")
 

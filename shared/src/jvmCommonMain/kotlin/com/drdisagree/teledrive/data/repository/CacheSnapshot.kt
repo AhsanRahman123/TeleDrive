@@ -1,0 +1,230 @@
+package com.drdisagree.teledrive.data.repository
+
+import com.drdisagree.teledrive.domain.repository.CacheFolderUsage
+import java.io.File
+
+/**
+ * vc188 Note 5: ONE measured on-disk snapshot for every cache number.
+ *
+ * Before this, the Cache Manager headline added DB-recorded `sizeBytes` sums
+ * (recorded at write time, never re-validated) to a live disk walk of
+ * `tdlib/files` with no overlap exclusion, while the per-folder rows came from
+ * a third, incompatible DB-only accounting — so a folder row could exceed the
+ * total and the total could exceed the whole app's size in Android App info.
+ *
+ * The snapshot walks each measured root exactly once and classifies every
+ * real file on disk into exactly one bucket by path. The DB is used only as
+ * an *index* (which bucket a path belongs to, which folder a file belongs
+ * to), never as the *measure*: a DB row whose file is gone contributes
+ * 0 bytes and is counted as a stale index row instead.
+ *
+ * Invariants that hold by construction:
+ *  - `totalBytes == Σ bucket bytes` (the total is the buckets' sum, nothing else)
+ *  - every measured file is counted exactly once, at its measured length
+ *  - folder rows derive from the same snapshot, so `row ≤ total` for every row
+ *
+ * The measured roots are an explicit list. This code never walks `filesDir`
+ * as a whole, so `tdlib/db`, `teledrive.db`, keys and settings are never
+ * measured here — and nothing in this file deletes anything.
+ */
+enum class CacheBucket {
+    THUMBNAIL,
+    PREVIEW,
+    STREAM,
+    TEMP,
+    UNTRACKED_WORKING,
+    UNTRACKED_TDLIB;
+
+    val isTracked: Boolean
+        get() = this == THUMBNAIL || this == PREVIEW || this == STREAM || this == TEMP
+}
+
+/** One real file found on disk during the single inventory pass. */
+data class MeasuredCacheFile(
+    val path: String,
+    val sizeBytes: Long,
+    val lastModified: Long,
+    val bucket: CacheBucket,
+    val fileId: String?,
+    val folderId: String?
+)
+
+/** A DB index row: which bucket a path claims, and which file/folder it belongs to. */
+data class IndexedCacheFile(
+    val path: String,
+    val bucket: CacheBucket,
+    val fileId: String?,
+    val folderId: String?
+)
+
+/** Folder-tree node for deriving folder rows from the snapshot. */
+data class CacheFolderNode(
+    val id: String,
+    val name: String,
+    val parentId: String?,
+    val trashed: Boolean
+)
+
+class CacheSnapshot(
+    val files: List<MeasuredCacheFile>,
+    /** Index rows whose file was not found on disk; they contribute 0 bytes. */
+    val staleIndexRows: Int
+) {
+    val totalBytes: Long = files.sumOf { it.sizeBytes }
+
+    fun bucketBytes(bucket: CacheBucket): Long =
+        files.filter { it.bucket == bucket }.sumOf { it.sizeBytes }
+
+    val thumbnailBytes: Long get() = bucketBytes(CacheBucket.THUMBNAIL)
+    val previewBytes: Long get() = bucketBytes(CacheBucket.PREVIEW)
+    val streamBytes: Long get() = bucketBytes(CacheBucket.STREAM)
+    val tempBytes: Long get() = bucketBytes(CacheBucket.TEMP)
+    val untrackedWorkingBytes: Long get() = bucketBytes(CacheBucket.UNTRACKED_WORKING)
+    val untrackedTdlibBytes: Long get() = bucketBytes(CacheBucket.UNTRACKED_TDLIB)
+    val untrackedBytes: Long get() = untrackedWorkingBytes + untrackedTdlibBytes
+
+    /** Distinct measured files in the tracked buckets (cache entries + thumbnails). */
+    val entryCount: Int get() = files.count { it.bucket.isTracked }
+    val thumbnailEntries: Int get() = files.count { it.bucket == CacheBucket.THUMBNAIL }
+
+    /** Measured tracked bytes whose file has no folder (or an unknown one). */
+    val unfiledTrackedBytes: Long
+        get() = files.filter { it.bucket.isTracked && it.folderId == null }.sumOf { it.sizeBytes }
+
+    /**
+     * Folder rows derived from this same snapshot: a row's bytes are the sum of
+     * measured sizes of tracked files whose folder is in that folder's subtree.
+     * Untracked buckets belong to no folder row, so
+     * `Σ top-level rows + unfiled tracked + untracked == totalBytes` whenever the
+     * folder tree covers every filed tracked file exactly once.
+     */
+    fun folderUsage(
+        folders: List<CacheFolderNode>,
+        parentId: String?,
+        sortOrder: String
+    ): List<CacheFolderUsage> {
+        val byId = folders.associateBy { it.id }
+        val children = folders.groupBy { it.parentId }
+        val directBytes = mutableMapOf<String, Pair<Long, Int>>()
+        for (file in files) {
+            if (!file.bucket.isTracked) continue
+            val folderId = file.folderId ?: continue
+            if (folderId !in byId) continue
+            val previous = directBytes[folderId] ?: (0L to 0)
+            directBytes[folderId] = (previous.first + file.sizeBytes) to (previous.second + 1)
+        }
+
+        fun subtreeTotals(rootId: String): Pair<Long, Int> {
+            var bytes = 0L
+            var count = 0
+            val visited = mutableSetOf<String>()
+            val stack = mutableListOf(rootId)
+            while (stack.isNotEmpty()) {
+                val current = stack.removeAt(stack.lastIndex)
+                if (!visited.add(current)) continue // folder cycle guard: count once
+                directBytes[current]?.let { (b, c) -> bytes += b; count += c }
+                children[current].orEmpty().forEach { stack += it.id }
+            }
+            return bytes to count
+        }
+
+        val rows = folders
+            .filter { it.parentId == parentId && !it.trashed }
+            .map { folder ->
+                val (bytes, count) = subtreeTotals(folder.id)
+                CacheFolderUsage(
+                    id = folder.id,
+                    name = folder.name,
+                    parentId = folder.parentId,
+                    totalBytes = bytes,
+                    entryCount = count
+                )
+            }
+            .filter { it.totalBytes > 0L }
+        return when (sortOrder) {
+            "SMALLEST" -> rows.sortedWith(
+                compareBy<CacheFolderUsage> { it.totalBytes }.thenBy { it.name.lowercase() }
+            )
+            else -> rows.sortedWith(
+                compareByDescending<CacheFolderUsage> { it.totalBytes }
+                    .thenBy { it.name.lowercase() }
+            )
+        }
+    }
+}
+
+/**
+ * Builds the snapshot: walks [previewDir], [thumbnailDir], each of
+ * [workingDirs] and [tdlibFilesDir] exactly once (a path reached twice is
+ * measured once), then classifies each file by precedence:
+ *  1. a thumbnail index row for the path → THUMBNAIL
+ *  2. a cache-entry index row for the path → that row's type
+ *  3. under a working dir (staging / parts / assembly / archive-thumbs) → UNTRACKED_WORKING
+ *  4. under `tdlib/files` → UNTRACKED_TDLIB
+ *  5. otherwise by the root it was found under (thumbnails dir → THUMBNAIL,
+ *     previews dir → PREVIEW)
+ * Bucket bytes are always the measured on-disk length, never the DB value.
+ */
+fun buildCacheSnapshot(
+    previewDir: File,
+    thumbnailDir: File,
+    workingDirs: List<File>,
+    tdlibFilesDir: File,
+    indexed: List<IndexedCacheFile>
+): CacheSnapshot {
+    fun canonical(file: File): String =
+        runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+
+    fun canonical(path: String): String = canonical(File(path))
+
+    // Thumbnail rows win over cache-entry rows for the same path (precedence 1 > 2).
+    val indexedByPath = LinkedHashMap<String, IndexedCacheFile>()
+    for (entry in indexed) {
+        if (entry.bucket == CacheBucket.THUMBNAIL) {
+            indexedByPath[canonical(entry.path)] = entry
+        }
+    }
+    for (entry in indexed) {
+        if (entry.bucket != CacheBucket.THUMBNAIL) {
+            indexedByPath.putIfAbsent(canonical(entry.path), entry)
+        }
+    }
+
+    val workingRoots = workingDirs.map { canonical(it) }
+    val tdlibRoot = canonical(tdlibFilesDir)
+    val thumbnailRoot = canonical(thumbnailDir)
+
+    fun isUnder(path: String, root: String): Boolean =
+        path == root || path.startsWith(root + File.separator)
+
+    val measured = LinkedHashMap<String, MeasuredCacheFile>()
+    val roots = listOf(previewDir, thumbnailDir) + workingDirs + tdlibFilesDir
+    for (root in roots) {
+        if (!root.exists()) continue
+        root.walkTopDown()
+            .filter { it.isFile }
+            .forEach { file ->
+                val path = canonical(file)
+                if (path in measured) return@forEach // each real file exactly once
+                val indexEntry = indexedByPath[path]
+                val bucket = when {
+                    indexEntry != null -> indexEntry.bucket
+                    workingRoots.any { isUnder(path, it) } -> CacheBucket.UNTRACKED_WORKING
+                    isUnder(path, tdlibRoot) -> CacheBucket.UNTRACKED_TDLIB
+                    isUnder(path, thumbnailRoot) -> CacheBucket.THUMBNAIL
+                    else -> CacheBucket.PREVIEW
+                }
+                measured[path] = MeasuredCacheFile(
+                    path = path,
+                    sizeBytes = file.length(),
+                    lastModified = file.lastModified(),
+                    bucket = bucket,
+                    fileId = indexEntry?.fileId,
+                    folderId = indexEntry?.folderId
+                )
+            }
+    }
+
+    val stale = indexedByPath.keys.count { it !in measured }
+    return CacheSnapshot(files = measured.values.toList(), staleIndexRows = stale)
+}
