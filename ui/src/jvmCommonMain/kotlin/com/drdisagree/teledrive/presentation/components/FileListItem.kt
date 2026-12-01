@@ -22,9 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.domain.model.DriveFile
 import com.drdisagree.teledrive.presentation.common.Formatters
@@ -48,7 +46,6 @@ fun FileListItem(
     modifier: Modifier = Modifier,
     showFavorite: Boolean = true,
     showAvailableOffline: Boolean = true,
-    prominent: Boolean = false,
     status: (@Composable () -> Unit)? = null,
     location: String? = null,
     onToggleSelection: (() -> Unit)? = null,
@@ -76,7 +73,9 @@ fun FileListItem(
             )
             .padding(
                 horizontal = space.md,
-                vertical = if (compact) space.xs else if (prominent) space.md else space.sm
+                // vc189 Note 40: the compact List density (FileRowSpecs.List);
+                // the spacious rendering belongs to FileDetailsItem only.
+                vertical = if (compact) space.xs else space.sm
             ),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -93,26 +92,20 @@ fun FileListItem(
                 file = file,
                 contentDescription = null,
                 modifier = Modifier
-                    // vc184 P7: list thumbnails get bigger (48dp -> 56dp plain,
-                    // 72dp -> 80dp prominent/Files). Grid items are untouched.
+                    // vc189 Note 40: compact List slot from FileRowSpecs.List
+                    // (48dp originally, 56dp since vc184 P7). The type label
+                    // inside scales with this slot via TypeLabelSizing.
                     // Decode stays bounded by the thumbnail store's fixed cap.
-                    .size(if (compact) 38.dp else if (prominent) 80.dp else 56.dp)
+                    .size(if (compact) 38.dp else FileRowSpecs.List.thumbnailDp.dp)
                     .clip(MaterialTheme.shapes.medium)
             )
         }
-        Spacer(Modifier.width(if (compact) 10.dp else if (prominent) 18.dp else 14.dp))
+        Spacer(Modifier.width(if (compact) 10.dp else FileRowSpecs.List.thumbnailSpacerDp.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = file.name,
-                    style = if (prominent && !compact) {
-                        MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Medium
-                        )
-                    } else {
-                        MaterialTheme.typography.bodyLarge
-                    },
+                    style = MaterialTheme.typography.bodyLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
@@ -125,8 +118,7 @@ fun FileListItem(
                         Formatters.bytes(file.sizeBytes),
                         Formatters.date(file.modifiedAt)
                     ),
-                    style = if (prominent) MaterialTheme.typography.bodyMedium
-                    else MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -145,7 +137,7 @@ fun FileListItem(
             Icon(
                 imageVector = Icons.Filled.Star,
                 contentDescription = stringResource(Res.string.common_content_description_favorite),
-                modifier = Modifier.size(if (prominent) 16.dp else 14.dp),
+                modifier = Modifier.size(14.dp),
                 tint = MaterialTheme.colorScheme.tertiary
             )
         }
@@ -156,7 +148,7 @@ fun FileListItem(
                 contentDescription = stringResource(
                     Res.string.common_content_description_available_offline
                 ),
-                modifier = Modifier.size(if (prominent) 16.dp else 14.dp),
+                modifier = Modifier.size(14.dp),
                 tint = MaterialTheme.colorScheme.secondary
             )
         }

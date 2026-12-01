@@ -68,7 +68,12 @@ fun FileDetailsItem(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 12.dp, vertical = if (compact) 2.dp else 10.dp),
+            // vc189 Note 40: the spacious Details density (FileRowSpecs.Details),
+            // unchanged — List compactness lives in FileListItem, not here.
+            .padding(
+                horizontal = FileRowSpecs.Details.horizontalPaddingDp.dp,
+                vertical = if (compact) 2.dp else FileRowSpecs.Details.verticalPaddingDp.dp
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (selectionMode || selected) {
@@ -84,10 +89,10 @@ fun FileDetailsItem(
             contentDescription = null,
             modifier = Modifier
                 // vc184 P7: details-view thumbnails get bigger (68dp -> 80dp).
-                .size(if (compact) 34.dp else 80.dp)
+                .size(if (compact) 34.dp else FileRowSpecs.Details.thumbnailDp.dp)
                 .clip(MaterialTheme.shapes.medium)
         )
-        Spacer(Modifier.width(if (compact) 10.dp else 16.dp))
+        Spacer(Modifier.width(if (compact) 10.dp else FileRowSpecs.Details.thumbnailSpacerDp.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = file.name,

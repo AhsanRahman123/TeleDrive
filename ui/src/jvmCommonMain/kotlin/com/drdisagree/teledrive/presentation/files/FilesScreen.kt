@@ -1873,7 +1873,9 @@ private fun FilesContent(
                     selected = selected,
                     prominentSelectionCheckbox = true,
                     selectionMode = selectionMode,
-                    prominent = true,
+                    // vc189 Note 40: no prominent variant — Files LIST is the
+                    // compact density (FileRowSpecs.List); DETAILS below is
+                    // the spacious one.
                     onToggleSelection = { viewModel.toggleSelection(file.id) },
                     onClick = {
                         if (selectionMode) {
