@@ -73,6 +73,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -85,7 +86,9 @@ import androidx.compose.ui.graphics.Brush
 import android.graphics.Bitmap
 import com.drdisagree.teledrive.core.media.ThumbnailModel
 import com.drdisagree.teledrive.resources.Res
+import com.drdisagree.teledrive.resources.common_download
 import com.drdisagree.teledrive.resources.player_codec_unsupported
+import com.drdisagree.teledrive.resources.player_main10_unsupported_details
 import com.drdisagree.teledrive.resources.player_playback_failed
 import com.drdisagree.teledrive.resources.player_unlock_controls
 import java.io.File
@@ -125,6 +128,7 @@ fun MediaPlayer(
     onPreferredSubtitleLanguage: (String) -> Unit = {},
     onControlsVisibilityChanged: (Boolean) -> Unit = {},
     doubleTapSeekSeconds: Int = DEFAULT_DOUBLE_TAP_SEEK_SECONDS,
+    onDownload: () -> Unit = {},
     onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     session: PlayerSession = remember { PlayerSession() },
     modifier: Modifier = Modifier
@@ -143,15 +147,36 @@ fun MediaPlayer(
     var resumeReady by remember(player) { mutableStateOf(player?.playbackState == Player.STATE_READY) }
     val resumeReadyForListener by rememberUpdatedState(resumeReady)
 
-    LaunchedEffect(holder, isActivePage) {
+    LaunchedEffect(holder, isActivePage, rebuildTick) {
         if (!isActivePage || holder.value != null) return@LaunchedEffect
         val renderers = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-                MediaCodecSelector.DEFAULT
+                val infos = MediaCodecSelector.DEFAULT
                     .getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
                     .filterNot { it.name in failedDecoders }
+                // vc189 Note 3 stage 2 ONLY: for video/hevc, software decoders
+                // first (AOSP c2.android.hevc.decoder). Every other mime and
+                // stage 1 keep the default ordering byte-for-byte.
+                if (useSoftwareSelector && mimeType == "video/hevc") {
+                    val ordered = orderDecodersForMain10(
+                        infos.map { info ->
+                            DecoderCandidate(
+                                name = info.name,
+                                isSoftware = if (android.os.Build.VERSION.SDK_INT >= 29) {
+                                    info.isSoftwareOnly
+                                } else {
+                                    isSoftwareDecoderName(info.name)
+                                }
+                            )
+                        }
+                    )
+                    val byName = infos.associateBy { it.name }
+                    ordered.mapNotNull { byName[it.name] }
+                } else {
+                    infos
+                }
             }
         holder.value = ExoPlayer.Builder(context, renderers).build().apply {
             trackSelectionParameters = trackSelectionParameters.buildUpon()
@@ -293,6 +318,13 @@ fun MediaPlayer(
     // fire then, so an open menu can only be closed by the user (see PlayerControls).
     var sheetOpen by remember { mutableStateOf(false) }
     var decoderFailed by remember(player) { mutableStateOf(false) }
+    // vc189 Note 3: Main-10 session state (watchdog in Main10Hevc.kt).
+    var main10Detected by remember(content) { mutableStateOf(false) }
+    var main10Failed by remember(content) { mutableStateOf(false) }
+    var useSoftwareSelector by remember(content) { mutableStateOf(false) }
+    var rebuildTick by remember(content) { mutableIntStateOf(0) }
+    val firstFrameWatchdog = remember(content) { FirstFrameWatchdog() }
+    var currentVideoDecoder by remember(content) { mutableStateOf<String?>(null) }
     var playbackFailed by remember(player) { mutableStateOf(false) }
     var playbackErrorDetails by remember(player) { mutableStateOf<String?>(null) }
     var seekFeedback by remember(player) { mutableStateOf<String?>(null) }
@@ -330,6 +362,24 @@ fun MediaPlayer(
                 if (!isPlaying && resumeReadyForListener) {
                     PlaybackResumeStore.save(context, fileId, player.currentPosition, player.duration)
                 }
+            }
+
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                // vc189 Note 3: Main-10 detection from the selected video track.
+                val format = tracks.groups
+                    .firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                    ?.getTrackFormat(0)
+                if (format != null) {
+                    main10Detected = isMain10Hevc(
+                        codecs = format.codecs,
+                        mimeType = format.sampleMimeType,
+                        colorTransfer = format.colorInfo?.colorTransfer
+                    )
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                firstFrameWatchdog.onFirstFrame()
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -388,7 +438,53 @@ fun MediaPlayer(
             }
         }
         player.addListener(listener)
-        onDispose { player.removeListener(listener) }
+        val analyticsListener = object : AnalyticsListener {
+            override fun onVideoDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                currentVideoDecoder = decoderName
+            }
+        }
+        (player as? ExoPlayer)?.addAnalyticsListener(analyticsListener)
+        onDispose {
+            player.removeListener(listener)
+            (player as? ExoPlayer)?.removeAnalyticsListener(analyticsListener)
+        }
+    }
+
+    // vc189 Note 3: first-frame watchdog — armed only for a Main-10 HEVC track
+    // while playback is wanted and no first frame has rendered. One trip
+    // rebuilds once with the software-preferring selector; a second trip
+    // lands on the codec-unsupported surface (never a silent black screen).
+    LaunchedEffect(player, main10Detected, playing) {
+        val activePlayer = player ?: return@LaunchedEffect
+        if (!main10Detected || audioOnly) return@LaunchedEffect
+        if (firstFrameWatchdog.firstFrameRendered) return@LaunchedEffect
+        if (!activePlayer.playWhenReady) return@LaunchedEffect
+        delay(FIRST_FRAME_WATCHDOG_MS)
+        if (firstFrameWatchdog.firstFrameRendered) return@LaunchedEffect
+        if (!activePlayer.playWhenReady) return@LaunchedEffect // user paused: disarmed
+        when (firstFrameWatchdog.onTimeout()) {
+            WatchdogAction.REBUILD_SOFTWARE -> {
+                currentVideoDecoder?.let { failedDecoders.add(it) }
+                Log.w("TeleDriveMediaPlayer", "Main-10 first-frame watchdog tripped; rebuilding with software-preferring selector")
+                // Save the position BEFORE release: the creation effect seeks
+                // to the stored resume position, so the rebuilt player resumes here.
+                PlaybackResumeStore.save(context, fileId, activePlayer.currentPosition, activePlayer.duration)
+                activePlayer.release()
+                holder.value = null
+                useSoftwareSelector = true
+                rebuildTick++
+            }
+            WatchdogAction.SHOW_CODEC_ERROR -> {
+                main10Failed = true
+                decoderFailed = true
+            }
+            WatchdogAction.NONE -> Unit
+        }
     }
 
     LaunchedEffect(seekFeedback) {
@@ -561,6 +657,17 @@ fun MediaPlayer(
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+                if (main10Failed) {
+                    Text(
+                        text = stringResource(Res.string.player_main10_unsupported_details),
+                        modifier = Modifier.padding(top = 10.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 playbackErrorDetails?.let { details ->
                     Text(
                         text = details,
@@ -571,6 +678,15 @@ fun MediaPlayer(
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (decoderFailed) {
+                    Button(
+                        onClick = onDownload,
+                        modifier = Modifier.padding(top = 20.dp),
+                        shapes = ButtonDefaults.shapes()
+                    ) {
+                        Text(stringResource(Res.string.common_download))
+                    }
                 }
                 if (playbackFailed && player != null) {
                     Button(

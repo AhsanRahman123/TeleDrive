@@ -1029,6 +1029,7 @@ private fun PreviewPage(
                 onControlsVisibilityChanged = onChromeRequested,
                 doubleTapSeekSeconds = doubleTapSeekSeconds,
                 onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
+                onDownload = onDownload,
                 session = playerSession
             )
 
@@ -1329,6 +1330,7 @@ private fun ArchiveEntryPreviewOverlay(
                         playerTheme = playerTheme,
                         doubleTapSeekSeconds = doubleTapSeekSeconds,
                         onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
+                        onDownload = onDownload,
                         session = overlaySession
                     )
 
@@ -1364,6 +1366,7 @@ private fun ArchiveEntryPreviewOverlay(
                         playerTheme = playerTheme,
                         doubleTapSeekSeconds = doubleTapSeekSeconds,
                         onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
+                        onDownload = onDownload,
                         session = overlaySession
                     )
 
