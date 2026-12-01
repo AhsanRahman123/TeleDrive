@@ -375,7 +375,7 @@ class PublishOutboxDrainer(
                     if (e.code !in PERMANENT_CODES) {
                         // vc189 Note 1 fix 6: this group stays queued for the
                         // next drain, but it must not block other groups or
-                        // the file phase \u2014 deletes are idempotent.
+                        // the file phase -- deletes are idempotent.
                         SafeLog.w(
                             TAG,
                             "Replaying ${messageIds.size} deletes failed; " +
