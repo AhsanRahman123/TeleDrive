@@ -94,10 +94,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -323,15 +325,39 @@ fun PreviewScreen(
     }
 
     val previewScope = rememberCoroutineScope()
+    // vc189 Note 6: the last initial index this composition lineage has
+    // applied. Saveable so it survives the composition being disposed and
+    // recreated when a destination (the note editor) is pushed over the
+    // viewer and popped back — the reseat effect below must not fire again
+    // for the same published index on that return, or the pager snaps back
+    // to the opened file instead of staying on the page he swiped to.
+    var appliedInitialIndex by rememberSaveable { mutableIntStateOf(-1) }
     val pagerState = rememberPagerState(
-        initialPage = state.initialIndex.coerceAtMost(state.files.lastIndex),
+        // After process death the settled-page record in the ViewModel's
+        // saved state is the place to reopen on (resolved by file id, so a
+        // shifted list still lands on the same file); otherwise the file
+        // the viewer was opened on, exactly as before.
+        initialPage = (
+            viewerSettledPageIndex(viewModel.settledViewerFileId, state.files.map { it.id })
+                ?: state.initialIndex
+            ).coerceIn(0, state.files.lastIndex),
         pageCount = { state.files.size }
     )
     LaunchedEffect(state.files, state.initialIndex) {
-        if (state.ready && state.files.isNotEmpty()) {
+        if (state.ready && state.files.isNotEmpty() &&
+            shouldApplyViewerInitialIndex(appliedInitialIndex, state.initialIndex)
+        ) {
+            appliedInitialIndex = state.initialIndex
             val nextPage = state.initialIndex.coerceIn(0, state.files.lastIndex)
             if (pagerState.currentPage != nextPage) pagerState.scrollToPage(nextPage)
         }
+    }
+    // vc189 Note 6: report settled pages so the ViewModel can keep the
+    // process-death record above current.
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }
+            .distinctUntilChanged()
+            .collect { page -> viewModel.onViewerPageSettled(page) }
     }
     // vc186 A11: the header Previous/Next buttons step the same linear
     // sequence the pager counter below shows (currentPage + 1 / size) — no

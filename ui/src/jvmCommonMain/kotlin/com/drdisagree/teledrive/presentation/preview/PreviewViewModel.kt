@@ -78,7 +78,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PreviewViewModel(
-    savedStateHandle: SavedStateHandle,
+    private val savedStateHandle: SavedStateHandle,
     private val fileRepository: FileRepository,
     private val trashRepository: TrashRepository,
     private val transferRepository: TransferRepository,
@@ -122,6 +122,26 @@ class PreviewViewModel(
      * settled-page repair ([repairSettledArchivePage]) compares the two.
      */
     private var archivePagerSettledPosition: Int = -1
+
+    /**
+     * The Files-viewer page the user last settled on, as reported by
+     * [onViewerPageSettled] (vc189 Note 6). Held in the SavedStateHandle —
+     * page AND the file id at that page — so the place survives process
+     * death behind a pushed destination (e.g. the note editor): on
+     * recreation the screen resolves the id inside the republished files
+     * list instead of falling back to the opened file's index.
+     */
+    val settledViewerPage: Int?
+        get() = savedStateHandle[KEY_VIEWER_SETTLED_PAGE]
+
+    val settledViewerFileId: String?
+        get() = savedStateHandle[KEY_VIEWER_SETTLED_FILE_ID]
+
+    fun onViewerPageSettled(page: Int) {
+        val fileId = _uiState.value.files.getOrNull(page)?.id ?: return
+        savedStateHandle[KEY_VIEWER_SETTLED_PAGE] = page
+        savedStateHandle[KEY_VIEWER_SETTLED_FILE_ID] = fileId
+    }
 
     /**
      * The pending video autoplay for a settled-on placeholder (vc184 A5):
@@ -1719,3 +1739,7 @@ class PreviewViewModel(
  * pass — and it is short enough that a deliberate landing starts promptly.
  */
 private const val ARCHIVE_VIDEO_AUTOPLAY_SETTLE_MS = 450L
+
+/** vc189 Note 6: SavedStateHandle keys for the viewer's settled-page record. */
+private const val KEY_VIEWER_SETTLED_PAGE = "viewer-settled-page"
+private const val KEY_VIEWER_SETTLED_FILE_ID = "viewer-settled-file-id"
