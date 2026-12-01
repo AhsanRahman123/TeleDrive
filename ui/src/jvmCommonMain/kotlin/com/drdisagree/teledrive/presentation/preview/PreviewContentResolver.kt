@@ -17,6 +17,8 @@ import com.drdisagree.teledrive.core.archive.localArchiveReader
 import com.drdisagree.teledrive.core.archive.ZipArchiveReader
 import com.drdisagree.teledrive.core.media.BufferedMediaByteSource
 import com.drdisagree.teledrive.core.media.LocalFileByteSource
+import com.drdisagree.teledrive.core.media.MediaByteSource
+import com.drdisagree.teledrive.core.media.TelegramMediaByteSource
 import com.drdisagree.teledrive.resources.preview_no_copy_available
 import com.drdisagree.teledrive.resources.preview_no_preview_for_type
 import com.drdisagree.teledrive.resources.preview_only_zip
@@ -59,6 +61,31 @@ class PreviewContentResolver(
     private val dispatchers: DispatcherProvider,
     private val remoteArchiveService: RemoteArchiveService
 ) {
+
+    /**
+     * Note 37: a ranged byte source over a file's plaintext bytes for the
+     * embedded-lyrics reader — the local original when one exists (local
+     * originals are always plaintext), otherwise the Telegram copy read with
+     * partial ranges only (primeFromStart = false: never a whole-file
+     * download for a tag read). Encrypted remote copies yield null: their
+     * bytes are ciphertext and the lyrics reader does not decrypt.
+     * The caller owns closing the source.
+     */
+    fun lyricsByteSource(file: DriveFile): MediaByteSource? {
+        val localPath = file.localPath?.takeIf { File(it).exists() }
+        if (localPath != null) {
+            return runCatching { LocalFileByteSource(File(localPath)) }.getOrNull()
+        }
+        val remoteFileId = file.remoteFileId ?: return null
+        if (file.isEncrypted) return null
+        return TelegramMediaByteSource(
+            telegramClient = telegramClient,
+            remoteFileId = remoteFileId,
+            chatId = file.chatId,
+            messageId = file.messageId,
+            primeFromStart = false
+        )
+    }
 
     fun resolve(file: DriveFile): Flow<PreviewContent> = flow {
         emit(PreviewContent.Loading)

@@ -37,6 +37,12 @@ import com.drdisagree.teledrive.core.archive.LocalArchiveFormat
 import com.drdisagree.teledrive.core.archive.LocalArchiveService
 import com.drdisagree.teledrive.core.archive.RemoteArchiveService
 import com.drdisagree.teledrive.core.common.AppResult
+import com.drdisagree.teledrive.core.media.EmbeddedLyrics
+import com.drdisagree.teledrive.core.media.LocalFileByteSource
+import com.drdisagree.teledrive.core.media.LyricsContent
+import com.drdisagree.teledrive.core.media.MediaByteSource
+import java.io.File
+import kotlinx.coroutines.withContext
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
 import com.drdisagree.teledrive.domain.model.DriveFile
 import com.drdisagree.teledrive.domain.model.DriveFolder
@@ -241,6 +247,141 @@ class PreviewViewModel(
                 )
             }
         }
+    }
+
+    // ---- Note 37: embedded lyrics --------------------------------------
+    // The lyrics view consumes lyrics from whichever source the playback
+    // metadata provides: a library file's own tags (local original, or the
+    // Telegram copy via partial ranged reads), an extracted archive entry's
+    // temp file, a sidecar .lrc beside a local file, or — once S13's in-zip
+    // tag read lands — loadLyricsFromText with the entry's cached metadata.
+
+    private companion object {
+        const val LYRICS_HEAD_BYTES = 1_048_576
+        const val LYRICS_MAX_TAG_BYTES = 16_777_216
+        const val LYRICS_MAX_SIDECAR_BYTES = 524_288
+    }
+
+    private val _lyricsState = MutableStateFlow<LyricsState>(LyricsState.Idle)
+    val lyricsState: StateFlow<LyricsState> = _lyricsState.asStateFlow()
+    private var lyricsKey: String? = null
+    private var lyricsJob: Job? = null
+
+    /** Lyrics for a library audio file (Files / Gallery / Search playback). */
+    fun loadLyrics(file: DriveFile) {
+        if (file.category != FileCategory.AUDIO) {
+            clearLyrics()
+            return
+        }
+        startLyricsLoad(file.id) {
+            val source = contentResolver.lyricsByteSource(file)
+                ?: return@startLyricsLoad LyricsState.Unavailable
+            readLyrics(source, file.localPath?.let { sidecarLyricsText(it) })
+        }
+    }
+
+    /** Lyrics for an extracted archive entry played from its temp file. */
+    fun loadLyricsForPath(key: String, path: String) {
+        startLyricsLoad(key) {
+            val source = runCatching { LocalFileByteSource(File(path)) }.getOrNull()
+                ?: return@startLyricsLoad LyricsState.Unavailable
+            readLyrics(source, sidecarLyricsText(path))
+        }
+    }
+
+    /**
+     * The seam for S13's in-zip tag read (Note 36/37): lyrics text delivered
+     * with an archive entry's cached metadata enters the same state the
+     * local reads produce, so the lyrics view needs no second path.
+     */
+    fun loadLyricsFromText(key: String, text: String?) {
+        lyricsJob?.cancel()
+        lyricsKey = key
+        _lyricsState.value = text?.let { LyricsContent.fromText(it) }
+            ?.let { LyricsState.Found(it) }
+            ?: LyricsState.None
+    }
+
+    fun clearLyrics() {
+        lyricsJob?.cancel()
+        lyricsKey = null
+        _lyricsState.value = LyricsState.Idle
+    }
+
+    private fun startLyricsLoad(key: String, loader: suspend () -> LyricsState) {
+        if (lyricsKey == key && _lyricsState.value !is LyricsState.Idle) return
+        lyricsKey = key
+        lyricsJob?.cancel()
+        _lyricsState.value = LyricsState.Loading
+        lyricsJob = viewModelScope.launch {
+            val result = runCatching { loader() }.getOrElse { LyricsState.None }
+            if (lyricsKey == key) _lyricsState.value = result
+        }
+    }
+
+    private suspend fun readLyrics(source: MediaByteSource, sidecarText: String?): LyricsState {
+        val embedded = withContext(Dispatchers.IO) {
+            source.use { src ->
+                var head = src.read(0, LYRICS_HEAD_BYTES)
+                // An ID3 tag can extend past the first window (large cover
+                // art before the lyrics frame); its declared end bounds one
+                // wider ranged read — still partial, never the whole file.
+                val tagEnd = id3TagEnd(head)
+                if (tagEnd != null && tagEnd > head.size) {
+                    head = src.read(0, tagEnd.coerceAtMost(LYRICS_MAX_TAG_BYTES))
+                }
+                var parsed = EmbeddedLyrics.parse(head)
+                if (parsed == null && EmbeddedLyrics.looksLikeMp4(head)) {
+                    // MP4 metadata may sit in a moov atom at the file tail.
+                    val size = src.size()
+                    if (size > head.size) {
+                        val tailStart = size - minOf(size, LYRICS_HEAD_BYTES.toLong())
+                        parsed = EmbeddedLyrics.parse(src.read(tailStart, LYRICS_HEAD_BYTES))
+                    }
+                }
+                parsed
+            }
+        }
+        val sidecar = sidecarText?.let { LyricsContent.fromText(it) }
+        val best = when {
+            embedded?.synced == true -> embedded
+            sidecar != null -> sidecar
+            else -> embedded
+        }
+        return best?.let { LyricsState.Found(it) } ?: LyricsState.None
+    }
+
+    /** The declared end of an ID3v2 tag in [head], or null when there is none. */
+    private fun id3TagEnd(head: ByteArray): Int? {
+        if (head.size < 10) return null
+        if (head[0] != 'I'.code.toByte() || head[1] != 'D'.code.toByte() ||
+            head[2] != '3'.code.toByte()
+        ) return null
+        val size = ((head[6].toInt() and 0x7F) shl 21) or
+            ((head[7].toInt() and 0x7F) shl 14) or
+            ((head[8].toInt() and 0x7F) shl 7) or
+            (head[9].toInt() and 0x7F)
+        return 10 + size
+    }
+
+    /** A same-name `.lrc` beside a local audio file, read bounded. */
+    private fun sidecarLyricsText(audioPath: String): String? {
+        val audio = File(audioPath)
+        val lrc = File(audio.parentFile, audio.nameWithoutExtension + ".lrc")
+        if (!lrc.exists()) return null
+        return runCatching {
+            val length = minOf(lrc.length(), LYRICS_MAX_SIDECAR_BYTES.toLong()).toInt()
+            val bytes = ByteArray(length)
+            lrc.inputStream().use { input ->
+                var read = 0
+                while (read < length) {
+                    val n = input.read(bytes, read, length - read)
+                    if (n < 0) break
+                    read += n
+                }
+                String(bytes.copyOf(read), Charsets.UTF_8)
+            }
+        }.getOrNull()
     }
 
     val backgroundPlayback: StateFlow<Boolean> = settingsRepository.preferences
