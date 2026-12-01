@@ -159,6 +159,7 @@ import com.drdisagree.teledrive.presentation.components.SelectionCheckbox
 import com.drdisagree.teledrive.presentation.components.SortMenu
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.components.RenameDialog
+import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
 import com.drdisagree.teledrive.presentation.components.FileTypePlaceholder
 import com.drdisagree.teledrive.presentation.components.typeLabelFontSizeSp
 import com.drdisagree.teledrive.presentation.components.typePlaceholderIconSizeDp
@@ -2134,6 +2135,17 @@ private fun ArchiveList(
                 )
             }
         }
+
+        // vc189 Note 26: the go-to-top / go-to-bottom pill every other long
+        // list has, now for in-zip browsing too. It reuses the shared
+        // DesktopScrollEdgeControls, so it inherits Note 15's translucent
+        // glass (content underneath stays visible/readable through it) and
+        // the same always-present show behaviour and jump actions, wired to
+        // this list's own scroll state.
+        DesktopScrollEdgeControls(
+            state = listState,
+            modifier = Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 8.dp)
+        )
 
         // The touch selection action bar, mirroring the main browser's: a floating
         // surface above the system navigation bar. The zip viewer is read-only, so
