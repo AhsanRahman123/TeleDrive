@@ -36,6 +36,13 @@ kotlin {
         }
         val jvmCommonMain = create("jvmCommonMain") {
             dependsOn(commonMain.get())
+            dependencies {
+                // vc189 (Note 2): remote 7z browsing in RemoteArchiveService —
+                // the same Commons Compress + XZ stack the ui module's local
+                // 7z reader already ships (versions already in the catalog).
+                implementation(libs.commons.compress)
+                implementation(libs.tukaani.xz)
+            }
         }
         val jvmCommonTest = create("jvmCommonTest") {
             dependsOn(commonTest.get())

@@ -12,11 +12,12 @@ import com.drdisagree.teledrive.domain.model.DriveFile
 import kotlinx.coroutines.sync.withLock
 
 /**
- * Browses and extracts single files from a ZIP that exists only as a remote Telegram copy.
+ * Browses and extracts single files from a ZIP — or, since vc189 (Note 2), a
+ * 7z — that exists only as a remote Telegram copy.
  *
- * Everything goes through ranged reads ([TelegramMediaByteSource]); the whole ZIP is never
+ * Everything goes through ranged reads ([TelegramMediaByteSource]); the whole archive is never
  * downloaded to list or extract. Files Pranto Drive itself split or encrypted at upload are
- * refused up front, because their Telegram bytes are not one readable ZIP.
+ * refused up front, because their Telegram bytes are not one readable archive.
  */
 class RemoteArchiveService(
     private val telegramClient: TelegramClient,
@@ -26,10 +27,15 @@ class RemoteArchiveService(
 ) {
 
     suspend fun listEntries(file: DriveFile): List<ZipEntryInfo> {
-        checkReadable(file)
+        val sevenZ = isSevenZArchive(file)
+        checkReadable(file, archiveLabel = if (sevenZ) SEVEN_Z_LABEL else ZIP_LABEL)
         val source = openSource(file)
         try {
-            return ZipArchiveReader(source).entries()
+            return if (sevenZ) {
+                SevenZRemoteArchiveReader(source).entries()
+            } else {
+                ZipArchiveReader(source).entries()
+            }
         } finally {
             source.close()
         }
@@ -44,8 +50,9 @@ class RemoteArchiveService(
      * time — the directory parse happens lazily on the first entries() call.
      */
     suspend fun openThumbnailSession(file: DriveFile): ArchiveThumbnailSession {
-        checkReadable(file)
-        return ArchiveThumbnailSession(openSource(file))
+        val sevenZ = isSevenZArchive(file)
+        checkReadable(file, archiveLabel = if (sevenZ) SEVEN_Z_LABEL else ZIP_LABEL)
+        return ArchiveThumbnailSession(openSource(file), isSevenZ = sevenZ)
     }
 
     /**
@@ -68,6 +75,31 @@ class RemoteArchiveService(
         // Progress covers the extraction (network) phase only: the temp -> Downloads
         // copy below is a local file copy and is deliberately unreported.
         val temp = extractEntryToTempFile(file, entryName, occurrence, onProgress)
+        return saveExtractedTemp(file, temp, entryName, subFolderPath)
+    }
+
+    /**
+     * The 7z download route (vc189, Note 2): extracts the entry at [entryIndex]
+     * in the listing — 7z identity is the index, like the local readers — and
+     * saves it exactly like [extractEntry] saves a ZIP entry.
+     */
+    suspend fun extractEntryByIndex(
+        file: DriveFile,
+        entryIndex: Int,
+        subFolderPath: String? = null,
+        onProgress: ((transferredBytes: Long) -> Unit)? = null
+    ): String {
+        val (temp, entry) = extractSevenZToTemp(file, entryIndex, onProgress)
+        return saveExtractedTemp(file, temp, entry.name, subFolderPath)
+    }
+
+    /** Saves an extracted [temp] through the download writer and deletes it. */
+    private suspend fun saveExtractedTemp(
+        file: DriveFile,
+        temp: java.io.File,
+        entryName: String,
+        subFolderPath: String?
+    ): String {
         try {
             val fileName = entryName.substringAfterLast('/').substringAfterLast('\\')
                 .ifBlank { "unnamed" }
@@ -139,6 +171,54 @@ class RemoteArchiveService(
         }
     }
 
+    /**
+     * The 7z preview route (vc189, Note 2): extracts the entry at [entryIndex]
+     * in the listing to a fresh temp file, with the same produced-length
+     * verification contract as [extractEntryToTempFile]. The CALLER owns the
+     * returned file and must delete it when done.
+     */
+    suspend fun extractEntryToTempFileByIndex(
+        file: DriveFile,
+        entryIndex: Int,
+        onProgress: ((transferredBytes: Long) -> Unit)? = null
+    ): java.io.File = extractSevenZToTemp(file, entryIndex, onProgress).first
+
+    /** Extracts one 7z entry to a temp file; returns the temp and its listing record. */
+    private suspend fun extractSevenZToTemp(
+        file: DriveFile,
+        entryIndex: Int,
+        onProgress: ((transferredBytes: Long) -> Unit)?
+    ): Pair<java.io.File, ZipEntryInfo> {
+        checkReadable(file, archiveLabel = SEVEN_Z_LABEL)
+        val source = openSource(file)
+        try {
+            val reader = SevenZRemoteArchiveReader(source)
+            val entry = reader.entries().getOrNull(entryIndex)?.takeIf { !it.isDirectory }
+                ?: throw ArchiveException(
+                    ArchiveErrorKind.ENTRY_NOT_FOUND,
+                    "That entry is no longer in this archive. Reopen the 7Z and try again."
+                )
+            val fileName = entry.name.substringAfterLast('/').substringAfterLast('\\')
+                .ifBlank { "unnamed" }
+            val temp = createEntryTempFile(fileName)
+            try {
+                temp.outputStream().buffered().use { output ->
+                    if (onProgress == null) {
+                        reader.extract(entryIndex, output)
+                    } else {
+                        reader.extract(entryIndex, CountingOutputStream(output, onProgress))
+                    }
+                }
+            } catch (failure: Exception) {
+                temp.delete()
+                throw failure
+            }
+            return temp to entry
+        } finally {
+            source.close()
+        }
+    }
+
     private fun createEntryTempFile(fileName: String): java.io.File {
         val extension = fileName.substringAfterLast('.', "")
             .takeIf { it.isNotEmpty() && it.length <= MAX_EXTENSION_LENGTH }
@@ -151,11 +231,11 @@ class RemoteArchiveService(
         return java.io.File.createTempFile("$TEMP_PREFIX$base-", extension)
     }
 
-    private suspend fun checkReadable(file: DriveFile) {
+    private suspend fun checkReadable(file: DriveFile, archiveLabel: String = ZIP_LABEL) {
         if (file.isEncrypted) {
             throw ArchiveException(
                 ArchiveErrorKind.ENCRYPTED_FILE,
-                "This ZIP was encrypted by Pranto Drive when it was uploaded, so its contents " +
+                "This $archiveLabel was encrypted by Pranto Drive when it was uploaded, so its contents " +
                     "cannot be browsed online. Download the whole file to open it."
             )
         }
@@ -170,7 +250,7 @@ class RemoteArchiveService(
         if (!file.hasRemoteCopy || file.remoteFileId == null) {
             throw ArchiveException(
                 ArchiveErrorKind.NO_REMOTE_COPY,
-                "This ZIP has not been uploaded yet, so there is no online copy to browse."
+                "This $archiveLabel has not been uploaded yet, so there is no online copy to browse."
             )
         }
     }
@@ -216,7 +296,17 @@ class RemoteArchiveService(
         const val TEMP_PREFIX = "zip-entry-"
         const val MAX_EXTENSION_LENGTH = 16
         const val MAX_TEMP_BASE_LENGTH = 48
+
+        // checkReadable's message nouns: "This ZIP was encrypted…" /
+        // "This 7z archive was encrypted…" — one function, both formats.
+        const val ZIP_LABEL = "ZIP"
+        const val SEVEN_Z_LABEL = "7z archive"
+        const val SEVEN_Z_MIME = "application/x-7z-compressed"
     }
+
+    /** Whether [file] is a 7z archive, by stored MIME or by extension (the resolver's rule). */
+    private fun isSevenZArchive(file: DriveFile): Boolean =
+        file.mimeType == SEVEN_Z_MIME || file.extension.equals("7z", ignoreCase = true)
 
     private fun openSource(file: DriveFile): MediaByteSource {
         return BufferedMediaByteSource(
@@ -234,8 +324,8 @@ class RemoteArchiveService(
 }
 
 /**
- * One open byte source over a remote ZIP, shared by every thumbnail fetch for that
- * archive (vc182 item 6). The central directory is parsed lazily on the first
+ * One open byte source over a remote ZIP (or 7z, vc189), shared by every thumbnail fetch for that
+ * archive (vc182 item 6). The central directory (7z: the header) is parsed lazily on the first
  * [entries] call and then cached for the session's lifetime, so N thumbnail
  * extractions cost ONE directory parse — unlike [RemoteArchiveService.extractEntryToTempFile],
  * which re-parses per call and is therefore forbidden on the per-row path.
@@ -244,10 +334,17 @@ class RemoteArchiveService(
  * single read buffer, so concurrent extractions must not interleave on it.
  */
 class ArchiveThumbnailSession internal constructor(
-    private val source: MediaByteSource
+    private val source: MediaByteSource,
+    /**
+     * vc189 (Note 2): true when the archive is a remote 7z, read through
+     * [SevenZRemoteArchiveReader] instead of the ZIP reader. The store reads
+     * this to give 7z image fetches the solid-block timeout protection.
+     */
+    val isSevenZ: Boolean = false
 ) : AutoCloseable {
 
     private val reader = ZipArchiveReader(source)
+    private val sevenZReader by lazy { SevenZRemoteArchiveReader(source) }
     private val mutex = kotlinx.coroutines.sync.Mutex()
     private var cachedEntries: List<ZipEntryInfo>? = null
 
@@ -257,17 +354,34 @@ class ArchiveThumbnailSession internal constructor(
     /** The archive's entries, parsed from the central directory on first call only. */
     suspend fun entries(): List<ZipEntryInfo> = mutex.withLock {
         check(!closed) { "Archive thumbnail session is closed." }
-        cachedEntries ?: reader.entries().also { cachedEntries = it }
+        cachedEntries ?: loadEntries().also { cachedEntries = it }
     }
+
+    /** Parses the listing with the session's backend. Call only under [mutex]. */
+    private suspend fun loadEntries(): List<ZipEntryInfo> =
+        if (isSevenZ) sevenZReader.entries() else reader.entries()
 
     /**
      * Extracts [info] (an entry previously returned by [entries]) to [out], with the
      * reader's usual produced-length and CRC-32 verification. The caller owns [out].
+     * For a 7z session the entry is located by listing index — identity first
+     * (the store passes the exact instance [entries] returned), then equality —
+     * because the 7z backend extracts by index, not by record.
      */
     suspend fun extractEntry(info: ZipEntryInfo, out: java.io.File) {
         mutex.withLock {
             check(!closed) { "Archive thumbnail session is closed." }
-            out.outputStream().buffered().use { output -> reader.extract(info, output) }
+            if (isSevenZ) {
+                val entries = cachedEntries ?: loadEntries().also { cachedEntries = it }
+                val index = entries.indexOfFirst { it === info }.takeIf { it >= 0 }
+                    ?: entries.indexOf(info)
+                check(index >= 0) { "Entry is not part of this thumbnail session's listing." }
+                out.outputStream().buffered().use { output ->
+                    sevenZReader.extract(index, output)
+                }
+            } else {
+                out.outputStream().buffered().use { output -> reader.extract(info, output) }
+            }
         }
     }
 

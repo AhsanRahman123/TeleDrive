@@ -815,4 +815,79 @@ class RemoteArchiveServiceTest {
         assertTrue(telegram.rangeRequests.isNotEmpty())
         assertTrue(telegram.deleteLocalCopyCalls > 0)
     }
+
+    // ---- vc189 (Note 2): remote 7z through the service ----
+
+    /** Builds a real 7z (LZMA2) with Commons Compress, the local reader's stack. */
+    private fun sevenZ(entries: List<Pair<String, ByteArray>>): ByteArray {
+        val file = File.createTempFile("remote-sevenz-", ".7z")
+        try {
+            org.apache.commons.compress.archivers.sevenz.SevenZOutputFile(file).use { out ->
+                out.setContentCompression(
+                    org.apache.commons.compress.archivers.sevenz.SevenZMethod.LZMA2
+                )
+                for ((name, data) in entries) {
+                    val entry = org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry()
+                    entry.name = name
+                    entry.size = data.size.toLong()
+                    out.putArchiveEntry(entry)
+                    out.write(data)
+                    out.closeArchiveEntry()
+                }
+            }
+            return file.readBytes()
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun driveFile7z() = driveFile().copy(
+        name = "bundle.7z",
+        mimeType = "application/x-7z-compressed"
+    )
+
+    @Test
+    fun `remote 7z lists through the telegram byte source`() = runBlocking {
+        val bytes = sevenZ(
+            listOf("dir/hello.txt" to "hello 7z".toByteArray(), "pic.jpg" to byteArrayOf(1, 2, 3))
+        )
+        val entries = service(fakeTelegram(bytes)).listEntries(driveFile7z())
+        assertEquals(listOf("dir/hello.txt", "pic.jpg"), entries.map { it.name })
+        assertEquals("hello 7z".length.toLong(), entries[0].sizeBytes)
+    }
+
+    @Test
+    fun `remote 7z extracts by index to temp and through the download writer`() = runBlocking {
+        val content = "just this one file".toByteArray()
+        val bytes = sevenZ(
+            listOf("dup.txt" to "first-content".toByteArray(), "dup.txt" to content)
+        )
+        val writer = FakeDownloadWriter()
+        val remote = service(fakeTelegram(bytes), writer = writer)
+
+        // Duplicate names keep their own bytes: identity is the listing index.
+        val temp = remote.extractEntryToTempFileByIndex(driveFile7z(), entryIndex = 1)
+        try {
+            assertArrayEquals(content, temp.readBytes())
+            assertTrue(temp.name.endsWith(".txt"))
+        } finally {
+            temp.delete()
+        }
+
+        val saved = remote.extractEntryByIndex(driveFile7z(), entryIndex = 0)
+        assertEquals("/Downloads/TeleDrive/dup.txt", saved)
+        assertEquals("dup.txt", writer.fileName)
+        assertArrayEquals("first-content".toByteArray(), writer.bytes)
+    }
+
+    @Test
+    fun `remote 7z refuses a missing index and an encrypted-at-upload file`() {
+        val bytes = sevenZ(listOf("a.txt" to "abc".toByteArray()))
+        expectKind(ArchiveErrorKind.ENTRY_NOT_FOUND) {
+            service(fakeTelegram(bytes)).extractEntryToTempFileByIndex(driveFile7z(), 5)
+        }
+        expectKind(ArchiveErrorKind.ENCRYPTED_FILE) {
+            service(unused<TelegramClient>()).listEntries(driveFile7z().copy(isEncrypted = true))
+        }
+    }
 }

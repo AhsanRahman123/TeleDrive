@@ -129,6 +129,7 @@ object ArchiveEntryThumbnailPolicy {
      * The parameter stays because listing callers have the value at hand and
      * cache keys (a different concern) still record it.
      */
+    @Suppress("UNUSED_PARAMETER") // vc189: kept in the signature, deliberately unused (see doc).
     fun isEligibleByListing(
         entryName: String,
         sizeBytes: Long,
