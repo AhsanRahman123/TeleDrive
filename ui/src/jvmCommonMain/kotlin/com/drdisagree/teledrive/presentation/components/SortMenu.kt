@@ -19,6 +19,7 @@ import com.drdisagree.teledrive.resources.files_sort_backup_status
 import com.drdisagree.teledrive.resources.files_sort_date_added
 import com.drdisagree.teledrive.resources.files_sort_date_modified
 import com.drdisagree.teledrive.resources.files_sort_descending
+import com.drdisagree.teledrive.resources.files_sort_duration
 import com.drdisagree.teledrive.resources.files_sort_name
 import com.drdisagree.teledrive.resources.files_sort_size
 import com.drdisagree.teledrive.resources.files_sort_type
@@ -34,6 +35,7 @@ fun sortFieldLabelRes(field: FileSortField): StringResource =
         FileSortField.DATE_ADDED -> Res.string.files_sort_date_added
         FileSortField.TYPE -> Res.string.files_sort_type
         FileSortField.BACKUP_STATUS -> Res.string.files_sort_backup_status
+        FileSortField.DURATION -> Res.string.files_sort_duration
     }
 
 @Composable

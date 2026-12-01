@@ -119,6 +119,7 @@ object FileQueryBuilder {
             FileSortField.DATE_ADDED -> "addedAt"
             FileSortField.TYPE -> "mimeType"
             FileSortField.BACKUP_STATUS -> "backupState"
+            FileSortField.DURATION -> "durationMs"
         }
         val direction = when (spec.sortDirection) {
             SortDirection.ASCENDING -> "ASC"
