@@ -1330,6 +1330,124 @@ class ArchiveEntryThumbnailStoreTest {
         }
     }
 
+    // ---- in-zip lyrics (vc189 Note 37: embedded leg + .lrc leg) ----
+
+    /** A minimal ID3v2.4 tag carrying one USLT frame with [lyrics] (UTF-8). */
+    private fun id3WithLyrics(lyrics: String): ByteArray {
+        val textBytes = lyrics.toByteArray(Charsets.UTF_8)
+        val body = byteArrayOf(3) + "eng".toByteArray(Charsets.US_ASCII) +
+            byteArrayOf(0) + textBytes
+        fun synchsafe(size: Int) = byteArrayOf(
+            ((size shr 21) and 0x7F).toByte(), ((size shr 14) and 0x7F).toByte(),
+            ((size shr 7) and 0x7F).toByte(), (size and 0x7F).toByte()
+        )
+        val frame = "USLT".toByteArray(Charsets.US_ASCII) + synchsafe(body.size) +
+            byteArrayOf(0, 0) + body
+        val header = "ID3".toByteArray(Charsets.US_ASCII) +
+            byteArrayOf(4, 0, 0) + synchsafe(frame.size)
+        return header + frame + ByteArray(32)
+    }
+
+    @Test
+    fun `embedded lyrics are read once through the tag path and then served from the sidecar`() =
+        runBlocking {
+            val cacheDir = Files.createTempDirectory("archive-thumbs-lyrics").toFile()
+            try {
+                val lyrics = "[00:01.00]first line\n[00:05.00]second line"
+                val content = id3WithLyrics(lyrics)
+                val telegram = CountingTelegram(storedZip(listOf("song.mp3" to content)))
+                val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+
+                val found = store.embeddedLyrics(
+                    driveFile(), entryIndex = 0, entryName = "song.mp3",
+                    sizeBytes = content.size.toLong(),
+                    compressedBytes = content.size.toLong(),
+                    modifiedAtMillis = 0
+                )
+                assertEquals(ArchiveLyricsResult.Found(lyrics), found)
+                val readsAfterFirst = telegram.readCalls.get()
+                assertTrue("lyrics read never touched the byte source", readsAfterFirst > 0)
+
+                // Persisted: a brand-new store over the same dir serves the
+                // sidecar with ZERO further reads (the unified lifecycle).
+                val rebuilt = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+                assertEquals(
+                    ArchiveLyricsResult.Found(lyrics),
+                    rebuilt.embeddedLyrics(
+                        driveFile(), entryIndex = 0, entryName = "song.mp3",
+                        sizeBytes = content.size.toLong(),
+                        compressedBytes = content.size.toLong(),
+                        modifiedAtMillis = 0
+                    )
+                )
+                assertEquals("cached lyrics were re-read", readsAfterFirst, telegram.readCalls.get())
+
+                // No lyrics in the file: the explicit None, also persisted.
+                val plain = "no tags here".toByteArray()
+                val telegram2 = CountingTelegram(storedZip(listOf("plain.mp3" to plain)))
+                val store2 = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram2.client))
+                assertEquals(
+                    ArchiveLyricsResult.None,
+                    store2.embeddedLyrics(
+                        driveFile(), entryIndex = 0, entryName = "plain.mp3",
+                        sizeBytes = plain.size.toLong(),
+                        compressedBytes = plain.size.toLong(),
+                        modifiedAtMillis = 0
+                    )
+                )
+            } finally {
+                cacheDir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `synced lyrics come from the same-name lrc entry in the same archive`() = runBlocking {
+        val cacheDir = Files.createTempDirectory("archive-thumbs-lrc").toFile()
+        try {
+            val song = id3WithLyrics("unsynced")
+            val lrc = "[00:01.00]synced one\n[00:05.00]synced two"
+            val telegram = CountingTelegram(
+                storedZip(listOf("Music/song.mp3" to song, "Music/song.lrc" to lrc.toByteArray()))
+            )
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+
+            val text = store.syncedLyricsText(
+                driveFile(), entryIndex = 0, entryName = "Music/song.mp3",
+                sizeBytes = song.size.toLong(),
+                compressedBytes = song.size.toLong(),
+                modifiedAtMillis = 0
+            )
+            assertEquals(lrc, text)
+            val readsAfterFirst = telegram.readCalls.get()
+
+            // Cached as a sidecar: the second ask reads nothing.
+            assertEquals(
+                lrc,
+                store.syncedLyricsText(
+                    driveFile(), entryIndex = 0, entryName = "Music/song.mp3",
+                    sizeBytes = song.size.toLong(),
+                    compressedBytes = song.size.toLong(),
+                    modifiedAtMillis = 0
+                )
+            )
+            assertEquals("cached lrc was re-read", readsAfterFirst, telegram.readCalls.get())
+
+            // No companion in the archive: null, and the "none" is persisted.
+            val telegram2 = CountingTelegram(storedZip(listOf("solo.mp3" to song)))
+            val store2 = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram2.client))
+            assertNull(
+                store2.syncedLyricsText(
+                    driveFile(), entryIndex = 0, entryName = "solo.mp3",
+                    sizeBytes = song.size.toLong(),
+                    compressedBytes = song.size.toLong(),
+                    modifiedAtMillis = 0
+                )
+            )
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
     @Test
     fun `video fetch timeout converts to failure while external cancellation propagates`() = runBlocking {
         // A block that finishes inside the deadline returns its value.

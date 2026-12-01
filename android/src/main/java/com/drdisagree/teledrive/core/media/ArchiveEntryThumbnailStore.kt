@@ -9,7 +9,9 @@ import android.os.Build
 import android.util.Size
 import com.drdisagree.teledrive.core.archive.ArchiveEntryThumbnailPolicy
 import com.drdisagree.teledrive.core.archive.ArchiveException
+import com.drdisagree.teledrive.core.archive.ArchiveLyricsSupport
 import com.drdisagree.teledrive.core.archive.ArchiveThumbnailSession
+import com.drdisagree.teledrive.core.archive.EmbeddedLyricsParser
 import com.drdisagree.teledrive.core.archive.RemoteArchiveService
 import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.domain.model.DriveFile
@@ -74,6 +76,20 @@ data class ArchiveThumbnailEntryRef(
 
 /** Progress of a batch generation run: [done] of [total] targets settled, for archive [archiveId]. */
 data class ArchiveThumbnailGeneration(val done: Int, val total: Int, val archiveId: String = "")
+
+/**
+ * The result of an in-zip embedded-lyrics read (vc189, Note 37): [Found]
+ * carries the lyrics text exactly as embedded (timestamps included when
+ * the file carries them — sync parsing is the player's job); [None] is
+ * the explicit, persisted "this file has no embedded lyrics" (never a
+ * fabricated or online-fetched substitute); [Unavailable] names why the
+ * read could not run, with the store's usual reason tags.
+ */
+sealed interface ArchiveLyricsResult {
+    data class Found(val text: String) : ArchiveLyricsResult
+    data object None : ArchiveLyricsResult
+    data class Unavailable(val reason: String) : ArchiveLyricsResult
+}
 
 /**
  * Which trigger a thumbnail batch run serves (vc189, Notes 33+34 — the two
@@ -593,6 +609,153 @@ class ArchiveEntryThumbnailStore private constructor(
             batchArchiveId = null
         }
         generationState.value = null
+    }
+
+    /**
+     * The embedded lyrics of the audio entry at [entryIndex] in [archiveFile]
+     * (vc189, Note 37 lyrics leg — the playback metadata seam for archive
+     * entries; S14's player lyrics view consumes this result). Read through
+     * the SAME partial tag-read path as the entry's cover art
+     * ([EmbeddedLyricsParser] over the session's range reader): the tag
+     * block only, never a whole-entry download. The result is cached as a
+     * sidecar next to the thumbnail JPEG under the same stable key
+     * (`<key>.lyrics`; an EMPTY sidecar is the persisted "none"), so it
+     * lives and dies with the unified lifecycle — generated once, served
+     * from disk afterwards, removed by the same Free up space →
+     * Thumbnails clear that removes the art.
+     */
+    suspend fun embeddedLyrics(
+        archiveFile: DriveFile,
+        entryIndex: Int,
+        entryName: String,
+        sizeBytes: Long,
+        compressedBytes: Long,
+        modifiedAtMillis: Long
+    ): ArchiveLyricsResult {
+        val cacheKey = ArchiveEntryThumbnailPolicy.cacheKey(
+            archiveFileId = archiveFile.id,
+            entryIndex = entryIndex,
+            sizeBytes = sizeBytes,
+            compressedBytes = compressedBytes,
+            modifiedAtMillis = modifiedAtMillis
+        )
+        val sidecar = File(thumbsDir, "$cacheKey.lyrics")
+        if (sidecar.isFile) {
+            val text = runCatching { sidecar.readText(Charsets.UTF_8) }.getOrNull()
+            return if (text.isNullOrBlank()) {
+                ArchiveLyricsResult.None
+            } else {
+                ArchiveLyricsResult.Found(text)
+            }
+        }
+        if (!ArchiveEntryThumbnailPolicy.isAudioEligibleByListing(
+                entryName, sizeBytes, isDirectory = false
+            )
+        ) {
+            return ArchiveLyricsResult.Unavailable("INELIGIBLE")
+        }
+        return try {
+            fetchSemaphore.withPermit {
+                val session = sessionFor(archiveFile)
+                val info = session.entries().getOrNull(entryIndex)
+                    ?: return@withPermit ArchiveLyricsResult.Unavailable("INELIGIBLE")
+                if (session.isSevenZ || !ArchiveEntryThumbnailPolicy.isAudioEligible(info)) {
+                    return@withPermit ArchiveLyricsResult.Unavailable("PARTIAL_UNSUPPORTED")
+                }
+                val reader = session.entryRangeReader(
+                    info, ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_FETCH_BUDGET_BYTES
+                ) ?: return@withPermit ArchiveLyricsResult.Unavailable("PARTIAL_UNSUPPORTED")
+                val lyrics = EmbeddedLyricsParser.extractLyrics(reader)
+                thumbsDir.mkdirs()
+                // Persist both outcomes: the text, or the empty "none"
+                // marker — a no-lyrics file is never re-read either.
+                runCatching { sidecar.writeText(lyrics.orEmpty(), Charsets.UTF_8) }
+                if (lyrics.isNullOrBlank()) {
+                    ArchiveLyricsResult.None
+                } else {
+                    ArchiveLyricsResult.Found(lyrics)
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            val reason = when (failure) {
+                is com.drdisagree.teledrive.core.archive.PartialFetchException ->
+                    when (failure.failure) {
+                        com.drdisagree.teledrive.core.archive.PartialFetchFailure.BUDGET ->
+                            "PARTIAL_BUDGET"
+                        com.drdisagree.teledrive.core.archive.PartialFetchFailure.SEEK_BACK ->
+                            "PARTIAL_SEEK"
+                    }
+                is ArchiveException -> "EXTRACT:${failure.kind}"
+                else -> "EXTRACT:${failure.javaClass.simpleName}"
+            }
+            ArchiveLyricsResult.Unavailable(reason)
+        }
+    }
+
+    /**
+     * The synced-lyrics companion text for the audio entry at [entryIndex]
+     * (vc189, Note 37 .lrc leg): the text of the same-base-name `.lrc`
+     * entry in the same archive folder, found by
+     * [ArchiveLyricsSupport.lrcEntryIndex] and read through the session's
+     * existing entry extraction (a small text entry — ranged reads, never
+     * a whole-archive download). Cached as a `<key>.lrc` sidecar under the
+     * same lifecycle as the art and the embedded lyrics (an empty sidecar
+     * persists "no companion"). Returns null when the archive has no
+     * companion or it cannot be read; S14's parser/display consumes the
+     * returned text.
+     */
+    suspend fun syncedLyricsText(
+        archiveFile: DriveFile,
+        entryIndex: Int,
+        entryName: String,
+        sizeBytes: Long,
+        compressedBytes: Long,
+        modifiedAtMillis: Long
+    ): String? {
+        val cacheKey = ArchiveEntryThumbnailPolicy.cacheKey(
+            archiveFileId = archiveFile.id,
+            entryIndex = entryIndex,
+            sizeBytes = sizeBytes,
+            compressedBytes = compressedBytes,
+            modifiedAtMillis = modifiedAtMillis
+        )
+        val sidecar = File(thumbsDir, "$cacheKey.lrc")
+        if (sidecar.isFile) {
+            return runCatching { sidecar.readText(Charsets.UTF_8) }
+                .getOrNull()?.takeIf { it.isNotBlank() }
+        }
+        return try {
+            fetchSemaphore.withPermit {
+                val session = sessionFor(archiveFile)
+                val entries = session.entries()
+                val lrcIndex = ArchiveLyricsSupport.lrcEntryIndex(entries, entryName)
+                thumbsDir.mkdirs()
+                if (lrcIndex == null) {
+                    runCatching { sidecar.writeText("", Charsets.UTF_8) }
+                    return@withPermit null
+                }
+                val temp = File(thumbsDir, "$TEMP_PREFIX$cacheKey-lrc.tmp")
+                try {
+                    session.extractEntry(entries[lrcIndex], temp)
+                    val bytes = temp.readBytes()
+                    val text = if (bytes.size <= LRC_MAX_BYTES) {
+                        String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
+                    } else {
+                        null
+                    }
+                    runCatching { sidecar.writeText(text.orEmpty(), Charsets.UTF_8) }
+                    text?.takeIf { it.isNotBlank() }
+                } finally {
+                    temp.delete()
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            null
+        }
     }
 
     /**
@@ -1171,6 +1334,9 @@ class ArchiveEntryThumbnailStore private constructor(
         private const val EVICTION_CHECK_EVERY_WRITES = 8
         private const val MAX_CACHE_BYTES = 32L * 1024 * 1024
         private const val MAX_TEMP_EXTENSION_LENGTH = 16
+
+        /** A .lrc companion larger than this is not a lyrics file in any real library; it is not read. */
+        private const val LRC_MAX_BYTES: Int = 1024 * 1024
 
         /** Poster-frame position for the pre-Q retriever path: 1 second in, in microseconds. */
         private const val FRAME_TIME_US = 1_000_000L
