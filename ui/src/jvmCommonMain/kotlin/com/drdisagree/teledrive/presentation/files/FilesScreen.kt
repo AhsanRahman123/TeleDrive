@@ -1238,45 +1238,56 @@ fun FilesScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp)
+                            .padding(horizontal = space.sm)
                             // The floating nav bar measures its 88dp from above the
                             // system navigation bar (windowInsetsPadding); without the
                             // same baseline this bar slides under the pill and the
                             // system bar area on devices with a tall nav bar.
                             .navigationBarsPadding()
-                            .padding(bottom = LocalBottomBarInset.current + 8.dp),
+                            .padding(bottom = LocalBottomBarInset.current + space.sm),
                         shape = MaterialTheme.shapes.large,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         tonalElevation = 4.dp
                     ) {
+                        // Contextual-bar form (spec §4, Slice 4 mini-ledger): the
+                        // count sits at the leading edge, Select all / Download /
+                        // Trash are direct actions, and everything else stays in
+                        // the existing overflow (selectionActions). Rendering this
+                        // bar never mutates the selection set — it reads
+                        // selectedCount only, and it appears and
+                        // disappears with selection mode exactly as the old bar
+                        // did (same touchSelectionActionBar && selectionMode gate).
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = space.xs),
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Text(
+                                text = stringResource(
+                                    Res.string.common_selection_count,
+                                    selectedCount
+                                ),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = space.sm)
+                            )
                             TouchSelectionAction(
-                                label = "Copy",
-                                icon = Icons.Filled.ContentCopy,
-                                enabled = selectedCount > 0,
-                                onClick = { showCopyPicker = true },
+                                label = stringResource(Res.string.common_select_all),
+                                icon = Icons.Filled.SelectAll,
+                                onClick = viewModel::selectAll,
                                 modifier = Modifier.weight(1f)
                             )
                             TouchSelectionAction(
-                                label = "Move",
-                                icon = Icons.AutoMirrored.Filled.DriveFileMove,
-                                enabled = selectedCount > 0,
-                                onClick = { showMovePicker = true },
+                                label = stringResource(Res.string.common_download),
+                                icon = Icons.Filled.Download,
+                                enabled = selectedCount > 0 &&
+                                    (state.folderInSelection || state.capabilities.canDownload),
+                                onClick = viewModel::downloadSelected,
                                 modifier = Modifier.weight(1f)
                             )
                             TouchSelectionAction(
-                                label = "Rename",
-                                icon = Icons.Filled.DriveFileRenameOutline,
-                                enabled = selectedCount == 1,
-                                onClick = viewModel::requestRenameSelected,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TouchSelectionAction(
-                                label = "Delete",
+                                label = "Trash",
                                 icon = Icons.Filled.DeleteOutline,
                                 enabled = selectedCount > 0,
                                 onClick = { confirmTrash = true },
@@ -1485,7 +1496,7 @@ private fun TouchSelectionAction(
         modifier = modifier
             .clip(MaterialTheme.shapes.small)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 2.dp, vertical = 8.dp),
+            .padding(horizontal = space.xs, vertical = space.sm),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
