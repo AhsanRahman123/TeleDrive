@@ -29,6 +29,14 @@ class StorageExplorerRepositoryImpl(
     private val telegramClient: TelegramClient
 ) : StorageExplorerRepository {
 
+    /**
+     * vc189 Note 13: the ruler. A body property (not a constructor parameter)
+     * so Koin's `singleOf(::StorageExplorerRepositoryImpl)` wiring is
+     * unchanged; tests override it with an independent allocated measure
+     * because the desktop JVM cannot read st_blocks through the JDK.
+     */
+    internal var measure: (File) -> Long = ::allocatedBytes
+
     private enum class RootKind {
         APP_DATA,
         EXTERNAL_FILES,
@@ -232,7 +240,7 @@ class StorageExplorerRepositoryImpl(
                 parentPath = root.parentFile?.path ?: root.path,
                 name = root.name,
                 category = CATEGORY_APP_PACKAGE,
-                sizeBytes = allocatedBytes(root),
+                sizeBytes = measure(root),
                 lastModifiedAt = root.lastModified(),
                 isDirectory = false,
                 canDelete = false,
@@ -321,7 +329,7 @@ class StorageExplorerRepositoryImpl(
                 parentPath = normalized.parentFile?.path ?: root.path,
                 name = normalized.name,
                 category = category,
-                sizeBytes = allocatedBytes(normalized),
+                sizeBytes = measure(normalized),
                 lastModifiedAt = normalized.lastModified(),
                 isDirectory = false,
                 canDelete = safe,
@@ -417,7 +425,7 @@ class StorageExplorerRepositoryImpl(
             }
 
             val sizesBeforeDelete = filesToDelete.mapValues { (_, file) ->
-                allocatedBytes(file)
+                measure(file)
             }
             val cachePaths = filesToDelete.values
                 .filter { file -> isWithinAny(file, cacheDeleteRoots()) }

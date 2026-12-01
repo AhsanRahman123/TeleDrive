@@ -177,7 +177,11 @@ fun buildCacheSnapshot(
     thumbnailDir: File,
     workingDirs: List<File>,
     tdlibFilesDir: File,
-    indexed: List<IndexedCacheFile>
+    indexed: List<IndexedCacheFile>,
+    // vc189 Note 13: the ruler. Production uses allocatedBytes (Android
+    // Os.stat st_blocks x512); tests inject an independent allocated measure
+    // because the desktop JVM cannot read st_blocks through the JDK.
+    measure: (File) -> Long = ::allocatedBytes
 ): CacheSnapshot {
     fun canonical(file: File): String =
         runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
@@ -234,7 +238,7 @@ fun buildCacheSnapshot(
                 }
                 measured[path] = MeasuredCacheFile(
                     path = path,
-                    sizeBytes = allocatedBytes(file),
+                    sizeBytes = measure(file),
                     lastModified = file.lastModified(),
                     bucket = bucket,
                     fileId = indexEntry?.fileId,

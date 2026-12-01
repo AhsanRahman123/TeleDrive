@@ -1,7 +1,10 @@
 package com.drdisagree.teledrive.data.repository
 
 import com.drdisagree.teledrive.domain.repository.CacheStats
+import com.drdisagree.teledrive.testing.assumeStatMeasureAvailable
+import com.drdisagree.teledrive.testing.statAllocatedBytes
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -149,6 +152,125 @@ class CacheSnapshotTest {
         assertEquals(0L, after.totalBytes)
         assertEquals(1, after.staleIndexRows)
         assertEquals(0, after.entryCount)
+    }
+
+    // ---- vc189 Note 13 (diagnosis T-N13-1/2/3/4) ----
+    // Independent oracle: allocated bytes from the OS `stat` tool, never
+    // from the code under test (see testing/StatMeasure.kt for why the
+    // JDK's unix:blocks attribute cannot serve here). The snapshot is fed
+    // the same stat-backed ruler as its injected measure; the planted
+    // failure is re-running these fixtures with a length() measure.
+    private fun oracleAllocated(file: File): Long = statAllocatedBytes(file)
+
+    private fun snapshotAllocated(indexed: List<IndexedCacheFile>) = buildCacheSnapshot(
+        previewDir = previews,
+        thumbnailDir = thumbnails,
+        workingDirs = listOf(staging, parts, assembly, archiveThumbs),
+        tdlibFilesDir = tdlibFiles,
+        indexed = indexed,
+        measure = ::statAllocatedBytes
+    )
+
+    /** A true sparse partial: 1 MiB at offset 0 and 1 MiB at offset 999 MiB. */
+    private fun writeSparsePartial(dir: File, name: String): File {
+        val file = File(dir, name)
+        file.parentFile?.mkdirs()
+        RandomAccessFile(file, "rw").use { raf ->
+            val segment = ByteArray(1024 * 1024) { 1 }
+            raf.seek(0L)
+            raf.write(segment)
+            raf.seek(999L * 1024 * 1024)
+            raf.write(segment)
+        }
+        return file
+    }
+
+    @Test
+    fun `T-N13-1 sparse tdlib partial is measured at allocated bytes not logical length`() {
+        assumeStatMeasureAvailable()
+        val tempDir = File(tdlibFiles, "temp/1606").apply { mkdirs() }
+        val sparse = writeSparsePartial(tempDir, "movie.bin")
+        val full = write(tdlibFiles, "full.bin", 3 * 1024 * 1024)
+        assertTrue("fixture must be sparse", sparse.length() > 900L * 1024 * 1024)
+        assertTrue("fixture allocated must be small", oracleAllocated(sparse) < 20L * 1024 * 1024)
+
+        val snap = snapshotAllocated(emptyList())
+
+        val expected = oracleAllocated(sparse) + oracleAllocated(full)
+        assertEquals(expected, snap.untrackedTdlibBytes)
+        assertEquals(expected, snap.totalBytes)
+        assertTrue("holes must not be counted", snap.totalBytes < 20L * 1024 * 1024)
+        assertEquals(
+            snap.totalBytes,
+            snap.previewBytes + snap.streamBytes + snap.tempBytes + snap.thumbnailBytes +
+                snap.untrackedBytes
+        )
+    }
+
+    @Test
+    fun `T-N13-2 nested roots measure the same sparse file exactly once`() {
+        assumeStatMeasureAvailable()
+        val tempDir = File(tdlibFiles, "temp/1606").apply { mkdirs() }
+        val sparse = writeSparsePartial(tempDir, "movie.bin")
+        // An ancestor of tdlib/files passed as an extra root: the walk reaches
+        // the sparse file twice, the canonical-path dedupe must count it once.
+        val snap = buildCacheSnapshot(
+            previewDir = previews,
+            thumbnailDir = thumbnails,
+            workingDirs = listOf(File(root, "files")),
+            tdlibFilesDir = tdlibFiles,
+            indexed = emptyList(),
+            measure = ::statAllocatedBytes
+        )
+        assertEquals(oracleAllocated(sparse), snap.totalBytes)
+        assertEquals(1, snap.files.size)
+    }
+
+    @Test
+    fun `T-N13-3 inflated DB rows cannot inject bytes`() {
+        assumeStatMeasureAvailable()
+        val preview = write(previews, "small.bin", 100)
+        val tempDir = File(tdlibFiles, "temp").apply { mkdirs() }
+        val sparse = writeSparsePartial(tempDir, "partial.bin")
+        val snap = snapshotAllocated(
+            listOf(
+                // (a) a row claiming ~999 GB for a real 100-byte file: the
+                // index carries no size at all, and the measure is on disk.
+                IndexedCacheFile(preview.absolutePath, CacheBucket.PREVIEW, "f1", null),
+                // (b) a row for a missing file: 0 bytes, one stale row.
+                IndexedCacheFile(
+                    File(previews, "gone.bin").absolutePath,
+                    CacheBucket.PREVIEW, "f2", null
+                ),
+                // (c) a row pointing at the sparse partial: allocated wins.
+                IndexedCacheFile(sparse.absolutePath, CacheBucket.STREAM, "f3", null)
+            )
+        )
+        assertEquals(oracleAllocated(preview), snap.previewBytes)
+        assertEquals(oracleAllocated(sparse), snap.streamBytes)
+        assertEquals(oracleAllocated(preview) + oracleAllocated(sparse), snap.totalBytes)
+        assertEquals(1, snap.staleIndexRows)
+    }
+
+    @Test
+    fun `T-N13-4 hardlinked names of one inode are counted once`() {
+        assumeStatMeasureAvailable()
+        val original = write(tdlibFiles, "original.bin", 4 * 1024 * 1024)
+        val link = File(tdlibFiles, "link.bin")
+        Files.createLink(link.toPath(), original.toPath())
+
+        val snap = snapshotAllocated(
+            listOf(
+                IndexedCacheFile(original.absolutePath, CacheBucket.STREAM, "f1", null),
+                IndexedCacheFile(link.absolutePath, CacheBucket.STREAM, "f2", null)
+            )
+        )
+        // Chosen contract (diagnosis T-N13-4): dedupe by (device, inode), so
+        // the inode's allocated bytes are counted once, matching Android —
+        // and neither name's index row is stale, the file is on disk.
+        assertEquals(oracleAllocated(original), snap.totalBytes)
+        assertEquals(1, snap.files.size)
+        assertEquals(0, snap.staleIndexRows)
     }
 
     @Test

@@ -17,9 +17,11 @@ import java.io.File
  * Platform actuals:
  *  - Android: `Os.stat(path).st_blocks * 512` — the same block accounting
  *    Android App info / `du` report.
- *  - Desktop: POSIX `unix:blocks * 512` where the filesystem exposes it
- *    (Linux/macOS desktops have the same sparse semantics); otherwise null,
- *    and [allocatedBytes] falls back to `length()` (e.g. Windows).
+ *  - Desktop: null — the JDK's unix attribute view exposes dev/ino but not
+ *    st_blocks (verified JDK 17 + 25), so [allocatedBytes] falls back to
+ *    `length()` there, as the Note 13 plan specifies off Android. Tests
+ *    inject a `stat(1)`-backed measure to exercise the allocated ruler on
+ *    the JVM (see CacheSnapshot's `measure` parameter).
  *
  * The DB is an index, never a measure: no DB `sizeBytes`, remote size or
  * TDLib progress figure may be substituted for this value anywhere.
