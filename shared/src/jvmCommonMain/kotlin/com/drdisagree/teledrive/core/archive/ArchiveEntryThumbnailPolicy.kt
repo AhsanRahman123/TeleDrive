@@ -201,6 +201,31 @@ object ArchiveEntryThumbnailPolicy {
         !isDirectory && isVideoEntryName(entryName) &&
             sizeBytes > MAX_VIDEO_ENTRY_BYTES && sizeBytes <= MAX_PARTIAL_VIDEO_ENTRY_BYTES
 
+    /** Whether [name] names an audio file (any audio mime type). */
+    fun isAudioEntryName(name: String): Boolean =
+        MimeTypes.isAudio(MimeTypes.fromFileName(name))
+
+    /**
+     * The audio listing rule (vc189, Note 36): an audio entry of any size is
+     * eligible for a cover-art thumbnail — by PARTIAL FETCH ONLY (the tags
+     * sit at the file head; the whole entry is never downloaded for its
+     * cover, whatever its size). Cost is bounded by the partial-fetch
+     * budget, not by the entry's size, so there is deliberately no size
+     * cap here beyond non-empty.
+     */
+    fun isAudioEligibleByListing(entryName: String, sizeBytes: Long, isDirectory: Boolean): Boolean =
+        !isDirectory && isAudioEntryName(entryName) && sizeBytes >= 1
+
+    /**
+     * Full audio eligibility from the parsed record: the listing rule plus
+     * the encryption/method tail, same as the other kinds. ZIP backend
+     * only — the store refuses the partial path on 7z sessions.
+     */
+    fun isAudioEligible(info: ZipEntryInfo): Boolean =
+        isAudioEligibleByListing(info.name, info.sizeBytes, info.isDirectory) &&
+            !info.isEncrypted &&
+            (info.method == METHOD_STORED || info.method == METHOD_DEFLATE)
+
     /**
      * Full partial-fetch eligibility from the parsed record: the listing
      * rule plus the fields only [ZipEntryInfo] carries. The method tail is

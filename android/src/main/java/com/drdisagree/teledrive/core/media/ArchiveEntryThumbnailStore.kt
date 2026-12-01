@@ -72,8 +72,103 @@ data class ArchiveThumbnailEntryRef(
     val modifiedAtMillis: Long
 )
 
-/** Progress of a force-generate run: [done] of [total] targets settled. */
-data class ArchiveThumbnailGeneration(val done: Int, val total: Int)
+/** Progress of a batch generation run: [done] of [total] targets settled, for archive [archiveId]. */
+data class ArchiveThumbnailGeneration(val done: Int, val total: Int, val archiveId: String = "")
+
+/**
+ * Which trigger a thumbnail batch run serves (vc189, Notes 33+34 — the two
+ * triggers share ONE batch entry point, [ArchiveEntryThumbnailStore.generateBatch]):
+ * - [AUTO]: the unprompted pass when an archive opens. Cap-bound and
+ *   conservative by design: whole-entry-eligible entries at most
+ *   [ArchiveEntryThumbnailPolicy.AUTO_BATCH_MAX_ENTRY_BYTES] each, no
+ *   partial-fetch class, no retry of remembered failures, visible rows
+ *   first, cancellable at any time.
+ * - [SELECTION]: Pranto's deliberate select-and-Generate (the Gallery/Files
+ *   shape). The selected set IS the target set: remembered failures are
+ *   retried, there is no per-entry size ceiling beyond the policy itself,
+ *   and selected entries in the >500 MiB partial class generate by PARTIAL
+ *   FETCH ONLY — never a whole-entry download (his hard rule).
+ */
+internal enum class ArchiveBatchMode { AUTO, SELECTION }
+
+/** One planned batch target: its listing ref, its stable cache key, and whether it is a partial-fetch poster. */
+internal data class ArchiveBatchTarget(
+    val ref: ArchiveThumbnailEntryRef,
+    val cacheKey: String,
+    val partial: Boolean
+)
+
+/**
+ * Plans one batch run (vc189, Notes 33+34): the pure target-selection and
+ * ordering half of the batch system, separated from the store so the rules
+ * are host-testable without Android. [entries] is the candidate set (AUTO:
+ * the whole listing; SELECTION: the selected refs). Rules, in order:
+ * already-cached entries are never targets (pay-once: a generated
+ * thumbnail is served from the disk cache forever after); ineligible
+ * entries are never targets; AUTO additionally drops the partial class,
+ * entries above the auto ceiling, and remembered failures (a failure is
+ * the selection trigger's rescue job, not the unprompted pass's); ordering
+ * is visible rows first (in the order [visibleEntryIndices] gives), then
+ * images before videos (a poster extraction holds the archive session for
+ * its whole transfer, so photos must not starve behind it), partial-fetch
+ * posters last, then listing order.
+ */
+internal fun planArchiveBatchTargets(
+    entries: List<ArchiveThumbnailEntryRef>,
+    archiveFileId: String,
+    mode: ArchiveBatchMode,
+    visibleEntryIndices: List<Int>,
+    isCached: (String) -> Boolean,
+    isFailed: (String) -> Boolean
+): List<ArchiveBatchTarget> {
+    val visibleRank = visibleEntryIndices.withIndex()
+        .associate { (rank, entryIndex) -> entryIndex to rank }
+    return entries
+        .mapNotNull { ref ->
+            val cacheKey = ArchiveEntryThumbnailPolicy.cacheKey(
+                archiveFileId = archiveFileId,
+                entryIndex = ref.entryIndex,
+                sizeBytes = ref.sizeBytes,
+                compressedBytes = ref.compressedBytes,
+                modifiedAtMillis = ref.modifiedAtMillis
+            )
+            if (isCached(cacheKey)) return@mapNotNull null
+            val whole = ArchiveEntryThumbnailPolicy.isEligibleByListing(
+                ref.entryName, ref.sizeBytes, ref.compressedBytes, isDirectory = false
+            )
+            val partial = !whole && ArchiveEntryThumbnailPolicy.isPartialVideoEligibleByListing(
+                ref.entryName, ref.sizeBytes, isDirectory = false
+            )
+            // Audio cover art (vc189, Note 36) rides the same planner: a
+            // partial-fetch target, but a cheap head-read one, so it is NOT
+            // subject to the AUTO size ceiling and ranks with the images.
+            val audio = !whole && !partial &&
+                ArchiveEntryThumbnailPolicy.isAudioEligibleByListing(
+                    ref.entryName, ref.sizeBytes, isDirectory = false
+                )
+            if (!whole && !partial && !audio) return@mapNotNull null
+            if (mode == ArchiveBatchMode.AUTO) {
+                if (partial) return@mapNotNull null
+                if (!audio &&
+                    ref.sizeBytes > ArchiveEntryThumbnailPolicy.AUTO_BATCH_MAX_ENTRY_BYTES
+                ) {
+                    return@mapNotNull null
+                }
+                if (isFailed(cacheKey)) return@mapNotNull null
+            }
+            ArchiveBatchTarget(ref = ref, cacheKey = cacheKey, partial = partial)
+        }
+        .sortedWith(
+            compareBy<ArchiveBatchTarget>(
+                { visibleRank[it.ref.entryIndex] ?: Int.MAX_VALUE },
+                { if (it.partial) 1 else 0 },
+                {
+                    if (ArchiveEntryThumbnailPolicy.isVideoEntryName(it.ref.entryName)) 1 else 0
+                },
+                { it.ref.entryIndex }
+            )
+        )
+}
 
 /**
  * On-demand thumbnails for entries of REMOTE ZIP/CBZ archives (vc182 item 6).
@@ -99,10 +194,33 @@ data class ArchiveThumbnailGeneration(val done: Int, val total: Int)
  * extraction temp. Local-only archives never reach this store (the preview
  * passes no archive file for them), for video exactly as for images.
  *
- * vc189 (Note 33): [generateAll] is the explicit force-generate action the
- * zip viewer's menu mirrors from Gallery/Files — whole-archive, immediate,
- * pinned against scroll-away cancellation, and retrying remembered failures
- * under the same policy. The lazy per-row path above is unchanged.
+ * vc189 (Note 33): the zip viewer's Generate thumbnails action mirrors
+ * Gallery/Files — SELECTION-based: the selected entries generate on demand
+ * through the same batch entry point as the automatic pass (see below),
+ * pinned against scroll-away cancellation and retrying remembered failures.
+ *
+ * vc189 (Note 34) — THE UNIFIED LIFECYCLE, the same one Files/Gallery
+ * thumbnails live by: generate ONCE, then the thumbnail STAYS. Generated
+ * JPEGs are written to the persistent disk cache
+ * (cacheDir/archive-thumbs/<stable key>.jpg — the same cache-dir family and
+ * the same clear route as the Files/Gallery store: Free up space →
+ * Thumbnails deletes this directory too, and the storage snapshot counts
+ * it in the Thumbnails bucket). A fresh store instance re-derives Ready
+ * from the disk files, so a generated thumbnail survives leaving the
+ * archive AND the process dying; it is served with zero byte-source reads
+ * on every later visit until the user clears thumbnails. Opening an
+ * archive triggers the AUTO batch ([generateBatch]) in this store's own
+ * scope — it survives the viewer being left, never refetches a completed
+ * entry, and requeues entries whose session was superseded by another
+ * archive opening mid-run. The lazy per-row path above is unchanged and
+ * shares the same fetches.
+ *
+ * vc189 (Note 35): the whole-entry video cap is 500 MiB; entries above it
+ * (to 2 GiB) generate posters by PARTIAL FETCH ONLY — ranged reads served
+ * to the frame grab through a MediaDataSource, bounded by the policy's
+ * fetched-bytes budget — never by downloading the whole entry, in any
+ * trigger mode. Entries that cannot be frame-grabbed from partial data
+ * keep the placeholder with a PARTIAL_* reason tag.
  *
  * vc189 (Note 2): 7z sessions run through this same store unchanged; the one
  * 7z-specific guard is that an IMAGE fetch from a 7z session runs under the
@@ -182,9 +300,18 @@ class ArchiveEntryThumbnailStore private constructor(
 
     private val generationState = MutableStateFlow<ArchiveThumbnailGeneration?>(null)
 
-    /** The running force-generate run's progress, or null when idle (vc189, Note 33). */
+    /** The running batch run's progress, or null when idle (vc189, Notes 33+34). */
     val generationProgress: StateFlow<ArchiveThumbnailGeneration?> =
         generationState.asStateFlow()
+
+    // The one live batch run (vc189, Note 34): at most one run at a time,
+    // owned by the store's scope so it survives the archive viewer. Starting
+    // a run for another archive (or a selection run) cancels the previous
+    // run's LOOP — never its in-flight fetches, which are pinned and settle
+    // into the cache regardless.
+    private val batchLock = Any()
+    private var batchJob: kotlinx.coroutines.Job? = null
+    private var batchArchiveId: String? = null
 
     // The single live session (most recent archive only), guarded by sessionLock.
     private val sessionLock = Any()
@@ -215,8 +342,24 @@ class ArchiveEntryThumbnailStore private constructor(
         }
     }
 
-    /** The observable state for [cacheKey]; the initial value already reflects the disk cache. */
-    fun state(cacheKey: String): StateFlow<ArchiveThumbState> = stateFlow(cacheKey).asStateFlow()
+    /**
+     * The observable state for [cacheKey]; the initial value already reflects
+     * the disk cache. A Ready whose cache file has since vanished — the
+     * unified lifecycle's clear route (Free up space → Thumbnails deletes
+     * the whole archive-thumbs directory) or the LRU — is revalidated back
+     * to Placeholder here, so the next request or batch pass regenerates it
+     * on the same terms instead of serving a Ready that points at nothing.
+     */
+    fun state(cacheKey: String): StateFlow<ArchiveThumbState> {
+        val flow = stateFlow(cacheKey)
+        if (flow.value is ArchiveThumbState.Ready) {
+            val cached = cacheFile(cacheKey)
+            if (!cached.isFile || cached.length() == 0L) {
+                flow.value = ArchiveThumbState.Placeholder
+            }
+        }
+        return flow.asStateFlow()
+    }
 
     /**
      * Asks for the thumbnail of the entry at [entryIndex] in [archiveFile]'s listing.
@@ -252,15 +395,26 @@ class ArchiveEntryThumbnailStore private constructor(
             flow.value = ArchiveThumbState.Failed
             return
         }
-        if (!ArchiveEntryThumbnailPolicy.isEligibleByListing(
-                entryName, sizeBytes, compressedBytes, isDirectory = false
-            )
-        ) {
+        // The listing gate (vc189, Notes 35+36): whole-entry-eligible
+        // entries pass as always; a video in the partial-fetch class and an
+        // audio entry (cover art by partial fetch) also pass — their fetches
+        // are ranged and budget-bounded, never whole-entry. Only a video
+        // above even the partial ceiling is refused here, with its own tag.
+        val wholeEligible = ArchiveEntryThumbnailPolicy.isEligibleByListing(
+            entryName, sizeBytes, compressedBytes, isDirectory = false
+        )
+        val partialEligible = !wholeEligible &&
+            (ArchiveEntryThumbnailPolicy.isPartialVideoEligibleByListing(
+                entryName, sizeBytes, isDirectory = false
+            ) || ArchiveEntryThumbnailPolicy.isAudioEligibleByListing(
+                entryName, sizeBytes, isDirectory = false
+            ))
+        if (!wholeEligible && !partialEligible) {
             // vc189: an over-cap video is the proven primary poster drop, so
             // it gets its own tag instead of the generic ineligible one.
             val reason = if (
                 ArchiveEntryThumbnailPolicy.isVideoEntryName(entryName) &&
-                sizeBytes > ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES
+                sizeBytes > ArchiveEntryThumbnailPolicy.MAX_PARTIAL_VIDEO_ENTRY_BYTES
             ) {
                 "OVER_CAP"
             } else {
@@ -288,94 +442,157 @@ class ArchiveEntryThumbnailStore private constructor(
     }
 
     /**
-     * FORCE-GENERATE-NOW for one archive (vc189, Note 33 — the zip viewer's
-     * "Generate thumbnails" action, mirroring the Gallery/Files action):
-     * starts fetching EVERY eligible entry of [archiveFile] immediately —
-     * not when its row happens to compose — and returns how many entries
-     * were queued (0 = nothing eligible was missing).
+     * THE batch entry point (vc189, Notes 33+34): starts generating the
+     * planned targets of [entries] for [archiveFile] immediately — not when
+     * their rows happen to compose — and returns how many entries were
+     * queued (0 = nothing eligible was missing, or an AUTO run for this
+     * archive is already in flight). Target selection and ordering are the
+     * planner's ([planArchiveBatchTargets]); the mode carries the trigger's
+     * rules (see [ArchiveBatchMode]).
      *
-     * How this differs from the lazy row path it rescues:
-     * - Not composition-gated: entries below the fold generate too, so the
-     *   whole archive fills in instead of one screenful at a time.
-     * - Pinned: a target's fetch survives every row scroll-away (see
-     *   [forcedKeys]) instead of being cancelled and restarted from zero.
-     * - Retrying: a target whose earlier lazy attempt was remembered as
-     *   Failed has that failure cleared first, so the sometimes-never rows
-     *   (one transient error or decode failure, remembered for the whole
-     *   process) get their second chance — under the SAME policy limits:
-     *   eligibility is re-checked from the listing values, and an entry the
-     *   policy refuses is never a target.
-     * - Images run before videos (each kind in listing order): a poster
-     *   extraction holds the session for its whole download, so running the
-     *   archive's one big video first would starve every photo behind it.
+     * Lifecycle guarantees (the unified system, Note 34):
+     * - The run lives in the STORE's scope (the store is an app-wide
+     *   singleton), so leaving the archive viewer — even closing the
+     *   archive entirely — does not stop it; only [cancelGeneration], a
+     *   newer run, or process death does.
+     * - Every target's fetch is PINNED ([forcedKeys]): row scroll-away
+     *   cannot cancel and restart it.
+     * - Completed entries land in the persistent disk cache and are never
+     *   targets again — on re-entry the planner skips them at zero reads.
+     * - If another archive's session supersedes this run's session
+     *   mid-flight, the affected fetches end back on Placeholder (never
+     *   Failed); the run makes ONE requeue pass over exactly those entries
+     *   instead of abandoning them or redoing completed work.
+     * - SELECTION runs clear remembered failures for their targets first
+     *   (the sometimes-never rescue); AUTO runs never retry failures.
      *
-     * Already-cached entries are not targets. Progress is published on
-     * [generationProgress] until the run settles.
+     * Progress is published on [generationProgress] until the run settles.
      */
-    fun generateAll(
+    fun generateBatch(
         archiveFile: DriveFile,
-        entries: List<ArchiveThumbnailEntryRef>
+        entries: List<ArchiveThumbnailEntryRef>,
+        mode: ArchiveBatchMode,
+        visibleEntryIndices: List<Int> = emptyList()
     ): Int {
-        val targets = entries
-            .filter { ref ->
-                ArchiveEntryThumbnailPolicy.isEligibleByListing(
-                    ref.entryName, ref.sizeBytes, ref.compressedBytes, isDirectory = false
-                )
-            }
-            .map { ref ->
-                ref to ArchiveEntryThumbnailPolicy.cacheKey(
-                    archiveFileId = archiveFile.id,
-                    entryIndex = ref.entryIndex,
-                    sizeBytes = ref.sizeBytes,
-                    compressedBytes = ref.compressedBytes,
-                    modifiedAtMillis = ref.modifiedAtMillis
-                )
-            }
-            .filter { (_, cacheKey) ->
+        val targets = planArchiveBatchTargets(
+            entries = entries,
+            archiveFileId = archiveFile.id,
+            mode = mode,
+            visibleEntryIndices = visibleEntryIndices,
+            isCached = { cacheKey ->
                 val cached = cacheFile(cacheKey)
-                !(cached.isFile && cached.length() > 0L)
-            }
-            .sortedBy { (ref, _) ->
-                if (ArchiveEntryThumbnailPolicy.isVideoEntryName(ref.entryName)) 1 else 0
-            }
+                cached.isFile && cached.length() > 0L
+            },
+            isFailed = { cacheKey -> cacheKey in failedKeys }
+        )
         if (targets.isEmpty()) return 0
 
-        // Rescue pass: clear remembered failures so gave-up entries retry,
-        // and pin every target against scroll-away cancellation for the run.
-        for ((_, cacheKey) in targets) {
-            if (failedKeys.remove(cacheKey)) {
-                failureReasons.remove(cacheKey)
-                states[cacheKey]?.let { flow ->
+        synchronized(batchLock) {
+            val running = batchJob
+            if (running != null && running.isActive &&
+                batchArchiveId == archiveFile.id && mode == ArchiveBatchMode.AUTO
+            ) {
+                // The unprompted pass never restarts or duplicates itself.
+                return 0
+            }
+            running?.cancel()
+        }
+
+        // Rescue pass (selection trigger only): clear remembered failures so
+        // gave-up entries retry. Both modes pin every target against
+        // scroll-away cancellation for the run's lifetime.
+        for (target in targets) {
+            if (mode == ArchiveBatchMode.SELECTION && failedKeys.remove(target.cacheKey)) {
+                failureReasons.remove(target.cacheKey)
+                states[target.cacheKey]?.let { flow ->
                     if (flow.value is ArchiveThumbState.Failed) {
                         flow.value = ArchiveThumbState.Placeholder
                     }
                 }
             }
-            forcedKeys += cacheKey
+            forcedKeys += target.cacheKey
         }
 
-        generationState.value = ArchiveThumbnailGeneration(done = 0, total = targets.size)
-        scope.launch {
-            var done = 0
+        generationState.value =
+            ArchiveThumbnailGeneration(done = 0, total = targets.size, archiveId = archiveFile.id)
+        val job = scope.launch {
+            val settledKeys = mutableSetOf<String>()
             try {
-                for ((ref, cacheKey) in targets) {
-                    try {
-                        startOrJoinFetch(cacheKey, archiveFile, ref.entryIndex).await()
-                    } catch (cancelled: CancellationException) {
-                        break
-                    }
-                    done++
-                    generationState.value =
-                        ArchiveThumbnailGeneration(done = done, total = targets.size)
+                runBatchPass(archiveFile, targets, settledKeys, targets.size)
+                // Requeue pass: entries left on Placeholder were superseded
+                // mid-flight (their session was closed by another archive
+                // opening), not failed — give exactly those one more pass.
+                // Completed and failed entries are never redone.
+                val pending = targets.filter { target ->
+                    target.cacheKey !in settledKeys &&
+                        states[target.cacheKey]?.value is ArchiveThumbState.Placeholder
+                }
+                if (pending.isNotEmpty()) {
+                    runBatchPass(archiveFile, pending, settledKeys, targets.size)
                 }
             } finally {
-                for ((_, cacheKey) in targets) {
-                    forcedKeys -= cacheKey
+                for (target in targets) {
+                    forcedKeys -= target.cacheKey
                 }
-                generationState.value = null
+                synchronized(batchLock) {
+                    if (batchArchiveId == archiveFile.id) {
+                        generationState.value = null
+                    }
+                }
             }
         }
+        synchronized(batchLock) {
+            batchJob = job
+            batchArchiveId = archiveFile.id
+        }
         return targets.size
+    }
+
+    /**
+     * One pass over [targets]: awaits each target's (shared, pinned) fetch
+     * in plan order and publishes progress as targets settle. A cancelled
+     * run stops between targets — the in-flight fetch itself is pinned and
+     * settles into the cache regardless.
+     */
+    private suspend fun runBatchPass(
+        archiveFile: DriveFile,
+        targets: List<ArchiveBatchTarget>,
+        settledKeys: MutableSet<String>,
+        total: Int
+    ) {
+        for (target in targets) {
+            currentCoroutineContext().ensureActive()
+            try {
+                startOrJoinFetch(target.cacheKey, archiveFile, target.ref.entryIndex).await()
+            } catch (cancelled: CancellationException) {
+                // The batch itself being cancelled stops the run; a shared
+                // fetch cancelled by a scroll-away that raced this run's pin
+                // only leaves its target unsettled — the requeue pass (or
+                // the next trigger) retries it, the run goes on.
+                if (!currentCoroutineContext().isActive) throw cancelled
+            }
+            if (states[target.cacheKey]?.value !is ArchiveThumbState.Placeholder &&
+                settledKeys.add(target.cacheKey)
+            ) {
+                generationState.value = ArchiveThumbnailGeneration(
+                    done = settledKeys.size, total = total, archiveId = archiveFile.id
+                )
+            }
+        }
+    }
+
+    /**
+     * Stops the live batch run's loop (vc189, Note 34: the automatic pass is
+     * cancellable). In-flight fetches are pinned and still settle into the
+     * cache; no further targets are started.
+     */
+    fun cancelGeneration() {
+        synchronized(batchLock) {
+            batchJob?.cancel()
+            batchJob = null
+            batchArchiveId = null
+        }
+        generationState.value = null
     }
 
     /**
@@ -411,12 +628,32 @@ class ArchiveEntryThumbnailStore private constructor(
                 val session = sessionFor(archiveFile)
                 usedSession = session
                 val info = session.entries().getOrNull(entryIndex)
-                if (info == null || !ArchiveEntryThumbnailPolicy.isEligible(info)) {
+                // The parsed record is the authority (vc189, Notes 35+36):
+                // whole-entry eligibility as always; below it, the two
+                // partial-fetch classes — a >500 MiB video (poster frame from
+                // ranged reads) and an audio entry (embedded cover art from
+                // ranged reads) — ZIP sessions only. Everything else fails
+                // here with its reason, before a single entry byte is read.
+                val wholeEligible = info != null && ArchiveEntryThumbnailPolicy.isEligible(info)
+                val partialVideo = info != null && !wholeEligible && !session.isSevenZ &&
+                    ArchiveEntryThumbnailPolicy.isPartialVideoEligible(info)
+                val partialAudio = info != null && !wholeEligible && !session.isSevenZ &&
+                    ArchiveEntryThumbnailPolicy.isAudioEligible(info)
+                if (info == null || (!wholeEligible && !partialVideo && !partialAudio)) {
                     val reason = when {
                         info == null -> "INELIGIBLE"
                         ArchiveEntryThumbnailPolicy.isVideoEntryName(info.name) &&
-                            info.sizeBytes > ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES ->
+                            info.sizeBytes >
+                            ArchiveEntryThumbnailPolicy.MAX_PARTIAL_VIDEO_ENTRY_BYTES ->
                             "OVER_CAP"
+                        ArchiveEntryThumbnailPolicy.isVideoEntryName(info.name) &&
+                            info.sizeBytes >
+                            ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES &&
+                            session.isSevenZ ->
+                            "PARTIAL_UNSUPPORTED"
+                        ArchiveEntryThumbnailPolicy.isAudioEntryName(info.name) &&
+                            session.isSevenZ ->
+                            "PARTIAL_UNSUPPORTED"
                         info.isEncrypted -> "INELIGIBLE:encrypted"
                         info.method != ArchiveEntryThumbnailPolicy.METHOD_STORED &&
                             info.method != ArchiveEntryThumbnailPolicy.METHOD_DEFLATE ->
@@ -424,6 +661,10 @@ class ArchiveEntryThumbnailStore private constructor(
                         else -> "INELIGIBLE"
                     }
                     markFailed(cacheKey, flow, reason)
+                    return@withPermit
+                }
+                if (partialVideo || partialAudio) {
+                    fetchPartialThumbnail(cacheKey, flow, session, info, audio = partialAudio)
                     return@withPermit
                 }
                 // The session's parsed record is the authority on the entry's
@@ -556,6 +797,144 @@ class ArchiveEntryThumbnailStore private constructor(
                 markFailed(cacheKey, flow, reason)
             }
         }
+    }
+
+    /**
+     * The partial-fetch poster/artwork path (vc189, Notes 35+36): the frame
+     * grab (video) or embedded-picture read (audio) runs against a
+     * [ArchiveEntryMediaDataSource] over the session's range reader, so the
+     * ONLY archive bytes pulled are the ranges the retriever actually
+     * touches, bounded by the policy's fetched-bytes budget. No extraction
+     * temp, no free-space preflight (nothing whole is ever written), and —
+     * Pranto's hard rule — no whole-entry fallback: a budget refusal, a
+     * seek the inflate cursor cannot serve, or a decode with no result all
+     * end as a remembered failure with the adapter's reason tag, and the
+     * row keeps its placeholder.
+     */
+    private suspend fun fetchPartialThumbnail(
+        cacheKey: String,
+        flow: MutableStateFlow<ArchiveThumbState>,
+        session: ArchiveThumbnailSession,
+        info: com.drdisagree.teledrive.core.archive.ZipEntryInfo,
+        audio: Boolean
+    ) {
+        val reader = session.entryRangeReader(
+            info, ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_FETCH_BUDGET_BYTES
+        )
+        if (reader == null) {
+            // Defensive: the caller already refused 7z sessions; a null here
+            // is the same refusal arriving by the other door.
+            markFailed(cacheKey, flow, "PARTIAL_UNSUPPORTED")
+            return
+        }
+        val dataSource = ArchiveEntryMediaDataSource(reader)
+        val outcome = runWithVideoFetchTimeout(videoFetchTimeoutMs) {
+            DecodedFrame(
+                if (audio) {
+                    decodePartialAudioArtwork(dataSource)
+                } else {
+                    decodePartialVideoThumbnail(dataSource)
+                }
+            )
+        }
+        val adapterTag = dataSource.failureTag
+        val bitmap = when {
+            outcome == null -> {
+                markFailed(cacheKey, flow, adapterTag ?: "TIMEOUT")
+                return
+            }
+            outcome.bitmap == null -> {
+                // No artwork is a REAL outcome for audio (the file simply
+                // carries none) — it gets its own tag, never a fake picture.
+                markFailed(
+                    cacheKey, flow,
+                    adapterTag ?: if (audio) "NO_ART" else "DECODE_NULL"
+                )
+                return
+            }
+            else -> outcome.bitmap
+        }
+        // The retriever calls are blocking and non-cancellable: if the fetch
+        // was cancelled while one ran, do not write a JPEG nobody waits for
+        // (same rule as the whole-entry path).
+        try {
+            currentCoroutineContext().ensureActive()
+        } catch (cancelled: CancellationException) {
+            bitmap.recycle()
+            throw cancelled
+        }
+        thumbsDir.mkdirs()
+        val target = cacheFile(cacheKey)
+        if (!writeJpeg(bitmap, target)) {
+            markFailed(cacheKey, flow, "WRITE_FAILED")
+            return
+        }
+        flow.value = ArchiveThumbState.Ready(target)
+        evictIfNeededThrottled()
+    }
+
+    /**
+     * One poster frame for a >500 MiB video entry, grabbed through the
+     * ranged [dataSource] (vc189, Note 35): the retriever seeks to the
+     * container index and the frame's sample ranges itself — head or tail,
+     * wherever they live — and the range reader serves exactly those. The
+     * frame position mirrors the whole-entry pre-Q retriever pattern
+     * (1 s in, first frame as fallback), scaled to the archive target.
+     */
+    private fun decodePartialVideoThumbnail(
+        dataSource: android.media.MediaDataSource
+    ): Bitmap? = try {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(dataSource)
+            val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                retriever.getScaledFrameAtTime(
+                    FRAME_TIME_US,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    ArchiveEntryThumbnailPolicy.THUMBNAIL_SIZE_PX,
+                    ArchiveEntryThumbnailPolicy.THUMBNAIL_SIZE_PX
+                ) ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } else {
+                retriever.getFrameAtTime(
+                    FRAME_TIME_US,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                )
+            }
+            frame?.let { scaleDownToThumbnailTarget(it) }
+        } finally {
+            runCatching { retriever.release() }
+        }
+    } catch (failure: Exception) {
+        SafeLog.w(TAG, "Partial-fetch poster decode threw", failure)
+        null
+    }
+
+    /**
+     * The embedded cover art of an in-zip audio entry, read through the
+     * ranged [dataSource] (vc189, Note 36): the retriever parses the
+     * metadata (at the file head for the tag formats) and returns the
+     * picture bytes it finds; no picture bytes means the file carries no
+     * artwork and the caller records NO_ART — a placeholder, never a
+     * fabricated image. The art is scaled to the same 256 px target as
+     * every archive thumbnail before it is cached.
+     */
+    private fun decodePartialAudioArtwork(
+        dataSource: android.media.MediaDataSource
+    ): Bitmap? = try {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(dataSource)
+            val picture = retriever.embeddedPicture
+            picture?.let { bytes ->
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?.let { scaleDownToThumbnailTarget(it) }
+            }
+        } finally {
+            runCatching { retriever.release() }
+        }
+    } catch (failure: Exception) {
+        SafeLog.w(TAG, "Partial-fetch artwork decode threw", failure)
+        null
     }
 
     /**

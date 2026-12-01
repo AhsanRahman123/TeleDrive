@@ -165,12 +165,16 @@ class CacheSnapshot(
  * measured once), then classifies each file by precedence:
  *  1. a thumbnail index row for the path → THUMBNAIL
  *  2. a cache-entry index row for the path → that row's type
- *  3. under a working dir (staging / parts / assembly / archive-thumbs) → UNTRACKED_WORKING
+ *  3. under a working dir (staging / parts / assembly) → UNTRACKED_WORKING
  *  4. under `tdlib/files` → UNTRACKED_TDLIB
  *  5. otherwise by the root it was found under (thumbnails dir → THUMBNAIL,
  *     previews dir → PREVIEW)
  * Bucket bytes are always the measured on-disk ALLOCATED size, never the
  * DB value and never the file's logical length (vc189 Note 13).
+ * vc189 (Note 34): [archiveThumbnailDir], when given, is measured as part
+ * of the THUMBNAIL bucket — in-zip thumbnails belong to the one unified
+ * thumbnail system, so their bytes are thumbnail bytes and Free up
+ * space → Thumbnails is their clear route, not Temp's.
  */
 fun buildCacheSnapshot(
     previewDir: File,
@@ -178,6 +182,7 @@ fun buildCacheSnapshot(
     workingDirs: List<File>,
     tdlibFilesDir: File,
     indexed: List<IndexedCacheFile>,
+    archiveThumbnailDir: File? = null,
     // vc189 Note 13: the ruler. Production uses allocatedBytes (Android
     // Os.stat st_blocks x512); tests inject an independent allocated measure
     // because the desktop JVM cannot read st_blocks through the JDK.
@@ -204,6 +209,7 @@ fun buildCacheSnapshot(
     val workingRoots = workingDirs.map { canonical(it) }
     val tdlibRoot = canonical(tdlibFilesDir)
     val thumbnailRoot = canonical(thumbnailDir)
+    val archiveThumbnailRoot = archiveThumbnailDir?.let { canonical(it) }
 
     fun isUnder(path: String, root: String): Boolean =
         path == root || path.startsWith(root + File.separator)
@@ -214,7 +220,8 @@ fun buildCacheSnapshot(
     // simply not counted twice.
     val presentPaths = mutableSetOf<String>()
     val countedIdentities = mutableSetOf<String>()
-    val roots = listOf(previewDir, thumbnailDir) + workingDirs + tdlibFilesDir
+    val roots = listOf(previewDir, thumbnailDir) + workingDirs + tdlibFilesDir +
+        listOfNotNull(archiveThumbnailDir)
     for (root in roots) {
         if (!root.exists()) continue
         root.walkTopDown()
@@ -231,6 +238,8 @@ fun buildCacheSnapshot(
                 val indexEntry = indexedByPath[path]
                 val bucket = when {
                     indexEntry != null -> indexEntry.bucket
+                    archiveThumbnailRoot != null && isUnder(path, archiveThumbnailRoot) ->
+                        CacheBucket.THUMBNAIL
                     workingRoots.any { isUnder(path, it) } -> CacheBucket.UNTRACKED_WORKING
                     isUnder(path, tdlibRoot) -> CacheBucket.UNTRACKED_TDLIB
                     isUnder(path, thumbnailRoot) -> CacheBucket.THUMBNAIL

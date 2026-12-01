@@ -85,6 +85,29 @@ class CacheSnapshotTest {
     }
 
     @Test
+    fun `T-N34-1 archive thumbnails measure in the thumbnail bucket when passed as the archive thumbnail dir`() {
+        // vc189 (Note 34): the unified thumbnail system — in-zip thumbnails
+        // are thumbnail bytes (Free up space -> Thumbnails is their clear
+        // route), not untracked working/temp bytes. Production passes the
+        // dir as archiveThumbnailDir and no longer lists it as a working dir.
+        write(archiveThumbs, "entry.jpg", 70)
+        write(staging, "work.bin", 30)
+
+        val snap = buildCacheSnapshot(
+            previewDir = previews,
+            thumbnailDir = thumbnails,
+            workingDirs = listOf(staging, parts, assembly),
+            tdlibFilesDir = tdlibFiles,
+            indexed = emptyList(),
+            archiveThumbnailDir = archiveThumbs
+        )
+
+        assertEquals(70L, snap.thumbnailBytes)
+        assertEquals(30L, snap.untrackedWorkingBytes)
+        assertEquals(100L, snap.totalBytes)
+    }
+
+    @Test
     fun `T-A2 folder rows derive from the same snapshot and cannot exceed the total`() {
         val inChild = write(previews, "child.bin", 40)
         val inRoot = write(thumbnails, "root.thumb", 10)

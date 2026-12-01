@@ -98,11 +98,14 @@ class CacheRepositoryImpl(
                 workingDirs = listOf(
                     stagingDir(),
                     partsDir(),
-                    assemblyDir(),
-                    File(storagePaths.cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME)
+                    assemblyDir()
                 ),
                 tdlibFilesDir = tdlibFilesDir(),
-                indexed = indexed
+                indexed = indexed,
+                // vc189 (Note 34): in-zip thumbnails are part of the one
+                // unified thumbnail system — measured in the Thumbnails
+                // bucket, not as untracked working/temp bytes.
+                archiveThumbnailDir = archiveThumbnailDir()
             )
         }
     }
@@ -125,7 +128,16 @@ class CacheRepositoryImpl(
     override suspend fun clearThumbnails() {
         withThumbnailQueueTemporarilyPaused {
             // Keep durable queue entries and generation policy rules. Only cache files are deleted.
-            withContext(Dispatchers.IO) { thumbnailDir().deleteRecursively() }
+            withContext(Dispatchers.IO) {
+                thumbnailDir().deleteRecursively()
+                // vc189 (Note 34): the unified thumbnail lifecycle — Free up
+                // space → Thumbnails is the clear route for the WHOLE
+                // system, in-zip thumbnails included. The archive store
+                // revalidates its Ready states against the disk, so cleared
+                // entries regenerate on the same terms (batch on open +
+                // selection Generate) instead of pointing at nothing.
+                archiveThumbnailDir().deleteRecursively()
+            }
             thumbnailDao.deleteAll()
             thumbnailMemoryCache.clear()
             refreshThumbnailStats()
@@ -1132,6 +1144,10 @@ class CacheRepositoryImpl(
     }
 
     private fun thumbnailDir(): File = File(storagePaths.cacheDir, "thumbnails")
+
+    /** The in-zip thumbnail cache (vc189, Note 34): part of the unified thumbnail system. */
+    private fun archiveThumbnailDir(): File =
+        File(storagePaths.cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME)
 
     private fun previewDir(): File = File(storagePaths.cacheDir, "previews")
 

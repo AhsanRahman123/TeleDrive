@@ -58,6 +58,12 @@ import org.junit.Test
  * vc189 (Note 33): force-generate fetches every eligible entry without any
  * row composing, retries a process-remembered failure, respects the policy
  * and the disk cache, and its fetches survive a row's scroll-away release.
+ * vc189 (Notes 34+35+36): the batch is one entry point with AUTO/SELECTION
+ * modes (visible-first, auto ceiling, cancellable, store-scoped); generated
+ * thumbnails persist on disk across store instances and regenerate after
+ * the unified clear; >500 MiB videos route to the partial-fetch path (never
+ * whole-entry, never OVER_CAP until the 2 GiB partial ceiling); audio
+ * entries route to partial-fetch cover art (NO_ART when none is embedded).
  */
 class ArchiveEntryThumbnailStoreTest {
 
@@ -520,7 +526,11 @@ class ArchiveEntryThumbnailStoreTest {
         try {
             val telegram = CountingTelegram(storedZip(listOf("big.mp4" to byteArrayOf(1))))
             val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
-            val oversize = ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES + 1
+            // vc189 (Note 35): above the WHOLE-ENTRY cap a video is
+            // partial-fetch-eligible, so the zero-read refusal now sits at
+            // the PARTIAL ceiling (2 GiB) — a video above even that is the
+            // only OVER_CAP class left.
+            val oversize = ArchiveEntryThumbnailPolicy.MAX_PARTIAL_VIDEO_ENTRY_BYTES + 1
             val key = ArchiveEntryThumbnailPolicy.cacheKey("file-1", 0, oversize, oversize, 0)
 
             store.request(
@@ -819,7 +829,7 @@ class ArchiveEntryThumbnailStoreTest {
         }
     }
 
-    // ---- force-generate (vc189 Note 33) ----
+    // ---- batch generation (vc189 Notes 33+34: one entry point, SELECTION mode here) ----
 
     private fun awaitGenerationDone(
         store: ArchiveEntryThumbnailStore,
@@ -865,12 +875,13 @@ class ArchiveEntryThumbnailStoreTest {
             // Force-generate: BOTH entries are targets (the failed image is
             // retried, the never-composed video is fetched too) — no row
             // needs to be on screen for either.
-            val queued = store.generateAll(
+            val queued = store.generateBatch(
                 driveFile(),
                 listOf(
                     ArchiveThumbnailEntryRef(0, "pic.jpg", image.size.toLong(), image.size.toLong(), 0),
                     ArchiveThumbnailEntryRef(1, "clip.mp4", video.size.toLong(), video.size.toLong(), 0)
-                )
+                ),
+                ArchiveBatchMode.SELECTION
             )
             assertEquals(2, queued)
             awaitGenerationDone(store)
@@ -896,19 +907,20 @@ class ArchiveEntryThumbnailStoreTest {
             val telegram = CountingTelegram(storedZip(listOf("pic.jpg" to image)))
             val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
 
-            // Nothing eligible: a text entry and an over-cap video are never targets.
+            // Nothing eligible: a text entry and a video over even the partial ceiling are never targets.
             assertEquals(
                 0,
-                store.generateAll(
+                store.generateBatch(
                     driveFile(),
                     listOf(
                         ArchiveThumbnailEntryRef(0, "notes.txt", 100, 90, 0),
                         ArchiveThumbnailEntryRef(
                             1, "huge.mp4",
-                            ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES + 1,
-                            ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES + 1, 0
+                            ArchiveEntryThumbnailPolicy.MAX_PARTIAL_VIDEO_ENTRY_BYTES + 1,
+                            ArchiveEntryThumbnailPolicy.MAX_PARTIAL_VIDEO_ENTRY_BYTES + 1, 0
                         )
-                    )
+                    ),
+                    ArchiveBatchMode.SELECTION
                 )
             )
             assertEquals("ineligible force-generate touched telegram", 0, telegram.totalCalls.get())
@@ -922,13 +934,14 @@ class ArchiveEntryThumbnailStoreTest {
             File(thumbsDir, "$key.jpg").writeBytes(byteArrayOf(1, 2, 3))
             assertEquals(
                 0,
-                store.generateAll(
+                store.generateBatch(
                     driveFile(),
                     listOf(
                         ArchiveThumbnailEntryRef(
                             0, "pic.jpg", image.size.toLong(), image.size.toLong(), 0
                         )
-                    )
+                    ),
+                    ArchiveBatchMode.SELECTION
                 )
             )
             assertEquals("cached force-generate touched telegram", 0, telegram.totalCalls.get())
@@ -957,13 +970,14 @@ class ArchiveEntryThumbnailStoreTest {
                 sizeBytes = image.size.toLong(), compressedBytes = image.size.toLong()
             )
             Thread.sleep(150) // the slow fetch is in flight
-            val queued = store.generateAll(
+            val queued = store.generateBatch(
                 driveFile(),
                 listOf(
                     ArchiveThumbnailEntryRef(
                         0, "pic.jpg", image.size.toLong(), image.size.toLong(), 0
                     )
-                )
+                ),
+                ArchiveBatchMode.SELECTION
             )
             assertEquals(1, queued)
             // The row scrolls away while the pinned fetch is still running.
@@ -975,6 +989,342 @@ class ArchiveEntryThumbnailStoreTest {
                 ArchiveThumbState.Failed, store.state(key).value
             )
             assertTrue(telegram.readCalls.get() >= 2)
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    // ---- unified batch system (vc189 Note 34) ----
+
+    @Test
+    fun `batch planner orders visible first and applies the mode rules`() {
+        val mib = 1024L * 1024
+        val refs = listOf(
+            ArchiveThumbnailEntryRef(0, "pic.jpg", 1 * mib, 1 * mib, 0),
+            ArchiveThumbnailEntryRef(1, "big.mp4", 100 * mib, 100 * mib, 0),
+            ArchiveThumbnailEntryRef(2, "song.mp3", 10 * mib, 10 * mib, 0),
+            ArchiveThumbnailEntryRef(3, "huge.mp4", 600 * mib, 600 * mib, 0),
+            ArchiveThumbnailEntryRef(4, "clip.mp4", 30 * mib, 30 * mib, 0)
+        )
+        fun key(index: Int, size: Long) =
+            ArchiveEntryThumbnailPolicy.cacheKey("file-1", index, size, size, 0)
+
+        // AUTO: visible rows first; the 100 MiB video is over the auto
+        // ceiling and the 600 MiB partial-class video is never unprompted.
+        val auto = planArchiveBatchTargets(
+            refs, "file-1", ArchiveBatchMode.AUTO,
+            visibleEntryIndices = listOf(4),
+            isCached = { false }, isFailed = { false }
+        )
+        assertEquals(listOf(4, 0, 2), auto.map { it.ref.entryIndex })
+
+        // SELECTION: everything eligible is a target — the partial class
+        // included (partial fetch only), ordered last.
+        val selection = planArchiveBatchTargets(
+            refs, "file-1", ArchiveBatchMode.SELECTION,
+            visibleEntryIndices = listOf(4),
+            isCached = { false }, isFailed = { false }
+        )
+        assertEquals(listOf(4, 0, 2, 1, 3), selection.map { it.ref.entryIndex })
+        assertTrue(selection.last().partial)
+        assertTrue(selection.none { it.ref.entryIndex == 3 && !it.partial })
+
+        // Pay-once: a cached entry is never a target again, in either mode.
+        val cachedZero = { k: String -> k == key(0, 1 * mib) }
+        assertEquals(
+            listOf(4, 2),
+            planArchiveBatchTargets(
+                refs, "file-1", ArchiveBatchMode.AUTO, listOf(4), cachedZero
+            ) { false }.map { it.ref.entryIndex }
+        )
+        // Remembered failures: AUTO leaves them alone (the selection
+        // trigger is the rescue); SELECTION retries them.
+        val failedZero = { k: String -> k == key(0, 1 * mib) }
+        assertEquals(
+            listOf(4, 2),
+            planArchiveBatchTargets(
+                refs, "file-1", ArchiveBatchMode.AUTO, listOf(4), { false }, failedZero
+            ).map { it.ref.entryIndex }
+        )
+        assertTrue(
+            planArchiveBatchTargets(
+                refs, "file-1", ArchiveBatchMode.SELECTION, listOf(4), { false }, failedZero
+            ).any { it.ref.entryIndex == 0 }
+        )
+    }
+
+    @Test
+    fun `generated thumbnails persist across store instances with zero reads`() {
+        // Note 34's persistence proof: the JPEG a previous process wrote is
+        // served by a BRAND-NEW store over the same cache dir (the process
+        // restart simulation) — Ready from disk, zero byte-source reads.
+        // PLANTED FAILURE: delete the file before rebuilding the store and
+        // the same assertions invert (Placeholder, and a batch refetches).
+        val cacheDir = Files.createTempDirectory("archive-thumbs-persist").toFile()
+        try {
+            val content = "fake jpg bytes".toByteArray()
+            val telegram = CountingTelegram(storedZip(listOf("pic.jpg" to content)))
+            val key = ArchiveEntryThumbnailPolicy.cacheKey(
+                "file-1", 0, content.size.toLong(), content.size.toLong(), 0
+            )
+            val thumbsDir = File(cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME)
+            thumbsDir.mkdirs()
+            File(thumbsDir, "$key.jpg").writeBytes(byteArrayOf(1, 2, 3))
+
+            val rebuilt = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            assertTrue(rebuilt.state(key).value is ArchiveThumbState.Ready)
+            rebuilt.request(
+                key, driveFile(), entryIndex = 0, entryName = "pic.jpg",
+                sizeBytes = content.size.toLong(), compressedBytes = content.size.toLong()
+            )
+            assertTrue(rebuilt.state(key).value is ArchiveThumbState.Ready)
+            assertEquals("persisted thumbnail was refetched", 0, telegram.totalCalls.get())
+
+            // The planted failure: with the file gone, the rebuilt store no
+            // longer claims Ready — and a batch pass fetches again.
+            File(thumbsDir, "$key.jpg").delete()
+            val afterLoss = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            assertEquals(ArchiveThumbState.Placeholder, afterLoss.state(key).value)
+            val queued = afterLoss.generateBatch(
+                driveFile(),
+                listOf(
+                    ArchiveThumbnailEntryRef(
+                        0, "pic.jpg", content.size.toLong(), content.size.toLong(), 0
+                    )
+                ),
+                ArchiveBatchMode.AUTO
+            )
+            assertEquals(1, queued)
+            awaitGenerationDone(afterLoss)
+            assertTrue("regeneration after loss never fetched", telegram.readCalls.get() > 0)
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `clearing the thumbnail cache closes the lifecycle loop and the batch regenerates`() {
+        // The unified lifecycle (Note 34): thumbnails live until the user
+        // clears them (Free up space -> Thumbnails deletes this directory —
+        // wired in CacheRepositoryImpl.clearThumbnails); after the clear,
+        // the SAME store must stop serving the stale Ready and the batch on
+        // the next open must generate again.
+        val cacheDir = Files.createTempDirectory("archive-thumbs-clear").toFile()
+        try {
+            val content = "fake jpg bytes".toByteArray()
+            val telegram = CountingTelegram(storedZip(listOf("pic.jpg" to content)))
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            val key = ArchiveEntryThumbnailPolicy.cacheKey(
+                "file-1", 0, content.size.toLong(), content.size.toLong(), 0
+            )
+            val thumbsDir = File(cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME)
+            thumbsDir.mkdirs()
+            File(thumbsDir, "$key.jpg").writeBytes(byteArrayOf(1, 2, 3))
+            assertTrue(store.state(key).value is ArchiveThumbState.Ready)
+
+            // The clear: the whole archive-thumbs directory goes away.
+            thumbsDir.deleteRecursively()
+            assertEquals(
+                "cleared thumbnail still served as Ready",
+                ArchiveThumbState.Placeholder, store.state(key).value
+            )
+
+            // Reopening the archive: the AUTO batch regenerates it.
+            val queued = store.generateBatch(
+                driveFile(),
+                listOf(
+                    ArchiveThumbnailEntryRef(
+                        0, "pic.jpg", content.size.toLong(), content.size.toLong(), 0
+                    )
+                ),
+                ArchiveBatchMode.AUTO
+            )
+            assertEquals(1, queued)
+            awaitGenerationDone(store)
+            assertTrue("post-clear batch never fetched", telegram.readCalls.get() > 0)
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `batch run survives every row leaving and cancel stops later targets`() {
+        val cacheDir = Files.createTempDirectory("archive-thumbs-batchlife").toFile()
+        try {
+            val image = "fake jpg bytes".toByteArray()
+            val zip = storedZip(
+                listOf("a.jpg" to image, "b.jpg" to image, "c.jpg" to image)
+            )
+            val telegram = SlowTelegram(zip, delayMs = 400)
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            fun key(index: Int) = ArchiveEntryThumbnailPolicy.cacheKey(
+                "file-1", index, image.size.toLong(), image.size.toLong(), 0
+            )
+            val refs = (0..2).map {
+                ArchiveThumbnailEntryRef(it, "abc"[it] + ".jpg", image.size.toLong(), image.size.toLong(), 0)
+            }
+
+            // Viewer exit simulation: the batch starts, then every row
+            // releases (the viewer is gone) — the store-scoped run must
+            // still settle its targets instead of dying with the viewer.
+            val queued = store.generateBatch(driveFile(), refs, ArchiveBatchMode.AUTO)
+            assertEquals(3, queued)
+            refs.forEach { store.release(key(it.entryIndex)) }
+
+            // Cancel mid-run: the loop stops, later targets never start.
+            Thread.sleep(150)
+            store.cancelGeneration()
+            assertNull(store.generationProgress.value)
+            Thread.sleep(1_500)
+            assertEquals(
+                "cancelled batch started a later target",
+                ArchiveThumbState.Placeholder, store.state(key(2)).value
+            )
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    // ---- partial-fetch posters + audio art (vc189 Notes 35+36) ----
+
+    /** TelegramClient over a sparse on-disk file, counting total bytes served. */
+    private class FileBackedTelegram(private val file: File) {
+        val bytesRead = java.util.concurrent.atomic.AtomicLong(0)
+        val client: TelegramClient = Proxy.newProxyInstance(
+            TelegramClient::class.java.classLoader,
+            arrayOf(TelegramClient::class.java),
+            InvocationHandler { _, method, args ->
+                val info = TelegramFileInfo(
+                    fileId = 7,
+                    sizeBytes = file.length(),
+                    localPath = null,
+                    isDownloadingCompleted = true,
+                    isDownloadingActive = false,
+                    downloadOffset = 0,
+                    downloadedPrefixSize = file.length()
+                )
+                when (method.name) {
+                    "resolveFile", "getFileInfo" -> info
+                    "readFilePart" -> {
+                        val offset = (args[1] as Number).toLong()
+                        val count = (args[2] as Number).toLong()
+                        val buffer = ByteArray(count.toInt())
+                        val read = synchronized(file) {
+                            RandomAccessFile(file, "r").use { raf ->
+                                raf.seek(offset)
+                                raf.read(buffer)
+                            }
+                        }
+                        if (read <= 0) ByteArray(0) else {
+                            bytesRead.addAndGet(read.toLong())
+                            buffer.copyOf(read)
+                        }
+                    }
+                    "requestFileRange", "cancelFileDownload", "deleteLocalCopy" -> Unit
+                    "fileUpdates" -> flowOf(info)
+                    else -> throw UnsupportedOperationException(method.name)
+                }
+            }
+        ) as TelegramClient
+    }
+
+    /** Writes a real ZIP container whose one STORED entry is [entrySize] (sparse) bytes. */
+    private fun sparseStoredZip(file: File, entryName: String, entrySize: Long) {
+        val name = entryName.toByteArray(Charsets.UTF_8)
+        val cdOffset = 30L + name.size + entrySize
+        val cdSize = 46L + name.size
+        RandomAccessFile(file, "rw").use { raf ->
+            raf.setLength(cdOffset + cdSize + 22)
+            fun w16(v: Int) {
+                raf.write(v and 0xFF); raf.write((v shr 8) and 0xFF)
+            }
+            fun w32(v: Long) {
+                for (i in 0..3) raf.write(((v shr (8 * i)) and 0xFF).toInt())
+            }
+            raf.seek(0)
+            w32(0x04034b50); w16(20); w16(0); w16(0); w16(0); w16(0)
+            w32(0); w32(entrySize); w32(entrySize); w16(name.size); w16(0)
+            raf.write(name)
+            raf.seek(cdOffset)
+            w32(0x02014b50); w16(20); w16(20); w16(0); w16(0); w16(0); w16(0)
+            w32(0); w32(entrySize); w32(entrySize); w16(name.size)
+            w16(0); w16(0); w16(0); w16(0); w32(0); w32(0)
+            raf.write(name)
+            w32(0x05054b50); w16(0); w16(0); w16(1); w16(1)
+            w32(cdSize); w32(cdOffset); w16(0)
+        }
+    }
+
+    @Test
+    fun `partial-class video routes to partial fetch and never extracts the entry`() {
+        // A 600 MiB STORED mp4 in a sparse real ZIP: the row request must
+        // NOT be refused as OVER_CAP and must NOT whole-extract — it goes
+        // to the partial-fetch path (host retriever stubs cannot grab a
+        // frame, so it settles Failed/DECODE_NULL), having read only the
+        // listing + header ranges: a few hundred KiB, not 600 MiB, and no
+        // extraction temp is ever created.
+        val cacheDir = Files.createTempDirectory("archive-thumbs-partial").toFile()
+        val zipFile = File.createTempFile("sparse-big", ".zip")
+        try {
+            val entrySize = 600L * 1024 * 1024
+            sparseStoredZip(zipFile, "big.mp4", entrySize)
+            val telegram = FileBackedTelegram(zipFile)
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            val key = ArchiveEntryThumbnailPolicy.cacheKey("file-1", 0, entrySize, entrySize, 0)
+
+            store.request(
+                key, driveFile(), entryIndex = 0, entryName = "big.mp4",
+                sizeBytes = entrySize, compressedBytes = entrySize
+            )
+            awaitFetchSettled(store, key)
+
+            assertEquals(ArchiveThumbState.Failed, store.state(key).value)
+            assertEquals(
+                "partial-class video was refused instead of partial-fetched",
+                "DECODE_NULL", store.failureReason(key)
+            )
+            assertTrue(
+                "partial fetch read ${telegram.bytesRead.get()} bytes for a 600 MiB entry",
+                telegram.bytesRead.get() < 5L * 1024 * 1024
+            )
+            val thumbsDir = File(cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME)
+            val leftovers = thumbsDir.listFiles()?.map { it.name } ?: emptyList()
+            assertTrue(
+                "partial fetch left whole-entry artefacts behind: $leftovers",
+                leftovers.none { it.startsWith("extract-") } && leftovers.none { it.endsWith(".jpg") }
+            )
+        } finally {
+            cacheDir.deleteRecursively()
+            zipFile.delete()
+        }
+    }
+
+    @Test
+    fun `audio entry routes to partial-fetch cover art and records NO_ART when the grab finds none`() {
+        // vc189 (Note 36): an in-zip audio entry is eligible via the
+        // partial-fetch artwork path. Host retriever stubs cannot read
+        // embedded pictures, so the grab finds none — the recorded reason
+        // must be NO_ART (a real outcome: placeholder, never a fake
+        // picture), and the fetch must have read the byte source through
+        // the session instead of refusing the entry as ineligible.
+        val cacheDir = Files.createTempDirectory("archive-thumbs-audio").toFile()
+        try {
+            val content = "fake mp3 bytes".toByteArray()
+            val telegram = CountingTelegram(storedZip(listOf("song.mp3" to content)))
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            val key = ArchiveEntryThumbnailPolicy.cacheKey(
+                "file-1", 0, content.size.toLong(), content.size.toLong(), 0
+            )
+
+            store.request(
+                key, driveFile(), entryIndex = 0, entryName = "song.mp3",
+                sizeBytes = content.size.toLong(), compressedBytes = content.size.toLong()
+            )
+            awaitFetchSettled(store, key)
+
+            assertEquals(ArchiveThumbState.Failed, store.state(key).value)
+            assertEquals("NO_ART", store.failureReason(key))
+            assertTrue("audio fetch never read the byte source", telegram.readCalls.get() > 0)
         } finally {
             cacheDir.deleteRecursively()
         }

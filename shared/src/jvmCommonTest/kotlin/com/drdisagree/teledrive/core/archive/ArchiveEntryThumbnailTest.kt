@@ -266,6 +266,54 @@ class ArchiveEntryThumbnailTest {
         )
     }
 
+    // ---- audio cover art (vc189 Note 36) ----
+
+    @Test
+    fun `audio entries are eligible for partial-fetch cover art at any size`() {
+        // In-zip audios generate from their embedded artwork by PARTIAL
+        // FETCH ONLY — the tags sit at the file head, the budget bounds the
+        // cost, so there is no size cap (a 300 MB audiobook chapter is as
+        // eligible as a 3 MB song) and the whole-entry rules never apply.
+        assertTrue(ArchiveEntryThumbnailPolicy.isAudioEligible(info(name = "song.mp3", sizeBytes = 3_000_000)))
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.isAudioEligible(
+                info(name = "chapter.m4b", sizeBytes = 300L * 1024 * 1024)
+            )
+        )
+        assertTrue(ArchiveEntryThumbnailPolicy.isAudioEntryName("a/b/track.FLAC"))
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.isAudioEligibleByListing("song.ogg", 1, isDirectory = false)
+        )
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isAudioEligibleByListing("song.mp3", 0, isDirectory = false)
+        )
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isAudioEligibleByListing("music/", 100, isDirectory = true)
+        )
+        // The parsed-record tail rules still apply.
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isAudioEligible(
+                info(name = "song.mp3", sizeBytes = 100, isEncrypted = true)
+            )
+        )
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isAudioEligible(
+                info(name = "song.mp3", sizeBytes = 100, method = 9)
+            )
+        )
+        // Audio is NOT whole-entry eligible and NOT in the video classes:
+        // exactly one route (partial fetch) owns it.
+        assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "song.mp3", sizeBytes = 3_000_000)))
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isEligibleByListing("song.mp3", 3_000_000, isDirectory = false)
+        )
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isPartialVideoEligible(
+                info(name = "song.mp3", sizeBytes = 600L * 1024 * 1024)
+            )
+        )
+    }
+
     // ---- video free-space preflight (vc188) ----
 
     @Test
