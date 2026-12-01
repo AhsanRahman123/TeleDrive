@@ -66,6 +66,7 @@ import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
@@ -118,6 +119,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.random.Random
 import androidx.core.content.FileProvider
@@ -170,6 +172,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.drdisagree.teledrive.core.archive.ArchiveEntryThumbnailPolicy
+import com.drdisagree.teledrive.core.media.ArchiveBatchMode
 import com.drdisagree.teledrive.core.media.ArchiveEntryThumbnailStore
 import com.drdisagree.teledrive.core.media.ArchiveThumbnailEntryRef
 import com.drdisagree.teledrive.core.media.ArchiveThumbState
@@ -1677,6 +1680,100 @@ private fun ArchiveList(
         progress
     }
 
+    // vc189 (Notes 33+34): the unified thumbnail system in this viewer.
+    // Every non-directory listing entry as a batch ref, built once per
+    // archive — the AUTO pass takes the whole listing as its candidate set,
+    // the selection Generate takes the selected subset.
+    val allThumbnailRefs = remember(archive) {
+        archive.entries.mapIndexedNotNull { index, entry ->
+            if (entry.isDirectory) {
+                null
+            } else {
+                ArchiveThumbnailEntryRef(
+                    entryIndex = index,
+                    entryName = entry.name,
+                    sizeBytes = entry.sizeBytes,
+                    compressedBytes = entry.compressedBytes,
+                    modifiedAtMillis = entry.modifiedAtMillis
+                )
+            }
+        }
+    }
+
+    // Note 34: opening the archive starts the AUTO batch — visible rows
+    // first (snapshotted from the list's first laid-out frame), then the
+    // rest in the background, in the store's own scope so leaving the
+    // viewer never kills it. Cap-bound and cancellable by design (the
+    // planner's AUTO rules); cached entries are skipped at zero reads, so
+    // re-opening a generated archive costs nothing.
+    LaunchedEffect(archiveFile?.id, thumbnailStore) {
+        val store = thumbnailStore ?: return@LaunchedEffect
+        val file = archiveFile ?: return@LaunchedEffect
+        val visibleItemIndices = snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.map { it.index }
+        }.first { it.isNotEmpty() }
+        // LazyColumn item 0 is the header card; rows follow it in order.
+        val visibleEntryIndices = visibleItemIndices.mapNotNull { itemIndex ->
+            rows.getOrNull(itemIndex - 1)?.node?.entryIndex
+        }
+        store.generateBatch(
+            file, allThumbnailRefs, ArchiveBatchMode.AUTO, visibleEntryIndices
+        )
+    }
+
+    // Note 33 (selection-based Generate, the Gallery/Files shape): the
+    // selected entries — folders expanded through the same selection plan
+    // the download action uses — generate on demand. Large selections are
+    // confirmed first with their cost stated plainly (see the dialog
+    // below); the selection clears when a run starts, mirroring Files.
+    var pendingGenerateRefs by remember(archive) {
+        mutableStateOf<List<ArchiveThumbnailEntryRef>?>(null)
+    }
+    val runSelectedGenerate: (List<ArchiveThumbnailEntryRef>) -> Unit = { refs ->
+        val store = thumbnailStore
+        val file = archiveFile
+        if (store != null && file != null) {
+            val queued = store.generateBatch(file, refs, ArchiveBatchMode.SELECTION)
+            selectedEntries = emptySet()
+            selectedFolders = emptySet()
+            Toast.makeText(
+                archiveContext,
+                if (queued > 0) {
+                    "Generating $queued missing thumbnails…"
+                } else {
+                    "No eligible missing thumbnails were found in the selection."
+                },
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+    val requestSelectedGenerate: () -> Unit = {
+        val indices = planArchiveSelectionDownloads(
+            archive.entries, selectedEntries, selectedFolders
+        ).map { it.entryIndex }.toSet()
+        val refs = allThumbnailRefs.filter { it.entryIndex in indices }
+        if (refs.isEmpty()) {
+            Toast.makeText(
+                archiveContext,
+                "No eligible thumbnails were found in the selection.",
+                Toast.LENGTH_LONG
+            ).show()
+        } else {
+            // The cost confirmation gate: any partial-class entry (over the
+            // 500 MiB whole-entry cap) or a heavy total (>100 MiB of
+            // whole-entry fetches) is stated BEFORE anything is fetched.
+            val partialCount = refs.count {
+                it.sizeBytes > ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES
+            }
+            val totalBytes = refs.sumOf { it.sizeBytes }
+            if (partialCount > 0 || totalBytes > 100L * 1024 * 1024) {
+                pendingGenerateRefs = refs
+            } else {
+                runSelectedGenerate(refs)
+            }
+        }
+    }
+
     // This list's internal steps of the screen's shared step-back (see PreviewScreen):
     // the preview step is handled one level up, so the decision here starts at the
     // search step. Returns true when a step consumed the press; false at the zip root
@@ -1802,14 +1899,19 @@ private fun ArchiveList(
                                     fields = ARCHIVE_SORT_FIELDS
                                 )
                             }
-                            // vc189 (Note 33): the archive viewer's own ⋮ menu,
-                            // carrying the Generate thumbnails action the
-                            // Gallery/Files sections have — a force-generate
-                            // for THIS archive's eligible entries (photos and
-                            // video posters), run immediately by the store
-                            // instead of waiting on the lazy per-row path.
-                            // Remote archives only: local archives have no
-                            // entry-thumbnail store to generate into.
+                            // vc189 (Note 33, selection-based form): the
+                            // archive viewer's own ⋮ menu, carrying the
+                            // Generate thumbnails action the Gallery/Files
+                            // sections have — in those sections the action
+                            // lives in the SELECTION menu and generates for
+                            // the selected set, so here it acts on this
+                            // viewer's current selection too (the selection
+                            // bar below carries the same action). With
+                            // nothing selected it prompts for a selection —
+                            // Gallery/Files simply have no such action
+                            // outside selection mode; the prompt is this
+                            // viewer's equivalent. Remote archives only:
+                            // local archives have no entry-thumbnail store.
                             if (thumbnailStore != null && archiveFile != null) {
                                 Box {
                                     IconButton(onClick = { showArchiveMenu = true }) {
@@ -1834,34 +1936,18 @@ private fun ArchiveList(
                                             },
                                             onClick = {
                                                 showArchiveMenu = false
-                                                val refs = archive.entries
-                                                    .mapIndexedNotNull { index, entry ->
-                                                        if (entry.isDirectory) {
-                                                            null
-                                                        } else {
-                                                            ArchiveThumbnailEntryRef(
-                                                                entryIndex = index,
-                                                                entryName = entry.name,
-                                                                sizeBytes = entry.sizeBytes,
-                                                                compressedBytes = entry.compressedBytes,
-                                                                modifiedAtMillis = entry.modifiedAtMillis
-                                                            )
-                                                        }
-                                                    }
-                                                val queued = thumbnailStore.generateAll(
-                                                    archiveFile,
-                                                    refs
-                                                )
-                                                Toast.makeText(
-                                                    archiveContext,
-                                                    if (queued > 0) {
-                                                        "Generating $queued missing thumbnails…"
-                                                    } else {
-                                                        "No eligible missing thumbnails were " +
-                                                            "found in this archive."
-                                                    },
-                                                    Toast.LENGTH_LONG
-                                                ).show()
+                                                if (selectionMode) {
+                                                    requestSelectedGenerate()
+                                                } else {
+                                                    Toast.makeText(
+                                                        archiveContext,
+                                                        "Select entries first — Generate " +
+                                                            "thumbnails works on your " +
+                                                            "selection, like in Files " +
+                                                            "and Gallery.",
+                                                        Toast.LENGTH_LONG
+                                                    ).show()
+                                                }
                                             }
                                         )
                                     }
@@ -2011,9 +2097,14 @@ private fun ArchiveList(
                             )
                         }
                         if (generationProgress != null) {
-                            // vc189 (Note 33): force-generate progress, in the
-                            // same small-line style as the batch progress above;
-                            // the rows themselves fill in live as fetches land.
+                            // vc189 (Notes 33+34): batch progress (automatic
+                            // pass or selection Generate), in the same
+                            // small-line style as the batch progress above;
+                            // the rows themselves fill in live as fetches
+                            // land. A run for THIS archive can be stopped —
+                            // the automatic pass is cancellable by design;
+                            // fetches already in flight still settle into
+                            // the cache.
                             LinearProgressIndicator(
                                 progress = {
                                     if (generationProgress.total > 0) {
@@ -2027,13 +2118,26 @@ private fun ArchiveList(
                                     .fillMaxWidth()
                                     .padding(top = space.md)
                             )
-                            Text(
-                                text = "Generating thumbnails… " +
-                                    "${generationProgress.done}/${generationProgress.total}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = space.xs)
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "Generating thumbnails… " +
+                                        "${generationProgress.done}/${generationProgress.total}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .padding(top = space.xs)
+                                        .weight(1f)
+                                )
+                                if (archiveFile != null &&
+                                    generationProgress.archiveId == archiveFile.id
+                                ) {
+                                    TextButton(
+                                        onClick = { thumbnailStore?.cancelGeneration() }
+                                    ) {
+                                        Text(stringResource(Res.string.common_cancel))
+                                    }
+                                }
+                            }
                         }
                         if (queuedDownloads > 0) {
                             // Downloads tapped while an extraction runs are
@@ -2199,6 +2303,23 @@ private fun ArchiveList(
                     ) {
                         Text(stringResource(Res.string.common_select_all))
                     }
+                    // vc189 (Note 33): Generate thumbnails for the
+                    // selection, in the selection bar — the Gallery/Files
+                    // placement (their selection menus carry this action).
+                    // Remote archives only, like every thumbnail action here.
+                    if (thumbnailStore != null && archiveFile != null) {
+                        TextButton(onClick = { requestSelectedGenerate() }) {
+                            Icon(
+                                Icons.Filled.Image,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Generate",
+                                modifier = Modifier.padding(start = 6.dp)
+                            )
+                        }
+                    }
                     Button(
                         // Always enabled while shown (vc183 N8): the batch
                         // queues behind any running extraction in the
@@ -2223,6 +2344,64 @@ private fun ArchiveList(
                     }
                 }
             }
+        }
+
+        // vc189 (Note 33): the cost confirmation for a large selection
+        // Generate, in the app's standard AlertDialog shape (Files' folder
+        // conflict dialog is the pattern). Shown only when the selection
+        // crosses the gate in requestSelectedGenerate; the text states the
+        // real cost model honestly — whole-entry fetches for the under-cap
+        // entries (paid once, then cached for good), and for the large
+        // videos PARTIAL FETCH ONLY: small ranged reads, never the file.
+        pendingGenerateRefs?.let { refs ->
+            val partialRefs = refs.filter {
+                it.sizeBytes > ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES
+            }
+            val wholeBytes = refs.sumOf { it.sizeBytes } -
+                partialRefs.sumOf { it.sizeBytes }
+            AlertDialog(
+                onDismissRequest = { pendingGenerateRefs = null },
+                title = { Text("Generate thumbnails") },
+                text = {
+                    Text(
+                        buildString {
+                            append(
+                                "Generate thumbnails for ${refs.size} selected " +
+                                    "entries (${Formatters.bytes(refs.sumOf { it.sizeBytes })} " +
+                                    "in total)?\n\n"
+                            )
+                            if (wholeBytes > 0) {
+                                append(
+                                    "Entries up to 500 MB are fetched once " +
+                                        "(${Formatters.bytes(wholeBytes)}) and then " +
+                                        "stay cached.\n\n"
+                                )
+                            }
+                            if (partialRefs.isNotEmpty()) {
+                                append(
+                                    "${partialRefs.size} large video(s) " +
+                                        "(${Formatters.bytes(partialRefs.sumOf { it.sizeBytes })}) " +
+                                        "are NOT downloaded: only small ranged " +
+                                        "reads (up to ~32 MB each) grab a frame."
+                                )
+                            }
+                        }
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            pendingGenerateRefs = null
+                            runSelectedGenerate(refs)
+                        }
+                    ) { Text("Generate") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingGenerateRefs = null }) {
+                        Text(stringResource(Res.string.common_cancel))
+                    }
+                }
+            )
         }
     }
 }
@@ -2331,7 +2510,10 @@ private fun ArchiveRow(
             // about the slot (fallback icon, lifecycle) is unchanged.
             if (file != null && entryIndex != null && !node.isDirectory &&
                 (ArchiveEntryThumbnailPolicy.isImageEntryName(node.name) ||
-                    ArchiveEntryThumbnailPolicy.isVideoEntryName(node.name))
+                    ArchiveEntryThumbnailPolicy.isVideoEntryName(node.name) ||
+                    // vc189 (Note 36): audio entries join the thumbnail path
+                    // for their embedded cover art (partial fetch in the store).
+                    ArchiveEntryThumbnailPolicy.isAudioEntryName(node.name))
             ) {
                 ArchiveEntryThumbnailPolicy.cacheKey(
                     archiveFileId = file.id,
