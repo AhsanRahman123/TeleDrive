@@ -18,7 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -52,7 +51,7 @@ class DesktopDatabaseTest {
     }
 
     @Test
-    fun `gallery albums include empty folders but not folders with documents only`() = runBlocking {
+    fun `gallery albums exclude empty folders and folders with documents only`() = runBlocking {
         val file = File.createTempFile("teledrive", ".db")
         val database = openDatabase(file)
         try {
@@ -97,15 +96,38 @@ class DesktopDatabaseTest {
                 )
             )
 
+            // Note 45: neither the empty folder nor the documents-only folder
+            // holds media, so neither takes an album tile in any section.
+            val allCategories = listOf(
+                FileCategory.IMAGE.name,
+                FileCategory.VIDEO.name,
+                FileCategory.AUDIO.name
+            )
             val albums = database.fileDao()
-                .observeAlbumsScoped(showHidden = false, showArchived = false, chatId = 7L)
+                .observeAlbumsScoped(
+                    showHidden = false,
+                    showArchived = false,
+                    chatId = 7L,
+                    categories = allCategories
+                )
                 .first()
 
-            assertEquals(1, albums.size)
-            assertEquals("empty-album", albums.single().folderId)
-            assertEquals("Empty album", albums.single().name)
-            assertEquals(0, albums.single().itemCount)
-            assertNull(albums.single().coverFileId)
+            assertEquals(0, albums.size)
+
+            // Files separation: the same empty folder is still listed by the
+            // Files folder query (FolderDao children), untouched by Note 45.
+            val filesChildren = database.folderDao()
+                .observeChildrenWithCountsScoped(
+                    parentId = null,
+                    chatId = 7L,
+                    showHidden = false,
+                    showArchived = false
+                )
+                .first()
+            assertEquals(
+                setOf("empty-album", "documents-only"),
+                filesChildren.map { it.folder.id }.toSet()
+            )
         } finally {
             database.close()
             file.delete()
@@ -113,7 +135,7 @@ class DesktopDatabaseTest {
     }
 
     @Test
-    fun `gallery albums group media and keep an empty album visible`() = runBlocking {
+    fun `gallery albums group media and exclude the empty album`() = runBlocking {
         val file = File.createTempFile("teledrive", ".db")
         val database = openDatabase(file)
         try {
@@ -161,15 +183,23 @@ class DesktopDatabaseTest {
             )
 
             val albums = database.fileDao()
-                .observeAlbumsScoped(showHidden = false, showArchived = false, chatId = 7L)
+                .observeAlbumsScoped(
+                    showHidden = false,
+                    showArchived = false,
+                    chatId = 7L,
+                    categories = listOf(
+                        FileCategory.IMAGE.name,
+                        FileCategory.VIDEO.name,
+                        FileCategory.AUDIO.name
+                    )
+                )
                 .first()
 
-            assertEquals(2, albums.size)
-            assertEquals("media-album", albums.first().folderId)
-            assertEquals(1, albums.first().itemCount)
-            assertEquals("photo", albums.first().coverFileId)
-            assertEquals("empty-album", albums.last().folderId)
-            assertEquals(0, albums.last().itemCount)
+            // Note 45: only the media album is listed; the empty album is gone.
+            assertEquals(1, albums.size)
+            assertEquals("media-album", albums.single().folderId)
+            assertEquals(1, albums.single().itemCount)
+            assertEquals("photo", albums.single().coverFileId)
         } finally {
             database.close()
             file.delete()
@@ -214,13 +244,128 @@ class DesktopDatabaseTest {
             )
 
             val albums = database.fileDao()
-                .observeAlbumsScoped(showHidden = false, showArchived = false, chatId = 7L)
+                .observeAlbumsScoped(
+                    showHidden = false,
+                    showArchived = false,
+                    chatId = 7L,
+                    categories = listOf(
+                        FileCategory.IMAGE.name,
+                        FileCategory.VIDEO.name,
+                        FileCategory.AUDIO.name
+                    )
+                )
                 .first()
 
             assertEquals(1, albums.size)
             assertEquals("music-album", albums.single().folderId)
             assertEquals(1, albums.single().itemCount)
             assertEquals("song", albums.single().coverFileId)
+        } finally {
+            database.close()
+            file.delete()
+        }
+    }
+
+    @Test
+    fun `gallery albums hide empty albums per section`() = runBlocking {
+        val file = File.createTempFile("teledrive", ".db")
+        val database = openDatabase(file)
+        try {
+            fun folder(id: String, name: String, modifiedAt: Long) = FolderEntity(
+                id = id,
+                chatId = 7L,
+                parentId = null,
+                name = name,
+                createdAt = 10L,
+                modifiedAt = modifiedAt
+            )
+
+            fun media(
+                id: String,
+                folderId: String,
+                category: FileCategory,
+                mimeType: String,
+                modifiedAt: Long
+            ) = FileEntity(
+                id = id,
+                folderId = folderId,
+                name = id,
+                sizeBytes = 100L,
+                mimeType = mimeType,
+                category = category,
+                localPath = null,
+                contentHash = null,
+                chatId = 7L,
+                messageId = null,
+                remoteFileId = null,
+                remoteUniqueId = null,
+                backupState = BackupState.NONE,
+                createdAt = 10L,
+                modifiedAt = modifiedAt,
+                addedAt = modifiedAt
+            )
+
+            database.folderDao().upsert(folder("empty-album", "Empty album", 20L))
+            database.folderDao().upsert(folder("music-album", "Music album", 50L))
+            database.folderDao().upsert(folder("photo-album", "Photo album", 60L))
+            database.folderDao().upsert(folder("mixed-album", "Mixed album", 70L))
+            database.fileDao().upsert(
+                media("song-old", "music-album", FileCategory.AUDIO, "audio/mpeg", 40L)
+            )
+            database.fileDao().upsert(
+                media("song-new", "music-album", FileCategory.AUDIO, "audio/mpeg", 50L)
+            )
+            database.fileDao().upsert(
+                media("photo", "photo-album", FileCategory.IMAGE, "image/jpeg", 60L)
+            )
+            database.fileDao().upsert(
+                media("mixed-photo", "mixed-album", FileCategory.IMAGE, "image/jpeg", 70L)
+            )
+            database.fileDao().upsert(
+                media("mixed-song", "mixed-album", FileCategory.AUDIO, "audio/mpeg", 80L)
+            )
+            database.fileDao().upsert(
+                media("mixed-clip", "mixed-album", FileCategory.VIDEO, "video/mp4", 90L)
+            )
+
+            suspend fun albumsFor(vararg categories: FileCategory) = database.fileDao()
+                .observeAlbumsScoped(
+                    showHidden = false,
+                    showArchived = false,
+                    chatId = 7L,
+                    categories = categories.map { it.name }
+                )
+                .first()
+                .associateBy { it.folderId }
+
+            // All/root: every album with media of any type; the empty album
+            // is excluded, counts and covers span all three types.
+            val all = albumsFor(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO)
+            assertEquals(setOf("music-album", "photo-album", "mixed-album"), all.keys)
+            assertEquals(2, all.getValue("music-album").itemCount)
+            assertEquals("song-new", all.getValue("music-album").coverFileId)
+            assertEquals(3, all.getValue("mixed-album").itemCount)
+            assertEquals("mixed-clip", all.getValue("mixed-album").coverFileId)
+
+            // Photos: the audio-only album is empty here and must not appear;
+            // the mixed album's count/cover are over its images alone.
+            val photos = albumsFor(FileCategory.IMAGE)
+            assertEquals(setOf("photo-album", "mixed-album"), photos.keys)
+            assertEquals(1, photos.getValue("mixed-album").itemCount)
+            assertEquals("mixed-photo", photos.getValue("mixed-album").coverFileId)
+
+            // Videos: only the mixed album, with its single clip as cover.
+            val videos = albumsFor(FileCategory.VIDEO)
+            assertEquals(setOf("mixed-album"), videos.keys)
+            assertEquals(1, videos.getValue("mixed-album").itemCount)
+            assertEquals("mixed-clip", videos.getValue("mixed-album").coverFileId)
+
+            // Audio: the photo-only album is empty here and must not appear.
+            val audio = albumsFor(FileCategory.AUDIO)
+            assertEquals(setOf("music-album", "mixed-album"), audio.keys)
+            assertEquals(2, audio.getValue("music-album").itemCount)
+            assertEquals(1, audio.getValue("mixed-album").itemCount)
+            assertEquals("mixed-song", audio.getValue("mixed-album").coverFileId)
         } finally {
             database.close()
             file.delete()

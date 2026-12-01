@@ -670,64 +670,50 @@ interface FileDao {
     )
     suspend fun queuedWithoutTransferFileIds(chatId: Long?): List<String>
 
+    /**
+     * vc189 Note 45: Gallery Albums lists only albums that contain media OF
+     * THE REQUESTED SECTION. The rows are grouped from the files table over
+     * [categories] alone, so an album appears iff its count of that section's
+     * media type is > 0 — there is deliberately no empty-folder branch (the
+     * pre-Note-45 UNION ALL that emitted 0-item tiles for leaf folders with
+     * no files at all is gone). Count, latestAt and the cover subquery are
+     * all computed over the same [categories] set, so a tile's count text is
+     * the per-type count and its cover is a member of that same set (never a
+     * pick from an empty set: a listed album has at least one such file).
+     * Callers pass the section's categories: Photos = [IMAGE],
+     * Videos = [VIDEO], Audio = [AUDIO], All/root = [IMAGE, VIDEO, AUDIO].
+     * This query backs ONLY the Gallery albums listing (via
+     * FileRepository.observeAlbums); the Files folder listing uses
+     * FolderDao's children queries, which are untouched, so empty folders
+     * stay fully visible and usable in Files.
+     */
     @Query(
-        """SELECT album.folderId AS folderId,
-                  album.name AS name,
-                  album.itemCount AS itemCount,
-                  album.coverFileId AS coverFileId,
-                  album.latestAt AS latestAt
-           FROM (
-             SELECT f.folderId AS folderId,
-                    fo.name AS name,
-                    COUNT(*) AS itemCount,
-                    MAX(f.modifiedAt) AS latestAt,
-                    (SELECT c.id FROM files c
-                       WHERE c.folderId IS f.folderId
-                         AND c.chatId IS :chatId
-                         AND c.trashedAt IS NULL
-                         AND c.category IN ('IMAGE', 'VIDEO', 'AUDIO')
-                         AND (:showHidden = 1 OR c.isHidden = 0)
-                         AND (:showArchived = 1 OR c.isArchived = 0)
-                       ORDER BY c.modifiedAt DESC LIMIT 1) AS coverFileId
-             FROM files f
-             LEFT JOIN folders fo ON fo.id = f.folderId
-             WHERE f.trashedAt IS NULL AND f.chatId IS :chatId
-               AND f.category IN ('IMAGE', 'VIDEO', 'AUDIO')
-               AND (:showHidden = 1 OR f.isHidden = 0)
-               AND (:showArchived = 1 OR f.isArchived = 0)
-             GROUP BY f.folderId
-
-             UNION ALL
-
-             SELECT fo.id AS folderId,
-                    fo.name AS name,
-                    0 AS itemCount,
-                    fo.modifiedAt AS latestAt,
-                    NULL AS coverFileId
-             FROM folders fo
-             WHERE fo.chatId IS :chatId
-               AND fo.trashedAt IS NULL
-               AND (:showHidden = 1 OR fo.isHidden = 0)
-               AND (:showArchived = 1 OR fo.isArchived = 0)
-               AND NOT EXISTS (
-                 SELECT 1 FROM files f
-                 WHERE f.folderId = fo.id
-                   AND f.chatId IS :chatId
-                   AND f.trashedAt IS NULL
-               )
-               AND NOT EXISTS (
-                 SELECT 1 FROM folders child
-                 WHERE child.parentId = fo.id
-                   AND child.chatId IS :chatId
-                   AND child.trashedAt IS NULL
-               )
-           ) AS album
-           ORDER BY album.latestAt DESC"""
+        """SELECT f.folderId AS folderId,
+                  fo.name AS name,
+                  COUNT(*) AS itemCount,
+                  (SELECT c.id FROM files c
+                     WHERE c.folderId IS f.folderId
+                       AND c.chatId IS :chatId
+                       AND c.trashedAt IS NULL
+                       AND c.category IN (:categories)
+                       AND (:showHidden = 1 OR c.isHidden = 0)
+                       AND (:showArchived = 1 OR c.isArchived = 0)
+                     ORDER BY c.modifiedAt DESC LIMIT 1) AS coverFileId,
+                  MAX(f.modifiedAt) AS latestAt
+           FROM files f
+           LEFT JOIN folders fo ON fo.id = f.folderId
+           WHERE f.trashedAt IS NULL AND f.chatId IS :chatId
+             AND f.category IN (:categories)
+             AND (:showHidden = 1 OR f.isHidden = 0)
+             AND (:showArchived = 1 OR f.isArchived = 0)
+           GROUP BY f.folderId
+           ORDER BY latestAt DESC"""
     )
     fun observeAlbumsScoped(
         showHidden: Boolean,
         showArchived: Boolean,
-        chatId: Long?
+        chatId: Long?,
+        categories: List<String>
     ): Flow<List<AlbumSummary>>
 
     @Query("SELECT name FROM files WHERE folderId IS :folderId AND trashedAt IS NULL")

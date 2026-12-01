@@ -5,6 +5,7 @@ import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.core.files.LocalCleanup
 import com.drdisagree.teledrive.domain.model.DriveFile
 import com.drdisagree.teledrive.domain.model.DriveFolder
+import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
 import com.drdisagree.teledrive.domain.model.FolderCopyResult
 import com.drdisagree.teledrive.domain.model.FileSortField
@@ -33,7 +34,23 @@ interface FileRepository {
 
     fun observeRecent(limit: Int): Flow<List<DriveFile>>
 
+    /**
+     * Gallery albums for the untyped All/root context (vc189 Note 45): an
+     * album is listed iff it holds at least one IMAGE, VIDEO or AUDIO file.
+     */
     fun observeAlbums(showHidden: Boolean, showArchived: Boolean): Flow<List<MediaAlbum>>
+
+    /**
+     * Gallery albums for one media section (vc189 Note 45): an album is
+     * listed iff its count of [categories] is > 0, and its itemCount/cover
+     * are computed over [categories] alone — an audio-only album appears for
+     * [FileCategory.AUDIO] and for the All context, never for IMAGE or VIDEO.
+     */
+    fun observeAlbums(
+        showHidden: Boolean,
+        showArchived: Boolean,
+        categories: List<FileCategory>
+    ): Flow<List<MediaAlbum>>
 
     fun observeFolders(
         parentId: String?,
