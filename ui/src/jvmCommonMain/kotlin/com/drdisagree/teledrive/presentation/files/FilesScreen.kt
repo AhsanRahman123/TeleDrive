@@ -320,7 +320,10 @@ fun FilesScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showCreateFolder by remember { mutableStateOf(false) }
-    var showSortMenu by remember { mutableStateOf(false) }
+    // vc189 Note 39: no header sort state — the top header's compact Sort
+    // icon was removed (duplicate); the List/Grid row's Sort button below
+    // (showSortRowMenu) is the single sort control and drives the same
+    // viewModel.setSort / state.sortField / state.sortDirection.
     var showSortRowMenu by remember { mutableStateOf(false) }
     var showViewMenu by remember { mutableStateOf(false) }
     var showAddMenu by remember { mutableStateOf(false) }
@@ -932,22 +935,17 @@ fun FilesScreen(
                                         )
                                     }
                                 }
-                                TooltipIconButton(tooltip = stringResource(Res.string.files_sort), onClick = { showSortMenu = true }) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.Sort,
-                                        contentDescription = stringResource(Res.string.files_sort)
-                                    )
-                                }
-                                SortMenu(
-                                    expanded = showSortMenu,
-                                    current = state.sortField,
-                                    direction = state.sortDirection,
-                                    onDismiss = { showSortMenu = false },
-                                    onSelect = { field, direction ->
-                                        showSortMenu = false
-                                        viewModel.setSort(field, direction)
-                                    }
-                                )
+                                // vc189 Note 39: the compact Sort icon that
+                                // used to sit here as the last header action
+                                // is removed — it duplicated the List/Grid
+                                // row's Sort button (same SortMenu, same
+                                // state.sortField/sortDirection, same
+                                // viewModel.setSort). No replacement slot:
+                                // TopAppBar end-aligns its actions row, so
+                                // the freed 48 dp becomes open space before
+                                // the remaining icons instead of a hole at
+                                // the end, and every remaining icon keeps
+                                // its order, action and touch target.
                             }
                         )
                     }
