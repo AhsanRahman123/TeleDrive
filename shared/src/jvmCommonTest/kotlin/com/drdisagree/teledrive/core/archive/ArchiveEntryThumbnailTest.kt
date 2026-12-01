@@ -24,6 +24,8 @@ import org.junit.Test
  * vc189 (Note 19): the video cap is 200 MiB UNCOMPRESSED only — the compressed
  * half is deliberately gone (pinned below), because the 50 MiB double cap is
  * what silently removed posters for ordinary phone videos in the field.
+ * vc189 (Note 35): the whole-entry cap is 500 MiB, and the class above it
+ * (to 2 GiB) is partial-fetch-eligible ONLY — never whole-entry eligible.
  */
 class ArchiveEntryThumbnailTest {
 
@@ -95,26 +97,121 @@ class ArchiveEntryThumbnailTest {
     }
 
     @Test
-    fun `video size cap boundary is inclusive at two hundred mebibytes`() {
-        // vc189 (Note 19): 200 MiB, raised from vc188's 50 MiB — the old cap
-        // excluded the median real phone video, so posters never appeared.
-        // PLANTED-FAILURE NOTE: reverting MAX_VIDEO_ENTRY_BYTES to 50 MiB
-        // fails the value pin on the next line.
+    fun `video size cap boundary is inclusive at five hundred mebibytes`() {
+        // vc189 (Note 35): 500 MiB, raised from Note 19's 200 MiB (itself up
+        // from vc188's 50 MiB) — sized to his real library (367 MB episodes,
+        // a 457.9 MB screen recording). PLANTED-FAILURE NOTE: reverting
+        // MAX_VIDEO_ENTRY_BYTES to 200 MiB fails the value pin on the next
+        // line, and the 457.9 MB field case below goes back to ineligible.
         val max = ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES
-        assertEquals(200L * 1024 * 1024, max)
+        assertEquals(500L * 1024 * 1024, max)
         assertTrue(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.mp4", sizeBytes = max)))
         assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.mp4", sizeBytes = max + 1)))
         assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.mp4", sizeBytes = 0)))
-        // A typical 1-minute 1080p phone clip (between the old and new caps)
-        // is eligible now — the exact field case vc188 dropped.
+        // A typical 1-minute 1080p phone clip (between the vc188 and Note 19
+        // caps) is eligible — the exact field case vc188 dropped.
         assertTrue(
             ArchiveEntryThumbnailPolicy.isEligible(
                 info(name = "clip.mp4", sizeBytes = 120L * 1024 * 1024)
             )
         )
+        // The Note 35 field case: his 457.9 MB screen recording, placeholder
+        // under every earlier cap, is whole-entry eligible now.
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.isEligible(
+                info(name = "screen.mp4", sizeBytes = (457.9 * 1024 * 1024).toLong())
+            )
+        )
         // The listing-level pre-check agrees, so oversize video rows never open a session.
         assertTrue(ArchiveEntryThumbnailPolicy.isEligibleByListing("clip.mp4", max, isDirectory = false))
         assertFalse(ArchiveEntryThumbnailPolicy.isEligibleByListing("clip.mp4", max + 1, isDirectory = false))
+    }
+
+    @Test
+    fun `partial-fetch class covers above the whole-entry cap up to two gibibytes`() {
+        // vc189 (Note 35 extension): the >500 MiB class is partial-fetch
+        // ONLY. It must never become whole-entry eligible (Pranto's hard
+        // rule: no whole-file download for one thumbnail, in any path),
+        // and above the 2 GiB partial ceiling even partial fetch stops.
+        val wholeMax = ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES
+        val partialMax = ArchiveEntryThumbnailPolicy.MAX_PARTIAL_VIDEO_ENTRY_BYTES
+        assertEquals(2L * 1024 * 1024 * 1024, partialMax)
+        assertEquals(32L * 1024 * 1024, ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_FETCH_BUDGET_BYTES)
+        assertEquals(50L * 1024 * 1024, ArchiveEntryThumbnailPolicy.AUTO_BATCH_MAX_ENTRY_BYTES)
+
+        // Just above the whole-entry cap: partial yes, whole-entry NO.
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.isPartialVideoEligible(
+                info(name = "movie.mp4", sizeBytes = wholeMax + 1)
+            )
+        )
+        assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "movie.mp4", sizeBytes = wholeMax + 1)))
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isEligibleByListing("movie.mp4", wholeMax + 1, isDirectory = false)
+        )
+        // His 1-2 GB library class, inclusive at the ceiling.
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.isPartialVideoEligible(
+                info(name = "movie.mp4", sizeBytes = 1_500L * 1024 * 1024)
+            )
+        )
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.isPartialVideoEligible(
+                info(name = "movie.mp4", sizeBytes = partialMax)
+            )
+        )
+        // Above the partial ceiling: neither path.
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isPartialVideoEligible(
+                info(name = "movie.mp4", sizeBytes = partialMax + 1)
+            )
+        )
+        // At/under the whole-entry cap the partial class does not apply —
+        // the proven whole-entry path owns those entries.
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isPartialVideoEligible(
+                info(name = "clip.mp4", sizeBytes = wholeMax)
+            )
+        )
+        // The listing rule agrees with the full rule's listing half.
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.isPartialVideoEligibleByListing(
+                "movie.mp4", wholeMax + 1, isDirectory = false
+            )
+        )
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isPartialVideoEligibleByListing(
+                "movie.mp4", partialMax + 1, isDirectory = false
+            )
+        )
+        // Format still gates: an undecodable extension is not partial-eligible.
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isPartialVideoEligible(
+                info(name = "movie.rmvb", sizeBytes = wholeMax + 1)
+            )
+        )
+        // Images never enter the partial class, whatever their size.
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isPartialVideoEligible(
+                info(name = "huge.jpg", sizeBytes = wholeMax + 1)
+            )
+        )
+        // The parsed-record tail rules still apply to the partial class.
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isPartialVideoEligible(
+                info(name = "movie.mp4", sizeBytes = wholeMax + 1, isEncrypted = true)
+            )
+        )
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isPartialVideoEligible(
+                info(name = "movie.mp4", sizeBytes = wholeMax + 1, method = 9)
+            )
+        )
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isPartialVideoEligible(
+                info(name = "movies/", sizeBytes = wholeMax + 1, isDirectory = true)
+            )
+        )
     }
 
     @Test

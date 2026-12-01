@@ -18,6 +18,10 @@ import java.security.MessageDigest
  * UNCOMPRESSED size only — the vc188 compressed-size half is gone, because
  * compressed ≈ uncompressed for every real video codec, so that half only
  * added a second silent way for an ordinary clip to lose its poster.
+ * vc189 (Note 35): the whole-entry cap rises again to 500 MiB, and the class
+ * ABOVE it (up to [MAX_PARTIAL_VIDEO_ENTRY_BYTES]) gets posters ONLY from the
+ * partial-fetch path ([isPartialVideoEligible]) — ranged reads through the
+ * archive's byte source, never a whole-entry download, in any trigger mode.
  */
 object ArchiveEntryThumbnailPolicy {
 
@@ -25,17 +29,63 @@ object ArchiveEntryThumbnailPolicy {
     const val MAX_ENTRY_BYTES: Long = 20L * 1024 * 1024
 
     /**
-     * Video entries larger than this never get a poster frame (vc189, Note 19:
-     * raised 50 MiB -> 200 MiB, uncompressed size ONLY). The vc188 50 MiB cap
-     * excluded the median real phone video (a 1-minute 1080p MP4 is typically
-     * 100-200 MB), which made the poster feature invisible in the field while
-     * photos in the same archive worked. 200 MiB covers ordinary phone clips
-     * while still bounding the per-row whole-entry extraction cost; rows above
-     * it keep the generic icon. The compressed size is deliberately NOT capped
-     * (vc189): for real video codecs it tracks the uncompressed size, so a
-     * second cap only ever removed posters the first cap had already allowed.
+     * Video entries larger than this never get a poster frame from the
+     * WHOLE-ENTRY path (vc189 Note 19: 50 MiB -> 200 MiB; vc189 Note 35:
+     * 200 MiB -> 500 MiB, uncompressed size ONLY). 500 MiB is sized to
+     * Pranto's real library (367 MB TV episodes, a 457.9 MB screen
+     * recording) while still bounding the one-time whole-entry extraction
+     * cost — a cost Note 34's persistent cache makes him pay exactly once
+     * per entry. The compressed size is deliberately NOT capped (vc189):
+     * for real video codecs it tracks the uncompressed size, so a second
+     * cap only ever removed posters the first cap had already allowed.
+     * Entries above this cap are NOT refused outright any more: they fall
+     * to the partial-fetch class below.
      */
-    const val MAX_VIDEO_ENTRY_BYTES: Long = 200L * 1024 * 1024
+    const val MAX_VIDEO_ENTRY_BYTES: Long = 500L * 1024 * 1024
+
+    /**
+     * The partial-fetch poster class (vc189, Note 35 extension): a video
+     * entry larger than [MAX_VIDEO_ENTRY_BYTES] and at most this size can
+     * still get a poster, but ONLY by partial fetch — the frame is grabbed
+     * from ranged reads over the entry's bytes (the player-streaming
+     * principle), bounded by [PARTIAL_POSTER_FETCH_BUDGET_BYTES]. Pranto's
+     * hard rule: thumbnail generation NEVER downloads a whole large file,
+     * in any path, not even as a deliberate selection action. 2 GiB covers
+     * his stated 1-2 GB library range; above it even the container metadata
+     * (an MP4 moov grows with the file) stops being a sane ranged read for
+     * one list-row image, so those entries keep the placeholder.
+     */
+    const val MAX_PARTIAL_VIDEO_ENTRY_BYTES: Long = 2L * 1024 * 1024 * 1024
+
+    /**
+     * Fetched-bytes budget for ONE partial-fetch poster (vc189, Note 35):
+     * the total archive bytes the range reader may pull for a single
+     * >500 MiB entry before giving up (placeholder + PARTIAL_BUDGET reason).
+     * 32 MiB covers the real access pattern with wide headroom — the
+     * container index (moov, typically well under 10 MiB even for a 2 GiB
+     * file) plus the first seconds of sample data the frame grab touches —
+     * while at his ~3 MB/s it bounds one poster's worst case to ~11 s of
+     * transfer, comparable to the per-range patience the byte source
+     * already uses. It counts bytes the reader requests from the archive
+     * source; the buffered source's 512 KiB chunk rounding can pull a
+     * little more from Telegram than the counter shows.
+     */
+    const val PARTIAL_POSTER_FETCH_BUDGET_BYTES: Long = 32L * 1024 * 1024
+
+    /**
+     * Per-entry size ceiling for the AUTOMATIC batch that runs unprompted
+     * when an archive is opened (vc189, Note 34 guardrail): an entry larger
+     * than this is never fetched by the automatic pass, even when it is
+     * whole-entry-eligible — one 400 MiB poster must not monopolise an
+     * unprompted pass or turn opening a zip into a fetch storm. Entries
+     * above the ceiling still generate from their visible row (the lazy
+     * path, which is per-row demand) and from the selection-based Generate
+     * action (Note 33), which is his deliberate tap. 50 MiB keeps the
+     * automatic pass to the class that fills in in seconds at field speeds
+     * (the Private.zip photos and clips that motivated Note 34 are all far
+     * under it) while every larger entry remains one tap away.
+     */
+    const val AUTO_BATCH_MAX_ENTRY_BYTES: Long = 50L * 1024 * 1024
 
     /**
      * Headroom kept free beyond a video entry's own extraction temp, for the
@@ -136,6 +186,34 @@ object ArchiveEntryThumbnailPolicy {
         compressedBytes: Long,
         isDirectory: Boolean
     ): Boolean = isEligibleByListing(entryName, sizeBytes, isDirectory)
+
+    /**
+     * The partial-fetch listing rule (vc189, Note 35): a retriever-supported
+     * video whose size sits in the partial class — above the whole-entry cap,
+     * at most [MAX_PARTIAL_VIDEO_ENTRY_BYTES]. Decided from listing data
+     * alone, like the other listing rules.
+     */
+    fun isPartialVideoEligibleByListing(
+        entryName: String,
+        sizeBytes: Long,
+        isDirectory: Boolean
+    ): Boolean =
+        !isDirectory && isVideoEntryName(entryName) &&
+            sizeBytes > MAX_VIDEO_ENTRY_BYTES && sizeBytes <= MAX_PARTIAL_VIDEO_ENTRY_BYTES
+
+    /**
+     * Full partial-fetch eligibility from the parsed record: the listing
+     * rule plus the fields only [ZipEntryInfo] carries. The method tail is
+     * the same STORED/DEFLATE pair as the whole-entry rule — those are the
+     * two methods the range reader can serve (direct ranges, or a forward
+     * inflate cursor). ZIP backend only: the store additionally refuses
+     * partial fetch on a 7z session, whose records carry sentinel method /
+     * offset values and whose solid blocks make random access meaningless.
+     */
+    fun isPartialVideoEligible(info: ZipEntryInfo): Boolean =
+        isPartialVideoEligibleByListing(info.name, info.sizeBytes, info.isDirectory) &&
+            !info.isEncrypted &&
+            (info.method == METHOD_STORED || info.method == METHOD_DEFLATE)
 
     /**
      * Full eligibility from the parsed central-directory record: the listing
