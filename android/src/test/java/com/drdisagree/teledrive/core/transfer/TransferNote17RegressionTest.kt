@@ -335,6 +335,14 @@ class TransferNote17RegressionTest {
             val fileDao = UploadFileDao()
             val settings = N17Settings(UserPreferences(transferRetryCount = 0))
             addUpload(fileDao, dao, "x", createdAt = 1)
+            // The executor is only ever invoked on a RUNNING row in
+            // production: TransferQueueDrainer sets RUNNING (its
+            // setState call) immediately before execute(). Present the row
+            // the same way here — a still-QUEUED row is a preempted job to
+            // the executor's preparation checkControl poll, which converts
+            // it to Paused before any preparation step runs, so the two
+            // failure conversions below would never be exercised.
+            dao.setState("t-x", TransferState.RUNNING, System.currentTimeMillis())
             val row = dao.byId("t-x")!!
 
             // TelegramException during preparation (thumbnail step).
