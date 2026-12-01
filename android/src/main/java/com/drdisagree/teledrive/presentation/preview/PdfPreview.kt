@@ -226,7 +226,7 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                     var event = awaitPointerEvent()
                     while (event.changes.any { it.pressed }) {
                         val pressed = event.changes.filter { it.pressed }
-                        val rawCentroid = event.calculateCentroid(useTouchSlop = false)
+                        val rawCentroid = event.calculateCentroid(useCurrent = true)
                         val centroid = if (rawCentroid.isSpecified) {
                             rawCentroid
                         } else {

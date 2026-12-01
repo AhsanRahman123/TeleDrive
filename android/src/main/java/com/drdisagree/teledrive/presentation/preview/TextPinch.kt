@@ -228,7 +228,7 @@ fun rememberTextPinchModifiers(
                     val event = awaitPointerEvent()
                     val pressedCount = event.changes.count { it.pressed }
                     if (pressedCount >= 2) {
-                        val rawCentroid = event.calculateCentroid(useTouchSlop = false)
+                        val rawCentroid = event.calculateCentroid(useCurrent = true)
                         val centroid = if (rawCentroid.isSpecified) {
                             rawCentroid
                         } else {
