@@ -1,14 +1,17 @@
 package com.drdisagree.teledrive.presentation.components
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -114,13 +117,25 @@ fun FileTypePlaceholder(
             tint = tint
         )
         if (showLabel) {
-            Text(
-                text = fileTypeLabel(name, mimeType, category),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = labelSize),
-                color = tint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            // Note 13: the type label is a filled chip — primary background,
+            // onPrimary bold labelSmall text, extraSmall corners — under the
+            // category icon. The label text itself (fileTypeLabel) is unchanged.
+            Surface(
+                shape = MaterialTheme.shapes.extraSmall,
+                color = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            ) {
+                Text(
+                    text = fileTypeLabel(name, mimeType, category),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = labelSize,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
