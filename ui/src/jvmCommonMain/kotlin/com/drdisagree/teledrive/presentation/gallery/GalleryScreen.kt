@@ -59,6 +59,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -106,7 +107,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -233,19 +233,34 @@ private fun GalleryTabSelector(
     selected: GalleryTab,
     onSelect: (GalleryTab) -> Unit
 ) {
-    // Demo-3 segmented form (spec §5.4): the same SingleChoiceSegmentedButtonRow
+    // Demo-3 segmented form (spec §5.4): the same segmented control family
     // the Files view control uses (Slice 3). Tab semantics are unchanged —
     // every segment calls the same onSelect(tab) -> GalleryViewModel.setTab,
     // with the same GalleryTab.entries order and label resources.
-    SingleChoiceSegmentedButtonRow(
+    // vc190 Note 4: this is no longer a SingleChoiceSegmentedButtonRow —
+    // that row force-divides its width equally among its segments, so at
+    // ~328 dp each of the five tabs got 65.6 dp and "Albums" ellipsised to
+    // "Albu…". The segments are now standalone SegmentedButtons in a plain
+    // Row: each sizes to its full label with an 84 dp floor, and the row
+    // scrolls horizontally when the five segments exceed the viewport, so
+    // no label ever truncates. The -1 dp arrangement overlaps adjacent
+    // segment borders into a single 1 dp seam, exactly what the segmented
+    // row did internally (default border width), keeping the joined Demo 3
+    // group look. The scroll is horizontal-only, so it does not fight the
+    // screen's vertical scrolling or pull gestures.
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = space.lg, vertical = space.sm)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = space.lg, vertical = space.sm),
+        horizontalArrangement = Arrangement.spacedBy((-1).dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         GalleryTab.entries.forEachIndexed { index, tab ->
             SegmentedButton(
                 selected = tab == selected,
                 onClick = { onSelect(tab) },
+                modifier = Modifier.defaultMinSize(minWidth = 84.dp),
                 shape = SegmentedButtonDefaults.itemShape(
                     index = index,
                     count = GalleryTab.entries.size
