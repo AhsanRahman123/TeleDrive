@@ -86,9 +86,11 @@ import org.junit.Test
  * not have; the gate code itself is the ported mutex, shared by both axes.
  *
  * The first extraction is held inside the fake DownloadWriter so "while one
- * is running" is a controlled state, not a race. Transfers records must exist
- * only for work that has actually started (claim-proof report-only records,
- * reports 49/52): a queued request has no record yet.
+ * is running" is a controlled state, not a race. Transfers records are
+ * created QUEUED at acceptance (vc189 Note 28, superseding the
+ * records-at-start design of reports 49/52): a queued request's row is
+ * visible in Transfers from the tap, and flips to RUNNING only when its
+ * extraction actually starts.
  */
 @OptIn(ExperimentalTestApi::class)
 class AndroidArchiveQueueTest {
@@ -239,6 +241,33 @@ class AndroidArchiveQueueTest {
                         if (row.state == TransferState.RUNNING) {
                             applied = 1
                             row.copy(state = args[1] as TransferState)
+                        } else {
+                            row
+                        }
+                    }
+                    applied
+                }
+                // vc189 Note 28 conditional queued writes, like the real DAO.
+                "setRunningIfQueued" -> {
+                    val id = args!![0] as String
+                    var applied = 0
+                    rows.computeIfPresent(id) { _, row ->
+                        if (row.state == TransferState.QUEUED) {
+                            applied = 1
+                            row.copy(state = TransferState.RUNNING)
+                        } else {
+                            row
+                        }
+                    }
+                    applied
+                }
+                "setCancelledIfQueued" -> {
+                    val id = args!![0] as String
+                    var applied = 0
+                    rows.computeIfPresent(id) { _, row ->
+                        if (row.state == TransferState.QUEUED) {
+                            applied = 1
+                            row.copy(state = TransferState.CANCELLED)
                         } else {
                             row
                         }
@@ -402,9 +431,10 @@ class AndroidArchiveQueueTest {
         waitUntil("start message for one.bin") { startedMessages(messages) == listOf("one.bin") }
 
         // Note 2: a second single-entry download is startable while the first
-        // runs — it queues (depth 1), its start message fires NOW (note 5),
-        // but no Transfers record exists for it yet and the busy entry is
-        // still the actually-running one.
+        // runs — it queues (depth 1) and its start message fires NOW (note 5).
+        // vc189 Note 28: its Transfers record exists from acceptance, as a
+        // QUEUED row — visible in Transfers while it waits — while the busy
+        // entry is still the actually-running one.
         viewModel.downloadArchiveEntry(file, 1)
         waitUntil("second download queued") {
             viewModel.uiState.value.archiveQueuedDownloads == 1
@@ -413,10 +443,11 @@ class AndroidArchiveQueueTest {
             startedMessages(messages) == listOf("one.bin", "two.bin")
         }
         assertEquals(0, downloadWriter.writtenNames.size)
-        assertTrue(
-            "queued download must not have a Transfers record yet: ${transferDao.rows.values}",
-            transferDao.rows.values.none { it.displayName == "two.bin" }
-        )
+        waitUntil("queued download has a QUEUED Transfers record") {
+            transferDao.rows.values.any {
+                it.displayName == "two.bin" && it.state == TransferState.QUEUED
+            }
+        }
         assertEquals(0, viewModel.uiState.value.archiveEntryBusyIndex)
 
         // A Download-selected batch is equally startable and queues behind it.
@@ -425,9 +456,13 @@ class AndroidArchiveQueueTest {
         waitUntil("start message for three.bin batch") {
             startedMessages(messages) == listOf("one.bin", "two.bin", "three.bin")
         }
-        assertTrue(
-            transferDao.rows.values.none { it.displayName == "three.bin" }
-        )
+        // vc189 Note 28: the queued batch's step record also exists from
+        // acceptance, as QUEUED.
+        waitUntil("queued batch step has a QUEUED Transfers record") {
+            transferDao.rows.values.any {
+                it.displayName == "three.bin" && it.state == TransferState.QUEUED
+            }
+        }
 
         // Release the first extraction: everything drains serially, in
         // acceptance order, each with its own completed Transfers record.
@@ -830,15 +865,19 @@ class AndroidArchiveQueueTest {
         downloadWriter.releaseFirstWrite.countDown()
 
         // Step 1 ends PAUSED (the tracker's guarded writes never overwrite
-        // it) and the batch PARKS: steps 2 and 3 never begin — no extract,
-        // no Transfers record — while the latch is set.
+        // it) and the batch PARKS: steps 2 and 3 never start — no extract —
+        // while the latch is set. Their records exist since acceptance
+        // (vc189 Note 28) and stay QUEUED, visible in Transfers, for the
+        // whole park.
         Thread.sleep(1_000)
         assertEquals(listOf("one.bin"), downloadWriter.writtenNames.toList())
         assertEquals(TransferState.PAUSED, transferDao.rows.getValue(step1Id).state)
         assertTrue(
-            "parked steps must not create records: ${transferDao.rows.values}",
-            transferDao.rows.values.none {
+            "parked steps' records must sit QUEUED, never started: ${transferDao.rows.values}",
+            transferDao.rows.values.filter {
                 it.displayName == "two.bin" || it.displayName == "three.bin"
+            }.let { parked ->
+                parked.size == 2 && parked.all { it.state == TransferState.QUEUED }
             }
         )
         assertEquals(
@@ -897,8 +936,10 @@ class AndroidArchiveQueueTest {
         jobs.cancel(step1Id)
         downloadWriter.releaseFirstWrite.countDown()
 
-        // The batch aborts: steps 2 and 3 never extract and never create
-        // records; the finally still clears the batch progress.
+        // The batch aborts: steps 2 and 3 never extract; the finally still
+        // clears the batch progress. Their acceptance-time records
+        // (vc189 Note 28) are abandoned, landing CANCELLED — not deleted,
+        // not left QUEUED.
         waitUntil("batch torn down after cancel all") {
             viewModel.uiState.value.archiveBatchProgress == null &&
                 viewModel.uiState.value.archiveEntryBusyIndex == null &&
@@ -907,12 +948,13 @@ class AndroidArchiveQueueTest {
         Thread.sleep(750)
         assertEquals(listOf("one.bin"), downloadWriter.writtenNames.toList())
         assertEquals(TransferState.CANCELLED, transferDao.rows.getValue(step1Id).state)
-        assertTrue(
-            "aborted steps must not create records: ${transferDao.rows.values}",
-            transferDao.rows.values.none {
+        waitUntil("aborted steps' records abandoned to CANCELLED") {
+            transferDao.rows.values.filter {
                 it.displayName == "two.bin" || it.displayName == "three.bin"
+            }.let { aborted ->
+                aborted.size == 2 && aborted.all { it.state == TransferState.CANCELLED }
             }
-        )
+        }
     }
 
     @Test
@@ -947,18 +989,20 @@ class AndroidArchiveQueueTest {
         jobs.cancel(step1Id)
         downloadWriter.releaseFirstWrite.countDown()
 
-        // The queued request is dropped: it never begins, so the reporter
-        // never creates its record and the writer never sees its file.
+        // The queued request is dropped: it never starts and the writer
+        // never sees its file. Its acceptance-time record (vc189 Note 28)
+        // is abandoned by the drop, landing CANCELLED.
         waitUntil("queue drained after cancel all") {
             viewModel.uiState.value.archiveQueuedDownloads == 0 &&
                 viewModel.uiState.value.archiveEntryBusyIndex == null
         }
         Thread.sleep(750)
         assertEquals(listOf("one.bin"), downloadWriter.writtenNames.toList())
-        assertTrue(
-            "dropped request must not create a record: ${transferDao.rows.values}",
-            transferDao.rows.values.none { it.displayName == "two.bin" }
-        )
+        waitUntil("dropped request's record abandoned to CANCELLED") {
+            transferDao.rows.values.any {
+                it.displayName == "two.bin" && it.state == TransferState.CANCELLED
+            }
+        }
     }
 
     @Test

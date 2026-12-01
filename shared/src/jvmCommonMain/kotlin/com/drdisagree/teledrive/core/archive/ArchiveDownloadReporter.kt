@@ -33,6 +33,41 @@ interface ArchiveDownloadReporter {
     /** Starts a RUNNING history record; null means this download is untracked. */
     suspend fun begin(displayName: String, sizeBytes: Long): String?
 
+    /**
+     * Creates the history record as QUEUED at ACCEPTANCE time (vc189
+     * Note 28), before the download has started: a tapped in-ZIP download
+     * must be visible in Transfers from the moment it is accepted, exactly
+     * like the app's normal downloads, instead of appearing only when its
+     * extraction eventually starts (a queued request used to be invisible
+     * for as long as any gate — a running preview extraction, the bulk
+     * pause latch — held it, and vanished entirely if the viewer went away
+     * first). Null means this download is untracked, as with [begin]; the
+     * caller then falls back to [begin] at start time. The default keeps
+     * reporters that predate queued records (the no-op reporter, test
+     * fakes) on the old begin-at-start behaviour.
+     */
+    suspend fun beginQueued(displayName: String, sizeBytes: Long): String? = null
+
+    /**
+     * Marks a record created by [beginQueued] as actually started (the
+     * conditional QUEUED -> RUNNING flip) and reports whether the download
+     * may proceed: false means the row is no longer QUEUED — the user
+     * paused or cancelled this download from Transfers while it waited —
+     * and the caller must NOT run it. Called instead of [begin] when the
+     * request already carries a queued record. The default (reporters
+     * without queued records) always proceeds.
+     */
+    suspend fun start(recordId: String?): Boolean = true
+
+    /**
+     * Terminates a still-QUEUED record whose request will never start
+     * (dropped by a bulk cancel, aborted with its batch, or abandoned when
+     * its viewer went away), so an accepted download never lingers as a
+     * phantom QUEUED row. Non-suspending and best-effort: safe to call from
+     * teardown paths that cannot suspend. Default no-op.
+     */
+    fun abandonQueued(recordId: String?) = Unit
+
     /** Registers the extraction [job] so Transfers can stop this record. */
     fun attach(recordId: String?, job: Job)
 
@@ -119,7 +154,24 @@ class ArchiveDownloadTracker(
     /** Serializes progress writes per record so launched writes cannot land out of order. */
     private val writeMutexes = ConcurrentHashMap<String, Mutex>()
 
-    override suspend fun begin(displayName: String, sizeBytes: Long): String? {
+    override suspend fun begin(displayName: String, sizeBytes: Long): String? =
+        insert(displayName, sizeBytes, TransferState.RUNNING, trackProgress = true)
+
+    override suspend fun beginQueued(displayName: String, sizeBytes: Long): String? =
+        insert(displayName, sizeBytes, TransferState.QUEUED, trackProgress = false)
+
+    /**
+     * Shared record insert for [begin] and [beginQueued]. The progress
+     * sample is registered only for a record that is already running: a
+     * QUEUED record gets its sample at [start], so its cumulative-average
+     * speed is measured from the extraction's start, not from acceptance.
+     */
+    private suspend fun insert(
+        displayName: String,
+        sizeBytes: Long,
+        state: TransferState,
+        trackProgress: Boolean
+    ): String? {
         val now = nowMillis()
         val id = UUID.randomUUID().toString()
         val entity = TransferEntity(
@@ -134,19 +186,63 @@ class ArchiveDownloadTracker(
             telegramFileId = null,
             sizeBytes = sizeBytes,
             transferredBytes = 0,
-            state = TransferState.RUNNING,
+            state = state,
             createdAt = now,
             updatedAt = now
         )
         return try {
             transferDao.upsert(entity)
-            samples[id] = ProgressSample(sizeBytes, 0L, now, startedAtMillis = now)
+            if (trackProgress) {
+                samples[id] = ProgressSample(sizeBytes, 0L, now, startedAtMillis = now)
+            }
             id
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: Exception) {
             // A history failure must never block the download itself.
             null
+        }
+    }
+
+    override suspend fun start(recordId: String?): Boolean {
+        if (recordId == null) return true
+        // Conditional flip, like the terminal writes (vc183 MF-2): if the
+        // repository paused/cancelled the queued row before this request
+        // started, the flip applies 0 rows, the row keeps the user's
+        // outcome, and the caller is told not to run the download at all —
+        // a stop the user tapped on the queued row is honoured, not
+        // silently overridden by an extraction that saves the file anyway.
+        return try {
+            val now = nowMillis()
+            val row = transferDao.byId(recordId) ?: return false
+            samples[recordId] =
+                ProgressSample(row.sizeBytes, 0L, now, startedAtMillis = now)
+            transferDao.setRunningIfQueued(recordId, now) > 0
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            // A history failure must never block the download itself.
+            true
+        }
+    }
+
+    override fun abandonQueued(recordId: String?) {
+        if (recordId == null) return
+        // Fire-and-forget on the write scope: the callers (queue drop,
+        // batch abort, viewer teardown) cannot suspend, and the write is
+        // conditional on the row still being QUEUED, so a late landing can
+        // never touch a row that started or was terminated meanwhile.
+        writeScope.launch {
+            try {
+                transferDao.setCancelledIfQueued(recordId, nowMillis())
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                // Best-effort history write.
+            } finally {
+                samples.remove(recordId)
+                writeMutexes.remove(recordId)
+            }
         }
     }
 

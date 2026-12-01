@@ -160,6 +160,16 @@ class ArchiveCancelStopTest {
             yield()
             return delegate.setStateIfRunning(id, state, updatedAt)
         }
+
+        override suspend fun setRunningIfQueued(id: String, updatedAt: Long): Int {
+            yield()
+            return delegate.setRunningIfQueued(id, updatedAt)
+        }
+
+        override suspend fun setCancelledIfQueued(id: String, updatedAt: Long): Int {
+            yield()
+            return delegate.setCancelledIfQueued(id, updatedAt)
+        }
     }
 
     /**

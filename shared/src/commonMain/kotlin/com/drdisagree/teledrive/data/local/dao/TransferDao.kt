@@ -213,6 +213,34 @@ interface TransferDao {
         completed: TransferState = TransferState.COMPLETED
     ): Int
 
+    /**
+     * Conditional QUEUED -> RUNNING flip for the archive download tracker
+     * (vc189 Note 28): an in-ZIP download's row is now created QUEUED at
+     * acceptance and flipped to RUNNING only when its extraction actually
+     * starts. Conditional in the SQL like the other tracker writes, so a
+     * PAUSED/CANCELLED the transfer repository wrote for the queued row in
+     * the meantime is never overwritten by the start.
+     */
+    @Query(
+        """UPDATE transfers SET state = 'RUNNING', updatedAt = :updatedAt
+           WHERE id = :id AND state = 'QUEUED'"""
+    )
+    suspend fun setRunningIfQueued(id: String, updatedAt: Long): Int
+
+    /**
+     * Conditional QUEUED -> CANCELLED for a queued archive record whose
+     * request will never start (vc189 Note 28): dropped by a bulk cancel,
+     * aborted with its batch, or abandoned when its viewer went away. Only a
+     * still-QUEUED row is touched; a row that started (RUNNING) or was
+     * already terminated by the repository is left exactly as it is.
+     */
+    @Query(
+        """UPDATE transfers SET state = 'CANCELLED', speedBytesPerSecond = 0,
+           updatedAt = :updatedAt
+           WHERE id = :id AND state = 'QUEUED'"""
+    )
+    suspend fun setCancelledIfQueued(id: String, updatedAt: Long): Int
+
     @Query(
         """UPDATE transfers SET state = :state, errorMessage = :error,
            speedBytesPerSecond = 0, updatedAt = :updatedAt

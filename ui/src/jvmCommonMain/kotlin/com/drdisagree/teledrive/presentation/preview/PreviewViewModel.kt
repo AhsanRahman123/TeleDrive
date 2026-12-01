@@ -62,6 +62,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -402,7 +403,16 @@ class PreviewViewModel(
             val displayName: String,
             val sizeBytes: Long,
             override val enqueuedGeneration: Long
-        ) : ArchiveDownloadRequest
+        ) : ArchiveDownloadRequest {
+            /**
+             * The QUEUED Transfers record created at acceptance (vc189
+             * Note 28); filled in by [enqueueArchiveDownload] before the
+             * request enters the queue. Null when the reporter tracks
+             * nothing at acceptance — the run path then falls back to
+             * begin-at-start exactly as before.
+             */
+            var recordId: String? = null
+        }
 
         /** A Download-selected batch: [plan] steps over the listing snapshot [listing]. */
         data class Batch(
@@ -410,7 +420,16 @@ class PreviewViewModel(
             val listing: List<ArchiveEntry>,
             val plan: List<ArchiveDownloadStep>,
             override val enqueuedGeneration: Long
-        ) : ArchiveDownloadRequest
+        ) : ArchiveDownloadRequest {
+            /** Queued Transfers records at acceptance, aligned with [plan] by index (vc189 Note 28). */
+            var recordIds: List<String?> = emptyList()
+        }
+    }
+
+    /** Every queued record a request carries, for abandonment when it never starts. */
+    private fun ArchiveDownloadRequest.queuedRecordIds(): List<String?> = when (this) {
+        is ArchiveDownloadRequest.Single -> listOf(recordId)
+        is ArchiveDownloadRequest.Batch -> recordIds
     }
 
     private val archiveDownloadQueue = ArrayDeque<ArchiveDownloadRequest>()
@@ -496,32 +515,91 @@ class PreviewViewModel(
     }
 
     /**
-     * Accepts a download request: it is queued behind any running request and its
-     * start message is emitted immediately (the message carries the View ->
-     * Transfers action, so it must be on screen from the moment the download is
-     * accepted, not only when it completes — the vc180 instant-View behaviour,
-     * extended from the running case to the queued case). The Transfers record
-     * is deliberately NOT created here: records are created when a request
-     * actually starts running, so a queued request has no record to cancel yet
-     * and the history never shows work that has not begun.
+     * Serialises acceptance (vc189 Note 28): queued-record creation is a
+     * suspending Room insert, so acceptance runs as a launched coroutine;
+     * this mutex keeps concurrent taps in tap order — records created,
+     * request queued, message emitted — instead of interleaving at the
+     * insert's suspension points.
+     */
+    private val archiveEnqueueMutex = Mutex()
+
+    /**
+     * Accepts a download request (vc189 Note 28 — record-at-acceptance):
+     * the Transfers record is created FIRST, as a QUEUED row, exactly like
+     * the app's normal downloads; only then is the request queued behind
+     * any running request, and only then is its start message emitted (the
+     * message carries the View -> Transfers action — the vc180 instant-View
+     * behaviour — and it must never claim a download the transfer system
+     * has not received). The previous design created the record only when
+     * a request actually started, so a request held by the extraction gate
+     * or the bulk pause latch — or discarded when this viewer went away —
+     * was invisible in Transfers for its whole life despite the toast.
+     * A reporter that creates no queued record leaves the request
+     * untracked at acceptance and the run path falls back to
+     * begin-at-start, as before.
      */
     private fun enqueueArchiveDownload(request: ArchiveDownloadRequest, startedMessage: UiText) {
-        // The add and the processor liveness check are one locked step with the
-        // drain loop's exit decision, so a request can never land in the gap
-        // between the processor seeing an empty queue and it finishing.
-        synchronized(archiveDownloadQueue) {
-            archiveDownloadQueue.addLast(request)
-            if (archiveDownloadProcessor?.isActive != true) {
-                archiveDownloadProcessor = viewModelScope.launch { drainArchiveDownloadQueue() }
+        viewModelScope.launch {
+            archiveEnqueueMutex.withLock {
+                when (request) {
+                    is ArchiveDownloadRequest.Single -> {
+                        request.recordId = archiveDownloadReporter.beginQueued(
+                            request.displayName, request.sizeBytes
+                        )
+                    }
+                    is ArchiveDownloadRequest.Batch -> {
+                        request.recordIds = request.plan.map { step ->
+                            val stepEntry = request.listing[step.entryIndex]
+                            archiveDownloadReporter.beginQueued(
+                                archiveEntryDisplayName(stepEntry),
+                                stepEntry.sizeBytes
+                            )
+                        }
+                    }
+                }
+                // The add and the processor liveness check are one locked step with the
+                // drain loop's exit decision, so a request can never land in the gap
+                // between the processor seeing an empty queue and it finishing.
+                synchronized(archiveDownloadQueue) {
+                    archiveDownloadQueue.addLast(request)
+                    if (archiveDownloadProcessor?.isActive != true) {
+                        archiveDownloadProcessor =
+                            viewModelScope.launch { drainArchiveDownloadQueue() }
+                    }
+                }
+                publishArchiveQueueDepth()
+                _messages.tryEmit(startedMessage)
             }
         }
-        publishArchiveQueueDepth()
-        _messages.tryEmit(startedMessage)
     }
 
     private fun publishArchiveQueueDepth() {
         val depth = synchronized(archiveDownloadQueue) { archiveDownloadQueue.size }
         _uiState.update { it.copy(archiveQueuedDownloads = depth) }
+    }
+
+    /**
+     * Viewer teardown (vc189 Note 28): the in-memory queue dies with this
+     * ViewModel, so any request still queued at this point will never run.
+     * Its acceptance-time QUEUED record is abandoned to CANCELLED — the
+     * download the user was told about ends in an honest terminal state
+     * instead of vanishing (the pre-fix behaviour) or lingering as a
+     * phantom QUEUED row no processor will ever pick up. A request the
+     * processor is currently running is NOT in the deque; its own catches
+     * terminate its record as the scope cancellation lands.
+     * [ArchiveDownloadReporter.abandonQueued] is non-suspending (the
+     * tracker writes on its own scope), so it is safe to call here.
+     */
+    override fun onCleared() {
+        val stranded = synchronized(archiveDownloadQueue) {
+            val copy = archiveDownloadQueue.toList()
+            archiveDownloadQueue.clear()
+            copy
+        }
+        stranded.forEach { request ->
+            request.queuedRecordIds().forEach { archiveDownloadReporter.abandonQueued(it) }
+        }
+        super.onCleared()
     }
 
     /** Runs queued requests one at a time until the queue is empty. */
@@ -532,9 +610,9 @@ class PreviewViewModel(
             // extraction registry exactly as before. The HEAD request's
             // enqueue-time generation decides: a bulk Cancel all that
             // landed after it was enqueued makes awaitProceed return false
-            // and the request is dropped (it has no Transfers record yet,
-            // so dropping writes nothing — the records-at-start design is
-            // untouched); Pause all parks the processor here with the
+            // and the request is dropped (its acceptance-time QUEUED
+            // record is abandoned by the drop below — vc189 Note 28);
+            // Pause all parks the processor here with the
             // request still queued, in order, until Resume all releases
             // the latch. Only this loop removes from the deque and
             // enqueues only append, so the head seen here is the head the
@@ -546,9 +624,13 @@ class PreviewViewModel(
             if (headGeneration != null &&
                 !archiveQueueControl.awaitProceed(headGeneration)
             ) {
-                synchronized(archiveDownloadQueue) {
+                val dropped = synchronized(archiveDownloadQueue) {
                     archiveDownloadQueue.removeFirstOrNull()
                 }
+                // vc189 Note 28: the dropped request has carried a QUEUED
+                // Transfers record since acceptance; abandon it so the row
+                // lands CANCELLED instead of lingering as phantom QUEUED.
+                dropped?.queuedRecordIds()?.forEach { archiveDownloadReporter.abandonQueued(it) }
                 publishArchiveQueueDepth()
                 continue
             }
@@ -580,6 +662,13 @@ class PreviewViewModel(
                         when (request) {
                             is ArchiveDownloadRequest.Single -> runArchiveSingleDownload(request, owner)
                             is ArchiveDownloadRequest.Batch -> runArchiveBatchDownload(request, owner)
+                        }
+                    } else {
+                        // vc189 Note 28: dropped by the post-gate re-check —
+                        // its queued record(s) are abandoned like the drain
+                        // loop's own drop above, never left QUEUED.
+                        request.queuedRecordIds().forEach {
+                            archiveDownloadReporter.abandonQueued(it)
                         }
                     }
                 } finally {
@@ -645,7 +734,20 @@ class PreviewViewModel(
         // and killing the queue processor.
         var recordId: String? = null
         try {
-            recordId = archiveDownloadReporter.begin(request.displayName, request.sizeBytes)
+            // vc189 Note 28: a record created QUEUED at acceptance is
+            // flipped to RUNNING here; only a request the reporter left
+            // untracked at acceptance takes the old begin-at-start path.
+            // A flip that does not land means the user stopped this row
+            // from Transfers while it queued (pause/cancel): the download
+            // does not run — the finally below still releases the busy
+            // mark, and no message is emitted, exactly like a per-record
+            // stop of a running download.
+            recordId = request.recordId
+            if (recordId != null) {
+                if (!archiveDownloadReporter.start(recordId)) return
+            } else {
+                recordId = archiveDownloadReporter.begin(request.displayName, request.sizeBytes)
+            }
             // The extraction runs as a CHILD job registered under this record, so a
             // stop from Transfers cancels only this extraction while the queue
             // processor stays alive to run the next request — the same discipline
@@ -709,6 +811,11 @@ class PreviewViewModel(
             archiveDownloadReporter.fail(recordId, null)
             _messages.tryEmit(UiText.Resource(Res.string.preview_archive_failed))
         } finally {
+            // vc189 Note 28: if the record never got flipped to RUNNING
+            // (the start write itself failed), it is still QUEUED here and
+            // is abandoned; in every normal outcome the row is already
+            // terminal and this conditional write is a no-op.
+            archiveDownloadReporter.abandonQueued(recordId)
             clearArchiveBusy(owner)
         }
     }
@@ -1436,29 +1543,46 @@ class PreviewViewModel(
         var saved = 0
         _uiState.update { it.copy(archiveBatchProgress = ArchiveBatchProgress(0, plan.size)) }
         try {
-            for (step in plan) {
+            for ((stepIndex, step) in plan.withIndex()) {
                 // Bulk gate (vc188 Note 4), consulted between steps, never
                 // mid-extraction: Pause all parks the batch here until
                 // Resume all; a bulk Cancel all that landed after this
                 // batch was enqueued aborts the remaining steps — they
-                // never begin, create no record, and the completion
-                // message below reports only what was actually saved. A
-                // per-record stop of one step touches neither the latch
-                // nor the generation, so the batch continues past it
-                // exactly as before (see the step catch below).
+                // never start, their queued records are abandoned by the
+                // finally below, and the completion message reports only
+                // what was actually saved. A per-record stop of one step
+                // touches neither the latch nor the generation, so the
+                // batch continues past it exactly as before (see the step
+                // catch below).
                 if (!archiveQueueControl.awaitProceed(request.enqueuedGeneration)) break
                 markArchiveBusy(owner, step.entryIndex)
                 val stepEntry = listing[step.entryIndex]
-                // MF-2: begin() inside the per-step try, like the single path —
-                // a throwing Room insert fails THIS step through the catches
-                // below (recordId still null, tolerated by every reporter
-                // call) and the batch/queue continues, instead of escaping.
+                // MF-2: the record start inside the per-step try, like the
+                // single path — a throwing Room write fails THIS step
+                // through the catches below (recordId still null, tolerated
+                // by every reporter call) and the batch/queue continues,
+                // instead of escaping.
                 var recordId: String? = null
                 try {
-                    recordId = archiveDownloadReporter.begin(
-                        archiveEntryDisplayName(stepEntry),
-                        stepEntry.sizeBytes
-                    )
+                    // vc189 Note 28: flip this step's acceptance-time
+                    // QUEUED record to RUNNING; begin-at-start only when
+                    // the reporter left the step untracked at acceptance.
+                    // A flip that does not land means the user stopped
+                    // this step's row from Transfers while it queued: the
+                    // step is skipped (not saved, no message), like a
+                    // per-record stop of a running step.
+                    recordId = request.recordIds.getOrNull(stepIndex)
+                    val mayRun = if (recordId != null) {
+                        archiveDownloadReporter.start(recordId)
+                    } else {
+                        recordId = archiveDownloadReporter.begin(
+                            archiveEntryDisplayName(stepEntry),
+                            stepEntry.sizeBytes
+                        )
+                        true
+                    }
+                    if (mayRun) {
+
                     // The extraction runs as a CHILD job registered under this step's
                     // record, so a stop from Transfers cancels only this step's job
                     // while this batch coroutine stays alive to continue with the rest.
@@ -1504,6 +1628,7 @@ class PreviewViewModel(
                     }
                     archiveDownloadReporter.complete(recordId, savedPath)
                     saved++
+                    }
                 } catch (failure: CancellationException) {
                     // vc183 ITEM 1: pass the cause through — a registry stop
                     // lands CANCELLED, an internal byte-source timeout lands
@@ -1547,6 +1672,11 @@ class PreviewViewModel(
                 }
             }
         } finally {
+            // vc189 Note 28: abandon every step record that is still
+            // QUEUED — the steps that never started (bulk abort, teardown,
+            // a failed start write). Started steps' rows are RUNNING or
+            // terminal here, so the conditional writes leave them alone.
+            request.recordIds.forEach { archiveDownloadReporter.abandonQueued(it) }
             clearArchiveBusy(owner)
             _uiState.update { it.copy(archiveBatchProgress = null) }
         }

@@ -294,6 +294,21 @@ private class FakeTransferDao : TransferDao {
         return 1
     }
 
+    // vc189 Note 28 conditional queued writes, mirroring the real DAO.
+    override suspend fun setRunningIfQueued(id: String, updatedAt: Long): Int {
+        val row = rows[id]?.takeIf { it.state == TransferState.QUEUED } ?: return 0
+        rows[id] = row.copy(state = TransferState.RUNNING, updatedAt = updatedAt)
+        return 1
+    }
+
+    override suspend fun setCancelledIfQueued(id: String, updatedAt: Long): Int {
+        val row = rows[id]?.takeIf { it.state == TransferState.QUEUED } ?: return 0
+        rows[id] = row.copy(
+            state = TransferState.CANCELLED, speedBytesPerSecond = 0, updatedAt = updatedAt
+        )
+        return 1
+    }
+
     override suspend fun requeueRunning() {
         rows.values.filter {
             it.state == TransferState.RUNNING && it.type != TransferType.ARCHIVE_DOWNLOAD

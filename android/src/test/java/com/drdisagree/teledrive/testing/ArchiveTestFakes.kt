@@ -274,6 +274,36 @@ class FakeTransferDao : TransferDao {
         return applied
     }
 
+    // vc189 Note 28 conditional queued writes: apply only over a
+    // still-QUEUED row, mirroring the real DAO; 1 = landed, 0 = not.
+    override suspend fun setRunningIfQueued(id: String, updatedAt: Long): Int {
+        var applied = 0
+        mutate {
+            rows[id]?.takeIf { it.state == TransferState.QUEUED }?.let {
+                applied = 1
+                replace(it.copy(state = TransferState.RUNNING, updatedAt = updatedAt))
+            }
+        }
+        return applied
+    }
+
+    override suspend fun setCancelledIfQueued(id: String, updatedAt: Long): Int {
+        var applied = 0
+        mutate {
+            rows[id]?.takeIf { it.state == TransferState.QUEUED }?.let {
+                applied = 1
+                replace(
+                    it.copy(
+                        state = TransferState.CANCELLED,
+                        speedBytesPerSecond = 0,
+                        updatedAt = updatedAt
+                    )
+                )
+            }
+        }
+        return applied
+    }
+
     override suspend fun requeueRunning() = mutate {
         snapshot().filter {
             it.state == TransferState.RUNNING && it.type != TransferType.ARCHIVE_DOWNLOAD
