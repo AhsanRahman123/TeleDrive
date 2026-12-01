@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -167,6 +168,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.drdisagree.teledrive.core.archive.ArchiveEntryThumbnailPolicy
 import com.drdisagree.teledrive.core.media.ArchiveEntryThumbnailStore
+import com.drdisagree.teledrive.core.media.ArchiveThumbnailEntryRef
 import com.drdisagree.teledrive.core.media.ArchiveThumbState
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_actions
@@ -1619,6 +1621,8 @@ private fun ArchiveList(
     var rangeBaseEntries by remember(archive) { mutableStateOf<Set<Int>?>(null) }
     var rangeBaseFolders by remember(archive) { mutableStateOf<Set<String>?>(null) }
     var showSortMenu by remember(archive) { mutableStateOf(false) }
+    var showArchiveMenu by remember(archive) { mutableStateOf(false) }
+    val archiveContext = LocalContext.current
 
     val filtering = query.isNotBlank()
     // Filtering is purely local over the loaded listing; indices always refer to the
@@ -1662,6 +1666,12 @@ private fun ArchiveList(
         koinInject<ArchiveEntryThumbnailStore>()
     } else {
         null
+    }
+    // vc189 (Note 33): the force-generate run's progress, shown in the header
+    // card while the archive's thumbnails generate.
+    val generationProgress = thumbnailStore?.let { store ->
+        val progress by store.generationProgress.collectAsStateWithLifecycle()
+        progress
     }
 
     // This list's internal steps of the screen's shared step-back (see PreviewScreen):
@@ -1788,6 +1798,71 @@ private fun ArchiveList(
                                     },
                                     fields = ARCHIVE_SORT_FIELDS
                                 )
+                            }
+                            // vc189 (Note 33): the archive viewer's own ⋮ menu,
+                            // carrying the Generate thumbnails action the
+                            // Gallery/Files sections have — a force-generate
+                            // for THIS archive's eligible entries (photos and
+                            // video posters), run immediately by the store
+                            // instead of waiting on the lazy per-row path.
+                            // Remote archives only: local archives have no
+                            // entry-thumbnail store to generate into.
+                            if (thumbnailStore != null && archiveFile != null) {
+                                Box {
+                                    IconButton(onClick = { showArchiveMenu = true }) {
+                                        Icon(
+                                            Icons.Filled.MoreVert,
+                                            contentDescription = stringResource(
+                                                Res.string.common_actions
+                                            )
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showArchiveMenu,
+                                        onDismissRequest = { showArchiveMenu = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Generate thumbnails") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Filled.Image,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            onClick = {
+                                                showArchiveMenu = false
+                                                val refs = archive.entries
+                                                    .mapIndexedNotNull { index, entry ->
+                                                        if (entry.isDirectory) {
+                                                            null
+                                                        } else {
+                                                            ArchiveThumbnailEntryRef(
+                                                                entryIndex = index,
+                                                                entryName = entry.name,
+                                                                sizeBytes = entry.sizeBytes,
+                                                                compressedBytes = entry.compressedBytes,
+                                                                modifiedAtMillis = entry.modifiedAtMillis
+                                                            )
+                                                        }
+                                                    }
+                                                val queued = thumbnailStore.generateAll(
+                                                    archiveFile,
+                                                    refs
+                                                )
+                                                Toast.makeText(
+                                                    archiveContext,
+                                                    if (queued > 0) {
+                                                        "Generating $queued missing thumbnails…"
+                                                    } else {
+                                                        "No eligible missing thumbnails were " +
+                                                            "found in this archive."
+                                                    },
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                         Text(
@@ -1927,6 +2002,31 @@ private fun ArchiveList(
                                     Res.string.preview_archive_entry_saving,
                                     "${batchProgress.done}/${batchProgress.total}"
                                 ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = space.xs)
+                            )
+                        }
+                        if (generationProgress != null) {
+                            // vc189 (Note 33): force-generate progress, in the
+                            // same small-line style as the batch progress above;
+                            // the rows themselves fill in live as fetches land.
+                            LinearProgressIndicator(
+                                progress = {
+                                    if (generationProgress.total > 0) {
+                                        generationProgress.done.toFloat() /
+                                            generationProgress.total
+                                    } else {
+                                        0f
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = space.md)
+                            )
+                            Text(
+                                text = "Generating thumbnails… " +
+                                    "${generationProgress.done}/${generationProgress.total}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = space.xs)

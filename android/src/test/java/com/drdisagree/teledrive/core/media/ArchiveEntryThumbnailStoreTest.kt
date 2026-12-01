@@ -55,6 +55,9 @@ import org.junit.Test
  * is gone — pinned by its reversal test below), the 30 s deadline covers only
  * the frame grab (a slow extraction must still reach decode — pinned below),
  * and every failure records its reason tag (OVER_CAP / DECODE_NULL / ...).
+ * vc189 (Note 33): force-generate fetches every eligible entry without any
+ * row composing, retries a process-remembered failure, respects the policy
+ * and the disk cache, and its fetches survive a row's scroll-away release.
  */
 class ArchiveEntryThumbnailStoreTest {
 
@@ -811,6 +814,167 @@ class ArchiveEntryThumbnailStoreTest {
                 "retry after archive switch never re-read the byte source",
                 telegram.readCalls(71) > readsBeforeRetry
             )
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    // ---- force-generate (vc189 Note 33) ----
+
+    private fun awaitGenerationDone(
+        store: ArchiveEntryThumbnailStore,
+        timeoutMs: Long = 15_000
+    ) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (store.generationProgress.value == null) return
+            Thread.sleep(25)
+        }
+        throw AssertionError("force-generate run never settled")
+    }
+
+    @Test
+    fun `force-generate fetches every eligible entry and retries a remembered failure`() {
+        val cacheDir = Files.createTempDirectory("archive-thumbs-forcegen").toFile()
+        try {
+            val image = "fake jpg bytes".toByteArray()
+            val video = "fake mp4 bytes".toByteArray()
+            val telegram = CountingTelegram(
+                storedZip(listOf("pic.jpg" to image, "clip.mp4" to video))
+            )
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            val imageKey = ArchiveEntryThumbnailPolicy.cacheKey(
+                "file-1", 0, image.size.toLong(), image.size.toLong(), 0
+            )
+            val videoKey = ArchiveEntryThumbnailPolicy.cacheKey(
+                "file-1", 1, video.size.toLong(), video.size.toLong(), 0
+            )
+
+            // The lazy path tries the image once and fails (host decode) —
+            // the failure is remembered for the process, the sometimes-never
+            // state from the field.
+            store.request(
+                imageKey, driveFile(), entryIndex = 0, entryName = "pic.jpg",
+                sizeBytes = image.size.toLong(), compressedBytes = image.size.toLong()
+            )
+            awaitState(store, imageKey)
+            assertEquals(ArchiveThumbState.Failed, store.state(imageKey).value)
+            assertEquals("DECODE_NULL", store.failureReason(imageKey))
+            val readsAfterLazyFailure = telegram.readCalls.get()
+
+            // Force-generate: BOTH entries are targets (the failed image is
+            // retried, the never-composed video is fetched too) — no row
+            // needs to be on screen for either.
+            val queued = store.generateAll(
+                driveFile(),
+                listOf(
+                    ArchiveThumbnailEntryRef(0, "pic.jpg", image.size.toLong(), image.size.toLong(), 0),
+                    ArchiveThumbnailEntryRef(1, "clip.mp4", video.size.toLong(), video.size.toLong(), 0)
+                )
+            )
+            assertEquals(2, queued)
+            awaitGenerationDone(store)
+
+            assertTrue(
+                "force-generate never re-read the byte source",
+                telegram.readCalls.get() > readsAfterLazyFailure
+            )
+            // Host decode still fails both — but both were genuinely retried.
+            assertEquals(ArchiveThumbState.Failed, store.state(imageKey).value)
+            assertEquals(ArchiveThumbState.Failed, store.state(videoKey).value)
+            assertEquals("DECODE_NULL", store.failureReason(videoKey))
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `force-generate respects the policy and skips already-cached entries`() {
+        val cacheDir = Files.createTempDirectory("archive-thumbs-forcegen-skip").toFile()
+        try {
+            val image = "fake jpg bytes".toByteArray()
+            val telegram = CountingTelegram(storedZip(listOf("pic.jpg" to image)))
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+
+            // Nothing eligible: a text entry and an over-cap video are never targets.
+            assertEquals(
+                0,
+                store.generateAll(
+                    driveFile(),
+                    listOf(
+                        ArchiveThumbnailEntryRef(0, "notes.txt", 100, 90, 0),
+                        ArchiveThumbnailEntryRef(
+                            1, "huge.mp4",
+                            ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES + 1,
+                            ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES + 1, 0
+                        )
+                    )
+                )
+            )
+            assertEquals("ineligible force-generate touched telegram", 0, telegram.totalCalls.get())
+
+            // Already cached: the key's JPEG exists, so the entry is not a target.
+            val key = ArchiveEntryThumbnailPolicy.cacheKey(
+                "file-1", 0, image.size.toLong(), image.size.toLong(), 0
+            )
+            val thumbsDir = File(cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME)
+            thumbsDir.mkdirs()
+            File(thumbsDir, "$key.jpg").writeBytes(byteArrayOf(1, 2, 3))
+            assertEquals(
+                0,
+                store.generateAll(
+                    driveFile(),
+                    listOf(
+                        ArchiveThumbnailEntryRef(
+                            0, "pic.jpg", image.size.toLong(), image.size.toLong(), 0
+                        )
+                    )
+                )
+            )
+            assertEquals("cached force-generate touched telegram", 0, telegram.totalCalls.get())
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `force-generate pinned fetch survives the row scroll-away release`() {
+        // The lazy path's sometimes-never mechanism: a row disposing mid-fetch
+        // cancels it and the work is discarded. Once force-generate has joined
+        // the fetch, the same release must NOT cancel it — the fetch settles
+        // (Failed here only because host stubs cannot decode).
+        val cacheDir = Files.createTempDirectory("archive-thumbs-forcegen-pin").toFile()
+        try {
+            val image = "fake jpg bytes".toByteArray()
+            val telegram = SlowTelegram(storedZip(listOf("pic.jpg" to image)), delayMs = 400)
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            val key = ArchiveEntryThumbnailPolicy.cacheKey(
+                "file-1", 0, image.size.toLong(), image.size.toLong(), 0
+            )
+
+            store.request(
+                key, driveFile(), entryIndex = 0, entryName = "pic.jpg",
+                sizeBytes = image.size.toLong(), compressedBytes = image.size.toLong()
+            )
+            Thread.sleep(150) // the slow fetch is in flight
+            val queued = store.generateAll(
+                driveFile(),
+                listOf(
+                    ArchiveThumbnailEntryRef(
+                        0, "pic.jpg", image.size.toLong(), image.size.toLong(), 0
+                    )
+                )
+            )
+            assertEquals(1, queued)
+            // The row scrolls away while the pinned fetch is still running.
+            store.release(key)
+
+            awaitGenerationDone(store)
+            assertEquals(
+                "pinned fetch was cancelled by the scroll-away release",
+                ArchiveThumbState.Failed, store.state(key).value
+            )
+            assertTrue(telegram.readCalls.get() >= 2)
         } finally {
             cacheDir.deleteRecursively()
         }

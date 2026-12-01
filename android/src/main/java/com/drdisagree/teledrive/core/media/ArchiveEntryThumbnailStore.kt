@@ -60,6 +60,22 @@ sealed interface ArchiveThumbState {
 }
 
 /**
+ * One archive entry a force-generate run considers (vc189, Note 33): the
+ * listing's own values for the entry, exactly as a row would pass them to
+ * [ArchiveEntryThumbnailStore.request].
+ */
+data class ArchiveThumbnailEntryRef(
+    val entryIndex: Int,
+    val entryName: String,
+    val sizeBytes: Long,
+    val compressedBytes: Long,
+    val modifiedAtMillis: Long
+)
+
+/** Progress of a force-generate run: [done] of [total] targets settled. */
+data class ArchiveThumbnailGeneration(val done: Int, val total: Int)
+
+/**
  * On-demand thumbnails for entries of REMOTE ZIP/CBZ archives (vc182 item 6).
  *
  * Deliberately unlike [AndroidThumbnailStore]: no Room rows, no durable queue, no
@@ -82,6 +98,11 @@ sealed interface ArchiveThumbState {
  * A video fetch additionally preflights free space for its whole-entry
  * extraction temp. Local-only archives never reach this store (the preview
  * passes no archive file for them), for video exactly as for images.
+ *
+ * vc189 (Note 33): [generateAll] is the explicit force-generate action the
+ * zip viewer's menu mirrors from Gallery/Files — whole-archive, immediate,
+ * pinned against scroll-away cancellation, and retrying remembered failures
+ * under the same policy. The lazy per-row path above is unchanged.
  *
  * vc189 (Note 2): 7z sessions run through this same store unchanged; the one
  * 7z-specific guard is that an IMAGE fetch from a 7z session runs under the
@@ -152,6 +173,18 @@ class ArchiveEntryThumbnailStore private constructor(
     private val requestLock = Any()
     private val inFlight = mutableMapOf<String, Deferred<Unit>>()
     private val waiters = mutableMapOf<String, Int>()
+
+    // vc189 (Note 33): keys a force-generate run is fetching. A pinned fetch is
+    // NOT cancelled when its last row waiter releases — the run owns it until
+    // it settles, which is what makes force-generate immune to the scroll-away
+    // restarts the lazy path suffers from.
+    private val forcedKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    private val generationState = MutableStateFlow<ArchiveThumbnailGeneration?>(null)
+
+    /** The running force-generate run's progress, or null when idle (vc189, Note 33). */
+    val generationProgress: StateFlow<ArchiveThumbnailGeneration?> =
+        generationState.asStateFlow()
 
     // The single live session (most recent archive only), guarded by sessionLock.
     private val sessionLock = Any()
@@ -236,19 +269,120 @@ class ArchiveEntryThumbnailStore private constructor(
             markFailed(cacheKey, flow, reason)
             return
         }
-        synchronized(requestLock) {
-            val existing = inFlight[cacheKey]
-            if (existing == null || existing.isCompleted) {
-                inFlight[cacheKey] = scope.async {
-                    fetch(cacheKey, archiveFile, entryIndex)
+        startOrJoinFetch(cacheKey, archiveFile, entryIndex)
+    }
+
+    /** Starts the fetch for [cacheKey], or joins the one already in flight. */
+    private fun startOrJoinFetch(
+        cacheKey: String,
+        archiveFile: DriveFile,
+        entryIndex: Int
+    ): Deferred<Unit> = synchronized(requestLock) {
+        val existing = inFlight[cacheKey]
+        if (existing != null && !existing.isCompleted) {
+            existing
+        } else {
+            scope.async { fetch(cacheKey, archiveFile, entryIndex) }
+                .also { inFlight[cacheKey] = it }
+        }
+    }
+
+    /**
+     * FORCE-GENERATE-NOW for one archive (vc189, Note 33 — the zip viewer's
+     * "Generate thumbnails" action, mirroring the Gallery/Files action):
+     * starts fetching EVERY eligible entry of [archiveFile] immediately —
+     * not when its row happens to compose — and returns how many entries
+     * were queued (0 = nothing eligible was missing).
+     *
+     * How this differs from the lazy row path it rescues:
+     * - Not composition-gated: entries below the fold generate too, so the
+     *   whole archive fills in instead of one screenful at a time.
+     * - Pinned: a target's fetch survives every row scroll-away (see
+     *   [forcedKeys]) instead of being cancelled and restarted from zero.
+     * - Retrying: a target whose earlier lazy attempt was remembered as
+     *   Failed has that failure cleared first, so the sometimes-never rows
+     *   (one transient error or decode failure, remembered for the whole
+     *   process) get their second chance — under the SAME policy limits:
+     *   eligibility is re-checked from the listing values, and an entry the
+     *   policy refuses is never a target.
+     * - Images run before videos (each kind in listing order): a poster
+     *   extraction holds the session for its whole download, so running the
+     *   archive's one big video first would starve every photo behind it.
+     *
+     * Already-cached entries are not targets. Progress is published on
+     * [generationProgress] until the run settles.
+     */
+    fun generateAll(
+        archiveFile: DriveFile,
+        entries: List<ArchiveThumbnailEntryRef>
+    ): Int {
+        val targets = entries
+            .filter { ref ->
+                ArchiveEntryThumbnailPolicy.isEligibleByListing(
+                    ref.entryName, ref.sizeBytes, ref.compressedBytes, isDirectory = false
+                )
+            }
+            .map { ref ->
+                ref to ArchiveEntryThumbnailPolicy.cacheKey(
+                    archiveFileId = archiveFile.id,
+                    entryIndex = ref.entryIndex,
+                    sizeBytes = ref.sizeBytes,
+                    compressedBytes = ref.compressedBytes,
+                    modifiedAtMillis = ref.modifiedAtMillis
+                )
+            }
+            .filter { (_, cacheKey) ->
+                val cached = cacheFile(cacheKey)
+                !(cached.isFile && cached.length() > 0L)
+            }
+            .sortedBy { (ref, _) ->
+                if (ArchiveEntryThumbnailPolicy.isVideoEntryName(ref.entryName)) 1 else 0
+            }
+        if (targets.isEmpty()) return 0
+
+        // Rescue pass: clear remembered failures so gave-up entries retry,
+        // and pin every target against scroll-away cancellation for the run.
+        for ((_, cacheKey) in targets) {
+            if (failedKeys.remove(cacheKey)) {
+                failureReasons.remove(cacheKey)
+                states[cacheKey]?.let { flow ->
+                    if (flow.value is ArchiveThumbState.Failed) {
+                        flow.value = ArchiveThumbState.Placeholder
+                    }
                 }
             }
+            forcedKeys += cacheKey
         }
+
+        generationState.value = ArchiveThumbnailGeneration(done = 0, total = targets.size)
+        scope.launch {
+            var done = 0
+            try {
+                for ((ref, cacheKey) in targets) {
+                    try {
+                        startOrJoinFetch(cacheKey, archiveFile, ref.entryIndex).await()
+                    } catch (cancelled: CancellationException) {
+                        break
+                    }
+                    done++
+                    generationState.value =
+                        ArchiveThumbnailGeneration(done = done, total = targets.size)
+                }
+            } finally {
+                for ((_, cacheKey) in targets) {
+                    forcedKeys -= cacheKey
+                }
+                generationState.value = null
+            }
+        }
+        return targets.size
     }
 
     /**
      * Drops one waiter for [cacheKey]; when the last waiter goes away the fetch
      * (if still running) is cancelled, so scrolling past a row costs no download.
+     * A force-generate-pinned fetch is the one exception (vc189, Note 33): the
+     * run owns it until it settles, so a scroll-away cannot restart it.
      */
     fun release(cacheKey: String) {
         synchronized(requestLock) {
@@ -258,7 +392,9 @@ class ArchiveEntryThumbnailStore private constructor(
                 return
             }
             waiters.remove(cacheKey)
-            inFlight.remove(cacheKey)?.cancel()
+            if (cacheKey !in forcedKeys) {
+                inFlight.remove(cacheKey)?.cancel()
+            }
         }
     }
 
