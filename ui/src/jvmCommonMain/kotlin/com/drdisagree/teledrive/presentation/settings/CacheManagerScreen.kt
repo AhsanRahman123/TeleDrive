@@ -99,16 +99,22 @@ private const val CACHE_MANAGER_PAGE_SIZE = 60
  * Every [bytes] value comes from the single Note 5 [CacheManagerSummary]
  * snapshot — the piles are its buckets, so Σ piles == totalBytes by
  * construction and no second accounting is introduced here.
- * [countLabel] is only set where the summary itself exposes a count
- * (thumbnails); per-type entry counts for the other buckets are not
- * exposed by the summary and are not invented.
+ * vc189 Note 47: every pile also carries [countLabel] — the number of
+ * measured files behind its bytes, projected from that same snapshot
+ * (CacheSnapshot.bucketCount over the same measured file list), so a
+ * count can never disagree with the size beside it. The wording follows
+ * this screen's existing conventions ("N cached entries" on folder rows,
+ * the thumbnails pile's own pre-existing "N cached thumbnails"); a pile
+ * with nothing in it reads "0 files" (resp. "0 cached thumbnails").
+ * This screen's strings are hard-coded literals throughout (no string
+ * resources are used here), so the count labels follow suit.
  */
 private data class CachePile(
     val key: String,
     val name: String,
     val description: String,
     val bytes: Long,
-    val countLabel: String? = null
+    val countLabel: String
 )
 
 private fun cachePiles(summary: CacheManagerSummary): List<CachePile> = listOf(
@@ -116,25 +122,29 @@ private fun cachePiles(summary: CacheManagerSummary): List<CachePile> = listOf(
         key = "DOWNLOADED",
         name = "Downloaded & streamed files",
         description = "Copies Telegram kept of files you opened or played, plus unindexed working files",
-        bytes = summary.untrackedBytes
+        bytes = summary.untrackedBytes,
+        countLabel = "${summary.untrackedEntries} files"
     ),
     CachePile(
         key = "PREVIEW",
         name = "Preview copies",
         description = "Files fetched to view, including inside zips",
-        bytes = summary.previewBytes
+        bytes = summary.previewBytes,
+        countLabel = "${summary.previewEntries} files"
     ),
     CachePile(
         key = "STREAM",
         name = "Stream cache",
         description = "Parts fetched while playing, kept for replay",
-        bytes = summary.streamBytes
+        bytes = summary.streamBytes,
+        countLabel = "${summary.streamEntries} files"
     ),
     CachePile(
         key = "TEMP",
         name = "Temp files",
         description = "Working files and leftovers from stopped jobs",
-        bytes = summary.tempBytes
+        bytes = summary.tempBytes,
+        countLabel = "${summary.tempEntries} files"
     ),
     CachePile(
         key = "THUMBNAIL",
@@ -579,13 +589,18 @@ fun CacheManagerScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                pile.countLabel?.let {
-                                    Text(
-                                        it,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                // vc189 Note 47: the count sits on the
+                                // subtitle line under the description (the
+                                // slot the thumbnails pile already used),
+                                // NOT beside the size text on the right —
+                                // so size + count never compete for the
+                                // row's width and no label is squeezed
+                                // into truncation (Note 14).
+                                Text(
+                                    pile.countLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             Text(
                                 Formatters.bytes(pile.bytes),
