@@ -228,15 +228,14 @@ fun ThumbnailQueueScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Thumbnail queue", style = MaterialTheme.typography.titleLarge, maxLines = if (androidLayout) 1 else Int.MAX_VALUE, overflow = if (androidLayout) TextOverflow.Ellipsis else TextOverflow.Clip)
+                    Text("Thumbnail queue", style = MaterialTheme.typography.titleLarge, maxLines = if (androidLayout) 2 else Int.MAX_VALUE)
                     Text(
                         "${(pendingCount - activeQueueIds.size).coerceAtLeast(0)} waiting · " +
                             activeQueueIds.size + " generating · " + pendingCount + " total" +
                             if (queuePaused) " · Paused" else "",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (androidLayout) 1 else Int.MAX_VALUE,
-                        overflow = if (androidLayout) TextOverflow.Ellipsis else TextOverflow.Clip
+                        maxLines = if (androidLayout) 2 else Int.MAX_VALUE
                     )
                     val remainingWork = (pendingCount - failedQueueIds.size).coerceAtLeast(0)
                     val queueEstimate = when {
@@ -256,8 +255,7 @@ fun ThumbnailQueueScreen(
                         queueEstimate,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = if (androidLayout) 1 else Int.MAX_VALUE,
-                        overflow = if (androidLayout) TextOverflow.Ellipsis else TextOverflow.Clip
+                        maxLines = if (androidLayout) 2 else Int.MAX_VALUE
                     )
                 }
                 TooltipIconButton(tooltip = "Scroll to top", onClick = { scope.launch { scrollState.animateScrollTo(0) } }) {

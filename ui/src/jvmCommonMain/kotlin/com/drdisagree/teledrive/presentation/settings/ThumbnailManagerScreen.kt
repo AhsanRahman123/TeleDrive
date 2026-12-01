@@ -601,7 +601,8 @@ fun ThumbnailManagerScreen(
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    // vc189 Note 14: the header wraps instead of clipping.
+                    maxLines = 2
                 )
                 OutlinedButton(
                     onClick = { showQueue = true },

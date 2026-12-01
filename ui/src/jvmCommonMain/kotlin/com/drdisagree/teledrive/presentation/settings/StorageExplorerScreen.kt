@@ -343,7 +343,8 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                     Text("Up")
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(currentRoot.name, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+                    // vc189 Note 14: the header wraps instead of clipping.
+                    Text(currentRoot.name, style = MaterialTheme.typography.titleSmall, maxLines = 2)
                     Text(
                         currentPath,
                         style = MaterialTheme.typography.labelSmall,

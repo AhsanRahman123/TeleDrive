@@ -448,22 +448,31 @@ fun CacheManagerScreen(
         ) {
             // Option C: one switch at the top across the four sections.
             // Same selectedTool values and tap behaviour as the old chips.
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)
+            // vc189 Note 14: the row is horizontally scrollable and each
+            // segment sizes to its label (no weight(1f) squeeze, no selected
+            // check icon eating label width), so "Thumbnails" is never
+            // clipped to "Thumbnai…" on narrow screens — the row scrolls
+            // instead of truncating a label.
+            Row(
+                modifier = Modifier.fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
             ) {
-                listOf(
-                    "CACHE" to "Cache",
-                    "THUMBNAILS" to "Thumbnails",
-                    "LOCAL_COPIES" to "Copies",
-                    "QUEUE" to "Queue"
-                ).forEachIndexed { index, (tool, label) ->
-                    SegmentedButton(
-                        selected = selectedTool == tool,
-                        onClick = { selectedTool = tool },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = 4),
-                        modifier = Modifier.weight(1f),
-                        label = { Text(label, maxLines = 1, softWrap = false) }
-                    )
+                SingleChoiceSegmentedButtonRow {
+                    listOf(
+                        "CACHE" to "Cache",
+                        "THUMBNAILS" to "Thumbnails",
+                        "LOCAL_COPIES" to "Copies",
+                        "QUEUE" to "Queue"
+                    ).forEachIndexed { index, (tool, label) ->
+                        SegmentedButton(
+                            selected = selectedTool == tool,
+                            onClick = { selectedTool = tool },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = 4),
+                            icon = {},
+                            label = { Text(label, maxLines = 1, softWrap = false) }
+                        )
+                    }
                 }
             }
             when (selectedTool) {
@@ -647,12 +656,12 @@ fun CacheManagerScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Thumbnail preparation queue", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // vc189 Note 14: headers wrap instead of clipping.
+                        Text("Thumbnail preparation queue", style = MaterialTheme.typography.labelMedium, maxLines = 2)
                         Text(
                             "$thumbnailQueueCount queued + running",
                             style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 2
                         )
                         Text(
                             thumbnailQueueEstimate,
