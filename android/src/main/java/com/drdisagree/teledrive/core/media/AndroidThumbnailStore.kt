@@ -443,10 +443,38 @@ class AndroidThumbnailStore(
         when {
             MimeTypes.isImage(mimeType) -> decodeImageThumbnail(file)
             MimeTypes.isVideo(mimeType) -> decodeVideoThumbnail(file)
+            // vc189 (Note 36): audio files thumbnail from their EMBEDDED
+            // COVER ART, through this same generator — same queue, same
+            // cache, same lifecycle (generate once, persist, cleared from
+            // Free up space -> Thumbnails) as every other kind. No embedded
+            // art -> null -> the row keeps its proper audio placeholder;
+            // a picture is never fabricated.
+            MimeTypes.isAudio(mimeType) -> decodeAudioArtwork(file)
             MimeTypes.isApk(mimeType, file.name) -> decodeApkIcon(file)
             else -> null
         }
     }.getOrNull()
+
+    /**
+     * The embedded cover art of a local audio file (vc189, Note 36), via
+     * the platform metadata retriever on the local file — the local-file
+     * route the sections' generator already uses for video frames. The
+     * picture bytes are decoded as-is; the caller's JPEG write and the
+     * manager's size accounting treat them like any other thumbnail.
+     */
+    private fun decodeAudioArtwork(file: File): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.embeddedPicture?.let { bytes ->
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+        } catch (failure: Exception) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
 
     private fun decodeApkIcon(file: File): Bitmap? {
         val bitmapFromPm = runCatching {
