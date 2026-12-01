@@ -66,15 +66,33 @@ class FileManifestPublisher(
             )
             AppResult.Success(Unit)
         } catch (e: TelegramException) {
-            AppResult.Failure(
-                if (e.isRateLimit) AppError.RateLimited(e.retryAfterSeconds ?: 0)
-                else AppError.TelegramError(e.code, e.message)
-            )
+            // vc189 Note 1 (H1b): Telegram already holds exactly this caption.
+            // That is the desired end state, so it is a success — treating it
+            // as a permanent failure poisoned every later drain of the row.
+            if (isNotModified(e.code, e.message)) {
+                AppResult.Success(Unit)
+            } else {
+                AppResult.Failure(
+                    if (e.isRateLimit) AppError.RateLimited(e.retryAfterSeconds ?: 0)
+                    else AppError.TelegramError(e.code, e.message)
+                )
+            }
         }
     }
 
     companion object {
         /** Synthetic code: the file has no channel message to caption-edit yet. */
         const val LOCAL_ONLY_CODE = -1
+
+        /**
+         * Only the exact not-modified wording counts (vc189 diagnosis (e)):
+         * any other 400-class error stays a real permanent failure.
+         */
+        fun isNotModified(code: Int, message: String): Boolean =
+            code in 400..499 && (
+                message.contains("MESSAGE_NOT_MODIFIED", ignoreCase = true) ||
+                    message.contains("message is not modified", ignoreCase = true) ||
+                    message.contains("message not modified", ignoreCase = true)
+                )
     }
 }

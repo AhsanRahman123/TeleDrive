@@ -42,11 +42,27 @@ class PublishOutboxDrainer(
     private val database: TeleDriveDatabase
 ) {
 
+    /** vc189 Note 1: richer drain result so the worker can tell progress from a stall. */
+    data class DrainOutcome(
+        val drained: Boolean,
+        val published: Int,
+        val total: Int,
+        val permanentFailures: Int = 0
+    ) {
+        val madeProgress: Boolean get() = published > 0
+    }
+
     suspend fun drain(
         isStopped: () -> Boolean,
         onProgress: suspend (published: Int, total: Int) -> Unit = { _, _ -> },
         onWaiting: suspend (secondsLeft: Int) -> Unit = {}
-    ): Boolean {
+    ): Boolean = drainOutcome(isStopped, onProgress, onWaiting).drained
+
+    suspend fun drainOutcome(
+        isStopped: () -> Boolean,
+        onProgress: suspend (published: Int, total: Int) -> Unit = { _, _ -> },
+        onWaiting: suspend (secondsLeft: Int) -> Unit = {}
+    ): DrainOutcome {
         var lastPublished = 0
         var lastTotal = 0
         SafeLog.d(
@@ -54,7 +70,7 @@ class PublishOutboxDrainer(
             "Drain started: ${fileDao.pendingPublishCount()} files and " +
                 "${folderDao.pendingPublishCount()} folders pending"
         )
-        val drained = drainOutbox(
+        val result = drainOutbox(
             isStopped = isStopped,
             onProgress = { publishedNow, total ->
                 lastPublished = publishedNow
@@ -65,25 +81,44 @@ class PublishOutboxDrainer(
         )
         SafeLog.d(
             TAG,
-            "Drain finished: drained=$drained, published $lastPublished of $lastTotal"
+            "Drain finished: drained=${result.drained}, published $lastPublished of $lastTotal"
         )
-        return drained
+        return DrainOutcome(
+            drained = result.drained,
+            published = lastPublished,
+            total = lastTotal,
+            permanentFailures = result.permanentFailures
+        )
     }
+
+    private data class DrainResult(val drained: Boolean, val permanentFailures: Int = 0)
 
     private suspend fun drainOutbox(
         isStopped: () -> Boolean,
         onProgress: suspend (published: Int, total: Int) -> Unit,
         onWaiting: suspend (secondsLeft: Int) -> Unit
-    ): Boolean {
-        if (!replayDeletes(isStopped)) return false
+    ): DrainResult {
+        // vc189 Note 1 fix 6: a failing delete group no longer blocks the file
+        // phase. Deletes are idempotent and stay queued for the next drain.
+        replayDeletes(isStopped)
+        if (isStopped()) return DrainResult(drained = false)
 
         val published = AtomicInteger(0)
+        var permanentFailures = 0
+        // One attempt per row per drain: a row that failed (or was deferred)
+        // is not re-fetched and re-attempted inside the same drain, so its
+        // attempt counter grows by at most one per drain and the loop always
+        // terminates even when nothing in a batch could be published.
+        val attempted = mutableSetOf<String>()
         while (true) {
-            if (isStopped()) return false
-            val batch = fileDao.pendingPublish(BATCH_SIZE)
+            if (isStopped()) return DrainResult(false, permanentFailures)
+            val batch = fileDao.pendingPublish(BATCH_SIZE).filter { it.id !in attempted }
             if (batch.isEmpty()) break
+            attempted += batch.map { it.id }
             onProgress(published.get(), published.get() + fileDao.pendingPublishCount())
-            if (!publishBatch(batch, published, isStopped, onProgress, onWaiting)) return false
+            val batchResult = publishBatch(batch, published, isStopped, onProgress, onWaiting)
+            permanentFailures += batchResult.permanentFailures
+            if (batchResult.stopDrain) return DrainResult(false, permanentFailures)
         }
 
         SafeLog.d(
@@ -91,29 +126,40 @@ class PublishOutboxDrainer(
             "Folder phase started: ${folderDao.pendingPublishCount()} folders pending"
         )
         repeat(MAX_FOLDER_PUSHES) {
-            if (folderDao.pendingPublishCount() == 0) return true
+            if (folderDao.pendingPublishCount() == 0) {
+                return DrainResult(drained = true, permanentFailures = permanentFailures)
+            }
             val before = folderSnapshot()
             val pushed = runCatching { folderStateSynchronizer.push() }
                 .onFailure { SafeLog.w(TAG, "Folder state push failed", it) }
                 .isSuccess
-            if (!pushed) return false
+            if (!pushed) return DrainResult(false, permanentFailures)
             database.inImmediateTransaction {
                 if (folderSnapshot() == before) folderDao.clearPendingPublish()
             }
         }
-        return folderDao.pendingPublishCount() == 0
+        return DrainResult(
+            drained = folderDao.pendingPublishCount() == 0,
+            permanentFailures = permanentFailures
+        )
     }
+
+    private data class BatchResult(
+        val stopDrain: Boolean,
+        val permanentFailures: Int = 0
+    )
 
     /**
      * Publishes one batch with up to [MAX_PARALLEL_PUBLISHES] caption edits in flight at
      * once. Everything on the publish path already tolerates concurrent callers: the
      * manifest publisher is stateless per file, the Telegram pacer serializes edit starts
      * and holds an account-wide flood deadline, and [clearIfUnchanged] seals each file
-     * inside its own transaction. Per-file outcomes match the old one-by-one loop exactly:
-     * success seals and clears the row, a short rate limit waits and retries the same
-     * file, a permanent rejection keeps the row pending and stops the drain, and a transient failure or an
-     * over-long rate limit stops the drain with unstarted files still flagged for the
-     * next run.
+     * inside its own transaction. Per-file outcomes (vc189 Note 1): success — including
+     * "caption already correct" — seals and clears the row, a short rate limit waits and
+     * retries the same file, a permanent rejection is recorded on that row alone
+     * (attempt counter + last error, dead-lettered at the cap) and never blocks the
+     * rest of the batch, and only a transient failure or an over-long rate limit stops
+     * the drain with unstarted files still flagged for the next run.
      */
     private suspend fun publishBatch(
         batch: List<FileEntity>,
@@ -121,10 +167,13 @@ class PublishOutboxDrainer(
         isStopped: () -> Boolean,
         onProgress: suspend (published: Int, total: Int) -> Unit,
         onWaiting: suspend (secondsLeft: Int) -> Unit
-    ): Boolean = coroutineScope {
+    ): BatchResult = coroutineScope {
         val slots = Semaphore(MAX_PARALLEL_PUBLISHES)
+        // Only drain-wide conditions (transient failure, over-long rate limit,
+        // stop request) may set this — never a single file's permanent failure.
         val aborted = AtomicBoolean(false)
         val deferred = AtomicInteger(0)
+        val permanentFailures = AtomicInteger(0)
         val publishedAtStart = published.get()
         val progressLock = Mutex()
 
@@ -170,20 +219,28 @@ class PublishOutboxDrainer(
                                     )
                                     deferred.incrementAndGet()
                                     return@withPermit
+                                } else if (isNotModified(error)) {
+                                    // Caption already correct (publisher also
+                                    // maps this, belt-and-braces): seal the row.
+                                    clearIfUnchanged(entity, accepted = true)
+                                    reportProgress()
+                                    return@withPermit
                                 } else if (isPermanent(error)) {
-                                    // Never dead-letter into silence: the row
-                                    // stays pending with its baseline intact,
-                                    // the failure is logged, and the drain
-                                    // stops so the scheduler retries with
-                                    // backoff instead of the caption edit
-                                    // being dropped forever.
+                                    // vc189 Note 1 fix 1+3: isolate the failure
+                                    // to this row. It stays pending with its
+                                    // baseline intact, the failure is recorded
+                                    // on the row (attempt counter + last error;
+                                    // at the cap the pending query deprioritises
+                                    // it into the Home failed-items surface),
+                                    // and every other file in the batch proceeds.
                                     SafeLog.w(
                                         TAG,
                                         "Caption publish permanently rejected for " +
                                             "${entity.id} (message ${entity.messageId}); " +
-                                            "keeping it pending for retry: $error"
+                                            "recording the failure and continuing: $error"
                                     )
-                                    aborted.set(true)
+                                    fileDao.recordPublishFailure(entity.id, error.toString())
+                                    permanentFailures.incrementAndGet()
                                     return@withPermit
                                 } else {
                                     aborted.set(true)
@@ -201,8 +258,17 @@ class PublishOutboxDrainer(
         // refetching the batch would spin forever. The scheduler retries
         // later; once the upload lands, the publish proceeds normally.
         val madeProgress = published.get() > publishedAtStart
-        !aborted.get() && !isStopped() && !(deferred.get() > 0 && !madeProgress)
+        BatchResult(
+            stopDrain = aborted.get() || isStopped() ||
+                (deferred.get() > 0 && !madeProgress && permanentFailures.get() == 0),
+            permanentFailures = permanentFailures.get()
+        )
     }
+
+    /** "Caption already correct" wording on a Telegram error (see publisher). */
+    private fun isNotModified(error: AppError): Boolean =
+        error is AppError.TelegramError &&
+            FileManifestPublisher.isNotModified(error.code, error.message)
 
     /**
      * Publishing one manifest ends in a `files`-table write, and every such
@@ -245,16 +311,36 @@ class PublishOutboxDrainer(
             val current = fileDao.byId(published.id) ?: return@inImmediateTransaction
             if (accepted && published.messageId != null) {
                 fileDao.setRemoteBase(published.id, FileBase.of(published).toText())
+                fileDao.resetPublishFailure(published.id)
             }
-            val unchanged = current.copy(
-                pendingPublish = published.pendingPublish,
-                remoteBase = published.remoteBase
-            ) == published
+            // vc189 Note 1 fix 5: compare only the fields the publisher owns.
+            // The old whole-row `==` let an unrelated concurrent rewrite (sync
+            // reconciliation touching remoteFileId/addedAt-adjacent fields)
+            // silently veto the clear, re-sending an identical caption forever.
+            val unchanged = publisherOwnedFieldsEqual(current, published)
             if (unchanged) {
                 fileDao.clearPendingPublish(published.id)
+            } else if (accepted) {
+                SafeLog.d(
+                    TAG,
+                    "Clear deferred for ${published.id}: a publisher-owned field " +
+                        "changed while its caption was being published"
+                )
             }
         }
     }
+
+    /**
+     * Exactly the manifest-relevant fields [FileManifestPublisher] sends:
+     * [FileBase] (name, folder, hidden/archived/favourite, trashedAt) plus the
+     * content hash and dimensions carried in the manifest.
+     */
+    private fun publisherOwnedFieldsEqual(current: FileEntity, published: FileEntity): Boolean =
+        FileBase.of(current) == FileBase.of(published) &&
+            current.contentHash == published.contentHash &&
+            current.width == published.width &&
+            current.height == published.height &&
+            current.durationMs == published.durationMs
 
     private suspend fun folderSnapshot() = Pair(
         folderDao.allFoldersAnyOwner().map { it.copy(pendingPublish = false) }.sortedBy { it.id },
@@ -265,26 +351,40 @@ class PublishOutboxDrainer(
      * Deleting a message that is already gone is accepted, so replaying after a crash costs
      * nothing.
      */
-    private suspend fun replayDeletes(isStopped: () -> Boolean): Boolean {
+    private suspend fun replayDeletes(isStopped: () -> Boolean) {
         while (true) {
-            if (isStopped()) return false
+            if (isStopped()) return
             val batch = pendingDeleteDao.oldest(BATCH_SIZE)
-            if (batch.isEmpty()) return true
+            if (batch.isEmpty()) return
 
+            var clearedAnyGroup = false
             for ((chatId, pending) in batch.groupBy { it.chatId }) {
+                if (isStopped()) return
                 val messageIds = pending.map { it.messageId }
                 try {
                     telegramClient.deleteMessages(chatId, messageIds)
                 } catch (e: TelegramException) {
                     if (e.code !in PERMANENT_CODES) {
-                        SafeLog.w(TAG, "Replaying ${messageIds.size} deletes failed", e)
-                        return false
+                        // vc189 Note 1 fix 6: this group stays queued for the
+                        // next drain, but it must not block other groups or
+                        // the file phase \u2014 deletes are idempotent.
+                        SafeLog.w(
+                            TAG,
+                            "Replaying ${messageIds.size} deletes failed; " +
+                                "leaving this group queued and continuing",
+                            e
+                        )
+                        continue
                     }
                     SafeLog.w(TAG, "Dropping unrepeatable delete: ${e.message}")
                 }
                 fileDao.deleteByIds(pending.map { it.fileId })
                 pendingDeleteDao.clear(chatId, messageIds)
+                clearedAnyGroup = true
             }
+            // If no group cleared, the next fetch would return the same batch:
+            // one pass per drain is enough, the next drain retries them.
+            if (!clearedAnyGroup) return
         }
     }
 
@@ -299,6 +399,8 @@ class PublishOutboxDrainer(
         const val INLINE_WAIT_LIMIT = 900
         const val WAIT_TICK_SECONDS = 15
         const val MAX_FOLDER_PUSHES = 3
+        /** Keep in sync with the literal cap in FileDao's pending/failed queries. */
+        const val MAX_PUBLISH_ATTEMPTS = 3
         const val INTERACTION_POLL_MS = 200L
         const val MAX_INTERACTION_WAIT_MS = 30_000L
         val PERMANENT_CODES = 400..499
