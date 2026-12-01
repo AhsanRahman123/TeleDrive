@@ -177,6 +177,57 @@ class DesktopDatabaseTest {
     }
 
     @Test
+    fun `gallery albums include audio folders with the audio file as cover`() = runBlocking {
+        val file = File.createTempFile("teledrive", ".db")
+        val database = openDatabase(file)
+        try {
+            database.folderDao().upsert(
+                FolderEntity(
+                    id = "music-album",
+                    chatId = 7L,
+                    parentId = null,
+                    name = "Music album",
+                    createdAt = 10L,
+                    modifiedAt = 50L
+                )
+            )
+            database.fileDao().upsert(
+                FileEntity(
+                    id = "song",
+                    folderId = "music-album",
+                    name = "song.mp3",
+                    sizeBytes = 3000L,
+                    mimeType = "audio/mpeg",
+                    category = FileCategory.AUDIO,
+                    localPath = null,
+                    contentHash = null,
+                    chatId = 7L,
+                    messageId = null,
+                    remoteFileId = null,
+                    remoteUniqueId = null,
+                    backupState = BackupState.NONE,
+                    durationMs = 180_000L,
+                    createdAt = 10L,
+                    modifiedAt = 50L,
+                    addedAt = 50L
+                )
+            )
+
+            val albums = database.fileDao()
+                .observeAlbumsScoped(showHidden = false, showArchived = false, chatId = 7L)
+                .first()
+
+            assertEquals(1, albums.size)
+            assertEquals("music-album", albums.single().folderId)
+            assertEquals(1, albums.single().itemCount)
+            assertEquals("song", albums.single().coverFileId)
+        } finally {
+            database.close()
+            file.delete()
+        }
+    }
+
+    @Test
     fun `thumbnail policy chooses the nearest folder rule and then file override`() = runBlocking {
         val file = File.createTempFile("teledrive", ".db")
         val database = openDatabase(file)

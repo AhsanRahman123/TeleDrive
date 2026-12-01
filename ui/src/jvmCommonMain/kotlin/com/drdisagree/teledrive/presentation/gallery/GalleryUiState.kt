@@ -9,7 +9,8 @@ import com.drdisagree.teledrive.presentation.components.SelectionCapabilities
 enum class GalleryMediaType {
     ALL,
     PHOTOS,
-    VIDEOS
+    VIDEOS,
+    AUDIO
 }
 
 data class GalleryFilters(

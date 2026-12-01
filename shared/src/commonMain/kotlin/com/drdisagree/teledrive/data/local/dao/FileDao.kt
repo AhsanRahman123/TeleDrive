@@ -685,14 +685,14 @@ interface FileDao {
                        WHERE c.folderId IS f.folderId
                          AND c.chatId IS :chatId
                          AND c.trashedAt IS NULL
-                         AND c.category IN ('IMAGE', 'VIDEO')
+                         AND c.category IN ('IMAGE', 'VIDEO', 'AUDIO')
                          AND (:showHidden = 1 OR c.isHidden = 0)
                          AND (:showArchived = 1 OR c.isArchived = 0)
                        ORDER BY c.modifiedAt DESC LIMIT 1) AS coverFileId
              FROM files f
              LEFT JOIN folders fo ON fo.id = f.folderId
              WHERE f.trashedAt IS NULL AND f.chatId IS :chatId
-               AND f.category IN ('IMAGE', 'VIDEO')
+               AND f.category IN ('IMAGE', 'VIDEO', 'AUDIO')
                AND (:showHidden = 1 OR f.isHidden = 0)
                AND (:showArchived = 1 OR f.isArchived = 0)
              GROUP BY f.folderId

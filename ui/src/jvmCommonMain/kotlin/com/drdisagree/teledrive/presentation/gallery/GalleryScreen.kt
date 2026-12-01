@@ -164,6 +164,7 @@ import com.drdisagree.teledrive.resources.gallery_view_grid
 import com.drdisagree.teledrive.resources.gallery_view_list
 import com.drdisagree.teledrive.resources.gallery_search_hint
 import com.drdisagree.teledrive.resources.gallery_tab_all
+import com.drdisagree.teledrive.resources.gallery_tab_audio
 import com.drdisagree.teledrive.resources.gallery_tab_photos
 import com.drdisagree.teledrive.resources.gallery_tab_videos
 import com.drdisagree.teledrive.resources.gallery_clear_filters
@@ -1083,6 +1084,11 @@ fun GalleryScreen(
                             selected = state.filters.mediaType == GalleryMediaType.VIDEOS,
                             onClick = { viewModel.setMediaTypeFilter(GalleryMediaType.VIDEOS) },
                             label = { Text(stringResource(Res.string.gallery_tab_videos)) }
+                        )
+                        FilterChip(
+                            selected = state.filters.mediaType == GalleryMediaType.AUDIO,
+                            onClick = { viewModel.setMediaTypeFilter(GalleryMediaType.AUDIO) },
+                            label = { Text(stringResource(Res.string.gallery_tab_audio)) }
                         )
                     }
                     FilterChip(

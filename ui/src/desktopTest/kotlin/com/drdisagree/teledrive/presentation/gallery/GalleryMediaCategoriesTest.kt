@@ -77,6 +77,63 @@ class GalleryMediaCategoriesTest {
     }
 
     @Test
+    fun `audio tab is a first-class section listing audio only`() {
+        assertEquals(
+            listOf(FileCategory.AUDIO),
+            mediaCategories(GalleryTab.AUDIO, GalleryMediaType.ALL)
+        )
+        // The tab sits between Videos and Albums in the selector order.
+        assertEquals(
+            listOf(
+                GalleryTab.ALL,
+                GalleryTab.PHOTOS,
+                GalleryTab.VIDEOS,
+                GalleryTab.AUDIO,
+                GalleryTab.ALBUMS
+            ),
+            GalleryTab.entries.toList()
+        )
+    }
+
+    @Test
+    fun `album view audio filter lists the folder's audio files`() {
+        // Album view keeps the tab at ALL; the Audio chip must still reach
+        // audio even though the ALL base set is images+videos.
+        assertEquals(
+            listOf(FileCategory.AUDIO),
+            mediaCategories(GalleryTab.ALL, GalleryMediaType.AUDIO)
+        )
+        assertEquals(
+            listOf(FileCategory.AUDIO),
+            mediaCategories(GalleryTab.ALBUMS, GalleryMediaType.AUDIO)
+        )
+    }
+
+    @Test
+    fun `audio tab conflicts with photo and video filters like other typed tabs`() {
+        assertEquals(
+            emptyList<FileCategory>(),
+            mediaCategories(GalleryTab.AUDIO, GalleryMediaType.PHOTOS)
+        )
+        assertEquals(
+            emptyList<FileCategory>(),
+            mediaCategories(GalleryTab.AUDIO, GalleryMediaType.VIDEOS)
+        )
+        assertEquals(
+            listOf(FileCategory.AUDIO),
+            mediaCategories(GalleryTab.AUDIO, GalleryMediaType.AUDIO)
+        )
+    }
+
+    @Test
+    fun `audio media type filter counts as an active filter`() {
+        assertTrue(
+            GalleryUiState(filters = GalleryFilters(mediaType = GalleryMediaType.AUDIO))
+                .hasActiveFilters
+        )
+    }
+
+    @Test
     fun `category order is stable with images before videos`() {
         GalleryTab.entries.forEach { tab ->
             val categories = mediaCategories(tab, GalleryMediaType.ALL)

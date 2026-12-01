@@ -115,9 +115,12 @@ private data class GalleryBrowseState(
  *
  * Note 37: the AUDIO tab is a first-class media section beside PHOTOS/VIDEOS,
  * populated with [FileCategory.AUDIO] only. The ALL/ALBUMS base set stays
- * images+videos, so the root All listing is byte-identical to before; the
- * album media-type filter has no AUDIO value, so inside an album the audio
- * tab's set is unreachable (the tab selector is not shown in album view).
+ * images+videos, so the root All listing is byte-identical to before. Inside
+ * an album the tab is stuck at the untyped ALL, so a chosen media-type filter
+ * decides on its own there — that is what lets the album view's Audio chip
+ * list the folder's audio files (the folder view for audios) even though the
+ * base set is images+videos. On a typed tab (PHOTOS/VIDEOS/AUDIO) the two
+ * sets still intersect, so a conflicting filter narrows to nothing.
  */
 fun mediaCategories(tab: GalleryTab, mediaType: GalleryMediaType): List<FileCategory> {
     val tabCategories = when (tab) {
@@ -129,11 +132,18 @@ fun mediaCategories(tab: GalleryTab, mediaType: GalleryMediaType): List<FileCate
     val mediaTypeCategories = when (mediaType) {
         GalleryMediaType.PHOTOS -> listOf(FileCategory.IMAGE)
         GalleryMediaType.VIDEOS -> listOf(FileCategory.VIDEO)
+        GalleryMediaType.AUDIO -> listOf(FileCategory.AUDIO)
         // ALL must contain every category any tab can show, AUDIO included,
         // or the intersection below would empty that tab's listing.
         GalleryMediaType.ALL -> listOf(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO)
     }
-    return tabCategories.filter { it in mediaTypeCategories }
+    return if (mediaType != GalleryMediaType.ALL &&
+        (tab == GalleryTab.ALL || tab == GalleryTab.ALBUMS)
+    ) {
+        mediaTypeCategories
+    } else {
+        tabCategories.filter { it in mediaTypeCategories }
+    }
 }
 
 private fun albumComparator(
