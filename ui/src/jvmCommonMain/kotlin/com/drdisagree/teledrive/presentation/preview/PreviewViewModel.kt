@@ -665,6 +665,15 @@ class PreviewViewModel(
                                 archiveDownloadReporter.progress(recordId, done)
                             }
                         )
+                    } else if (archiveFormats[file.id] == "7Z") {
+                        // vc189 (Note 2): remote 7z downloads by listing index.
+                        remoteArchiveService.extractEntryByIndex(
+                            file,
+                            step.entryIndex,
+                            onProgress = { done ->
+                                archiveDownloadReporter.progress(recordId, done)
+                            }
+                        )
                     } else {
                         remoteArchiveService.extractEntry(
                             file,
@@ -1062,6 +1071,10 @@ class PreviewViewModel(
                         entryIndex,
                         entry.name
                     )
+                } else if (archiveFormats[file.id] == "7Z") {
+                    // vc189 (Note 2): a remote 7z extracts by listing index —
+                    // the 7z backend has no name+occurrence route.
+                    remoteArchiveService.extractEntryToTempFileByIndex(file, entryIndex)
                 } else {
                     remoteArchiveService.extractEntryToTempFile(file, entry.name, occurrence)
                 }
@@ -1459,6 +1472,16 @@ class PreviewViewModel(
                                     format = local.format,
                                     entryIndex = step.entryIndex,
                                     entryName = step.entryName,
+                                    subFolderPath = step.subFolderPath.ifBlank { null },
+                                    onProgress = { done ->
+                                        archiveDownloadReporter.progress(recordId, done)
+                                    }
+                                )
+                            } else if (archiveFormats[file.id] == "7Z") {
+                                // vc189 (Note 2): remote 7z downloads by listing index.
+                                remoteArchiveService.extractEntryByIndex(
+                                    file = file,
+                                    entryIndex = step.entryIndex,
                                     subFolderPath = step.subFolderPath.ifBlank { null },
                                     onProgress = { done ->
                                         archiveDownloadReporter.progress(recordId, done)

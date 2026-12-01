@@ -71,7 +71,8 @@ class PreviewContentResolver(
             // A local-ONLY zip stays remote = false with the existing local-only message.
             emit(
                 if (content is PreviewContent.Archive &&
-                    (content.format == "ZIP" || content.format == "CBZ") &&
+                    (content.format == "ZIP" || content.format == "CBZ" ||
+                        content.format == "7Z") &&
                     file.hasRemoteCopy
                 ) {
                     content.copy(remote = true)
@@ -92,6 +93,13 @@ class PreviewContentResolver(
         // the whole archive is never downloaded just to list it.
         if (isZipFile(file)) {
             emit(remoteArchive(file))
+            return@flow
+        }
+
+        // vc189 (Note 2): a remote-only 7z browses the same way — the service
+        // reads its header through ranged reads and lists it from there.
+        if (isSevenZFile(file)) {
+            emit(remoteArchive(file, formatLabel = "7Z"))
             return@flow
         }
 
@@ -203,7 +211,15 @@ class PreviewContentResolver(
         file.mimeType == "application/vnd.comicbook+zip" ||
             file.extension.equals("cbz", ignoreCase = true)
 
-    private suspend fun remoteArchive(file: DriveFile): PreviewContent = try {
+    /** A remote 7z (vc189): browsed from its online copy like a ZIP, labelled "7Z". */
+    private fun isSevenZFile(file: DriveFile): Boolean =
+        file.mimeType == "application/x-7z-compressed" ||
+            file.extension.equals("7z", ignoreCase = true)
+
+    private suspend fun remoteArchive(
+        file: DriveFile,
+        formatLabel: String? = null
+    ): PreviewContent = try {
         val entries = remoteArchiveService.listEntries(file).map { entry ->
             ArchiveEntry(
                 name = entry.name,
@@ -213,7 +229,11 @@ class PreviewContentResolver(
                 modifiedAtMillis = entry.modifiedAtMillis
             )
         }
-        PreviewContent.Archive(entries, if (isCbzFile(file)) "CBZ" else "ZIP", remote = true)
+        PreviewContent.Archive(
+            entries,
+            formatLabel ?: if (isCbzFile(file)) "CBZ" else "ZIP",
+            remote = true
+        )
     } catch (failure: ArchiveException) {
         when (failure.kind) {
             ArchiveErrorKind.ENCRYPTED_FILE ->

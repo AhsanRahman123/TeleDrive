@@ -83,6 +83,11 @@ sealed interface ArchiveThumbState {
  * extraction temp. Local-only archives never reach this store (the preview
  * passes no archive file for them), for video exactly as for images.
  *
+ * vc189 (Note 2): 7z sessions run through this same store unchanged; the one
+ * 7z-specific guard is that an IMAGE fetch from a 7z session runs under the
+ * fetch deadline too, because a solid block can make one image extraction
+ * cost like a video's. ZIP image fetches keep the vc182 behaviour.
+ *
  * vc189 (Note 19): the video cap is 200 MiB uncompressed-only (policy), and
  * the 30 s deadline now wraps ONLY the frame grab — a local operation — never
  * the network extraction (a 50 MiB entry alone is ~17 s of transfer at
@@ -331,6 +336,27 @@ class ArchiveEntryThumbnailStore private constructor(
                         // CancellationException, never as either failure.
                         val outcome = runWithVideoFetchTimeout(videoFetchTimeoutMs) {
                             DecodedFrame(decodeVideoThumbnail(temp))
+                        }
+                        when {
+                            outcome == null -> {
+                                failureReason = "TIMEOUT"
+                                null
+                            }
+                            outcome.bitmap == null -> {
+                                failureReason = "DECODE_NULL"
+                                null
+                            }
+                            else -> outcome.bitmap
+                        }
+                    } else if (session.isSevenZ) {
+                        // vc189 (Note 2): extracting one entry of a solid 7z
+                        // can mean decompressing its whole block, so — unlike
+                        // ZIP image fetches, which keep today's unbounded-but-
+                        // tiny behaviour — a 7z image fetch runs under the
+                        // same deadline as a video frame grab, extract incl.
+                        val outcome = runWithVideoFetchTimeout(videoFetchTimeoutMs) {
+                            session.extractEntry(info, temp)
+                            DecodedFrame(decodeThumbnail(temp))
                         }
                         when {
                             outcome == null -> {

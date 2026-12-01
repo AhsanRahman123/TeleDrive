@@ -656,6 +656,50 @@ class ArchiveEntryThumbnailStoreTest {
     }
 
     @Test
+    fun `image entry of a remote 7z fetches through the 7z session backend`() {
+        // vc189 (Note 2): the store needs no 7z-specific wiring — the session
+        // carries the backend. The fixture is a REAL 7z (102 bytes, COPY
+        // method, one "pic.jpg" entry holding "fake jpg bytes"), embedded as
+        // Base64 because this module's test classpath has no 7z writer. The
+        // fetch must read the byte source through the 7z reader and reach
+        // image decode (which fails on host stubs -> DECODE_NULL), leaving
+        // no extraction temp behind.
+        val cacheDir = Files.createTempDirectory("archive-thumbs-sevenz").toFile()
+        try {
+            val sevenZBytes = java.util.Base64.getDecoder().decode(
+                "N3q8ryccAAJlZdJvDgAAAAAAAAA4AAAAAAAAAFx2arJmYWtlIGpwZyBieXRlcwEEBgABCQ4KAQsWxBoABwsBAAEBAAwOCgELFsQaAAgAAAUBEREAcABpAGMALgBqAHAAZwAAAAAA"
+            )
+            val telegram = CountingTelegram(sevenZBytes)
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            val content = "fake jpg bytes".toByteArray()
+            // A 7z listing records compressedBytes = 0 (unknown) — the row's
+            // own values, exactly as the UI would pass them.
+            val key = ArchiveEntryThumbnailPolicy.cacheKey(
+                "file-1", 0, content.size.toLong(), 0, 0
+            )
+            val archive7z = driveFile().copy(
+                name = "bundle.7z",
+                mimeType = "application/x-7z-compressed"
+            )
+
+            store.request(
+                key, archive7z, entryIndex = 0, entryName = "pic.jpg",
+                sizeBytes = content.size.toLong(), compressedBytes = 0
+            )
+            awaitState(store, key)
+
+            assertEquals(ArchiveThumbState.Failed, store.state(key).value)
+            assertTrue("7z fetch never read the byte source", telegram.readCalls.get() > 0)
+            assertEquals("DECODE_NULL", store.failureReason(key))
+            val thumbsDir = File(cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME)
+            val leftovers = thumbsDir.listFiles()?.map { it.name } ?: emptyList()
+            assertTrue("extraction temp left behind: $leftovers", leftovers.none { it.startsWith("extract-") })
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `out-of-set video performs zero telegram calls and is marked failed`() {
         val cacheDir = Files.createTempDirectory("archive-thumbs-rmvb").toFile()
         try {
