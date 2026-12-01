@@ -1,0 +1,51 @@
+package com.drdisagree.teledrive.presentation.transfers
+
+import com.drdisagree.teledrive.domain.model.TransferState
+import com.drdisagree.teledrive.domain.model.TransferTask
+
+/**
+ * vc189 Note 17 §5.3 (L8/L9): the Transfers header counts, as a pure function
+ * of row STATES only.
+ *
+ * The old header re-derived "running" from a 5-second `updatedAt` staleness
+ * window ticking every second, so a RUNNING row flipped running↔waiting as
+ * its last progress write aged — the counts flickered 0/4/5/6 with no real
+ * change — and the word was hard-coded "downloading" even for uploads.
+ *
+ * Here: running rows are counted by direction (uploads as "uploading",
+ * downloads — including report-only archive downloads, the widget's
+ * convention — as "downloading"), queued rows as "queued". Staleness still
+ * zeroes a displayed SPEED elsewhere; it never reclassifies a state here.
+ * Zero-count direction segments are omitted, so an upload-only queue's line
+ * never contains the word "downloading" at all.
+ */
+data class TransferHeaderCounts(
+    val uploading: Int,
+    val downloading: Int,
+    val queued: Int
+) {
+    /** The header line, e.g. "2 uploading · 3 queued · max 2". */
+    fun label(maxConcurrency: Int): String {
+        val parts = mutableListOf<String>()
+        if (uploading > 0) parts += "$uploading uploading"
+        if (downloading > 0) parts += "$downloading downloading"
+        parts += "$queued queued"
+        parts += "max $maxConcurrency"
+        return parts.joinToString(" · ")
+    }
+}
+
+fun transferHeaderCounts(active: List<TransferTask>): TransferHeaderCounts {
+    var uploading = 0
+    var downloading = 0
+    var queued = 0
+    for (task in active) {
+        when (task.state) {
+            TransferState.RUNNING ->
+                if (task.type.isIncoming || task.type.isReportOnly) downloading++ else uploading++
+            TransferState.QUEUED -> queued++
+            else -> Unit
+        }
+    }
+    return TransferHeaderCounts(uploading = uploading, downloading = downloading, queued = queued)
+}

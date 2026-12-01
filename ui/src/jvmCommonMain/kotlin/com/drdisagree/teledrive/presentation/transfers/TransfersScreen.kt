@@ -406,17 +406,11 @@ fun TransfersScreen(
                 transfer
             }
         }
-        // Count recent TDLib progress updates as active even when the one-second speed
-        // sampler has not produced a new rate yet.
-        val runningCount = visibleActive.count {
-            it.state == TransferState.RUNNING &&
-                speedClock - it.updatedAt <= SPEED_STALE_AFTER_MS
-        }
-        val waitingCount = visibleActive.count {
-            it.state == TransferState.RUNNING &&
-                speedClock - it.updatedAt > SPEED_STALE_AFTER_MS
-        }
-        val queuedCount = visibleActive.count { it.state == TransferState.QUEUED }
+        // vc189 Note 17 §5.3: header counts come from row states alone —
+        // the old 5 s staleness split flipped RUNNING rows running↔waiting
+        // every second (the 0/4/5/6 flicker) and hard-coded "downloading"
+        // for uploads. Staleness above still only zeroes a displayed speed.
+        val headerCounts = transferHeaderCounts(visibleActive)
         val visiblePaused = filterAndSort(state.paused)
         val visibleFailed = filterAndSort(state.failed)
         val visibleCompleted = filterAndSort(state.completed)
@@ -655,7 +649,7 @@ fun TransfersScreen(
                             )
                             if (visibleActive.isNotEmpty()) {
                                 Text(
-                                    "${runningCount} downloading · ${waitingCount} waiting · ${queuedCount} queued · max ${transferConcurrency}",
+                                    headerCounts.label(transferConcurrency),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -725,11 +719,21 @@ fun TransfersScreen(
                 }
             }
             section("active", activeTitle, visibleActive, activeTotal) { transfer ->
+                // vc189 Note 17 §0/§5.2: the row affordance reflects the row's
+                // REAL state — the old code hard-coded a Pause icon for every
+                // Active row, so QUEUED rows (which cannot be paused; they
+                // have not started) wore a Pause button and had no resume.
+                // RUNNING → Pause; QUEUED → Resume (kicks the worker, §5.2.1).
+                val isQueued = transfer.state == TransferState.QUEUED
                 TransferRow(
                     transfer = transfer,
-                    primaryIcon = Icons.Filled.Pause,
-                    primaryLabel = stringResource(Res.string.common_pause),
-                    onPrimary = { viewModel.pause(transfer.id) },
+                    primaryIcon = if (isQueued) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                    primaryLabel = stringResource(
+                        if (isQueued) Res.string.common_resume else Res.string.common_pause
+                    ),
+                    onPrimary = {
+                        if (isQueued) viewModel.resume(transfer.id) else viewModel.pause(transfer.id)
+                    },
                     onCancel = { viewModel.cancel(transfer.id) },
                     onPriorityChange = { viewModel.setPriority(transfer.id, it) },
                     onMoveToTop = if (transfer.type.isIncoming) {

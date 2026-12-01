@@ -890,6 +890,19 @@ private fun BubbleTransferRow(
                     modifier = Modifier.size(16.dp)
                 )
             }
+            // vc189 Note 17 §5.2.2: QUEUED rows get a real resume action too —
+            // resume(id) now kicks the worker for them (§5.2.1), which is the
+            // recovery path when a worker died with rows still queued.
+            TransferState.QUEUED -> IconButton(
+                onClick = { onResume(task.id) },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    Icons.Filled.PlayArrow,
+                    contentDescription = stringResource(Res.string.common_resume),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
             else -> Unit
         }
         if (
