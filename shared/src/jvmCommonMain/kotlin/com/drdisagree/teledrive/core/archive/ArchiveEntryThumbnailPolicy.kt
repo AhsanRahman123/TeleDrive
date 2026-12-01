@@ -13,8 +13,11 @@ import java.security.MessageDigest
  * approved by Pranto 2026-12-01) under the separate, larger [MAX_VIDEO_ENTRY_BYTES]
  * cap and restricted to the extension set stock Android frame APIs can actually
  * decode. SVG entries are still skipped (they keep the generic icon). A video
- * poster costs a whole-entry download per row, which is why the video cap, the
- * compressed-size cap and the store's per-fetch timeout all exist.
+ * poster costs a whole-entry download per row, which is why the video cap and
+ * the store's decode timeout exist. vc189 (Note 19): the cap is 200 MiB on the
+ * UNCOMPRESSED size only — the vc188 compressed-size half is gone, because
+ * compressed ≈ uncompressed for every real video codec, so that half only
+ * added a second silent way for an ordinary clip to lose its poster.
  */
 object ArchiveEntryThumbnailPolicy {
 
@@ -22,15 +25,17 @@ object ArchiveEntryThumbnailPolicy {
     const val MAX_ENTRY_BYTES: Long = 20L * 1024 * 1024
 
     /**
-     * Video entries larger than this never get a poster frame. 50 MiB is the
-     * largest whole-entry extraction cost the app already sanctions inside a
-     * ZIP (the in-zip PDF preview cap), and 2.5x the image cap — video is
-     * intrinsically larger, but a list row is automatic (unlike a deliberate
-     * playback tap), so it needs a stricter cap than playback has. Applied to
-     * BOTH the uncompressed size (the disk/temp cost of extraction) and the
-     * compressed size (the true network cost the ranged reader pulls).
+     * Video entries larger than this never get a poster frame (vc189, Note 19:
+     * raised 50 MiB -> 200 MiB, uncompressed size ONLY). The vc188 50 MiB cap
+     * excluded the median real phone video (a 1-minute 1080p MP4 is typically
+     * 100-200 MB), which made the poster feature invisible in the field while
+     * photos in the same archive worked. 200 MiB covers ordinary phone clips
+     * while still bounding the per-row whole-entry extraction cost; rows above
+     * it keep the generic icon. The compressed size is deliberately NOT capped
+     * (vc189): for real video codecs it tracks the uncompressed size, so a
+     * second cap only ever removed posters the first cap had already allowed.
      */
-    const val MAX_VIDEO_ENTRY_BYTES: Long = 50L * 1024 * 1024
+    const val MAX_VIDEO_ENTRY_BYTES: Long = 200L * 1024 * 1024
 
     /**
      * Headroom kept free beyond a video entry's own extraction temp, for the
@@ -102,7 +107,7 @@ object ArchiveEntryThumbnailPolicy {
     fun isImageEligibleByListing(entryName: String, sizeBytes: Long, isDirectory: Boolean): Boolean =
         !isDirectory && isImageEntryName(entryName) && sizeBytes in 1..MAX_ENTRY_BYTES
 
-    /** The video listing rule (vc188): retriever-supported kind under the 50 MiB cap. */
+    /** The video listing rule (vc188; cap raised in vc189): retriever-supported kind under the cap. */
     fun isVideoEligibleByListing(entryName: String, sizeBytes: Long, isDirectory: Boolean): Boolean =
         !isDirectory && isVideoEntryName(entryName) && sizeBytes in 1..MAX_VIDEO_ENTRY_BYTES
 
@@ -117,37 +122,31 @@ object ArchiveEntryThumbnailPolicy {
             isVideoEligibleByListing(entryName, sizeBytes, isDirectory)
 
     /**
-     * The listing pre-check with the entry's compressed size as well (vc188):
-     * for video entries the compressed size — the true network cost — must
-     * also fit the video cap, so an over-cap video row is ruled out with zero
-     * reads instead of after the session's directory parse. A negative
-     * compressed size (unknown) passes this half; the full [isEligible]
-     * re-check inside the fetch applies the same rule to the parsed record.
-     * Image entries are unaffected (their rule has no compressed half).
+     * The listing pre-check with the entry's compressed size available (vc188
+     * signature, kept for callers that carry it). vc189 (Note 19): the
+     * compressed size no longer participates in the decision at all — see
+     * [MAX_VIDEO_ENTRY_BYTES] — so this overload is exactly the 3-arg rule.
+     * The parameter stays because listing callers have the value at hand and
+     * cache keys (a different concern) still record it.
      */
     fun isEligibleByListing(
         entryName: String,
         sizeBytes: Long,
         compressedBytes: Long,
         isDirectory: Boolean
-    ): Boolean =
-        isImageEligibleByListing(entryName, sizeBytes, isDirectory) ||
-            (isVideoEligibleByListing(entryName, sizeBytes, isDirectory) &&
-                compressedBytes <= MAX_VIDEO_ENTRY_BYTES)
+    ): Boolean = isEligibleByListing(entryName, sizeBytes, isDirectory)
 
     /**
      * Full eligibility from the parsed central-directory record: the listing
-     * pre-check for the entry's kind (plus, for video, the compressed-size
-     * cap) plus the fields only [ZipEntryInfo] carries (compression method,
-     * encryption flag).
+     * pre-check for the entry's kind plus the fields only [ZipEntryInfo]
+     * carries (compression method, encryption flag).
      */
     fun isEligible(info: ZipEntryInfo): Boolean {
         val listingOk = when {
             isImageEntryName(info.name) ->
                 isImageEligibleByListing(info.name, info.sizeBytes, info.isDirectory)
             isVideoEntryName(info.name) ->
-                isVideoEligibleByListing(info.name, info.sizeBytes, info.isDirectory) &&
-                    info.compressedBytes <= MAX_VIDEO_ENTRY_BYTES
+                isVideoEligibleByListing(info.name, info.sizeBytes, info.isDirectory)
             else -> false
         }
         return listingOk &&

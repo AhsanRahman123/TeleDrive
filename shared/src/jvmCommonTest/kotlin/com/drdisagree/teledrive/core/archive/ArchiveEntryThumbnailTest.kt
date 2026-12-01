@@ -17,10 +17,13 @@ import org.junit.Test
 /**
  * vc182 item 6: the pure seams of on-demand archive-entry thumbnails — eligibility,
  * cache keys, and the one-parse-per-session guarantee the per-row path relies on.
- * vc188 (Note 9): video eligibility under the 50 MiB caps and the
+ * vc188 (Note 9): video eligibility under the size caps and the
  * retriever-supported extension set — including the deliberate reversal of the
  * vc182 `clip.mp4` ineligibility pin below (Pranto approved the feature
  * 2026-12-01; an in-set video is eligible now, an out-of-set one is not).
+ * vc189 (Note 19): the video cap is 200 MiB UNCOMPRESSED only — the compressed
+ * half is deliberately gone (pinned below), because the 50 MiB double cap is
+ * what silently removed posters for ordinary phone videos in the field.
  */
 class ArchiveEntryThumbnailTest {
 
@@ -92,42 +95,49 @@ class ArchiveEntryThumbnailTest {
     }
 
     @Test
-    fun `video size cap boundary is inclusive at fifty mebibytes`() {
+    fun `video size cap boundary is inclusive at two hundred mebibytes`() {
+        // vc189 (Note 19): 200 MiB, raised from vc188's 50 MiB — the old cap
+        // excluded the median real phone video, so posters never appeared.
+        // PLANTED-FAILURE NOTE: reverting MAX_VIDEO_ENTRY_BYTES to 50 MiB
+        // fails the value pin on the next line.
         val max = ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES
-        assertEquals(50L * 1024 * 1024, max)
+        assertEquals(200L * 1024 * 1024, max)
         assertTrue(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.mp4", sizeBytes = max)))
         assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.mp4", sizeBytes = max + 1)))
         assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.mp4", sizeBytes = 0)))
+        // A typical 1-minute 1080p phone clip (between the old and new caps)
+        // is eligible now — the exact field case vc188 dropped.
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.isEligible(
+                info(name = "clip.mp4", sizeBytes = 120L * 1024 * 1024)
+            )
+        )
         // The listing-level pre-check agrees, so oversize video rows never open a session.
         assertTrue(ArchiveEntryThumbnailPolicy.isEligibleByListing("clip.mp4", max, isDirectory = false))
         assertFalse(ArchiveEntryThumbnailPolicy.isEligibleByListing("clip.mp4", max + 1, isDirectory = false))
     }
 
     @Test
-    fun `video compressed size is capped too`() {
+    fun `video compressed size no longer disqualifies`() {
+        // vc189 (Note 19) deliberate reversal of the vc188 pin: the compressed
+        // half of the double cap is REMOVED. Compressed size above the cap —
+        // even above the uncompressed size — must not remove eligibility, in
+        // the full check or the listing pre-check. (For 7z entries the
+        // compressed size is not even known: the remote reader records 0.)
         val max = ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES
-        // Uncompressed within cap, compressed above it: ineligible in the full
-        // check, and already ineligible at the listing pre-check when the
-        // caller passes the compressed size through.
-        assertFalse(
+        assertTrue(
             ArchiveEntryThumbnailPolicy.isEligible(
                 info(name = "clip.mp4", sizeBytes = 1_000, compressedBytes = max + 1)
             )
         )
-        assertFalse(
+        assertTrue(
             ArchiveEntryThumbnailPolicy.isEligibleByListing(
                 "clip.mp4", sizeBytes = 1_000, compressedBytes = max + 1, isDirectory = false
             )
         )
-        // Compressed exactly at the cap stays eligible.
         assertTrue(
             ArchiveEntryThumbnailPolicy.isEligible(
-                info(name = "clip.mp4", sizeBytes = 1_000, compressedBytes = max)
-            )
-        )
-        assertTrue(
-            ArchiveEntryThumbnailPolicy.isEligibleByListing(
-                "clip.mp4", sizeBytes = 1_000, compressedBytes = max, isDirectory = false
+                info(name = "clip.mp4", sizeBytes = max, compressedBytes = Long.MAX_VALUE)
             )
         )
     }
@@ -149,7 +159,7 @@ class ArchiveEntryThumbnailTest {
 
     @Test
     fun `the video cap does not leak into the image rule`() {
-        // An image between the two caps is still ineligible: the 50 MiB cap is
+        // An image between the two caps is still ineligible: the video cap is
         // video-only.
         val betweenCaps = ArchiveEntryThumbnailPolicy.MAX_ENTRY_BYTES + 1
         assertTrue(betweenCaps <= ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES)

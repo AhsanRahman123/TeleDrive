@@ -8,8 +8,10 @@ import android.media.ThumbnailUtils
 import android.os.Build
 import android.util.Size
 import com.drdisagree.teledrive.core.archive.ArchiveEntryThumbnailPolicy
+import com.drdisagree.teledrive.core.archive.ArchiveException
 import com.drdisagree.teledrive.core.archive.ArchiveThumbnailSession
 import com.drdisagree.teledrive.core.archive.RemoteArchiveService
+import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.domain.model.DriveFile
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -76,12 +78,19 @@ sealed interface ArchiveThumbState {
  *
  * vc188 (Note 9): video entries of remote archives get a poster frame through
  * the same machinery — same session, same cache dir, same JPEG/LRU contract —
- * gated by the policy's video rules (retriever-supported extension, 50 MiB
- * caps on both sizes). A video fetch additionally preflights free space for
- * its whole-entry extraction temp and runs extract + frame-grab under a 30 s
- * timeout; a timeout is a FAILURE (remembered, placeholder kept), never a
- * scroll-away cancellation. Local-only archives never reach this store (the
- * preview passes no archive file for them), for video exactly as for images.
+ * gated by the policy's video rules (retriever-supported extension, size cap).
+ * A video fetch additionally preflights free space for its whole-entry
+ * extraction temp. Local-only archives never reach this store (the preview
+ * passes no archive file for them), for video exactly as for images.
+ *
+ * vc189 (Note 19): the video cap is 200 MiB uncompressed-only (policy), and
+ * the 30 s deadline now wraps ONLY the frame grab — a local operation — never
+ * the network extraction (a 50 MiB entry alone is ~17 s of transfer at
+ * 3 MB/s, so the vc188 whole-fetch timeout silently killed exactly the
+ * posters it was meant to allow). Extraction keeps the byte source's own
+ * per-range patience and scroll-away cancellation. Every Failed transition
+ * records a reason tag (see [failureReason]) and logs one SafeLog.w line, so
+ * a field report can name the drop point instead of just showing an icon.
  *
  * Generated JPEGs live in cacheDir/archive-thumbs/<key>.jpg under a hard 32 MiB
  * LRU cap. Failures are remembered for the process session only and never
@@ -108,6 +117,30 @@ class ArchiveEntryThumbnailStore private constructor(
 
     private val states = ConcurrentHashMap<String, MutableStateFlow<ArchiveThumbState>>()
     private val failedKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    // vc189 (Note 19): why each failed key failed — one short tag per key
+    // (OVER_CAP, FREE_SPACE, TIMEOUT, DECODE_NULL, WRITE_FAILED,
+    // EXTRACT:<kind>, INELIGIBLE[:<detail>]). Internal/test-visible so a
+    // failure is diagnosable without scraping log output.
+    private val failureReasons = ConcurrentHashMap<String, String>()
+
+    /** The recorded failure reason for [cacheKey], or null when it never failed. */
+    internal fun failureReason(cacheKey: String): String? = failureReasons[cacheKey]
+
+    /**
+     * The single funnel for every remembered-failure transition (vc189):
+     * records the reason, logs it once, remembers the key, publishes Failed.
+     */
+    private fun markFailed(
+        cacheKey: String,
+        flow: MutableStateFlow<ArchiveThumbState>,
+        reason: String
+    ) {
+        failureReasons[cacheKey] = reason
+        SafeLog.w(TAG, "Archive thumbnail failed [$reason]")
+        failedKeys += cacheKey
+        flow.value = ArchiveThumbState.Failed
+    }
 
     // In-flight fetches and their waiter counts, guarded by requestLock. A fetch
     // is cancelled when its waiter count drops back to zero.
@@ -152,8 +185,7 @@ class ArchiveEntryThumbnailStore private constructor(
      * [entryName], [sizeBytes] and [compressedBytes] are the listing's own values
      * for that entry: the listing-level eligibility pre-check runs on them
      * synchronously, before any session is opened, so an ineligible row (wrong
-     * kind, over the size cap — for video, over either size cap) causes zero
-     * byte-source reads. Pairs with [release].
+     * kind, over the size cap) causes zero byte-source reads. Pairs with [release].
      */
     fun request(
         cacheKey: String,
@@ -186,8 +218,17 @@ class ArchiveEntryThumbnailStore private constructor(
                 entryName, sizeBytes, compressedBytes, isDirectory = false
             )
         ) {
-            failedKeys += cacheKey
-            flow.value = ArchiveThumbState.Failed
+            // vc189: an over-cap video is the proven primary poster drop, so
+            // it gets its own tag instead of the generic ineligible one.
+            val reason = if (
+                ArchiveEntryThumbnailPolicy.isVideoEntryName(entryName) &&
+                sizeBytes > ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES
+            ) {
+                "OVER_CAP"
+            } else {
+                "INELIGIBLE"
+            }
+            markFailed(cacheKey, flow, reason)
             return
         }
         synchronized(requestLock) {
@@ -230,8 +271,18 @@ class ArchiveEntryThumbnailStore private constructor(
                 usedSession = session
                 val info = session.entries().getOrNull(entryIndex)
                 if (info == null || !ArchiveEntryThumbnailPolicy.isEligible(info)) {
-                    failedKeys += cacheKey
-                    flow.value = ArchiveThumbState.Failed
+                    val reason = when {
+                        info == null -> "INELIGIBLE"
+                        ArchiveEntryThumbnailPolicy.isVideoEntryName(info.name) &&
+                            info.sizeBytes > ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES ->
+                            "OVER_CAP"
+                        info.isEncrypted -> "INELIGIBLE:encrypted"
+                        info.method != ArchiveEntryThumbnailPolicy.METHOD_STORED &&
+                            info.method != ArchiveEntryThumbnailPolicy.METHOD_DEFLATE ->
+                            "INELIGIBLE:method"
+                        else -> "INELIGIBLE"
+                    }
+                    markFailed(cacheKey, flow, reason)
                     return@withPermit
                 }
                 // The session's parsed record is the authority on the entry's
@@ -252,8 +303,7 @@ class ArchiveEntryThumbnailStore private constructor(
                     // No room for the whole-entry extraction temp (which lives
                     // in thumbsDir — hence THIS directory's space, not the
                     // playback temp dir's): fail before extracting anything.
-                    failedKeys += cacheKey
-                    flow.value = ArchiveThumbState.Failed
+                    markFailed(cacheKey, flow, "FREE_SPACE")
                     return@withPermit
                 }
                 // The temp carries the entry's real extension, like the pager's
@@ -266,25 +316,41 @@ class ArchiveEntryThumbnailStore private constructor(
                     "$TEMP_PREFIX$cacheKey-thumb${thumbnailTempExtension(info.name)}"
                 )
                 try {
+                    var failureReason: String? = null
                     val bitmap = if (isVideo) {
-                        // Extract + frame-grab under the 30 s deadline (the
-                        // codebase's per-range Telegram patience): a timeout
-                        // comes back null and lands on the failure path below,
-                        // remembered like any other failure — it must NOT fall
-                        // into the CancellationException handler as a retryable
-                        // scroll-away. A real scroll-away still cancels out
-                        // through the helper as CancellationException.
-                        runWithVideoFetchTimeout(videoFetchTimeoutMs) {
-                            session.extractEntry(info, temp)
-                            decodeVideoThumbnail(temp)
+                        // vc189 (Note 19): extraction is NOT under the fetch
+                        // deadline any more — it is a whole-entry Telegram
+                        // download whose only bounds are the byte source's
+                        // per-range patience and scroll-away cancellation.
+                        session.extractEntry(info, temp)
+                        // The 30 s deadline covers ONLY the frame grab (a
+                        // local operation). The wrapper distinguishes a
+                        // deadline expiry (null outcome -> TIMEOUT) from a
+                        // decode that returned no frame (DECODE_NULL); a real
+                        // scroll-away still cancels out through the helper as
+                        // CancellationException, never as either failure.
+                        val outcome = runWithVideoFetchTimeout(videoFetchTimeoutMs) {
+                            DecodedFrame(decodeVideoThumbnail(temp))
+                        }
+                        when {
+                            outcome == null -> {
+                                failureReason = "TIMEOUT"
+                                null
+                            }
+                            outcome.bitmap == null -> {
+                                failureReason = "DECODE_NULL"
+                                null
+                            }
+                            else -> outcome.bitmap
                         }
                     } else {
                         session.extractEntry(info, temp)
-                        decodeThumbnail(temp)
+                        decodeThumbnail(temp).also {
+                            if (it == null) failureReason = "DECODE_NULL"
+                        }
                     }
                     if (bitmap == null) {
-                        failedKeys += cacheKey
-                        flow.value = ArchiveThumbState.Failed
+                        markFailed(cacheKey, flow, failureReason ?: "DECODE_NULL")
                         return@withPermit
                     }
                     // Frame-grabs (and, in principle, decodes) are blocking and
@@ -297,8 +363,7 @@ class ArchiveEntryThumbnailStore private constructor(
                         throw cancelled
                     }
                     if (!writeJpeg(bitmap, target)) {
-                        failedKeys += cacheKey
-                        flow.value = ArchiveThumbState.Failed
+                        markFailed(cacheKey, flow, "WRITE_FAILED")
                         return@withPermit
                     }
                 } finally {
@@ -318,8 +383,15 @@ class ArchiveEntryThumbnailStore private constructor(
                 // instead of being marked Failed for the whole process.
                 flow.value = ArchiveThumbState.Placeholder
             } else {
-                failedKeys += cacheKey
-                flow.value = ArchiveThumbState.Failed
+                // vc189: extraction/session failures carry their kind so the
+                // log names the drop point (ArchiveException kinds are the
+                // archive vocabulary; anything else reports its class name).
+                val reason = if (failure is ArchiveException) {
+                    "EXTRACT:${failure.kind}"
+                } else {
+                    "EXTRACT:${failure.javaClass.simpleName}"
+                }
+                markFailed(cacheKey, flow, reason)
             }
         }
     }
@@ -400,9 +472,12 @@ class ArchiveEntryThumbnailStore private constructor(
      * the upload picker's retriever pattern (frame at 1 s first — first frames
      * are frequently black — falling back to time 0, OPTION_CLOSEST_SYNC).
      * Any null/exception is the caller's ordinary decode failure: placeholder
-     * + type label, remembered for the process session.
+     * + type label, remembered for the process session. vc189 (Note 19): a
+     * swallowed exception is LOGGED before returning null — vc188's silent
+     * runCatching made decode failures indistinguishable from the cap and
+     * timeout drops in the field.
      */
-    private fun decodeVideoThumbnail(file: File): Bitmap? = runCatching {
+    private fun decodeVideoThumbnail(file: File): Bitmap? = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ThumbnailUtils.createVideoThumbnail(
                 file,
@@ -436,7 +511,10 @@ class ArchiveEntryThumbnailStore private constructor(
                 runCatching { retriever.release() }
             }
         }
-    }.getOrNull()
+    } catch (failure: Exception) {
+        SafeLog.w(TAG, "Video poster decode threw for ${file.name}", failure)
+        null
+    }
 
     /** Scales [bitmap] down to at most the decode target per side; returns it unchanged when already small. */
     private fun scaleDownToThumbnailTarget(bitmap: Bitmap): Bitmap {
@@ -538,7 +616,11 @@ class ArchiveEntryThumbnailStore private constructor(
 
     private fun cacheFile(cacheKey: String): File = File(thumbsDir, "$cacheKey$JPEG_SUFFIX")
 
+    /** Wraps a decode result so a timeout (null outcome) differs from a null frame. */
+    private class DecodedFrame(val bitmap: Bitmap?)
+
     companion object {
+        private const val TAG = "ArchiveThumbs"
         private const val MAX_CONCURRENT_FETCHES = 3
         private const val JPEG_QUALITY = 82
         private const val TEMP_PREFIX = "extract-"
@@ -553,10 +635,13 @@ class ArchiveEntryThumbnailStore private constructor(
         private const val FRAME_TIME_US = 1_000_000L
 
         /**
-         * Per-fetch deadline for a video entry's extract + frame-grab (vc188):
-         * 30 s is the codebase's existing per-range patience on Telegram
-         * (TelegramMediaByteSource's buffer timeout) — one consistent "how
-         * long we wait on Telegram" number.
+         * Deadline for a video entry's frame grab ONLY (vc188: whole fetch;
+         * vc189 Note 19: rescoped to the decode step, because the extraction
+         * half is a network download the deadline was never sized for). 30 s
+         * is the codebase's existing per-range patience on Telegram
+         * (TelegramMediaByteSource's buffer timeout). The frame APIs are
+         * blocking, so the deadline is judged when the decode call returns —
+         * it bounds the failure decision, it does not pre-empt the codec.
          */
         const val VIDEO_FETCH_TIMEOUT_MS: Long = 30_000L
 

@@ -48,9 +48,13 @@ import org.junit.Test
  * its extraction temp up even when decoding fails (host tests cannot decode —
  * the Android bitmap stubs fail — so a fetch here always ends in Failed, which
  * is exactly the cleanup path being pinned).
- * vc188 (Note 9): the same guarantees for video entries — the 50 MiB caps (both
- * sizes), the retriever-supported extension set, the extension-bearing temp
- * name, and the timeout-vs-cancellation distinction.
+ * vc188 (Note 9): the same guarantees for video entries — the size cap, the
+ * retriever-supported extension set, the extension-bearing temp name, and the
+ * timeout-vs-cancellation distinction.
+ * vc189 (Note 19): the cap is 200 MiB uncompressed-only (the compressed half
+ * is gone — pinned by its reversal test below), the 30 s deadline covers only
+ * the frame grab (a slow extraction must still reach decode — pinned below),
+ * and every failure records its reason tag (OVER_CAP / DECODE_NULL / ...).
  */
 class ArchiveEntryThumbnailStoreTest {
 
@@ -523,27 +527,129 @@ class ArchiveEntryThumbnailStoreTest {
 
             assertEquals(ArchiveThumbState.Failed, store.state(key).value)
             assertEquals("oversize video touched telegram", 0, telegram.totalCalls.get())
+            // vc189: the failure carries its reason — the cap drop is named,
+            // not silent (the vc188 field failure was undiagnosable).
+            assertEquals("OVER_CAP", store.failureReason(key))
         } finally {
             cacheDir.deleteRecursively()
         }
     }
 
     @Test
-    fun `video over the compressed cap performs zero telegram calls and is marked failed`() {
+    fun `video over the old compressed cap but under the uncompressed cap now fetches`() {
+        // vc189 (Note 19) reversal of the vc188 pin: the compressed-size half
+        // of the cap is REMOVED, so a video whose compressed size exceeds the
+        // cap (even the whole 200 MiB) is fetched like any eligible video —
+        // it reads the byte source and ends in Failed only because host
+        // bitmap stubs cannot grab a frame (reason DECODE_NULL).
         val cacheDir = Files.createTempDirectory("archive-thumbs-bigcomp").toFile()
         try {
-            val telegram = CountingTelegram(storedZip(listOf("clip.mp4" to byteArrayOf(1))))
+            val content = "fake mp4 bytes".toByteArray()
+            val telegram = CountingTelegram(storedZip(listOf("clip.mp4" to content)))
             val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
             val overCompressed = ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES + 1
-            val key = ArchiveEntryThumbnailPolicy.cacheKey("file-1", 0, 1_000, overCompressed, 0)
+            val key = ArchiveEntryThumbnailPolicy.cacheKey(
+                "file-1", 0, content.size.toLong(), overCompressed, 0
+            )
 
             store.request(
                 key, driveFile(), entryIndex = 0, entryName = "clip.mp4",
-                sizeBytes = 1_000, compressedBytes = overCompressed
+                sizeBytes = content.size.toLong(), compressedBytes = overCompressed
             )
+            awaitState(store, key)
 
             assertEquals(ArchiveThumbState.Failed, store.state(key).value)
-            assertEquals("compressed-over-cap video touched telegram", 0, telegram.totalCalls.get())
+            assertTrue(
+                "compressed-over-cap video was never fetched (compressed cap back?)",
+                telegram.readCalls.get() > 0
+            )
+            assertEquals("DECODE_NULL", store.failureReason(key))
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    /**
+     * TelegramClient like [CountingTelegram] but every part read sleeps
+     * [delayMs] first, so a whole-entry extraction takes far longer than a
+     * short fetch deadline while each individual read still succeeds.
+     */
+    private class SlowTelegram(
+        private val bytes: ByteArray,
+        private val delayMs: Long
+    ) {
+        val readCalls = AtomicInteger(0)
+
+        val client: TelegramClient = Proxy.newProxyInstance(
+            TelegramClient::class.java.classLoader,
+            arrayOf(TelegramClient::class.java),
+            InvocationHandler { _, method, args ->
+                val info = TelegramFileInfo(
+                    fileId = 7,
+                    sizeBytes = bytes.size.toLong(),
+                    localPath = null,
+                    isDownloadingCompleted = true,
+                    isDownloadingActive = false,
+                    downloadOffset = 0,
+                    downloadedPrefixSize = bytes.size.toLong()
+                )
+                when (method.name) {
+                    "resolveFile", "getFileInfo" -> info
+                    "readFilePart" -> {
+                        readCalls.incrementAndGet()
+                        Thread.sleep(delayMs)
+                        val offset = (args[1] as Number).toLong()
+                        val count = (args[2] as Number).toLong()
+                        if (offset >= bytes.size) ByteArray(0)
+                        else bytes.copyOfRange(
+                            offset.toInt(),
+                            minOf(offset + count, bytes.size.toLong()).toInt()
+                        )
+                    }
+                    "requestFileRange", "cancelFileDownload", "deleteLocalCopy" -> Unit
+                    "fileUpdates" -> flowOf(info)
+                    else -> throw UnsupportedOperationException(method.name)
+                }
+            }
+        ) as TelegramClient
+    }
+
+    @Test
+    fun `slow video extraction past the deadline still reaches decode`() {
+        // vc189 (Note 19) pin for the timeout rescope: every part read sleeps
+        // 400 ms and the store's deadline is 100 ms, so extraction alone far
+        // exceeds the deadline. Under the vc188 whole-fetch timeout this
+        // fetch died as a timeout; now extraction must complete and the
+        // fetch must reach the decode step — which fails on host stubs, so
+        // the recorded reason is DECODE_NULL, never TIMEOUT.
+        val cacheDir = Files.createTempDirectory("archive-thumbs-slowvideo").toFile()
+        try {
+            val content = "fake mp4 bytes".toByteArray()
+            val telegram = SlowTelegram(
+                storedZip(listOf("clip.mp4" to content)), delayMs = 400
+            )
+            val store = ArchiveEntryThumbnailStore.forCacheDir(
+                cacheDir, service(telegram.client), videoFetchTimeoutMs = 100
+            )
+            val key = ArchiveEntryThumbnailPolicy.cacheKey(
+                "file-1", 0, content.size.toLong(), content.size.toLong(), 0
+            )
+
+            store.request(
+                key, driveFile(), entryIndex = 0, entryName = "clip.mp4",
+                sizeBytes = content.size.toLong(), compressedBytes = content.size.toLong()
+            )
+            awaitState(store, key)
+
+            assertEquals(ArchiveThumbState.Failed, store.state(key).value)
+            assertTrue(
+                "extraction never read past the listing",
+                telegram.readCalls.get() >= 2
+            )
+            assertEquals(
+                "slow extraction was killed by the decode deadline",
+                "DECODE_NULL", store.failureReason(key)
+            )
         } finally {
             cacheDir.deleteRecursively()
         }
