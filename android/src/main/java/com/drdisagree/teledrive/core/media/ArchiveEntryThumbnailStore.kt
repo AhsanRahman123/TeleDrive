@@ -3,6 +3,7 @@ package com.drdisagree.teledrive.core.media
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.os.Build
 import android.util.Size
@@ -18,13 +19,36 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeout
+
+/**
+ * Runs [block] under a [timeoutMs] deadline for a video thumbnail fetch
+ * (vc188): a deadline expiry is converted to null — the caller treats null as
+ * a fetch FAILURE (remembered, placeholder kept) — while a genuine external
+ * cancellation (the row scrolled away, the fetch's Deferred was cancelled)
+ * propagates as [CancellationException] and is never converted, so a
+ * scroll-away stays retryable. Keeping the two apart is what stops a timed-out
+ * row from re-downloading on every recomposition and a scrolled-away row from
+ * being poisoned as failed. Internal so the distinction is pinned by tests.
+ */
+internal suspend fun <T> runWithVideoFetchTimeout(
+    timeoutMs: Long,
+    block: suspend () -> T
+): T? = try {
+    withTimeout(timeoutMs) { block() }
+} catch (timeout: TimeoutCancellationException) {
+    null
+}
 
 /** Per-key thumbnail state for one archive entry; the generic row icon covers Placeholder and Failed. */
 sealed interface ArchiveThumbState {
@@ -50,6 +74,15 @@ sealed interface ArchiveThumbState {
  * previous one (bounded memory — one open byte source — at the cost of a rare
  * re-parse if the user swipes back and forth between two archives).
  *
+ * vc188 (Note 9): video entries of remote archives get a poster frame through
+ * the same machinery — same session, same cache dir, same JPEG/LRU contract —
+ * gated by the policy's video rules (retriever-supported extension, 50 MiB
+ * caps on both sizes). A video fetch additionally preflights free space for
+ * its whole-entry extraction temp and runs extract + frame-grab under a 30 s
+ * timeout; a timeout is a FAILURE (remembered, placeholder kept), never a
+ * scroll-away cancellation. Local-only archives never reach this store (the
+ * preview passes no archive file for them), for video exactly as for images.
+ *
  * Generated JPEGs live in cacheDir/archive-thumbs/<key>.jpg under a hard 32 MiB
  * LRU cap. Failures are remembered for the process session only and never
  * retried until the app restarts; a failure leaves the row on its generic icon.
@@ -61,7 +94,8 @@ sealed interface ArchiveThumbState {
  */
 class ArchiveEntryThumbnailStore private constructor(
     private val thumbsDir: File,
-    private val remoteArchiveService: RemoteArchiveService
+    private val remoteArchiveService: RemoteArchiveService,
+    private val videoFetchTimeoutMs: Long = VIDEO_FETCH_TIMEOUT_MS
 ) {
 
     constructor(context: Context, remoteArchiveService: RemoteArchiveService) : this(
@@ -115,17 +149,19 @@ class ArchiveEntryThumbnailStore private constructor(
 
     /**
      * Asks for the thumbnail of the entry at [entryIndex] in [archiveFile]'s listing.
-     * [entryName] and [sizeBytes] are the listing's own values for that entry: the
-     * listing-level eligibility pre-check runs on them synchronously, before any
-     * session is opened, so an ineligible row (not an image, over the size cap)
-     * causes zero byte-source reads. Pairs with [release].
+     * [entryName], [sizeBytes] and [compressedBytes] are the listing's own values
+     * for that entry: the listing-level eligibility pre-check runs on them
+     * synchronously, before any session is opened, so an ineligible row (wrong
+     * kind, over the size cap — for video, over either size cap) causes zero
+     * byte-source reads. Pairs with [release].
      */
     fun request(
         cacheKey: String,
         archiveFile: DriveFile,
         entryIndex: Int,
         entryName: String,
-        sizeBytes: Long
+        sizeBytes: Long,
+        compressedBytes: Long
     ) {
         val flow = stateFlow(cacheKey)
         synchronized(requestLock) {
@@ -146,7 +182,10 @@ class ArchiveEntryThumbnailStore private constructor(
             flow.value = ArchiveThumbState.Failed
             return
         }
-        if (!ArchiveEntryThumbnailPolicy.isEligibleByListing(entryName, sizeBytes, isDirectory = false)) {
+        if (!ArchiveEntryThumbnailPolicy.isEligibleByListing(
+                entryName, sizeBytes, compressedBytes, isDirectory = false
+            )
+        ) {
             failedKeys += cacheKey
             flow.value = ArchiveThumbState.Failed
             return
@@ -195,12 +234,62 @@ class ArchiveEntryThumbnailStore private constructor(
                     flow.value = ArchiveThumbState.Failed
                     return@withPermit
                 }
+                // The session's parsed record is the authority on the entry's
+                // kind, not the row's claim.
+                val isVideo = ArchiveEntryThumbnailPolicy.isVideoEntryName(info.name)
+                if (isVideo && !ArchiveEntryThumbnailPolicy.videoThumbnailFitsInFreeSpace(
+                        info.sizeBytes, thumbsDir.usableSpace
+                    )
+                ) {
+                    // No room for the whole-entry extraction temp (which lives
+                    // in thumbsDir — hence THIS directory's space, not the
+                    // playback temp dir's): fail before extracting anything.
+                    failedKeys += cacheKey
+                    flow.value = ArchiveThumbState.Failed
+                    return@withPermit
+                }
                 thumbsDir.mkdirs()
-                val temp = File(thumbsDir, "$TEMP_PREFIX$cacheKey.tmp")
+                // The temp carries the entry's real extension, like the pager's
+                // createEntryTempFile: the video frame APIs key off the file
+                // they open, while image decode sniffs content, so one naming
+                // serves both kinds. The name still starts with TEMP_PREFIX,
+                // so the orphan sweep and its age threshold keep covering it.
+                val temp = File(
+                    thumbsDir,
+                    "$TEMP_PREFIX$cacheKey-thumb${thumbnailTempExtension(info.name)}"
+                )
                 try {
-                    session.extractEntry(info, temp)
-                    val bitmap = decodeThumbnail(temp)
-                    if (bitmap == null || !writeJpeg(bitmap, target)) {
+                    val bitmap = if (isVideo) {
+                        // Extract + frame-grab under the 30 s deadline (the
+                        // codebase's per-range Telegram patience): a timeout
+                        // comes back null and lands on the failure path below,
+                        // remembered like any other failure — it must NOT fall
+                        // into the CancellationException handler as a retryable
+                        // scroll-away. A real scroll-away still cancels out
+                        // through the helper as CancellationException.
+                        runWithVideoFetchTimeout(videoFetchTimeoutMs) {
+                            session.extractEntry(info, temp)
+                            decodeVideoThumbnail(temp)
+                        }
+                    } else {
+                        session.extractEntry(info, temp)
+                        decodeThumbnail(temp)
+                    }
+                    if (bitmap == null) {
+                        failedKeys += cacheKey
+                        flow.value = ArchiveThumbState.Failed
+                        return@withPermit
+                    }
+                    // Frame-grabs (and, in principle, decodes) are blocking and
+                    // non-cancellable: if the row scrolled away while one ran,
+                    // do not write a JPEG nobody is waiting for.
+                    try {
+                        currentCoroutineContext().ensureActive()
+                    } catch (cancelled: CancellationException) {
+                        bitmap.recycle()
+                        throw cancelled
+                    }
+                    if (!writeJpeg(bitmap, target)) {
                         failedKeys += cacheKey
                         flow.value = ArchiveThumbState.Failed
                         return@withPermit
@@ -297,6 +386,83 @@ class ArchiveEntryThumbnailStore private constructor(
         }
     }.getOrNull()
 
+    /**
+     * One poster frame for a video entry (vc188), at the archive decode target
+     * (256 px — NOT the gallery store's 512). The mechanism mirrors
+     * [AndroidThumbnailStore]'s video decode on API >= Q; below Q it follows
+     * the upload picker's retriever pattern (frame at 1 s first — first frames
+     * are frequently black — falling back to time 0, OPTION_CLOSEST_SYNC).
+     * Any null/exception is the caller's ordinary decode failure: placeholder
+     * + type label, remembered for the process session.
+     */
+    private fun decodeVideoThumbnail(file: File): Bitmap? = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ThumbnailUtils.createVideoThumbnail(
+                file,
+                Size(
+                    ArchiveEntryThumbnailPolicy.THUMBNAIL_SIZE_PX,
+                    ArchiveEntryThumbnailPolicy.THUMBNAIL_SIZE_PX
+                ),
+                null
+            )
+        } else {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file.absolutePath)
+                val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                    retriever.getScaledFrameAtTime(
+                        FRAME_TIME_US,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                        ArchiveEntryThumbnailPolicy.THUMBNAIL_SIZE_PX,
+                        ArchiveEntryThumbnailPolicy.THUMBNAIL_SIZE_PX
+                    ) ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } else {
+                    retriever.getFrameAtTime(
+                        FRAME_TIME_US,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                    )
+                }
+                // Invariant: no cached JPEG larger than the decode target per
+                // side — the unscaled fallbacks above can return full frames.
+                frame?.let { scaleDownToThumbnailTarget(it) }
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+    }.getOrNull()
+
+    /** Scales [bitmap] down to at most the decode target per side; returns it unchanged when already small. */
+    private fun scaleDownToThumbnailTarget(bitmap: Bitmap): Bitmap {
+        val target = ArchiveEntryThumbnailPolicy.THUMBNAIL_SIZE_PX
+        val largest = maxOf(bitmap.width, bitmap.height)
+        if (largest <= target) return bitmap
+        val scale = target.toFloat() / largest
+        val scaled = Bitmap.createScaledBitmap(
+            bitmap,
+            maxOf(1, (bitmap.width * scale).toInt()),
+            maxOf(1, (bitmap.height * scale).toInt()),
+            true
+        )
+        if (scaled !== bitmap) bitmap.recycle()
+        return scaled
+    }
+
+    /**
+     * The extraction temp's extension for [entryName]: the entry's own
+     * extension, alphanumerics only, length-capped like
+     * RemoteArchiveService.createEntryTempFile; ".tmp" when there is none.
+     */
+    private fun thumbnailTempExtension(entryName: String): String {
+        val raw = entryName.substringAfterLast('/').substringAfterLast('\\')
+            .substringAfterLast('.', "")
+        val clean = raw.filter { it.isLetterOrDigit() }
+        return if (clean.isNotEmpty() && clean.length <= MAX_TEMP_EXTENSION_LENGTH) {
+            ".$clean"
+        } else {
+            ".tmp"
+        }
+    }
+
     /** Writes [bitmap] as JPEG q82 to [target] via a temp file + rename, so readers never see a partial file. */
     private fun writeJpeg(bitmap: Bitmap, target: File): Boolean {
         val part = File(thumbsDir, target.name + PART_SUFFIX)
@@ -374,14 +540,28 @@ class ArchiveEntryThumbnailStore private constructor(
         private const val JPEG_SUFFIX = ".jpg"
         private const val EVICTION_CHECK_EVERY_WRITES = 8
         private const val MAX_CACHE_BYTES = 32L * 1024 * 1024
+        private const val MAX_TEMP_EXTENSION_LENGTH = 16
+
+        /** Poster-frame position for the pre-Q retriever path: 1 second in, in microseconds. */
+        private const val FRAME_TIME_US = 1_000_000L
+
+        /**
+         * Per-fetch deadline for a video entry's extract + frame-grab (vc188):
+         * 30 s is the codebase's existing per-range patience on Telegram
+         * (TelegramMediaByteSource's buffer timeout) — one consistent "how
+         * long we wait on Telegram" number.
+         */
+        const val VIDEO_FETCH_TIMEOUT_MS: Long = 30_000L
 
         /** Test seam: build a store over an explicit cache dir instead of a Context. */
         internal fun forCacheDir(
             cacheDir: File,
-            remoteArchiveService: RemoteArchiveService
+            remoteArchiveService: RemoteArchiveService,
+            videoFetchTimeoutMs: Long = VIDEO_FETCH_TIMEOUT_MS
         ): ArchiveEntryThumbnailStore = ArchiveEntryThumbnailStore(
             File(cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME),
-            remoteArchiveService
+            remoteArchiveService,
+            videoFetchTimeoutMs
         )
     }
 }

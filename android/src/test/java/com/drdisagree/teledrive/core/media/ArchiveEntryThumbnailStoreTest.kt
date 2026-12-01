@@ -30,10 +30,15 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -43,6 +48,9 @@ import org.junit.Test
  * its extraction temp up even when decoding fails (host tests cannot decode —
  * the Android bitmap stubs fail — so a fetch here always ends in Failed, which
  * is exactly the cleanup path being pinned).
+ * vc188 (Note 9): the same guarantees for video entries — the 50 MiB caps (both
+ * sizes), the retriever-supported extension set, the extension-bearing temp
+ * name, and the timeout-vs-cancellation distinction.
  */
 class ArchiveEntryThumbnailStoreTest {
 
@@ -279,7 +287,7 @@ class ArchiveEntryThumbnailStoreTest {
             val thumbsDir = File(cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME).apply { mkdirs() }
             File(thumbsDir, "$key.jpg").writeBytes(byteArrayOf(9, 9, 9))
 
-            store.request(key, driveFile(), entryIndex = 0, entryName = "pic.jpg", sizeBytes = 3)
+            store.request(key, driveFile(), entryIndex = 0, entryName = "pic.jpg", sizeBytes = 3, compressedBytes = 3)
 
             assertTrue(store.state(key).value is ArchiveThumbState.Ready)
             assertEquals("cache hit touched telegram", 0, telegram.totalCalls.get())
@@ -297,7 +305,7 @@ class ArchiveEntryThumbnailStoreTest {
             val oversize = ArchiveEntryThumbnailPolicy.MAX_ENTRY_BYTES + 1
             val key = ArchiveEntryThumbnailPolicy.cacheKey("file-1", 0, oversize, oversize, 0)
 
-            store.request(key, driveFile(), entryIndex = 0, entryName = "big.jpg", sizeBytes = oversize)
+            store.request(key, driveFile(), entryIndex = 0, entryName = "big.jpg", sizeBytes = oversize, compressedBytes = oversize)
 
             assertEquals(ArchiveThumbState.Failed, store.state(key).value)
             assertEquals("oversize entry touched telegram", 0, telegram.totalCalls.get())
@@ -319,7 +327,7 @@ class ArchiveEntryThumbnailStoreTest {
 
             store.request(
                 key, driveFile(), entryIndex = 0, entryName = "pic.jpg",
-                sizeBytes = content.size.toLong()
+                sizeBytes = content.size.toLong(), compressedBytes = content.size.toLong()
             )
             awaitState(store, key)
 
@@ -362,7 +370,7 @@ class ArchiveEntryThumbnailStoreTest {
             // the central-directory parse (and the session mutex) in flight.
             store.request(
                 keyA, driveFile(id = "file-A", remoteFileId = "remote-A"),
-                entryIndex = 0, entryName = "pic.jpg", sizeBytes = contentA.size.toLong()
+                entryIndex = 0, entryName = "pic.jpg", sizeBytes = contentA.size.toLong(), compressedBytes = contentA.size.toLong()
             )
             assertTrue(
                 "archive A fetch never reached its first read",
@@ -374,7 +382,7 @@ class ArchiveEntryThumbnailStoreTest {
             // proves B's sessionFor — and therefore A's close — has happened.
             store.request(
                 keyB, driveFile(id = "file-B", remoteFileId = "remote-B"),
-                entryIndex = 0, entryName = "pic.jpg", sizeBytes = contentB.size.toLong()
+                entryIndex = 0, entryName = "pic.jpg", sizeBytes = contentB.size.toLong(), compressedBytes = contentB.size.toLong()
             )
             awaitState(store, keyB)
             assertEquals(ArchiveThumbState.Failed, store.state(keyB).value)
@@ -395,7 +403,7 @@ class ArchiveEntryThumbnailStoreTest {
             val readsBeforeRetry = telegram.readCalls(71)
             store.request(
                 keyA, driveFile(id = "file-A", remoteFileId = "remote-A"),
-                entryIndex = 0, entryName = "pic.jpg", sizeBytes = contentA.size.toLong()
+                entryIndex = 0, entryName = "pic.jpg", sizeBytes = contentA.size.toLong(), compressedBytes = contentA.size.toLong()
             )
             awaitState(store, keyA)
             assertEquals(ArchiveThumbState.Failed, store.state(keyA).value)
@@ -424,7 +432,7 @@ class ArchiveEntryThumbnailStoreTest {
 
             store.request(
                 key, driveFile(), entryIndex = 0, entryName = "pic.jpg",
-                sizeBytes = content.size.toLong()
+                sizeBytes = content.size.toLong(), compressedBytes = content.size.toLong()
             )
             assertTrue(store.state(key).value is ArchiveThumbState.Ready)
             assertEquals("cache hit touched telegram", 0, telegram.totalCalls.get())
@@ -435,7 +443,7 @@ class ArchiveEntryThumbnailStoreTest {
             assertTrue(cached.delete())
             store.request(
                 key, driveFile(), entryIndex = 0, entryName = "pic.jpg",
-                sizeBytes = content.size.toLong()
+                sizeBytes = content.size.toLong(), compressedBytes = content.size.toLong()
             )
             // The stale Ready stays visible until the refetch settles, so wait
             // on the fetch itself, not on a state change.
@@ -484,7 +492,7 @@ class ArchiveEntryThumbnailStoreTest {
             // And the reset is functional: the next request refetches.
             store.request(
                 key, driveFile(), entryIndex = 0, entryName = "pic.jpg",
-                sizeBytes = content.size.toLong()
+                sizeBytes = content.size.toLong(), compressedBytes = content.size.toLong()
             )
             awaitFetchSettled(store, key)
             assertEquals(ArchiveThumbState.Failed, store.state(key).value)
@@ -495,5 +503,188 @@ class ArchiveEntryThumbnailStoreTest {
         } finally {
             cacheDir.deleteRecursively()
         }
+    }
+
+    // ---- video entries (vc188 Note 9) ----
+
+    @Test
+    fun `oversize video performs zero telegram calls and is marked failed`() {
+        val cacheDir = Files.createTempDirectory("archive-thumbs-bigvideo").toFile()
+        try {
+            val telegram = CountingTelegram(storedZip(listOf("big.mp4" to byteArrayOf(1))))
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            val oversize = ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES + 1
+            val key = ArchiveEntryThumbnailPolicy.cacheKey("file-1", 0, oversize, oversize, 0)
+
+            store.request(
+                key, driveFile(), entryIndex = 0, entryName = "big.mp4",
+                sizeBytes = oversize, compressedBytes = oversize
+            )
+
+            assertEquals(ArchiveThumbState.Failed, store.state(key).value)
+            assertEquals("oversize video touched telegram", 0, telegram.totalCalls.get())
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `video over the compressed cap performs zero telegram calls and is marked failed`() {
+        val cacheDir = Files.createTempDirectory("archive-thumbs-bigcomp").toFile()
+        try {
+            val telegram = CountingTelegram(storedZip(listOf("clip.mp4" to byteArrayOf(1))))
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            val overCompressed = ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES + 1
+            val key = ArchiveEntryThumbnailPolicy.cacheKey("file-1", 0, 1_000, overCompressed, 0)
+
+            store.request(
+                key, driveFile(), entryIndex = 0, entryName = "clip.mp4",
+                sizeBytes = 1_000, compressedBytes = overCompressed
+            )
+
+            assertEquals(ArchiveThumbState.Failed, store.state(key).value)
+            assertEquals("compressed-over-cap video touched telegram", 0, telegram.totalCalls.get())
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `out-of-set video performs zero telegram calls and is marked failed`() {
+        val cacheDir = Files.createTempDirectory("archive-thumbs-rmvb").toFile()
+        try {
+            val telegram = CountingTelegram(storedZip(listOf("clip.rmvb" to byteArrayOf(1))))
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            val key = ArchiveEntryThumbnailPolicy.cacheKey("file-1", 0, 1_000, 900, 0)
+
+            store.request(
+                key, driveFile(), entryIndex = 0, entryName = "clip.rmvb",
+                sizeBytes = 1_000, compressedBytes = 900
+            )
+
+            assertEquals(ArchiveThumbState.Failed, store.state(key).value)
+            assertEquals("out-of-set video touched telegram", 0, telegram.totalCalls.get())
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `eligible video fetch reads the entry and always deletes its extraction temp`() {
+        val cacheDir = Files.createTempDirectory("archive-thumbs-videofetch").toFile()
+        try {
+            val content = "fake mp4 bytes".toByteArray()
+            val telegram = CountingTelegram(storedZip(listOf("clip.mp4" to content)))
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            val key = ArchiveEntryThumbnailPolicy.cacheKey(
+                "file-1", 0, content.size.toLong(), content.size.toLong(), 0
+            )
+
+            store.request(
+                key, driveFile(), entryIndex = 0, entryName = "clip.mp4",
+                sizeBytes = content.size.toLong(), compressedBytes = content.size.toLong()
+            )
+            awaitState(store, key)
+
+            // Host bitmap/retriever stubs cannot grab a frame, so the fetch ends
+            // in Failed — but it must have read the entry, produced no cache
+            // file, and left no temp (the temp now carries the entry's
+            // extension: extract-<key>-thumb.mp4).
+            assertEquals(ArchiveThumbState.Failed, store.state(key).value)
+            assertTrue("video fetch never read the byte source", telegram.readCalls.get() > 0)
+            val thumbsDir = File(cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME)
+            val leftovers = thumbsDir.listFiles()?.map { it.name } ?: emptyList()
+            assertTrue("extraction temp left behind: $leftovers", leftovers.none { it.startsWith("extract-") })
+            assertTrue("failed video fetch wrote a cache file: $leftovers", leftovers.none { it.endsWith(".jpg") })
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `archive switch mid-video-fetch does not mark the key failed and a later request retries`() {
+        val cacheDir = Files.createTempDirectory("archive-thumbs-videoswitch").toFile()
+        try {
+            val contentA = "archive a video bytes".toByteArray()
+            val contentB = "archive b video bytes".toByteArray()
+            val telegram = BlockingFirstReadTelegram(
+                bytesByRemoteId = mapOf(
+                    "remote-A" to storedZip(listOf("clip.mp4" to contentA)),
+                    "remote-B" to storedZip(listOf("clip.mp4" to contentB))
+                ),
+                fileIdByRemoteId = mapOf("remote-A" to 71, "remote-B" to 72),
+                blockedFileId = 71
+            )
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            val keyA = ArchiveEntryThumbnailPolicy.cacheKey(
+                "file-A", 0, contentA.size.toLong(), contentA.size.toLong(), 0
+            )
+            val keyB = ArchiveEntryThumbnailPolicy.cacheKey(
+                "file-B", 0, contentB.size.toLong(), contentB.size.toLong(), 0
+            )
+
+            // Mirror of the MF-1 image test on the video path: A's fetch parks
+            // in its first read; opening B closes A's session underneath it.
+            store.request(
+                keyA, driveFile(id = "file-A", remoteFileId = "remote-A"),
+                entryIndex = 0, entryName = "clip.mp4",
+                sizeBytes = contentA.size.toLong(), compressedBytes = contentA.size.toLong()
+            )
+            assertTrue(
+                "archive A video fetch never reached its first read",
+                telegram.enteredFirstRead.await(10, TimeUnit.SECONDS)
+            )
+            store.request(
+                keyB, driveFile(id = "file-B", remoteFileId = "remote-B"),
+                entryIndex = 0, entryName = "clip.mp4",
+                sizeBytes = contentB.size.toLong(), compressedBytes = contentB.size.toLong()
+            )
+            awaitState(store, keyB)
+            assertEquals(ArchiveThumbState.Failed, store.state(keyB).value)
+
+            telegram.releaseFirstRead.countDown()
+            awaitFetchSettled(store, keyA)
+            assertEquals(
+                "superseded video fetch was marked Failed",
+                ArchiveThumbState.Placeholder, store.state(keyA).value
+            )
+
+            val readsBeforeRetry = telegram.readCalls(71)
+            store.request(
+                keyA, driveFile(id = "file-A", remoteFileId = "remote-A"),
+                entryIndex = 0, entryName = "clip.mp4",
+                sizeBytes = contentA.size.toLong(), compressedBytes = contentA.size.toLong()
+            )
+            awaitState(store, keyA)
+            assertEquals(ArchiveThumbState.Failed, store.state(keyA).value)
+            assertTrue(
+                "retry after archive switch never re-read the byte source",
+                telegram.readCalls(71) > readsBeforeRetry
+            )
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `video fetch timeout converts to failure while external cancellation propagates`() = runBlocking {
+        // A block that finishes inside the deadline returns its value.
+        assertEquals(42, runWithVideoFetchTimeout(5_000) { 42 })
+        // A block that outlives the deadline comes back null — the signal the
+        // store's video branch treats as a (remembered) failure, NOT as a
+        // scroll-away cancellation.
+        assertNull(runWithVideoFetchTimeout(100) { delay(30_000); 42 })
+        // A genuine external cancellation propagates as CancellationException
+        // and is never converted to the failure signal, so a scrolled-away
+        // row stays retryable.
+        val deferred = async { runWithVideoFetchTimeout(60_000) { delay(60_000); 42 } }
+        deferred.cancel()
+        var propagated = false
+        try {
+            deferred.await()
+        } catch (cancelled: CancellationException) {
+            propagated = true
+        }
+        assertTrue("external cancellation was swallowed by the timeout conversion", propagated)
     }
 }

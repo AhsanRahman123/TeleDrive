@@ -2138,8 +2138,13 @@ private fun ArchiveRow(
             archiveFile?.id, entryIndex, node.sizeBytes, node.compressedBytes, node.modifiedAtMillis
         ) {
             val file = archiveFile
+            // vc188 (Note 9): video entries join image entries on the thumbnail
+            // path — the policy's retriever-supported set and caps decide; the
+            // store fetches a poster frame instead of a decode. Everything else
+            // about the slot (fallback icon, lifecycle) is unchanged.
             if (file != null && entryIndex != null && !node.isDirectory &&
-                ArchiveEntryThumbnailPolicy.isImageEntryName(node.name)
+                (ArchiveEntryThumbnailPolicy.isImageEntryName(node.name) ||
+                    ArchiveEntryThumbnailPolicy.isVideoEntryName(node.name))
             ) {
                 ArchiveEntryThumbnailPolicy.cacheKey(
                     archiveFileId = file.id,
@@ -2198,6 +2203,7 @@ private fun ArchiveRow(
                     entryIndex = entryIndex,
                     entryName = node.name,
                     sizeBytes = node.sizeBytes,
+                    compressedBytes = node.compressedBytes,
                     cacheKey = thumbnailKey,
                     placeholder = genericIcon
                 )
@@ -2277,13 +2283,14 @@ private fun ArchiveEntryThumbnail(
     entryIndex: Int,
     entryName: String,
     sizeBytes: Long,
+    compressedBytes: Long,
     cacheKey: String,
     placeholder: @Composable () -> Unit
 ) {
     val state by store.state(cacheKey).collectAsStateWithLifecycle()
     var loadFailed by remember(cacheKey) { mutableStateOf(false) }
     LaunchedEffect(cacheKey) {
-        store.request(cacheKey, archiveFile, entryIndex, entryName, sizeBytes)
+        store.request(cacheKey, archiveFile, entryIndex, entryName, sizeBytes, compressedBytes)
     }
     DisposableEffect(cacheKey) {
         onDispose { store.release(cacheKey) }

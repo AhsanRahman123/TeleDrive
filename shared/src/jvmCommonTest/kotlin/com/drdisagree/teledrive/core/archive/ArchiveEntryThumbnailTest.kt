@@ -17,6 +17,10 @@ import org.junit.Test
 /**
  * vc182 item 6: the pure seams of on-demand archive-entry thumbnails — eligibility,
  * cache keys, and the one-parse-per-session guarantee the per-row path relies on.
+ * vc188 (Note 9): video eligibility under the 50 MiB caps and the
+ * retriever-supported extension set — including the deliberate reversal of the
+ * vc182 `clip.mp4` ineligibility pin below (Pranto approved the feature
+ * 2026-12-01; an in-set video is eligible now, an out-of-set one is not).
  */
 class ArchiveEntryThumbnailTest {
 
@@ -50,11 +54,135 @@ class ArchiveEntryThumbnailTest {
     }
 
     @Test
-    fun `directories and non-images are not eligible`() {
+    fun `directories and non-media are not eligible`() {
         assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "photos/", isDirectory = true)))
         assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "notes.txt")))
-        assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.mp4")))
         assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "noextension")))
+    }
+
+    // ---- video eligibility (vc188 Note 9) ----
+
+    @Test
+    fun `retriever-supported video extensions are eligible`() {
+        // vc188 reversal: vc182 pinned clip.mp4 as ineligible ("video posters
+        // are deliberately NOT eligible"); Note 9 makes in-set videos eligible
+        // under the video caps. This is Pranto's approved feature, not a drift.
+        assertTrue(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.mp4")))
+        assertTrue(ArchiveEntryThumbnailPolicy.isEligible(info(name = "movie.mkv")))
+        assertTrue(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.webm")))
+        assertTrue(ArchiveEntryThumbnailPolicy.isEligible(info(name = "a/b/clip.MOV")))
+        assertTrue(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.m2ts")))
+        assertTrue(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.3gp")))
+        assertTrue(ArchiveEntryThumbnailPolicy.isVideoEntryName("clip.mp4"))
+        assertFalse(ArchiveEntryThumbnailPolicy.isVideoEntryName("pic.jpg"))
+        assertFalse(ArchiveEntryThumbnailPolicy.isVideoEntryName("song.mp3"))
+    }
+
+    @Test
+    fun `video extensions the retriever cannot decode stay ineligible`() {
+        // MimeTypes maps these to a video mime type, but stock Android frame APIs cannot
+        // decode them: they keep the generic icon at zero reads.
+        assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.rmvb")))
+        assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.flv")))
+        assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.wmv")))
+        assertFalse(ArchiveEntryThumbnailPolicy.isVideoEntryName("clip.rmvb"))
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isEligibleByListing("clip.rmvb", 1_000, isDirectory = false)
+        )
+    }
+
+    @Test
+    fun `video size cap boundary is inclusive at fifty mebibytes`() {
+        val max = ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES
+        assertEquals(50L * 1024 * 1024, max)
+        assertTrue(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.mp4", sizeBytes = max)))
+        assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.mp4", sizeBytes = max + 1)))
+        assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.mp4", sizeBytes = 0)))
+        // The listing-level pre-check agrees, so oversize video rows never open a session.
+        assertTrue(ArchiveEntryThumbnailPolicy.isEligibleByListing("clip.mp4", max, isDirectory = false))
+        assertFalse(ArchiveEntryThumbnailPolicy.isEligibleByListing("clip.mp4", max + 1, isDirectory = false))
+    }
+
+    @Test
+    fun `video compressed size is capped too`() {
+        val max = ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES
+        // Uncompressed within cap, compressed above it: ineligible in the full
+        // check, and already ineligible at the listing pre-check when the
+        // caller passes the compressed size through.
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isEligible(
+                info(name = "clip.mp4", sizeBytes = 1_000, compressedBytes = max + 1)
+            )
+        )
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isEligibleByListing(
+                "clip.mp4", sizeBytes = 1_000, compressedBytes = max + 1, isDirectory = false
+            )
+        )
+        // Compressed exactly at the cap stays eligible.
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.isEligible(
+                info(name = "clip.mp4", sizeBytes = 1_000, compressedBytes = max)
+            )
+        )
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.isEligibleByListing(
+                "clip.mp4", sizeBytes = 1_000, compressedBytes = max, isDirectory = false
+            )
+        )
+    }
+
+    @Test
+    fun `video entries obey the same encryption method and directory tail rules`() {
+        assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.mp4", isEncrypted = true)))
+        assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.mp4", method = 9))) // BZIP2
+        assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "clip.mp4", method = 14))) // LZMA
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isEligible(info(name = "clips/", isDirectory = true))
+        )
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.isEligible(
+                info(name = "clip.mp4", method = ArchiveEntryThumbnailPolicy.METHOD_STORED)
+            )
+        )
+    }
+
+    @Test
+    fun `the video cap does not leak into the image rule`() {
+        // An image between the two caps is still ineligible: the 50 MiB cap is
+        // video-only.
+        val betweenCaps = ArchiveEntryThumbnailPolicy.MAX_ENTRY_BYTES + 1
+        assertTrue(betweenCaps <= ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES)
+        assertFalse(ArchiveEntryThumbnailPolicy.isEligible(info(name = "big.jpg", sizeBytes = betweenCaps)))
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isEligibleByListing("big.jpg", betweenCaps, isDirectory = false)
+        )
+    }
+
+    // ---- video free-space preflight (vc188) ----
+
+    @Test
+    fun `video thumbnail free-space preflight needs the entry plus the margin`() {
+        val margin = ArchiveEntryThumbnailPolicy.VIDEO_THUMBNAIL_SPACE_MARGIN_BYTES
+        assertEquals(16L * 1024 * 1024, margin)
+        val size = 10L * 1024 * 1024
+        assertTrue(ArchiveEntryThumbnailPolicy.videoThumbnailFitsInFreeSpace(size, size + margin))
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.videoThumbnailFitsInFreeSpace(size, size + margin + 1)
+        )
+        assertTrue(ArchiveEntryThumbnailPolicy.videoThumbnailFitsInFreeSpace(0, margin))
+        assertFalse(ArchiveEntryThumbnailPolicy.videoThumbnailFitsInFreeSpace(size, size))
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.videoThumbnailFitsInFreeSpace(size, size + margin - 1)
+        )
+        assertFalse(ArchiveEntryThumbnailPolicy.videoThumbnailFitsInFreeSpace(size, 0))
+        // Overflow safety, mirroring the playback predicate's pins.
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.videoThumbnailFitsInFreeSpace(Long.MAX_VALUE, Long.MAX_VALUE)
+        )
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.videoThumbnailFitsInFreeSpace(-1, Long.MAX_VALUE)
+        )
     }
 
     @Test
@@ -105,6 +233,19 @@ class ArchiveEntryThumbnailTest {
         val first = ArchiveEntryThumbnailPolicy.cacheKey("file-1", 3, 100, 90, 1234)
         val second = ArchiveEntryThumbnailPolicy.cacheKey("file-1", 4, 100, 90, 1234)
         assertNotEquals(first, second)
+    }
+
+    @Test
+    fun `cache keys are kind-blind and hold for a video entry`() {
+        // vc188: keys do not encode kind — a video entry's key follows the same
+        // stability / index-distinctness / metadata-sensitivity rules, and one
+        // entry index is exactly one entry, so no image key can collide with it.
+        val a = ArchiveEntryThumbnailPolicy.cacheKey("file-1", 5, 40_000_000, 38_000_000, 777)
+        val b = ArchiveEntryThumbnailPolicy.cacheKey("file-1", 5, 40_000_000, 38_000_000, 777)
+        assertEquals(a, b)
+        assertNotEquals(a, ArchiveEntryThumbnailPolicy.cacheKey("file-1", 6, 40_000_000, 38_000_000, 777))
+        assertNotEquals(a, ArchiveEntryThumbnailPolicy.cacheKey("file-1", 5, 40_000_001, 38_000_000, 777))
+        assertNotEquals(a, ArchiveEntryThumbnailPolicy.cacheKey("file-1", 5, 40_000_000, 38_000_000, 778))
     }
 
     @Test
