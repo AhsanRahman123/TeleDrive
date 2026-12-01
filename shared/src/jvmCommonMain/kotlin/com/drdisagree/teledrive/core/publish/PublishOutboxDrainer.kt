@@ -105,6 +105,7 @@ class PublishOutboxDrainer(
 
         val published = AtomicInteger(0)
         var permanentFailures = 0
+        var deferredTotal = 0
         // One attempt per row per drain: a row that failed (or was deferred)
         // is not re-fetched and re-attempted inside the same drain, so its
         // attempt counter grows by at most one per drain and the loop always
@@ -118,6 +119,7 @@ class PublishOutboxDrainer(
             onProgress(published.get(), published.get() + fileDao.pendingPublishCount())
             val batchResult = publishBatch(batch, published, isStopped, onProgress, onWaiting)
             permanentFailures += batchResult.permanentFailures
+            deferredTotal += batchResult.deferred
             if (batchResult.stopDrain) return DrainResult(false, permanentFailures)
         }
 
@@ -127,7 +129,10 @@ class PublishOutboxDrainer(
         )
         repeat(MAX_FOLDER_PUSHES) {
             if (folderDao.pendingPublishCount() == 0) {
-                return DrainResult(drained = true, permanentFailures = permanentFailures)
+                return DrainResult(
+                    drained = permanentFailures == 0 && deferredTotal == 0,
+                    permanentFailures = permanentFailures
+                )
             }
             val before = folderSnapshot()
             val pushed = runCatching { folderStateSynchronizer.push() }
@@ -139,14 +144,16 @@ class PublishOutboxDrainer(
             }
         }
         return DrainResult(
-            drained = folderDao.pendingPublishCount() == 0,
+            drained = folderDao.pendingPublishCount() == 0 &&
+                permanentFailures == 0 && deferredTotal == 0,
             permanentFailures = permanentFailures
         )
     }
 
     private data class BatchResult(
         val stopDrain: Boolean,
-        val permanentFailures: Int = 0
+        val permanentFailures: Int = 0,
+        val deferred: Int = 0
     )
 
     /**
@@ -261,7 +268,8 @@ class PublishOutboxDrainer(
         BatchResult(
             stopDrain = aborted.get() || isStopped() ||
                 (deferred.get() > 0 && !madeProgress && permanentFailures.get() == 0),
-            permanentFailures = permanentFailures.get()
+            permanentFailures = permanentFailures.get(),
+            deferred = deferred.get()
         )
     }
 
