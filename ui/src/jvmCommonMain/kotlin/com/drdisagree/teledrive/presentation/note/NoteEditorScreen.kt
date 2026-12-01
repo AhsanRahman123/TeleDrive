@@ -21,7 +21,9 @@ import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Redo
 import androidx.compose.material.icons.filled.StrikethroughS
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Title
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalIconButton
@@ -48,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import org.koin.compose.viewmodel.koinViewModel
@@ -68,7 +71,9 @@ import com.drdisagree.teledrive.resources.note_new
 import com.drdisagree.teledrive.resources.note_quote
 import com.drdisagree.teledrive.resources.note_save
 import com.drdisagree.teledrive.resources.note_strikethrough
+import com.drdisagree.teledrive.resources.note_redo
 import com.drdisagree.teledrive.resources.note_title_hint
+import com.drdisagree.teledrive.resources.note_undo
 import com.drdisagree.teledrive.presentation.common.CollectSnackbarMessages
 import com.drdisagree.teledrive.presentation.components.BottomBarSnackbarHost
 import com.drdisagree.teledrive.presentation.components.LoadingState
@@ -82,6 +87,21 @@ fun NoteEditorScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var body by remember(state.loading) { mutableStateOf(TextFieldValue(state.body)) }
+    // vc189 (Note 5): undo/redo history for the body. Keyed like `body` so a
+    // freshly loaded note starts with an empty history.
+    val history = remember(state.loading) { NoteEditHistory(body.toNoteSnapshot()) }
+    var canUndo by remember(state.loading) { mutableStateOf(false) }
+    var canRedo by remember(state.loading) { mutableStateOf(false) }
+    fun syncHistoryFlags() {
+        canUndo = history.canUndo
+        canRedo = history.canRedo
+    }
+    fun applyBodyChange(next: TextFieldValue, group: String?) {
+        body = next
+        history.record(next.toNoteSnapshot(), group, System.currentTimeMillis())
+        syncHistoryFlags()
+        viewModel.setBody(next.text)
+    }
 
     val linkText = stringResource(Res.string.note_link_text)
     val linkUrl = stringResource(Res.string.note_link_url)
@@ -162,17 +182,34 @@ fun NoteEditorScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             MarkdownToolbar(
                 enabled = !state.saving,
+                canUndo = canUndo,
+                canRedo = canRedo,
+                onUndo = {
+                    history.undo()?.let { snapshot ->
+                        body = snapshot.toTextFieldValue()
+                        viewModel.setBody(body.text)
+                    }
+                    syncHistoryFlags()
+                },
+                onRedo = {
+                    history.redo()?.let { snapshot ->
+                        body = snapshot.toTextFieldValue()
+                        viewModel.setBody(body.text)
+                    }
+                    syncHistoryFlags()
+                },
                 onAction = { action ->
-                    body = body.apply(action, linkText, linkUrl)
-                    viewModel.setBody(body.text)
+                    applyBodyChange(
+                        body.apply(action, linkText, linkUrl),
+                        group = null
+                    )
                 }
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             TextField(
                 value = body,
                 onValueChange = {
-                    body = it
-                    viewModel.setBody(it.text)
+                    applyBodyChange(it, group = NoteEditHistory.GROUP_TYPING)
                 },
                 placeholder = { Text(stringResource(Res.string.note_body_hint)) },
                 enabled = !state.saving,
@@ -186,8 +223,21 @@ fun NoteEditorScreen(
     }
 }
 
+private fun TextFieldValue.toNoteSnapshot(): NoteEditSnapshot =
+    NoteEditSnapshot(text, selection.min, selection.max)
+
+private fun NoteEditSnapshot.toTextFieldValue(): TextFieldValue =
+    TextFieldValue(text, TextRange(selectionStart, selectionEnd))
+
 @Composable
-private fun MarkdownToolbar(enabled: Boolean, onAction: (MarkdownAction) -> Unit) {
+private fun MarkdownToolbar(
+    enabled: Boolean,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onAction: (MarkdownAction) -> Unit
+) {
     val toolbarScrollState = rememberScrollState()
     Box(modifier = Modifier.fillMaxWidth()) {
             Row(
@@ -199,6 +249,12 @@ private fun MarkdownToolbar(enabled: Boolean, onAction: (MarkdownAction) -> Unit
             .padding(bottom = 8.dp)
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
+        ToolbarButton(Icons.Filled.Undo, Res.string.note_undo, enabled && canUndo) {
+            onUndo()
+        }
+        ToolbarButton(Icons.Filled.Redo, Res.string.note_redo, enabled && canRedo) {
+            onRedo()
+        }
         ToolbarButton(Icons.Filled.FormatBold, Res.string.note_bold, enabled) {
             onAction(MarkdownAction.Wrap("**"))
         }
