@@ -237,6 +237,14 @@ class ArchiveEntryThumbnailStore private constructor(
                 // The session's parsed record is the authority on the entry's
                 // kind, not the row's claim.
                 val isVideo = ArchiveEntryThumbnailPolicy.isVideoEntryName(info.name)
+                // The cache dir must exist BEFORE the video preflight below
+                // reads its usable space: File.getUsableSpace() on a directory
+                // that does not exist yet is 0, so on a fresh (or externally
+                // cleared) cache dir every video fetch would fail the
+                // preflight and be remembered as Failed without ever reaching
+                // extraction — including one whose session is then superseded
+                // mid-flight, which must stay retryable instead.
+                thumbsDir.mkdirs()
                 if (isVideo && !ArchiveEntryThumbnailPolicy.videoThumbnailFitsInFreeSpace(
                         info.sizeBytes, thumbsDir.usableSpace
                     )
@@ -248,7 +256,6 @@ class ArchiveEntryThumbnailStore private constructor(
                     flow.value = ArchiveThumbState.Failed
                     return@withPermit
                 }
-                thumbsDir.mkdirs()
                 // The temp carries the entry's real extension, like the pager's
                 // createEntryTempFile: the video frame APIs key off the file
                 // they open, while image decode sniffs content, so one naming
