@@ -16,12 +16,13 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -30,9 +31,11 @@ import com.drdisagree.teledrive.presentation.components.TooltipIconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,6 +61,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
+import com.drdisagree.teledrive.presentation.components.liftedTopAppBarColors
+import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
+import com.drdisagree.teledrive.presentation.theme.space
 
 
 private fun formatThumbnailQueueEta(totalSeconds: Long): String {
@@ -74,10 +80,15 @@ private fun formatThumbnailQueueEta(totalSeconds: Long): String {
 private const val THUMBNAIL_QUEUE_PAGE_SIZE = 100
 private const val MAX_THUMBNAIL_ATTEMPTS = 5
 
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun ThumbnailQueueScreen(
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // True when a host screen (Free up space / Thumbnail manager) already
+    // supplies the page header: the queue then draws no TopAppBar of its
+    // own (one header layer per usage — see the verdict comment below).
+    embedded: Boolean = false
 ) {
     val androidLayout = LocalAndroidLayout.current
     val repository = koinInject<CacheRepository>()
@@ -210,7 +221,7 @@ fun ThumbnailQueueScreen(
                         offset = 0
                         queuePaused = false
                     }
-                }) { Text("Cancel all jobs") }
+                }) { Text("Cancel all jobs", maxLines = 1, softWrap = false) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmCancelAll = false }) { Text("Keep jobs") }
@@ -218,23 +229,130 @@ fun ThumbnailQueueScreen(
         )
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TooltipIconButton(tooltip = "Back", onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+    // vc189 Note 41 redesign: the standard section pattern used by the
+    // healthy sections (Transfers, Exclusions, Free up space) — a Scaffold
+    // whose TopAppBar owns the status-bar inset, the back button, the title
+    // and the single header action. The old hand-rolled Row put the title,
+    // two subtitle lines and three action buttons in one row with no
+    // insets at all: the title was squeezed into the remainder after
+    // 4 x 48 dp of buttons and the whole row started at the very top of
+    // the display, under the status bar. The queue counts and ETA that
+    // used to be crammed under the title now sit in a summary card in the
+    // content (the Free up space total-card pattern), and the scroll
+    // arrows move to the shared scroll-edge pill over the scrolling
+    // content (the Cache Manager / Settings pattern), keeping the same
+    // animateScrollTo actions.
+    //
+    // Per-usage header verdict (S20/Note 43 double-header family):
+    // - Standalone route (AppNavHost Route.ThumbnailQueue): this screen's
+    //   TopAppBar is the ONE header — NavHost draws none.
+    // - Embedded (Free up space "Queue" tab; Thumbnail manager's queue
+    //   view): the HOST's TopAppBar is the one header and this screen
+    //   draws NO header at all, like ThumbnailManagerScreen deliberately
+    //   does under its hosts. Both hosts already own back for this state
+    //   (CacheManager.navigateBackOneStep steps QUEUE -> THUMBNAILS;
+    //   ThumbnailManager reports the queue as internal-back state and its
+    //   AppBackHandler returns to the manager), and the queue's own back
+    //   and refresh survive as labelled in-flow buttons in the sub-header
+    //   row below (the S20 "Scan again" survival pattern).
+    val lifted by rememberToolbarLift(scrollState)
+
+    val refreshQueue: () -> Unit = {
+        scope.launch {
+            refreshing = true
+            queueLoadError = null
+            try {
+                pendingCount = repository.thumbnailQueueCount()
+                queuePaused = repository.thumbnailQueuePaused()
+                failedQueueIds = repository.thumbnailQueueFailedFileIds().toSet()
+                activeQueueIds = repository.thumbnailQueueActiveFileIds()
+                items = repository.thumbnailQueue(
+                    offset,
+                    THUMBNAIL_QUEUE_PAGE_SIZE,
+                    sortOrder.name
+                )
+                if (items.isEmpty() && pendingCount > 0) {
+                    queueLoadError =
+                        "The queue contains $pendingCount jobs, but this page returned no rows. " +
+                        "Use Select all to manage the durable jobs."
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Thumbnail queue", style = MaterialTheme.typography.titleLarge, maxLines = if (androidLayout) 2 else Int.MAX_VALUE)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                queueLoadError = error.message ?: "Unable to load thumbnail jobs."
+            } finally {
+                refreshing = false
+            }
+        }
+    }
+
+    Scaffold(
+        modifier = modifier,
+        topBar = {
+            if (!embedded) {
+                TopAppBar(
+                    colors = liftedTopAppBarColors(lifted),
+                    title = {
+                        Text("Thumbnail queue", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
+                    navigationIcon = {
+                        TooltipIconButton(tooltip = "Back", onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    },
+                    actions = {
+                        TooltipIconButton(tooltip = "Refresh queue", onClick = refreshQueue) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "Refresh queue")
+                        }
+                    }
+                )
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier.fillMaxSize().padding(
+                top = padding.calculateTopPadding(),
+                bottom = padding.calculateBottomPadding()
+            )
+        ) {
+            if (embedded) {
+                // No second header under the host's TopAppBar: the queue's
+                // back and refresh survive here as labelled in-flow
+                // buttons (S20 survival pattern), above the summary card.
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = space.lg),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Spacer(Modifier.width(space.xs))
+                        Text("Back", maxLines = 1, softWrap = false)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = refreshQueue) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh queue")
+                        Spacer(Modifier.width(space.xs))
+                        Text("Refresh queue", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+            // Queue summary card: the counts and ETA that used to be the
+            // header's squeezed subtitle lines, given the Free up space
+            // total-card treatment (headline stat, then supporting lines).
+            Card(
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = space.lg)
+                    .padding(top = space.sm)
+            ) {
+                Column(
+                    modifier = Modifier.padding(space.lg),
+                    verticalArrangement = Arrangement.spacedBy(space.xs)
+                ) {
                     Text(
                         "${(pendingCount - activeQueueIds.size).coerceAtLeast(0)} waiting · " +
                             activeQueueIds.size + " generating · " + pendingCount + " total" +
                             if (queuePaused) " · Paused" else "",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.headlineSmall,
                         maxLines = if (androidLayout) 2 else Int.MAX_VALUE
                     )
                     val remainingWork = (pendingCount - failedQueueIds.size).coerceAtLeast(0)
@@ -258,48 +376,10 @@ fun ThumbnailQueueScreen(
                         maxLines = if (androidLayout) 2 else Int.MAX_VALUE
                     )
                 }
-                TooltipIconButton(tooltip = "Scroll to top", onClick = { scope.launch { scrollState.animateScrollTo(0) } }) {
-                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Scroll to top")
-                }
-                TooltipIconButton(tooltip = "Scroll to bottom", onClick = {
-                    scope.launch { scrollState.animateScrollTo(scrollState.maxValue) }
-                }) {
-                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Scroll to bottom")
-                }
-                TooltipIconButton(tooltip = "Refresh queue", onClick = {
-                    scope.launch {
-                        refreshing = true
-                        queueLoadError = null
-                        try {
-                            pendingCount = repository.thumbnailQueueCount()
-                            queuePaused = repository.thumbnailQueuePaused()
-                            failedQueueIds = repository.thumbnailQueueFailedFileIds().toSet()
-                            activeQueueIds = repository.thumbnailQueueActiveFileIds()
-                            items = repository.thumbnailQueue(
-                                offset,
-                                THUMBNAIL_QUEUE_PAGE_SIZE,
-                                sortOrder.name
-                            )
-                            if (items.isEmpty() && pendingCount > 0) {
-                                queueLoadError =
-                                    "The queue contains $pendingCount jobs, but this page returned no rows. " +
-                                    "Use Select all to manage the durable jobs."
-                            }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: Exception) {
-                            queueLoadError = error.message ?: "Unable to load thumbnail jobs."
-                        } finally {
-                            refreshing = false
-                        }
-                    }
-                }) {
-                    Icon(Icons.Filled.Refresh, contentDescription = "Refresh queue")
-                }
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = space.lg, vertical = space.sm),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -308,8 +388,7 @@ fun ThumbnailQueueScreen(
                         "Changes the list order only; generation continues in its existing priority order.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
-                        maxLines = if (androidLayout) 2 else Int.MAX_VALUE,
-                        overflow = if (androidLayout) TextOverflow.Ellipsis else TextOverflow.Clip
+                        maxLines = if (androidLayout) 2 else Int.MAX_VALUE
                     )
                 }
                 ThumbnailQueueSortDropdown(
@@ -324,7 +403,7 @@ fun ThumbnailQueueScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(scrollState)
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .padding(horizontal = space.lg, vertical = space.sm)
                         .collectionCommandShortcuts(
                             focusRequester = commandFocusRequester,
                             onSelectAll = {
@@ -363,6 +442,13 @@ fun ThumbnailQueueScreen(
                     )
                 }
 
+                // S19/Note-14 rule: the selection count stands alone
+                // full-width; the actions get their own scrollable row with
+                // single-line, non-wrapping labels sized to their content.
+                Text(
+                    selectedIds.size.toString() + " selected",
+                    style = MaterialTheme.typography.labelLarge
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth().then(
                         if (androidLayout) Modifier.horizontalScroll(rememberScrollState()) else Modifier
@@ -370,12 +456,6 @@ fun ThumbnailQueueScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        selectedIds.size.toString() + " selected",
-                        modifier = if (androidLayout) Modifier else Modifier.weight(1f),
-                        maxLines = if (androidLayout) 1 else Int.MAX_VALUE,
-                        softWrap = !androidLayout
-                    )
                     OutlinedButton(
                         enabled = !selectingAll && pendingCount > 0,
                         onClick = {
@@ -388,18 +468,18 @@ fun ThumbnailQueueScreen(
                                 }
                             }
                         }
-                    ) { Text(if (selectingAll) "Selecting…" else "Select all", maxLines = if (androidLayout) 1 else Int.MAX_VALUE, softWrap = !androidLayout) }
+                    ) { Text(if (selectingAll) "Selecting…" else "Select all", maxLines = 1, softWrap = false) }
                     TextButton(
                         enabled = items.isNotEmpty(),
                         onClick = {
                             val pageIds = items.map { it.fileId }.toSet()
                             selectedIds = selectedIds + pageIds
                         }
-                    ) { Text("Select visible page", maxLines = if (androidLayout) 1 else Int.MAX_VALUE, softWrap = !androidLayout) }
+                    ) { Text("Select visible page", maxLines = 1, softWrap = false) }
                     TextButton(
                         enabled = selectedIds.isNotEmpty(),
                         onClick = { selectedIds = emptySet() }
-                    ) { Text("Clear selection", maxLines = if (androidLayout) 1 else Int.MAX_VALUE, softWrap = !androidLayout) }
+                    ) { Text("Clear selection", maxLines = 1, softWrap = false) }
                 }
 
                 Text(
@@ -420,7 +500,7 @@ fun ThumbnailQueueScreen(
                             }
                         }
                     ) {
-                        Text("Retry all failed (${failedQueueIds.size})")
+                        Text("Retry all failed (${failedQueueIds.size})", maxLines = 1, softWrap = false)
                     }
                 }
 
@@ -438,12 +518,12 @@ fun ThumbnailQueueScreen(
                                 queuePaused = repository.thumbnailQueuePaused()
                             }
                         }
-                    ) { Text(if (queuePaused) "Resume all" else "Pause all") }
+                    ) { Text(if (queuePaused) "Resume all" else "Pause all", maxLines = 1, softWrap = false) }
                     OutlinedButton(
                         enabled = pendingCount > 0,
                         modifier = Modifier.weight(1f),
                         onClick = { confirmCancelAll = true }
-                    ) { Text("Cancel all jobs") }
+                    ) { Text("Cancel all jobs", maxLines = 1, softWrap = false) }
                 }
 
                 Text(
@@ -454,22 +534,27 @@ fun ThumbnailQueueScreen(
 
                 if (selectedIds.isNotEmpty()) {
                     Text("Actions for all " + selectedIds.size + " selected jobs", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.then(
+                            if (androidLayout) Modifier.horizontalScroll(rememberScrollState()) else Modifier
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         OutlinedButton(onClick = {
                             val ids = selectedIds.toList()
                             scope.launch { repository.pauseThumbnailJobs(ids) }
-                        }) { Text("Pause selected") }
+                        }) { Text("Pause selected", maxLines = 1, softWrap = false) }
                         OutlinedButton(onClick = {
                             val ids = selectedIds.toList()
                             scope.launch { repository.resumeThumbnailJobs(ids) }
-                        }) { Text("Resume selected") }
+                        }) { Text("Resume selected", maxLines = 1, softWrap = false) }
                         OutlinedButton(onClick = {
                             val ids = selectedIds.toList()
                             scope.launch {
                                 repository.cancelThumbnailJobs(ids)
                                 selectedIds = emptySet()
                             }
-                        }) { Text("Cancel selected") }
+                        }) { Text("Cancel selected", maxLines = 1, softWrap = false) }
                         if (failedSelected.isNotEmpty()) {
                             OutlinedButton(onClick = {
                                 val ids = failedSelected.toList()
@@ -477,7 +562,7 @@ fun ThumbnailQueueScreen(
                                     repository.retryThumbnailJobs(ids)
                                     selectedIds = selectedIds - ids.toSet()
                                 }
-                            }) { Text("Retry failed") }
+                            }) { Text("Retry failed", maxLines = 1, softWrap = false) }
                         }
                     }
                 }
@@ -555,14 +640,21 @@ fun ThumbnailQueueScreen(
                         OutlinedButton(
                             enabled = offset > 0,
                             onClick = { offset = (offset - THUMBNAIL_QUEUE_PAGE_SIZE).coerceAtLeast(0) }
-                        ) { Text("Previous") }
+                        ) { Text("Previous", maxLines = 1, softWrap = false) }
                         OutlinedButton(
                             enabled = items.size == THUMBNAIL_QUEUE_PAGE_SIZE,
                             onClick = { offset += THUMBNAIL_QUEUE_PAGE_SIZE }
-                        ) { Text("Next") }
+                        ) { Text("Next", maxLines = 1, softWrap = false) }
                     }
                 }
                 }
+                // The header's old scroll-to-top/bottom buttons, in their
+                // standard place: the shared scroll-edge pill over the
+                // scrolling content (same ScrollState, same jumps).
+                DesktopScrollEdgeControls(
+                    state = scrollState,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 12.dp)
+                )
                 DesktopVerticalScrollbar(
                     state = scrollState,
                     modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 2.dp)
@@ -589,7 +681,7 @@ private fun ThumbnailQueueSortDropdown(
     }
     Box {
         androidx.compose.material3.OutlinedButton(onClick = { expanded = true }) {
-            Text("Sort: $label")
+            Text("Sort: $label", maxLines = 1, softWrap = false)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             ThumbnailQueueSort.entries.forEach { option ->
@@ -672,16 +764,16 @@ private fun ThumbnailQueueRow(
                 )
             }
             if (item.attempts >= MAX_THUMBNAIL_ATTEMPTS) {
-                TextButton(onClick = onRetry) { Text("Retry") }
-                TextButton(onClick = onCancel) { Text("Remove") }
+                TextButton(onClick = onRetry) { Text("Retry", maxLines = 1, softWrap = false) }
+                TextButton(onClick = onCancel) { Text("Remove", maxLines = 1, softWrap = false) }
             } else if (item.isPaused && !globallyPaused) {
-                TextButton(onClick = onResume) { Text("Resume") }
-                TextButton(onClick = onCancel) { Text("Cancel") }
+                TextButton(onClick = onResume) { Text("Resume", maxLines = 1, softWrap = false) }
+                TextButton(onClick = onCancel) { Text("Cancel", maxLines = 1, softWrap = false) }
             } else if (!globallyPaused) {
-                TextButton(onClick = onPause) { Text("Pause") }
-                TextButton(onClick = onCancel) { Text("Cancel") }
+                TextButton(onClick = onPause) { Text("Pause", maxLines = 1, softWrap = false) }
+                TextButton(onClick = onCancel) { Text("Cancel", maxLines = 1, softWrap = false) }
             } else {
-                TextButton(onClick = onCancel) { Text("Cancel") }
+                TextButton(onClick = onCancel) { Text("Cancel", maxLines = 1, softWrap = false) }
             }
         }
     }

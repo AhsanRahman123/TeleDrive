@@ -423,7 +423,8 @@ fun ThumbnailManagerScreen(
     if (showQueue) {
         ThumbnailQueueScreen(
             onBack = { showQueue = false },
-            modifier = modifier
+            modifier = modifier,
+            embedded = true
         )
         return
     }

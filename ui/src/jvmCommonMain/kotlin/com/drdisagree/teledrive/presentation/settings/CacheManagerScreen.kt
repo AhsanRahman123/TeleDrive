@@ -489,7 +489,8 @@ fun CacheManagerScreen(
                 )
                 "QUEUE" -> ThumbnailQueueScreen(
                     onBack = { selectedTool = "THUMBNAILS" },
-                    modifier = Modifier.weight(1f).fillMaxWidth()
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    embedded = true
                 )
                 else -> Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     Column(
