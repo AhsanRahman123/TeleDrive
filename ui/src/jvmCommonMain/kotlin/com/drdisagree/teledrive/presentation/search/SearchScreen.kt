@@ -104,8 +104,14 @@ fun SearchScreen(
     onBack: () -> Unit,
     onOpenFile: (String, PreviewSequence) -> Unit,
     onOpenFolder: (String, String?) -> Unit,
+    initialCategory: FileCategory? = null,
     viewModel: SearchViewModel = koinViewModel()
 ) {
+    // vc189 Note 12: opened from a Home category tile, Search starts with that
+    // category's filter chip already applied (the same filter the chips set).
+    LaunchedEffect(initialCategory) {
+        if (initialCategory != null) viewModel.setCategory(initialCategory)
+    }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val selectionModeEnabled by viewModel.selectionModeEnabled.collectAsStateWithLifecycle()
     val selectionMode = state.selectionMode || selectionModeEnabled

@@ -191,6 +191,7 @@ fun HomeScreen(
     onOpenCollection: (CollectionType) -> Unit,
     onOpenBackupSettings: () -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenSearchCategory: (FileCategory) -> Unit,
     onOpenGallery: () -> Unit,
     viewModel: HomeViewModel = koinViewModel()
 ) {
@@ -333,13 +334,17 @@ fun HomeScreen(
                             state.storage.associate { it.category to it.fileCount }
                         },
                         offlineBytes = state.offlineBytes,
-                        onOpenDownloads = {
-                            onOpenCollection(CollectionType.AVAILABLE_OFFLINE)
-                        },
+                        // vc189 Note 12: the Downloads tile is the Transfers
+                        // files section now, not the offline-files collection.
+                        onOpenDownloads = onOpenTransfers,
                         onOpenCategory = { category ->
                             when (category) {
+                                // Photos/Videos keep their Gallery route, as before.
                                 FileCategory.IMAGE, FileCategory.VIDEO -> onOpenGallery()
-                                else -> onOpenSearch()
+                                // Every other tile opens Search with that
+                                // category's filter pre-applied, so the tile
+                                // lands on the populated category section.
+                                else -> onOpenSearchCategory(category)
                             }
                         }
                     )
@@ -536,8 +541,8 @@ private fun SearchEntryPill(onClick: () -> Unit) {
  * Demo-2 category tiles, in the demo's order. Counts come only from the existing
  * storage state already on this screen (per-category file counts); a category with
  * no slice in that state shows no count rather than an invented number. Downloads
- * has no [FileCategory]: it is the on-device files view, so it opens the existing
- * Available Offline collection and shows the existing offline byte total.
+ * has no [FileCategory]: vc189 Note 12 makes it the Transfers files section, so
+ * it opens Transfers and shows the existing offline byte total as its detail.
  */
 @Composable
 private fun CategoryTiles(

@@ -58,8 +58,14 @@ sealed interface Route {
     @Serializable
     data object Transfers : Route
 
+    /**
+     * Search, optionally opened with a category filter already applied
+     * (vc189 Note 12: a Home category tile opens Search filtered to that
+     * category). [category] is a [com.drdisagree.teledrive.domain.model.FileCategory]
+     * name, or null for the plain unfiltered Search.
+     */
     @Serializable
-    data object Search : Route
+    data class Search(val category: String? = null) : Route
 
     @Serializable
     data object Trash : Route

@@ -15,6 +15,7 @@ import androidx.navigation.toRoute
 import org.koin.compose.viewmodel.koinViewModel
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.album_not_in_folder
+import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.presentation.channels.ChannelsScreen
 import com.drdisagree.teledrive.presentation.common.LocalOpenTransfers
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
@@ -104,7 +105,10 @@ fun AppNavHost(
                             Route.SettingsSection(SettingsSectionType.BACKUP.name)
                         )
                     },
-                    onOpenSearch = { navController.navigateOnce(Route.Search) },
+                    onOpenSearch = { navController.navigateOnce(Route.Search()) },
+                    onOpenSearchCategory = { category ->
+                        navController.navigateOnce(Route.Search(category.name))
+                    },
                     onOpenGallery = { navController.navigateOnce(Route.Gallery) }
                 )
             }
@@ -139,7 +143,7 @@ fun AppNavHost(
                     onOpenFile = { id, sequence ->
                         navController.navigateOnce(sequence.routeFor(id))
                     },
-                    onOpenSearch = { navController.navigateOnce(Route.Search) },
+                    onOpenSearch = { navController.navigateOnce(Route.Search()) },
                     onOpenTransfers = { navController.navigateOnce(Route.Transfers) },
                     onViewThumbnailQueue = { navController.navigateOnce(Route.ThumbnailQueue) },
                     onNewNote = { folderId ->
@@ -217,8 +221,12 @@ fun AppNavHost(
                 onBack = { navController.popBackStackOnce() }
             )
         }
-        composable<Route.Search> {
+        composable<Route.Search> { entry ->
+            val searchRoute = entry.toRoute<Route.Search>()
             SearchScreen(
+                initialCategory = searchRoute.category?.let { name ->
+                    FileCategory.entries.firstOrNull { it.name == name }
+                },
                 onBack = { navController.popBackStackOnce() },
                 onOpenFile = { id, sequence ->
                     navController.navigateOnce(sequence.routeFor(id))
