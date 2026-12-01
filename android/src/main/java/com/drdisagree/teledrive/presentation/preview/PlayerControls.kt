@@ -1520,7 +1520,7 @@ private val LocalOverVideo = compositionLocalOf { true }
  */
 @Composable
 private fun playerSurfaceColor(tokens: PlayerTokens, playerTheme: PlayerTheme): Color =
-    if (LocalOverVideo.current || playerTheme == PlayerTheme.LIGHT) {
+    if (LocalOverVideo.current || playerTheme == PlayerTheme.LIGHT || playerTheme == PlayerTheme.TRANSPARENT) {
         tokens.surface
     } else {
         MaterialTheme.colorScheme.surface
@@ -1528,7 +1528,7 @@ private fun playerSurfaceColor(tokens: PlayerTokens, playerTheme: PlayerTheme): 
 
 @Composable
 private fun playerContentColor(tokens: PlayerTokens, playerTheme: PlayerTheme): Color =
-    if (LocalOverVideo.current || playerTheme == PlayerTheme.LIGHT) {
+    if (LocalOverVideo.current || playerTheme == PlayerTheme.LIGHT || playerTheme == PlayerTheme.TRANSPARENT) {
         tokens.content
     } else {
         MaterialTheme.colorScheme.onSurface
@@ -1536,7 +1536,7 @@ private fun playerContentColor(tokens: PlayerTokens, playerTheme: PlayerTheme): 
 
 @Composable
 private fun playerSecondaryColor(tokens: PlayerTokens, playerTheme: PlayerTheme): Color =
-    if (LocalOverVideo.current || playerTheme == PlayerTheme.LIGHT) {
+    if (LocalOverVideo.current || playerTheme == PlayerTheme.LIGHT || playerTheme == PlayerTheme.TRANSPARENT) {
         tokens.secondary
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant

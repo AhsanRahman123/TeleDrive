@@ -9,7 +9,8 @@ import com.drdisagree.teledrive.domain.model.PlayerTheme
 /** Which player token variant to resolve (design-system spec §3.6). */
 enum class PlayerTokenVariant {
     DARK,
-    LIGHT
+    LIGHT,
+    TRANSPARENT
 }
 
 /**
@@ -22,6 +23,7 @@ enum class PlayerTokenVariant {
 fun PlayerTheme.toPlayerTokenVariant(): PlayerTokenVariant = when (this) {
     PlayerTheme.DARK -> PlayerTokenVariant.DARK
     PlayerTheme.LIGHT -> PlayerTokenVariant.LIGHT
+    PlayerTheme.TRANSPARENT -> PlayerTokenVariant.TRANSPARENT
 }
 
 /**
@@ -77,6 +79,7 @@ data class PlayerTokens(
             when (variant) {
                 PlayerTokenVariant.DARK -> dark(colorScheme)
                 PlayerTokenVariant.LIGHT -> light(colorScheme)
+                PlayerTokenVariant.TRANSPARENT -> transparent(colorScheme)
             }
 
         /** Resolve tokens straight from the persisted [PlayerTheme] preference. */
@@ -92,6 +95,29 @@ data class PlayerTokens(
             secondary = Color.White.copy(alpha = SECONDARY_ALPHA),
             accent = colorScheme.primary,
             stageBackground = colorScheme.surfaceContainerLow,
+            sheetContainer = colorScheme.surfaceContainerLow
+        )
+
+        // vc189 Note 4: TRANSPARENT alphas — deliberately below DARK's so the
+        // video reads through the chrome (glass), while content stays white.
+        private const val TRANSPARENT_TOP_SCRIM_ALPHA = 0.18f
+        private const val TRANSPARENT_BOTTOM_SCRIM_ALPHA = 0.22f
+        private const val TRANSPARENT_SURFACE_ALPHA = 0.14f
+        private const val TRANSPARENT_SECONDARY_ALPHA = 0.75f
+        private const val TRANSPARENT_STAGE_ALPHA = 0.55f
+
+        /**
+         * TRANSPARENT variant (vc189 Note 4): translucent scrims/surface over
+         * the video. DARK and LIGHT values above are protected and unchanged.
+         */
+        fun transparent(colorScheme: ColorScheme): PlayerTokens = PlayerTokens(
+            scrimTop = Color.Black.copy(alpha = TRANSPARENT_TOP_SCRIM_ALPHA),
+            scrimBottom = Color.Black.copy(alpha = TRANSPARENT_BOTTOM_SCRIM_ALPHA),
+            surface = Color.Black.copy(alpha = TRANSPARENT_SURFACE_ALPHA),
+            content = Color.White,
+            secondary = Color.White.copy(alpha = TRANSPARENT_SECONDARY_ALPHA),
+            accent = colorScheme.primary,
+            stageBackground = colorScheme.surfaceContainerLow.copy(alpha = TRANSPARENT_STAGE_ALPHA),
             sheetContainer = colorScheme.surfaceContainerLow
         )
 

@@ -7,5 +7,8 @@ package com.drdisagree.teledrive.domain.model
  */
 enum class PlayerTheme {
     DARK,
-    LIGHT
+    LIGHT,
+
+    /** vc189 Note 4: glass/translucent chrome over the video — the video shows through. */
+    TRANSPARENT
 }
