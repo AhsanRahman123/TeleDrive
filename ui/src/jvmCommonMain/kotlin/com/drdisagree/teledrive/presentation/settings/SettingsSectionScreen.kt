@@ -1308,7 +1308,13 @@ private fun AppearanceSection(state: SettingsUiState, viewModel: SettingsViewMod
                 onChange = { value -> viewModel.update { it.copy(galleryGridSize = value) } }
             )
         }
-        add(visible = prefs.viewMode == ViewMode.LIST || prefs.galleryViewMode == ViewMode.LIST) {
+        // vc190 Note 5: this row must ALWAYS be present. It used to be gated on
+        // Files/Gallery being in LIST mode, so with both in GRID/DETAILS the row
+        // vanished while a persisted layoutDensity = COMPACT kept applying
+        // app-wide — a one-way trap with no way to turn compact off. Compact's
+        // consumers (FileListItem / FileDetailsItem / FolderRow) render in
+        // every view mode, so no view-mode state justifies hiding its switch.
+        add {
             SettingsSwitchRow(
                 title = stringResource(Res.string.settings_compact_layout),
                 subtitle = stringResource(Res.string.settings_tighter_list_rows_without),

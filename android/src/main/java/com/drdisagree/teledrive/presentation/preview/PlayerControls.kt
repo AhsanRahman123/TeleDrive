@@ -1290,11 +1290,14 @@ private fun AudioActionButton(
         contentColor = playerContentColor(tokens, playerTheme)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            // vc190 Note 6: chip padding/spacing/icon restored to the vc188
+            // values (12/9dp, 6dp, 18dp) — the vc189 trims inside the Note 31
+            // pill restructure had no per-place ask.
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(16.dp))
+            Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(18.dp))
             Text(text = label, style = MaterialTheme.typography.labelLarge)
             if (value != null) {
                 Text(
@@ -1342,8 +1345,10 @@ private fun TransportRow(
     }
     val cluster: @Composable () -> Unit = {
     Row(
-        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // vc190 Note 6: row padding/spacing restored to the vc188 values
+        // (12/6dp, 12dp) — see the AudioActionButton note above.
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(
@@ -1466,14 +1471,16 @@ private fun AspectButton(
         contentColor = playerContentColor(tokens, playerTheme)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            // vc190 Note 6: chip padding/spacing/icon restored to the vc188
+            // values (12/9dp, 6dp, 18dp) — see the AudioActionButton note above.
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = mode.icon,
                 contentDescription = mode.description,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(18.dp)
             )
             Text(text = mode.shortLabel, style = MaterialTheme.typography.labelLarge)
         }
