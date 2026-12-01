@@ -326,6 +326,7 @@ fun FilesScreen(
     // viewModel.setSort / state.sortField / state.sortDirection.
     var showSortRowMenu by remember { mutableStateOf(false) }
     var showViewMenu by remember { mutableStateOf(false) }
+    var showHeaderOverflow by remember { mutableStateOf(false) }
     var showAddMenu by remember { mutableStateOf(false) }
     var showMovePicker by remember { mutableStateOf(false) }
     var showCopyPicker by remember { mutableStateOf(false) }
@@ -454,6 +455,34 @@ fun FilesScreen(
                 icon = Icons.Filled.DeleteOutline
             ) { confirmTrash = true }
         )
+    }
+
+    // vc190 Note 1: the secondary normal-browsing header actions live in the
+    // MoreVert overflow menu (same ActionMenu pattern as the selection
+    // branch) so the TopAppBar stays inside its width budget and the title
+    // gets a real slot. Labels, icons, handlers and enable conditions are
+    // the exact ones the direct icon buttons carried.
+    val headerOverflowActions = buildList {
+        add(
+            MenuAction(
+                label = "Find empty files and folders",
+                icon = Icons.Outlined.FolderOff
+            ) { showEmptyItems = true }
+        )
+        add(
+            MenuAction(
+                label = "View thumbnail queue",
+                icon = Icons.Filled.CloudQueue
+            ) { onViewThumbnailQueue() }
+        )
+        if (state.folderId != null) {
+            add(
+                MenuAction(
+                    label = "Find duplicate files in this folder",
+                    icon = Icons.Filled.ContentCopy
+                ) { showDuplicateManager = true }
+            )
+        }
     }
 
     LaunchedEffect(selectionMode) {
@@ -766,7 +795,17 @@ fun FilesScreen(
                         // flips the same state the screen's own back flipped.
                         TopAppBar(
                             colors = liftedTopAppBarColors(lifted),
-                            title = { Text("Empty items") },
+                            title = {
+                                // vc190 Note 1: same maxLines guard as the
+                                // other titles in this file — this branch has
+                                // no actions today, so the guard is free
+                                // insurance against the crush family.
+                                Text(
+                                    text = "Empty items",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             navigationIcon = {
                                 TooltipIconButton(
                                     tooltip = stringResource(Res.string.common_back),
@@ -864,7 +903,17 @@ fun FilesScreen(
                     } else {
                         TopAppBar(
                             colors = liftedTopAppBarColors(lifted),
-                            title = { Text(stringResource(Res.string.files)) },
+                            title = {
+                                // vc190 Note 1: guard the title like the
+                                // selection-branch title above — without
+                                // maxLines, a narrow leftover slot soft-wraps
+                                // the title one character per line.
+                                Text(
+                                    text = stringResource(Res.string.files),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
                             navigationIcon = {
                                 TooltipIconButton(
                                     tooltip = stringResource(Res.string.common_back),
@@ -878,37 +927,23 @@ fun FilesScreen(
                                 }
                             },
                             actions = {
-                                TooltipIconButton(
-                                    tooltip = "Find empty files and folders",
-                                    onClick = { showEmptyItems = true }
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.FolderOff,
-                                        contentDescription = "Find empty files and folders"
-                                    )
-                                }
+                                // vc190 Note 1: Find empty files, the
+                                // thumbnail queue and (in a folder) Find
+                                // duplicates moved into the MoreVert
+                                // overflow at the end of this row
+                                // (headerOverflowActions) — as direct icons
+                                // the row totalled 7 x 48 dp of actions +
+                                // 48 dp back = 384 dp on a ~360 dp bar, and
+                                // the title was crushed into the leftover
+                                // slot. Select, Search, New folder and View
+                                // stay direct; RefreshAction self-gates to
+                                // 0 dp on pull-to-refresh platforms, so it
+                                // costs the phone-width budget nothing.
                                 TooltipIconButton(tooltip = stringResource(Res.string.common_select), onClick = viewModel::startSelectionMode) {
                                     Icon(
                                         Icons.Filled.CheckBoxOutlineBlank,
                                         contentDescription = stringResource(Res.string.common_select)
                                     )
-                                }
-                                TooltipIconButton(tooltip = "View thumbnail queue", onClick = onViewThumbnailQueue) {
-                                    Icon(
-                                        Icons.Filled.CloudQueue,
-                                        contentDescription = "View thumbnail queue"
-                                    )
-                                }
-                                if (state.folderId != null) {
-                                    TooltipIconButton(
-                                        tooltip = "Find duplicate files in this folder",
-                                        onClick = { showDuplicateManager = true }
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.ContentCopy,
-                                            contentDescription = "Find duplicate files"
-                                        )
-                                    }
                                 }
                                 RefreshAction(
                                     refreshing = refreshing,
@@ -959,6 +994,22 @@ fun FilesScreen(
                                             }
                                         )
                                     }
+                                }
+                                Box {
+                                    TooltipIconButton(
+                                        tooltip = stringResource(Res.string.common_actions),
+                                        onClick = { showHeaderOverflow = true }
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.MoreVert,
+                                            contentDescription = stringResource(Res.string.common_actions)
+                                        )
+                                    }
+                                    ActionMenu(
+                                        expanded = showHeaderOverflow,
+                                        onDismissRequest = { showHeaderOverflow = false },
+                                        actions = headerOverflowActions
+                                    )
                                 }
                                 // vc189 Note 39: the compact Sort icon that
                                 // used to sit here as the last header action
