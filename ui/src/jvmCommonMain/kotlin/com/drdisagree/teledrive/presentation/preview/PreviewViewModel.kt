@@ -290,6 +290,33 @@ class PreviewViewModel(
     }
 
     /**
+     * The archive-entry form of [loadLyricsForPath] (vc189 Note 37 glue,
+     * S17): [companionLyricsText] supplies the text of the same-name `.lrc`
+     * COMPANION ENTRY inside the same archive (the Android side resolves it
+     * through `ArchiveEntryThumbnailStore.syncedLyricsText`, which reads
+     * only that small entry — never a whole-archive download). The
+     * companion text enters [readLyrics] in the sidecar slot, so the
+     * priority is exactly the local-file one: embedded synced lyrics in
+     * the audio file itself first, then the companion `.lrc`, then
+     * embedded plain lyrics. A null companion (no `.lrc` entry, or it
+     * could not be read) leaves the temp-file flow untouched, including
+     * the on-disk sidecar check beside the temp file. The supplier is
+     * invoked inside the lyrics job, so its CancellationException
+     * propagates as job cancellation, never as a swallowed failure.
+     */
+    fun loadLyricsForPath(
+        key: String,
+        path: String,
+        companionLyricsText: suspend () -> String?
+    ) {
+        startLyricsLoad(key) {
+            val source = runCatching { LocalFileByteSource(File(path)) }.getOrNull()
+                ?: return@startLyricsLoad LyricsState.Unavailable
+            readLyrics(source, companionLyricsText() ?: sidecarLyricsText(path))
+        }
+    }
+
+    /**
      * The seam for S13's in-zip tag read (Note 36/37): lyrics text delivered
      * with an archive entry's cached metadata enters the same state the
      * local reads produce, so the lyrics view needs no second path.
