@@ -532,6 +532,13 @@ class TransferRepositoryImpl(
             val prefs = settingsRepository.preferences.first()
             transferScheduler.resume(prefs.allowMeteredTransfers)
             backupSessionTracker.refresh(transfer.backupSessionId)
+        } else if (transfer.state == TransferState.QUEUED) {
+            // vc189 Note 17 §5.2.1 (L6): a QUEUED row whose worker died gets a
+            // real kick — previously resume() fell through and did literally
+            // nothing for exactly the state a stuck queue sits in. Mirrors
+            // existingDownloadAction's KICK case. Kicks are dropped while the
+            // pause-all hold is set (L11), so this cannot break Pause all.
+            kickWorker()
         }
     }
 
@@ -617,10 +624,21 @@ class TransferRepositoryImpl(
         // sweep changes 0 rows. (Already-PAUSED archive rows keep their
         // existing cannot-resume outcome; the latch is not about them.)
         archiveQueueControl.resumeAll()
-        transferDao.resumeAll(System.currentTimeMillis())
+        val requeued = transferDao.resumeAll(System.currentTimeMillis())
         val prefs = settingsRepository.preferences.first()
         // Wake the worker pool immediately after the rows become QUEUED.
         transferScheduler.resume(prefs.allowMeteredTransfers)
+        if (requeued == 0) {
+            // vc189 Note 17 §5.2.3: an all-QUEUED queue re-queues 0 rows by
+            // construction — the entire effect is the worker restart above.
+            // Log it (with whether runnable rows exist) so a no-op-looking
+            // resume is diagnosable instead of silent.
+            val hasQueuedRows = transferDao.nextQueued(1).isNotEmpty()
+            SafeLog.d(
+                TAG,
+                "resumeAll: sweep re-queued 0 rows; worker restarted; queued rows present=$hasQueuedRows"
+            )
+        }
         backupSessionTracker.refreshActive()
     }
 
