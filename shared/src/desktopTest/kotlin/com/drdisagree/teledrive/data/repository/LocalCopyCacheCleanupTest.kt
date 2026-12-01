@@ -8,6 +8,8 @@ import com.drdisagree.teledrive.core.files.FileImporter
 import com.drdisagree.teledrive.core.files.LocalCleanup
 import com.drdisagree.teledrive.core.files.LocalCopyDeleter
 import com.drdisagree.teledrive.core.files.NoteStore
+import com.drdisagree.teledrive.core.media.MediaInfo
+import com.drdisagree.teledrive.core.media.MediaMetadataExtractor
 import com.drdisagree.teledrive.data.local.entity.FileEntity
 import com.drdisagree.teledrive.domain.model.BackupState
 import com.drdisagree.teledrive.domain.model.FileCategory
@@ -136,7 +138,10 @@ class LocalCopyCacheCleanupTest {
         wrappedKeyRepository = unused<WrappedKeyRepository>(),
         settingsRepository = harness.settings,
         fileImporter = unused<FileImporter>(),
-        storagePaths = harness.storagePaths
+        storagePaths = harness.storagePaths,
+        mediaMetadataExtractor = object : MediaMetadataExtractor {
+            override fun extract(file: File, mimeType: String) = MediaInfo(null, null, null)
+        }
     )
 
     private val localCopyDeleter = object : LocalCopyDeleter {

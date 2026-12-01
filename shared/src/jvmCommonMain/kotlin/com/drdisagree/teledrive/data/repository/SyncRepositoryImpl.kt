@@ -5,6 +5,8 @@ import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.core.crypto.KeyBackupCodec
 import com.drdisagree.teledrive.core.files.MimeTypes
+import com.drdisagree.teledrive.core.media.MediaClassification
+import com.drdisagree.teledrive.core.media.MediaMetadataExtractor
 import com.drdisagree.teledrive.core.publish.PublishScheduler
 import com.drdisagree.teledrive.core.telegram.RemoteDocument
 import com.drdisagree.teledrive.core.telegram.TelegramClient
@@ -28,6 +30,7 @@ import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.repository.SyncRepository
 import com.drdisagree.teledrive.domain.repository.SyncStats
+import java.io.File
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.NonCancellable
@@ -60,7 +63,8 @@ class SyncRepositoryImpl(
     private val indexSnapshot: IndexSnapshot,
     private val publishScheduler: PublishScheduler,
     private val settingsRepository: SettingsRepository,
-    private val database: TeleDriveDatabase
+    private val database: TeleDriveDatabase,
+    private val mediaMetadataExtractor: MediaMetadataExtractor
 ) : SyncRepository {
 
     private val _syncing = MutableStateFlow(false)
@@ -638,6 +642,25 @@ class SyncRepositoryImpl(
         // native preview path.
         val mime = MimeTypes.resolve(name, manifest?.mimeType, document.mimeType)
 
+        // vc190 Note 3: a remote file cannot be probed, so the resolved MIME
+        // stands — UNLESS this row already has a local copy on disk. Then the
+        // container itself is the ground truth: probe it and correct an
+        // MP4-family audio stamp that hides a video track. Without this, every
+        // sync would re-stamp AUDIO over a locally healed row. Rows with no
+        // local copy keep the manifest/document classification until a copy
+        // arrives (download or backup registration probes it then).
+        val localProbe = if (FileCategory.fromMimeType(mime) == FileCategory.AUDIO) {
+            existing?.localPath
+                ?.let { path -> File(path).takeIf { it.isFile } }
+                ?.let { file ->
+                    runCatching { mediaMetadataExtractor.extract(file, mime) }.getOrNull()
+                }
+        } else {
+            null
+        }
+        val (effectiveMime, effectiveCategory) =
+            MediaClassification.correct(mime, localProbe?.hasVideoTrack)
+
         val now = System.currentTimeMillis()
         val trashedAt = when {
             local != null && choice.keepsLocal { it.trashedAt } -> local.trashedAt
@@ -672,8 +695,8 @@ class SyncRepositoryImpl(
             folderId = if (trashedAt != null) null else folderId,
             name = name,
             sizeBytes = manifest?.sizeBytes ?: document.sizeBytes,
-            mimeType = mime,
-            category = FileCategory.fromMimeType(mime),
+            mimeType = effectiveMime,
+            category = effectiveCategory,
             localPath = existing?.localPath,
             contentHash = manifest?.contentHash ?: existing?.contentHash,
             chatId = document.chatId,
@@ -690,9 +713,9 @@ class SyncRepositoryImpl(
             isAvailableOffline = existing?.isAvailableOffline == true,
             isEncrypted = manifest?.encrypted
                 ?: manifestCodec.isEncryptedManifest(document.caption),
-            width = manifest?.width ?: existing?.width,
-            height = manifest?.height ?: existing?.height,
-            durationMs = manifest?.durationMs ?: existing?.durationMs,
+            width = manifest?.width ?: existing?.width ?: localProbe?.width,
+            height = manifest?.height ?: existing?.height ?: localProbe?.height,
+            durationMs = manifest?.durationMs ?: existing?.durationMs ?: localProbe?.durationMs,
             trashedAt = trashedAt,
             preTrashFolderId = if (trashedAt != null) {
                 folderId ?: existing?.preTrashFolderId

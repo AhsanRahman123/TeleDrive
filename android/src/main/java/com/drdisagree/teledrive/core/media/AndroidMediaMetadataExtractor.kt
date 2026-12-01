@@ -36,7 +36,20 @@ class AndroidMediaMetadataExtractor : MediaMetadataExtractor {
                 )?.toIntOrNull(),
                 durationMs = retriever.extractMetadata(
                     MediaMetadataRetriever.METADATA_KEY_DURATION
-                )?.toLongOrNull()
+                )?.toLongOrNull(),
+                // vc190 Note 3: the has-video fact is what lets ingest tell a
+                // video-carrying MP4 named `.m4a` from genuine audio. The key
+                // answers "yes"/"no"; anything else (or a missing key) stays
+                // null = probe could not answer, never a guess.
+                hasVideoTrack = retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO
+                )?.let { value ->
+                    when {
+                        value.equals("yes", ignoreCase = true) -> true
+                        value.equals("no", ignoreCase = true) -> false
+                        else -> null
+                    }
+                }
             )
         } finally {
             retriever.release()

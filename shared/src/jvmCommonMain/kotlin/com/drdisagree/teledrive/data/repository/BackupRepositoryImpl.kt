@@ -7,6 +7,7 @@ import com.drdisagree.teledrive.core.dispatchers.DispatcherProvider
 import com.drdisagree.teledrive.core.files.AppStoragePaths
 import com.drdisagree.teledrive.core.files.Hashing
 import com.drdisagree.teledrive.core.files.MimeTypes
+import com.drdisagree.teledrive.core.media.MediaClassification
 import com.drdisagree.teledrive.core.media.MediaMetadataExtractor
 import com.drdisagree.teledrive.core.transfer.BackupSessionTracker
 import com.drdisagree.teledrive.data.local.dao.BackupDao
@@ -294,9 +295,16 @@ class BackupRepositoryImpl(
                 val media = mediaMetadataExtractor.extract(
                     source, MimeTypes.fromFileName(source.name)
                 )
+                // vc190 Note 3: a re-scan is also a heal point — if this row
+                // was stamped AUDIO from its name but the file itself carries
+                // a video track, correct the stored mime/category now.
+                val (healedMime, healedCategory) =
+                    MediaClassification.correct(existing.mimeType, media.hasVideoTrack)
                 fileDao.upsert(
                     existing.copy(
                         sizeBytes = source.length(),
+                        mimeType = healedMime,
+                        category = healedCategory,
                         modifiedAt = source.lastModified()
                             .takeIf { it > 0 } ?: existing.modifiedAt,
                         contentHash = null,
@@ -311,6 +319,12 @@ class BackupRepositoryImpl(
 
         val mime = MimeTypes.fromFileName(source.name)
         val media = mediaMetadataExtractor.extract(source, mime)
+        // vc190 Note 3: the name-derived MIME is only a hint — an MP4 named
+        // `.m4a` stamps audio/mp4 even when the container carries a video
+        // track. The probe result decides; genuine audio (no video track)
+        // and unprobeable files keep the stamped pair untouched.
+        val (effectiveMime, effectiveCategory) =
+            MediaClassification.correct(mime, media.hasVideoTrack)
         val now = System.currentTimeMillis()
         val entity = FileEntity(
             id = UUID.randomUUID().toString(),
@@ -318,8 +332,8 @@ class BackupRepositoryImpl(
             folderId = folderId,
             name = source.name,
             sizeBytes = source.length(),
-            mimeType = mime,
-            category = FileCategory.fromMimeType(mime),
+            mimeType = effectiveMime,
+            category = effectiveCategory,
             localPath = source.absolutePath,
             contentHash = null,
             messageId = null,

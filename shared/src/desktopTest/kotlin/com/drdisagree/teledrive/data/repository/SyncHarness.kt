@@ -3,6 +3,8 @@ package com.drdisagree.teledrive.data.repository
 import androidx.room.Room
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import com.drdisagree.teledrive.core.crypto.StreamCrypto
+import com.drdisagree.teledrive.core.media.MediaInfo
+import com.drdisagree.teledrive.core.media.MediaMetadataExtractor
 import com.drdisagree.teledrive.core.crypto.WrappedKeyRepository
 import com.drdisagree.teledrive.data.local.database.TeleDriveDatabase
 import com.drdisagree.teledrive.data.remote.telegram.ManifestCodec
@@ -67,7 +69,10 @@ internal class SyncHarness : AutoCloseable {
         indexSnapshot = indexSnapshot,
         publishScheduler = scheduler,
         settingsRepository = settings,
-        database = database
+        database = database,
+        mediaMetadataExtractor = object : MediaMetadataExtractor {
+            override fun extract(file: File, mimeType: String) = MediaInfo(null, null, null)
+        }
     )
 
     fun caption(manifest: RemoteFileManifest) = codec.encode(manifest, encrypt = false)

@@ -19,6 +19,8 @@ import com.drdisagree.teledrive.core.files.LocalCopyDeleter
 import com.drdisagree.teledrive.core.files.Markdown
 import com.drdisagree.teledrive.core.files.MimeTypes
 import com.drdisagree.teledrive.core.files.NoteStore
+import com.drdisagree.teledrive.core.media.MediaClassification
+import com.drdisagree.teledrive.core.media.MediaMetadataExtractor
 import com.drdisagree.teledrive.core.publish.PublishScheduler
 import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.telegram.TelegramDownloadEvent
@@ -87,7 +89,8 @@ class FileRepositoryImpl(
     private val wrappedKeyRepository: WrappedKeyRepository,
     private val settingsRepository: SettingsRepository,
     private val fileImporter: FileImporter,
-    private val storagePaths: AppStoragePaths
+    private val storagePaths: AppStoragePaths,
+    private val mediaMetadataExtractor: MediaMetadataExtractor
 ) : FileRepository {
 
     /**
@@ -1210,6 +1213,14 @@ class FileRepositoryImpl(
 
         val name = displayName ?: source.name
         val mime = MimeTypes.fromFileName(name)
+        // vc190 Note 3: this path used to stamp category from the name alone
+        // and never opened the file, so an MP4 named `.m4a` entered as AUDIO.
+        // Probe it like backup registration does: a video track inside an
+        // MP4-family audio stamp corrects to VIDEO; genuine audio and
+        // unprobeable files keep the stamped pair.
+        val media = mediaMetadataExtractor.extract(source, mime)
+        val (effectiveMime, effectiveCategory) =
+            MediaClassification.correct(mime, media.hasVideoTrack)
         val now = System.currentTimeMillis()
         val entity = FileEntity(
             id = UUID.randomUUID().toString(),
@@ -1217,14 +1228,17 @@ class FileRepositoryImpl(
             folderId = folderId,
             name = name,
             sizeBytes = source.length(),
-            mimeType = mime,
-            category = FileCategory.fromMimeType(mime),
+            mimeType = effectiveMime,
+            category = effectiveCategory,
             localPath = source.absolutePath,
             contentHash = null,
             messageId = null,
             remoteFileId = null,
             remoteUniqueId = null,
             backupState = BackupState.NONE,
+            width = media.width,
+            height = media.height,
+            durationMs = media.durationMs,
             createdAt = source.lastModified().takeIf { it > 0 } ?: now,
             modifiedAt = source.lastModified().takeIf { it > 0 } ?: now,
             addedAt = now
