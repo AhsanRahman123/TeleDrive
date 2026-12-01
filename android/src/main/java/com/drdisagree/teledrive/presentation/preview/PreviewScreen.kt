@@ -96,6 +96,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -353,6 +354,13 @@ fun PreviewScreen(
     val liveFile by viewModel.observeFile(pagedFile.id)
         .collectAsStateWithLifecycle(initialValue = pagedFile)
     val currentFile = liveFile ?: pagedFile
+    // vc188 Note 14: the settled page's resolved content, from the same
+    // cached contentFor flow the pager's page composable collects — it
+    // drives the pager's userScrollEnabled below (HTML pages lock swipe so
+    // scrolling inside the WebView can never switch files; the header
+    // Previous/Next step above is programmatic and keeps working).
+    val settledContent by viewModel.contentFor(currentFile)
+        .collectAsStateWithLifecycle()
     var previewFolderName by remember { mutableStateOf("Files") }
     LaunchedEffect(currentFile.id, currentFile.folderId) {
         previewFolderName = viewModel.parentFolderName(currentFile)
@@ -416,6 +424,10 @@ fun PreviewScreen(
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 0,
+                // vc188 Note 14: false only while the settled page is HTML
+                // (see pagerUserScrollEnabled); every other page — and any
+                // page still loading — swipes exactly as before.
+                userScrollEnabled = pagerUserScrollEnabled(settledContent),
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
@@ -1263,6 +1275,11 @@ private fun ArchiveEntryPreviewOverlay(
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 0,
+            // vc188 Note 14: same rule as the Files pager — an HTML entry
+            // locks user swipe (its WebView scrolls itself); the overlay's
+            // header steppers and the resync scroll-back below are
+            // programmatic and are not gated by this flag.
+            userScrollEnabled = archivePagerUserScrollEnabled(preview),
             modifier = Modifier.fillMaxSize()
         ) { page ->
             if (page != pagerPosition) {
@@ -1357,7 +1374,15 @@ private fun ArchiveEntryPreviewOverlay(
                     is ArchiveEntryPreview.Text -> if (preview.isHtml) {
                         // The WebView scrolls itself; it must not sit inside the
                         // scrolling text column below.
-                        HtmlPreview(html = preview.text, truncated = preview.truncated)
+                        // vc188 Note 14: keyed by entry, so each document gets
+                        // a fresh WebView (factory load, onRelease destroy)
+                        // instead of reloading into the previous entry's
+                        // WebView in this reused slot — no old document can
+                        // ghost over the new one, and a stale rendererGone
+                        // flag from a dead entry can never block this one.
+                        key(preview.entryIndex) {
+                            HtmlPreview(html = preview.text, truncated = preview.truncated)
+                        }
                     } else Column(
                         modifier = Modifier
                             .fillMaxSize()

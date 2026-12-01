@@ -1,0 +1,87 @@
+package com.drdisagree.teledrive.presentation.preview
+
+import com.drdisagree.teledrive.resources.Res
+import com.drdisagree.teledrive.resources.preview_fetch_failed
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * vc188 Note 14: the pager swipe lock behind the HTML viewer fix. The
+ * predicates are the whole fix's safety surface — mis-keying one would
+ * either leave HTML pages switching files on scroll (the bug) or trap a
+ * non-HTML page with no swipe (the regression the diagnosis flags as #1),
+ * so every settled content type is pinned, on both pagers.
+ */
+class PagerUserScrollEnabledTest {
+
+    // ---- Files pager: pagerUserScrollEnabled(PreviewContent) ----
+
+    @Test
+    fun `a settled HTML page locks pager swipe`() {
+        assertFalse(pagerUserScrollEnabled(PreviewContent.Html("<p>x</p>", truncated = false)))
+        assertFalse(pagerUserScrollEnabled(PreviewContent.Html("<p>x</p>", truncated = true)))
+    }
+
+    @Test
+    fun `a page whose type is not known yet keeps pager swipe`() {
+        // Loading must default to enabled: the settled type is not known,
+        // and a page must never be trapped by an unresolved type.
+        assertTrue(pagerUserScrollEnabled(PreviewContent.Loading))
+        assertTrue(pagerUserScrollEnabled(PreviewContent.DownloadProgress(1L, 10L)))
+    }
+
+    @Test
+    fun `every other settled Files content type keeps pager swipe`() {
+        val others: List<PreviewContent> = listOf(
+            PreviewContent.Image(model = "cover.jpg"),
+            PreviewContent.LocalMedia(path = "/tmp/a.mp3", isAudio = true),
+            PreviewContent.LocalMedia(path = "/tmp/a.mp4", isAudio = false),
+            PreviewContent.StreamedMedia(remoteFileId = "42", isAudio = false),
+            PreviewContent.StreamedMedia(remoteFileId = "43", isAudio = true),
+            PreviewContent.Pdf(path = "/tmp/a.pdf"),
+            PreviewContent.PlainText(text = "hello", truncated = false),
+            PreviewContent.Archive(entries = emptyList(), format = "ZIP"),
+            PreviewContent.RequiresDownload(sizeBytes = 10L),
+            PreviewContent.Unsupported(reasonRes = Res.string.preview_fetch_failed),
+            PreviewContent.Failed(messageRes = Res.string.preview_fetch_failed)
+        )
+        for (content in others) {
+            assertTrue("swipe must stay enabled for $content", pagerUserScrollEnabled(content))
+        }
+    }
+
+    // ---- In-zip pager: archivePagerUserScrollEnabled(ArchiveEntryPreview) ----
+
+    @Test
+    fun `a settled in-zip HTML entry locks pager swipe`() {
+        val html = ArchiveEntryPreview.Text(
+            name = "checklist.html",
+            text = "<p>x</p>",
+            entryIndex = 3,
+            isHtml = true
+        )
+        assertFalse(archivePagerUserScrollEnabled(html))
+    }
+
+    @Test
+    fun `every other settled in-zip entry type keeps pager swipe`() {
+        val others: List<ArchiveEntryPreview> = listOf(
+            ArchiveEntryPreview.Text(
+                name = "notes.txt", text = "hello", entryIndex = 0, isHtml = false
+            ),
+            ArchiveEntryPreview.Text(
+                name = "readme.md", text = "# hi", entryIndex = 1,
+                isMarkdown = true, isHtml = false
+            ),
+            ArchiveEntryPreview.Image(name = "a.jpg", path = "/tmp/a.jpg", entryIndex = 2),
+            ArchiveEntryPreview.Audio(name = "a.mp3", path = "/tmp/a.mp3", entryIndex = 3),
+            ArchiveEntryPreview.Video(name = "a.mp4", path = "/tmp/a.mp4", entryIndex = 4),
+            ArchiveEntryPreview.VideoPlaceholder(name = "b.mp4", entryIndex = 5, sizeBytes = 10L),
+            ArchiveEntryPreview.Pdf(name = "a.pdf", path = "/tmp/a.pdf", entryIndex = 6)
+        )
+        for (preview in others) {
+            assertTrue("swipe must stay enabled for $preview", archivePagerUserScrollEnabled(preview))
+        }
+    }
+}

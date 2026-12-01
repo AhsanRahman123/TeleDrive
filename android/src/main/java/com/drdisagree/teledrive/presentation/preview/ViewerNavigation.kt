@@ -58,6 +58,38 @@ fun viewerHasNextFile(currentPage: Int, pageCount: Int): Boolean =
     pageCount > 0 && currentPage < pageCount - 1
 
 /**
+ * vc188 Note 14 — whether the Files pager's settled page accepts user
+ * swipe. False ONLY for a settled HTML page: the HTML page is a raw
+ * WebView that scrolls internally in the View world and never takes part
+ * in the Compose gesture arbitration the other page types were hand-fitted
+ * with in vc186 (PDF spends-drag, text pinch), so every diagonal scroll
+ * inside it leaked its horizontal drift to the pager and switched files by
+ * itself. With user scrolling off for that page, only the header
+ * Previous/Next buttons (A11, programmatic `animateScrollToPage` — not
+ * gated by `userScrollEnabled`) switch files, and the WebView's own touch
+ * path (checkbox taps, in-page anchors, its own scroll) is untouched.
+ *
+ * The input is the settled page's own [PreviewContent] — the exact value
+ * `PreviewViewModel.contentFor` resolved for `pagerState.currentPage` and
+ * the same value the pager's page composable branches on — never a
+ * parallel guess from the file name or category. Still-[PreviewContent.Loading]
+ * (type not yet known) and every other settled type keep swiping enabled,
+ * so no page can be trapped by a type that has not resolved yet.
+ */
+fun pagerUserScrollEnabled(content: PreviewContent): Boolean =
+    content !is PreviewContent.Html
+
+/**
+ * vc188 Note 14 — the in-zip pager's twin of [pagerUserScrollEnabled]:
+ * false ONLY when the settled entry preview is an HTML text entry, keyed
+ * on the same [ArchiveEntryPreview.Text.isHtml] flag the overlay's own
+ * page `when` branches on to choose the WebView. Every other entry type
+ * (including plain/markdown text) keeps swiping enabled.
+ */
+fun archivePagerUserScrollEnabled(preview: ArchiveEntryPreview): Boolean =
+    !(preview is ArchiveEntryPreview.Text && preview.isHtml)
+
+/**
  * A7 (text viewers) — the scale a pinch settles into when the gesture ends.
  * During the gesture only a transient graphicsLayer transform changes (see
  * PreviewPage), so no text is re-measured per frame; on release the gesture's
