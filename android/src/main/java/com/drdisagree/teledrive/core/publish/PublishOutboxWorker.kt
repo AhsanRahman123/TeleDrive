@@ -16,7 +16,8 @@ class PublishOutboxWorker(
     params: WorkerParameters,
     private val drainer: PublishOutboxDrainer,
     private val appNotifications: AppNotifications,
-    private val telegramSession: TelegramSession
+    private val telegramSession: TelegramSession,
+    private val publishScheduler: PublishScheduler
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
@@ -32,7 +33,7 @@ class PublishOutboxWorker(
                 }
                 runCatching { setForeground(info) }
             }
-            val drained = drainer.drain(
+            val outcome = drainer.drainOutcome(
                 isStopped = { isStopped },
                 onProgress = { published, total ->
                     lastPublished = published
@@ -43,7 +44,17 @@ class PublishOutboxWorker(
                     show(foregroundInfo(lastPublished, lastTotal, secondsLeft))
                 }
             )
-            return if (drained) Result.success() else Result.retry()
+            // vc189 Note 1 fix 7: a progress-making run re-kicks immediately
+            // (fresh request, no exponential backoff) so a bulk queue drains
+            // continuously; backoff is reserved for zero-progress runs.
+            return when {
+                outcome.drained -> Result.success()
+                outcome.madeProgress -> {
+                    publishScheduler.kick()
+                    Result.success()
+                }
+                else -> Result.retry()
+            }
         } finally {
             // The banner this worker posts has no other owner and no other removal
             // path: whatever made this run end — drained, retrying, failed, or an

@@ -27,7 +27,15 @@ class DesktopPublishScheduler(
                 // app runs instead of being silently dropped after 10 tries.
                 // Backoff grows 30s -> 5min so a persistent failure is cheap.
                 var delaySeconds = RETRY_DELAY_SECONDS
-                while (!drainer.drain(isStopped = { false })) {
+                while (true) {
+                    val outcome = drainer.drainOutcome(isStopped = { false })
+                    if (outcome.drained) break
+                    // vc189 Note 1 fix 7: progress-making runs continue at
+                    // once; backoff is only for zero-progress runs.
+                    if (outcome.madeProgress) {
+                        delaySeconds = RETRY_DELAY_SECONDS
+                        continue
+                    }
                     delay(delaySeconds.seconds)
                     delaySeconds = minOf(delaySeconds * 2, MAX_RETRY_DELAY_SECONDS)
                 }
