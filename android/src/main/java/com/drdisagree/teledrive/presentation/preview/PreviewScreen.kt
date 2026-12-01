@@ -160,6 +160,7 @@ import com.drdisagree.teledrive.presentation.components.SortMenu
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.components.RenameDialog
 import com.drdisagree.teledrive.presentation.components.FileTypePlaceholder
+import com.drdisagree.teledrive.presentation.transfers.MediaViewerPresence
 import com.drdisagree.teledrive.presentation.components.iconFor
 import androidx.compose.ui.layout.ContentScale
 import coil3.compose.AsyncImage
@@ -295,6 +296,15 @@ fun PreviewScreen(
         }
     }
     BackHandler { stepBack() }
+
+    // vc188 Note 8: claim viewer presence for this screen's whole composition,
+    // so the transfer widget hides completely while any page of this viewer —
+    // including the in-zip entry overlay, which lives inside this screen — is
+    // showing, and returns only when the viewer is exited to the file lists.
+    DisposableEffect(Unit) {
+        val presenceToken = MediaViewerPresence.acquire()
+        onDispose { MediaViewerPresence.release(presenceToken) }
+    }
 
     CollectSnackbarMessages(viewModel.messages, snackbarHostState)
     LaunchedEffect(Unit) {

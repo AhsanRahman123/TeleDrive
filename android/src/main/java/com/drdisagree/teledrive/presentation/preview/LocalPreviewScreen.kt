@@ -17,6 +17,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +34,7 @@ import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
 import com.drdisagree.teledrive.presentation.components.EmptyState
 import com.drdisagree.teledrive.presentation.components.ErrorState
 import com.drdisagree.teledrive.presentation.components.LoadingState
+import com.drdisagree.teledrive.presentation.transfers.MediaViewerPresence
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_back
 import com.drdisagree.teledrive.resources.preview_no_preview
@@ -61,6 +63,12 @@ fun LocalPreviewScreen(
     displayName: String,
     onBack: () -> Unit
 ) {
+    // vc188 Note 8: same viewer-presence claim as PreviewScreen — this screen
+    // is a media viewer too, so the transfer widget hides while it is open.
+    DisposableEffect(Unit) {
+        val presenceToken = MediaViewerPresence.acquire()
+        onDispose { MediaViewerPresence.release(presenceToken) }
+    }
     val resolver = koinInject<PreviewContentResolver>()
     val dataSourceFactory = koinInject<TelegramDataSourceFactory>()
     val context = LocalContext.current

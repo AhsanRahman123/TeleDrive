@@ -136,6 +136,10 @@ fun TransferWidgetOverlay(
             delay(1_000L)
         }
     }
+    // vc188 Note 8: a media viewer (PreviewScreen / LocalPreviewScreen) holds a
+    // MediaViewerPresence claim while it is composed; both shells hide
+    // completely for exactly that span and return on exit to the file lists.
+    val mediaViewerOpen by MediaViewerPresence.isOpen.collectAsState()
     val summary = summarizeTransfers(state, nowMillis)
     val actions = remember(viewModel) {
         TransferWidgetActions(
@@ -155,6 +159,7 @@ fun TransferWidgetOverlay(
             actions = actions,
             accent = accent,
             store = store,
+            mediaViewerOpen = mediaViewerOpen,
             onOpenTransfers = onOpenTransfers
         )
         TransferWidgetStyle.BOTTOM_STRIP -> StripShell(
@@ -163,6 +168,7 @@ fun TransferWidgetOverlay(
             nowMillis = nowMillis,
             actions = actions,
             accent = accent,
+            mediaViewerOpen = mediaViewerOpen,
             onOpenTransfers = onOpenTransfers
         )
     }
@@ -188,6 +194,7 @@ private fun BubbleShell(
     actions: TransferWidgetActions,
     accent: WidgetAccent?,
     store: AndroidTransferBubbleStore,
+    mediaViewerOpen: Boolean,
     onOpenTransfers: () -> Unit
 ) {
     var userHidden by remember { mutableStateOf(false) }
@@ -226,7 +233,12 @@ private fun BubbleShell(
         }
         val bubbleDrag = remember { BubbleDragSession() }
 
-        when (bubbleVisibility(enabled = true, fullscreen = false, userHidden = userHidden)) {
+        // vc188 Note 8: the fullscreen seam is the viewer-presence signal — a
+        // viewer being open hides the bubble, its edge tab AND its panel (the
+        // panel renders only inside the BUBBLE branch). The gate lives here,
+        // inside the shell and below every remember above, so userHidden /
+        // panelOpen / position survive a viewer visit untouched.
+        when (bubbleVisibility(enabled = true, fullscreen = mediaViewerOpen, userHidden = userHidden)) {
             BubbleVisibility.GONE -> Unit
             BubbleVisibility.TAB -> {
                 val onLeft = TransferBubbleLayout.tabOnLeftEdge(effectiveOffset, windowWidth)
@@ -929,12 +941,19 @@ private fun StripShell(
     nowMillis: Long,
     actions: TransferWidgetActions,
     accent: WidgetAccent?,
+    mediaViewerOpen: Boolean,
     onOpenTransfers: () -> Unit
 ) {
     var userHidden by remember { mutableStateOf(false) }
     var panelOpen by remember { mutableStateOf(false) }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        // vc188 Note 8: the strip has no bubbleVisibility seam, so this is its
+        // equivalent gate — the first statement inside the layout, below the
+        // userHidden / panelOpen remembers above, so that state survives a
+        // viewer visit. While a media viewer is open the strip, its accent
+        // handle tab and its panel all render nothing.
+        if (mediaViewerOpen) return@BoxWithConstraints
         val windowWidth = maxWidth.value
         val windowHeight = (maxHeight.value - BOTTOM_NAV_LIFT_DP).coerceAtLeast(0f)
         val densityFloat = LocalDensity.current.density

@@ -147,6 +147,39 @@ class TransferBubbleLogicTest {
     }
 
     @Test
+    fun `viewer presence is a token refcount - one release cannot clear another claim`() {
+        // vc188 Note 8: the widget hides while ANY viewer screen holds a claim.
+        val counter = ViewerPresenceCounter()
+        assertFalse(counter.isOpen.value)
+        val first = counter.acquire()
+        assertTrue(counter.isOpen.value)
+        val second = counter.acquire()
+        assertTrue(counter.isOpen.value)
+        counter.release(first)
+        // The second viewer's claim still holds: presence stays open.
+        assertTrue(counter.isOpen.value)
+        counter.release(second)
+        assertFalse(counter.isOpen.value)
+        // Double-release and unknown tokens are no-ops, never a negative count.
+        counter.release(second)
+        counter.release(Any())
+        assertFalse(counter.isOpen.value)
+        // The counter still works after stray releases.
+        val third = counter.acquire()
+        assertTrue(counter.isOpen.value)
+        counter.release(third)
+        assertFalse(counter.isOpen.value)
+    }
+
+    @Test
+    fun `fullscreen hides the widget even when the user had it collapsed to the tab`() {
+        // vc188 Note 8: BubbleShell now feeds bubbleVisibility with the
+        // viewer-presence signal as `fullscreen`; fullscreen must beat the
+        // user-hide tab so no handle survives over a media viewer.
+        assertEquals(BubbleVisibility.GONE, bubbleVisibility(true, true, true))
+    }
+
+    @Test
     fun `default offset sits above the fab and inside the window`() {
         val offset = TransferBubbleLayout.defaultOffset(400f, 800f)
         assertTrue(offset.x >= 0 && offset.y >= 0)
