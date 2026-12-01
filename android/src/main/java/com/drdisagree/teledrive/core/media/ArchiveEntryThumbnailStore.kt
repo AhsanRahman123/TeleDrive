@@ -17,7 +17,6 @@ import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.domain.model.DriveFile
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -204,7 +203,7 @@ internal fun planArchiveBatchTargets(
  * re-parse if the user swipes back and forth between two archives).
  *
  * vc188 (Note 9): video entries of remote archives get a poster frame through
- * the same machinery — same session, same cache dir, same JPEG/LRU contract —
+ * the same machinery — same session, same cache dir, same JPEG contract —
  * gated by the policy's video rules (retriever-supported extension, size cap).
  * A video fetch additionally preflights free space for its whole-entry
  * extraction temp. Local-only archives never reach this store (the preview
@@ -252,13 +251,18 @@ internal fun planArchiveBatchTargets(
  * records a reason tag (see [failureReason]) and logs one SafeLog.w line, so
  * a field report can name the drop point instead of just showing an icon.
  *
- * Generated JPEGs live in cacheDir/archive-thumbs/<key>.jpg under a hard 32 MiB
- * LRU cap. Failures are remembered for the process session only and never
+ * Generated JPEGs live in cacheDir/archive-thumbs/<key>.jpg and STAY there:
+ * there is no size cap and no eviction (vc189 S13b — the pre-existing 32 MiB
+ * LRU from vc182 was removed because it silently contradicted the unified
+ * lifecycle: pay each fetch once, never again). The only removal path is the
+ * user's own clear, Free up space → Thumbnails, which deletes the whole
+ * directory; per-entry invalidation is the disk revalidation in [state].
+ * Failures are remembered for the process session only and never
  * retried until the app restarts; a failure leaves the row on its generic icon.
  * Two failures are NOT remembered, because they say nothing about the entry:
  * a fetch whose session was superseded mid-flight when another archive was
  * opened (the closed-session race), and a Ready key whose cache file was
- * evicted or externally cleared — both stay retryable and refetch on the next
+ * externally cleared — both stay retryable and refetch on the next
  * request.
  */
 class ArchiveEntryThumbnailStore private constructor(
@@ -334,8 +338,6 @@ class ArchiveEntryThumbnailStore private constructor(
     private var session: ArchiveThumbnailSession? = null
     private var sessionArchiveId: String? = null
 
-    private val writesSinceEvictionCheck = AtomicInteger(0)
-
     init {
         // Extraction temps live inside thumbsDir and are deleted in a finally on
         // every fetch; only a process death mid-fetch can orphan one. Sweep those
@@ -362,7 +364,7 @@ class ArchiveEntryThumbnailStore private constructor(
      * The observable state for [cacheKey]; the initial value already reflects
      * the disk cache. A Ready whose cache file has since vanished — the
      * unified lifecycle's clear route (Free up space → Thumbnails deletes
-     * the whole archive-thumbs directory) or the LRU — is revalidated back
+     * the whole archive-thumbs directory) — is revalidated back
      * to Placeholder here, so the next request or batch pass regenerates it
      * on the same terms instead of serving a Ready that points at nothing.
      */
@@ -399,12 +401,11 @@ class ArchiveEntryThumbnailStore private constructor(
         if (flow.value is ArchiveThumbState.Ready) {
             val cached = cacheFile(cacheKey)
             if (cached.isFile && cached.length() > 0L) {
-                // Cache hit: refresh the LRU timestamp, no fetch, no reads.
-                cached.setLastModified(System.currentTimeMillis())
+                // Cache hit: no fetch, no reads.
                 return
             }
-            // Ready in memory but the file is gone (LRU-evicted, or the cache
-            // was cleared externally): fall through to the fetch path instead
+            // Ready in memory but the file is gone (the cache was cleared
+            // externally): fall through to the fetch path instead
             // of stranding the row on the generic icon for this process.
         }
         if (cacheKey in failedKeys) {
@@ -936,7 +937,6 @@ class ArchiveEntryThumbnailStore private constructor(
                     temp.delete()
                 }
                 flow.value = ArchiveThumbState.Ready(target)
-                evictIfNeededThrottled()
             }
         } catch (cancelled: CancellationException) {
             // Not a failure: the row scrolled away. The key stays retryable.
@@ -1033,7 +1033,6 @@ class ArchiveEntryThumbnailStore private constructor(
             return
         }
         flow.value = ArchiveThumbState.Ready(target)
-        evictIfNeededThrottled()
     }
 
     /**
@@ -1273,39 +1272,6 @@ class ArchiveEntryThumbnailStore private constructor(
         }
     }
 
-    /**
-     * Enforces the disk cap, checked only every few successful writes (never per
-     * row): evicts least-recently-modified thumbnails until the dir is back
-     * under [MAX_CACHE_BYTES].
-     */
-    private fun evictIfNeededThrottled() {
-        if (writesSinceEvictionCheck.incrementAndGet() % EVICTION_CHECK_EVERY_WRITES != 0) return
-        runCatching {
-            val files = thumbsDir.listFiles()
-                ?.filter { it.isFile && it.name.endsWith(JPEG_SUFFIX) }
-                ?: return
-            var total = files.sumOf { it.length() }
-            if (total <= MAX_CACHE_BYTES) return
-            for (victim in files.sortedBy { it.lastModified() }) {
-                if (total <= MAX_CACHE_BYTES) break
-                val length = victim.length()
-                if (victim.delete()) {
-                    total -= length
-                    // Keep memory and disk in agreement: a Ready key whose
-                    // file was just evicted goes back to Placeholder, so the
-                    // next request for a visible row refetches it instead of
-                    // returning early on a Ready that points at nothing.
-                    val victimKey = victim.name.removeSuffix(JPEG_SUFFIX)
-                    states[victimKey]?.let { flow ->
-                        if (flow.value is ArchiveThumbState.Ready) {
-                            flow.value = ArchiveThumbState.Placeholder
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     private fun stateFlow(cacheKey: String): MutableStateFlow<ArchiveThumbState> =
         states.computeIfAbsent(cacheKey) {
             val file = cacheFile(cacheKey)
@@ -1331,8 +1297,6 @@ class ArchiveEntryThumbnailStore private constructor(
         private const val TEMP_ORPHAN_MIN_AGE_MS = 60_000L
         private const val PART_SUFFIX = ".part"
         private const val JPEG_SUFFIX = ".jpg"
-        private const val EVICTION_CHECK_EVERY_WRITES = 8
-        private const val MAX_CACHE_BYTES = 32L * 1024 * 1024
         private const val MAX_TEMP_EXTENSION_LENGTH = 16
 
         /** A .lrc companion larger than this is not a lyrics file in any real library; it is not read. */

@@ -64,6 +64,9 @@ import org.junit.Test
  * the unified clear; >500 MiB videos route to the partial-fetch path (never
  * whole-entry, never OVER_CAP until the 2 GiB partial ceiling); audio
  * entries route to partial-fetch cover art (NO_ART when none is embedded).
+ * vc189 (S13b): the vc182 32 MiB LRU eviction is REMOVED — thumbnails
+ * beyond the old cap persist and serve from disk with zero reads, and the
+ * user's Free up space -> Thumbnails clear is the only removal path.
  */
 class ArchiveEntryThumbnailStoreTest {
 
@@ -277,19 +280,6 @@ class ArchiveEntryThumbnailStoreTest {
         throw AssertionError("fetch for $key never settled")
     }
 
-    /**
-     * Runs the store's throttled eviction check (MF-2). Eviction only runs on
-     * every 8th successful write and host tests cannot produce a successful
-     * write (bitmap stubs cannot decode), so the private check is invoked
-     * directly until the throttle lets one run.
-     */
-    private fun runEvictionCheck(store: ArchiveEntryThumbnailStore) {
-        val method = ArchiveEntryThumbnailStore::class.java
-            .getDeclaredMethod("evictIfNeededThrottled")
-        method.isAccessible = true
-        repeat(8) { method.invoke(store) }
-    }
-
     @Test
     fun `cache hit performs zero telegram calls`() {
         val cacheDir = Files.createTempDirectory("archive-thumbs-hit").toFile()
@@ -472,47 +462,101 @@ class ArchiveEntryThumbnailStoreTest {
     }
 
     @Test
-    fun `eviction of a ready key resets it to placeholder and a later request refetches`() {
-        val cacheDir = Files.createTempDirectory("archive-thumbs-evict").toFile()
+    fun `thumbnails beyond the old 32 MiB cap are never evicted and serve from disk with zero reads`() {
+        // vc189 (S13b): the unified lifecycle spec — thumbnails generate
+        // ONCE, stay saved, and live until the user clears them via Free up
+        // space -> Thumbnails. The pre-existing 32 MiB LRU eviction (vc182)
+        // silently deleted the oldest in-zip thumbnails once the dir passed
+        // 32 MiB; it is REMOVED. This test plants MORE than the old cap
+        // worth of entry thumbnails (9 keys x 4 MiB sparse JPEGs = 36 MiB,
+        // the same post-generation on-disk state a heavy archive would
+        // leave) and pins: every entry is still present, every entry is
+        // Ready, and serving all of them costs ZERO byte-source reads —
+        // on the live store AND on a rebuilt store (process restart).
+        // Host tests cannot produce a real generated JPEG (bitmap stubs
+        // cannot decode), so the generated state is planted on disk
+        // exactly as the persistence tests above do.
+        val cacheDir = Files.createTempDirectory("archive-thumbs-nocap").toFile()
         try {
             val content = "fake jpeg bytes".toByteArray()
             val telegram = CountingTelegram(storedZip(listOf("pic.jpg" to content)))
-            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
-            val key = ArchiveEntryThumbnailPolicy.cacheKey(
-                "file-1", 0, content.size.toLong(), content.size.toLong(), 0
-            )
             val thumbsDir = File(cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME).apply { mkdirs() }
-
-            // The victim is Ready and least-recently-modified; a sparse filler
-            // pushes the dir just over the 32 MiB cap, so evicting only the
-            // victim brings it back under.
-            val victim = File(thumbsDir, "$key.jpg")
-            victim.writeBytes(byteArrayOf(9, 9, 9))
-            victim.setLastModified(1_000_000L)
-            val filler = File(thumbsDir, "filler.jpg")
-            RandomAccessFile(filler, "rw").use { it.setLength(32L * 1024 * 1024) }
-            filler.setLastModified(System.currentTimeMillis())
-            assertTrue(store.state(key).value is ArchiveThumbState.Ready)
-
-            runEvictionCheck(store)
-
-            assertFalse("eviction did not delete the victim", victim.exists())
-            assertEquals(
-                "evicted Ready key kept its stale Ready state",
-                ArchiveThumbState.Placeholder, store.state(key).value
-            )
-
-            // And the reset is functional: the next request refetches.
-            store.request(
-                key, driveFile(), entryIndex = 0, entryName = "pic.jpg",
-                sizeBytes = content.size.toLong(), compressedBytes = content.size.toLong()
-            )
-            awaitFetchSettled(store, key)
-            assertEquals(ArchiveThumbState.Failed, store.state(key).value)
+            val entryCount = 9
+            val perEntryBytes = 4L * 1024 * 1024
+            val keys = (0 until entryCount).map { index ->
+                ArchiveEntryThumbnailPolicy.cacheKey(
+                    "file-1", index, content.size.toLong(), content.size.toLong(), 0
+                )
+            }
+            keys.forEachIndexed { index, key ->
+                val jpeg = File(thumbsDir, "$key.jpg")
+                RandomAccessFile(jpeg, "rw").use { it.setLength(perEntryBytes) }
+                // Oldest-first ordering, exactly what the LRU consumed:
+                // entry 0 is the least-recently-modified and would have
+                // been the first victim under the old cap.
+                jpeg.setLastModified(1_000_000L + index)
+            }
+            val totalBytes = thumbsDir.listFiles().orEmpty()
+                .filter { it.isFile && it.name.endsWith(".jpg") }
+                .sumOf { it.length() }
             assertTrue(
-                "request after eviction never refetched",
-                telegram.readCalls.get() > 0
+                "planted thumbnails ($totalBytes) do not exceed the old 32 MiB cap",
+                totalBytes > 32L * 1024 * 1024
             )
+
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            keys.forEachIndexed { index, key ->
+                store.request(
+                    key, driveFile(), entryIndex = index, entryName = "pic.jpg",
+                    sizeBytes = content.size.toLong(), compressedBytes = content.size.toLong()
+                )
+                assertTrue(
+                    "entry $index above the old cap was not served as Ready",
+                    store.state(key).value is ArchiveThumbState.Ready
+                )
+            }
+            assertEquals("beyond-cap thumbnails were refetched", 0, telegram.totalCalls.get())
+            keys.forEach { key ->
+                assertTrue("thumbnail $key was evicted", File(thumbsDir, "$key.jpg").isFile)
+            }
+
+            // A batch pass over the same archive queues nothing: every
+            // entry is already generated, however large the dir has grown.
+            val queued = store.generateBatch(
+                driveFile(),
+                keys.indices.map { index ->
+                    ArchiveThumbnailEntryRef(
+                        index, "pic.jpg", content.size.toLong(), content.size.toLong(), 0
+                    )
+                },
+                ArchiveBatchMode.AUTO
+            )
+            assertEquals("beyond-cap batch re-queued generated entries", 0, queued)
+            assertEquals(0, telegram.totalCalls.get())
+
+            // Process restart: a rebuilt store serves the same beyond-cap
+            // set from disk, still with zero reads, nothing evicted.
+            val rebuilt = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            keys.forEach { key ->
+                assertTrue(rebuilt.state(key).value is ArchiveThumbState.Ready)
+                assertTrue("thumbnail $key was evicted across restart", File(thumbsDir, "$key.jpg").isFile)
+            }
+            assertEquals(0, telegram.totalCalls.get())
+
+            // The ONLY removal path left: the user's clear. Free up space
+            // -> Thumbnails (CacheRepositoryImpl.clearThumbnails) deletes
+            // this whole directory; after it, every entry is gone and a
+            // rebuilt store reports Placeholder (regeneration on next
+            // open is pinned by the lifecycle-loop test below).
+            thumbsDir.deleteRecursively()
+            assertFalse(thumbsDir.exists())
+            val afterClear = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            keys.forEach { key ->
+                assertEquals(
+                    "cleared thumbnail still served as Ready",
+                    ArchiveThumbState.Placeholder, afterClear.state(key).value
+                )
+            }
         } finally {
             cacheDir.deleteRecursively()
         }
