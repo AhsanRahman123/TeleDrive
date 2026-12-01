@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -925,6 +926,10 @@ private fun AudioStage(
     Column(
         modifier = Modifier
             .align(Alignment.Center)
+            // vc189 Note 20: raise the art+title block so the controls below
+            // (speed/sleep chips, transport, seek) stop being tight/overlapped.
+            // Spacing only, no redesign.
+            .offset(y = -28.dp)
             .padding(horizontal = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

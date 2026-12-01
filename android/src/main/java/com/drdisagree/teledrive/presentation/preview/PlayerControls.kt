@@ -93,7 +93,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import android.content.res.Configuration
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -161,6 +163,8 @@ fun PlayerControls(
     modifier: Modifier = Modifier
 ) {
     val tokens = playerTokens(playerTheme)
+    // vc189 Note 7: landscape compact scale — one slim header line, slimmer ink.
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var playing by remember(player) { mutableStateOf(player.isPlaying) }
     var ended by remember(player) { mutableStateOf(player.playbackState == Player.STATE_ENDED) }
     var playbackState by remember(player) { mutableIntStateOf(player.playbackState) }
@@ -332,7 +336,7 @@ fun PlayerControls(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(TOP_BAR_HEIGHT + 64.dp)
+                    .height(TOP_BAR_HEIGHT + if (isLandscape) 36.dp else 64.dp)
                     .background(
                         Brush.verticalGradient(
                             listOf(
@@ -458,7 +462,7 @@ fun PlayerControls(
                         onMore = { onInteraction(); showMore = true },
                         modifier = Modifier
                             .align(Alignment.CenterHorizontally)
-                            .padding(bottom = 8.dp)
+                            .padding(bottom = 14.dp)
                     )
                 }
                 TransportRow(
@@ -1235,11 +1239,11 @@ private fun AudioActionButton(
         contentColor = playerContentColor(tokens, playerTheme)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(18.dp))
+            Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(16.dp))
             Text(text = label, style = MaterialTheme.typography.labelLarge)
             if (value != null) {
                 Text(
@@ -1277,8 +1281,8 @@ private fun TransportRow(
         contentColor = playerContentColor(tokens, playerTheme)
     ) {
     Row(
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(
@@ -1391,14 +1395,14 @@ private fun AspectButton(
         contentColor = playerContentColor(tokens, playerTheme)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = mode.icon,
                 contentDescription = mode.description,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(16.dp)
             )
             Text(text = mode.shortLabel, style = MaterialTheme.typography.labelLarge)
         }
@@ -1505,7 +1509,8 @@ private fun ControlButton(
             contentColor = playerContentColor(tokens, playerTheme)
         )
     ) {
-        Icon(imageVector = icon, contentDescription = description)
+        // vc189 Note 7: slimmer glyph; the IconButton touch area stays 48dp.
+        Icon(imageVector = icon, contentDescription = description, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -1551,6 +1556,6 @@ private const val SURFACE_ALPHA = 0.35f
 private const val TRANSPORT_ALPHA = 0.7f
 private val THUMB_WIDTH = 5.dp
 private val THUMB_HEIGHT = 26.dp
-private val PLAY_BUTTON_SIZE = 72.dp
-private val PLAY_ICON_SIZE = 36.dp
+private val PLAY_BUTTON_SIZE = 64.dp
+private val PLAY_ICON_SIZE = 32.dp
 private val TOP_BAR_HEIGHT = 64.dp
