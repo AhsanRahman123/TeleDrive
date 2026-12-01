@@ -93,6 +93,44 @@ class PlayerThemePreferenceTest {
         assertEquals(PlayerTheme.DARK, settings.preferences.first().playerTheme)
     }
 
+    /**
+     * vc189 note4 matrix migration (deliberate): a stored pre-matrix
+     * TRANSPARENT resolves to DARK + pill ON — the dark glass the user
+     * had been seeing — and the new pill/icon-colour prefs round-trip.
+     */
+    @Test
+    fun storedTransparentMigratesToDarkPlusPillOn() = runBlocking {
+        val store = newStore()
+        store.edit { it[PreferenceKeys.PLAYER_THEME] = "TRANSPARENT" }
+
+        val settings = SettingsRepositoryImpl(store, IdentityCipher)
+        val prefs = settings.preferences.first()
+        assertEquals(PlayerTheme.DARK, prefs.playerTheme)
+        assertEquals(true, prefs.playerPillEnabled)
+    }
+
+    @Test
+    fun pillAndIconColorRoundTrip() = runBlocking {
+        val settings = newSettingsRepository()
+        assertEquals(true, settings.preferences.first().playerPillEnabled)
+        assertEquals(
+            com.drdisagree.teledrive.domain.model.PlayerIconColor.THEME_DEFAULT,
+            settings.preferences.first().playerIconColor
+        )
+
+        settings.update {
+            it.copy(
+                playerPillEnabled = false,
+                playerIconColor = com.drdisagree.teledrive.domain.model.PlayerIconColor.WHITE
+            )
+        }
+        val prefs = settings.preferences.first {
+            !it.playerPillEnabled &&
+                it.playerIconColor == com.drdisagree.teledrive.domain.model.PlayerIconColor.WHITE
+        }
+        assertEquals(false, prefs.playerPillEnabled)
+    }
+
     @Test
     fun unknownStoredValueFallsBackToDark() = runBlocking {
         val store = newStore()

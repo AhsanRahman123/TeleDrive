@@ -1411,10 +1411,12 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
         )
     }
     var showPlayerThemeDialog by remember { mutableStateOf(false) }
+    // vc189 note4 matrix: the theme choice is the MODE (Dark / Light); the
+    // transparency form is the pill option below (mode x pill). The old
+    // TRANSPARENT value is migrated by the repository to Dark + pill ON.
     val playerThemeOptions = listOf(
         PlayerTheme.DARK to stringResource(Res.string.settings_player_theme_dark),
-        PlayerTheme.LIGHT to stringResource(Res.string.settings_player_theme_light),
-        PlayerTheme.TRANSPARENT to stringResource(Res.string.settings_player_theme_transparent)
+        PlayerTheme.LIGHT to stringResource(Res.string.settings_player_theme_light)
     )
     if (showPlayerThemeDialog) {
         ChoiceDialog(
@@ -1445,7 +1447,8 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                 subtitle = when (prefs.playerTheme) {
                     PlayerTheme.DARK -> stringResource(Res.string.settings_player_theme_dark)
                     PlayerTheme.LIGHT -> stringResource(Res.string.settings_player_theme_light)
-                    PlayerTheme.TRANSPARENT -> stringResource(Res.string.settings_player_theme_transparent)
+                    // Unreachable after the repository migration; kept for exhaustiveness.
+                    PlayerTheme.TRANSPARENT -> stringResource(Res.string.settings_player_theme_dark)
                 },
                 onClick = { showPlayerThemeDialog = true }
             )

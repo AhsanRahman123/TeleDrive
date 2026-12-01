@@ -165,7 +165,7 @@ fun PlayerControls(
     onSeekStepSecondsChange: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val tokens = playerTokens(playerTheme)
+    val tokens = playerTokens(playerTheme, pillEnabled)
     // vc189 Note 7: landscape compact scale — one slim header line, slimmer ink.
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var playing by remember(player) { mutableStateOf(player.isPlaying) }

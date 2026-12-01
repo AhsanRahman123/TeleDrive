@@ -284,7 +284,7 @@ fun MediaPlayer(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val tokens = playerTokens(playerTheme)
+    val tokens = playerTokens(playerTheme, playerPillEnabled)
     // vc189 Note 32: the explicit icon-colour choice wins for MediaPlayer's
     // own over-video badges/buttons too (PlayerControls applies the same
     // precedence to the control glyphs).

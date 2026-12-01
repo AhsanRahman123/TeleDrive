@@ -22,7 +22,12 @@ fun PlayerIconColor.glyphColorOrNull(): Color? = when (this) {
 enum class PlayerTokenVariant {
     DARK,
     LIGHT,
-    TRANSPARENT
+
+    /** Dark glass (vc189 Note 4): translucent dark chrome, white content. */
+    TRANSPARENT,
+
+    /** Light glass (vc189 note4 matrix): the dark glass's mirror — same alphas, light surfaces, dark content. */
+    TRANSPARENT_LIGHT
 }
 
 /**
@@ -92,7 +97,25 @@ data class PlayerTokens(
                 PlayerTokenVariant.DARK -> dark(colorScheme)
                 PlayerTokenVariant.LIGHT -> light(colorScheme)
                 PlayerTokenVariant.TRANSPARENT -> transparent(colorScheme)
+                PlayerTokenVariant.TRANSPARENT_LIGHT -> transparentLight(colorScheme)
             }
+
+        /**
+         * vc189 note4 matrix resolution: mode (theme) x pill. Pill ON =
+         * the mode's glass (transparent) form; pill OFF = the mode's plain
+         * tokens, byte-identical to before. A stored TRANSPARENT (the
+         * pre-matrix single glass value) resolves as the dark glass —
+         * SettingsRepositoryImpl also migrates it to DARK + pill ON.
+         */
+        fun forModeAndPill(
+            theme: PlayerTheme,
+            pillEnabled: Boolean,
+            colorScheme: ColorScheme
+        ): PlayerTokens = when (theme) {
+            PlayerTheme.DARK -> if (pillEnabled) transparent(colorScheme) else dark(colorScheme)
+            PlayerTheme.LIGHT -> if (pillEnabled) transparentLight(colorScheme) else light(colorScheme)
+            PlayerTheme.TRANSPARENT -> transparent(colorScheme)
+        }
 
         /** Resolve tokens straight from the persisted [PlayerTheme] preference. */
         fun forTheme(theme: PlayerTheme, colorScheme: ColorScheme): PlayerTokens =
@@ -133,6 +156,23 @@ data class PlayerTokens(
             sheetContainer = colorScheme.surfaceContainerLow
         )
 
+        /**
+         * TRANSPARENT_LIGHT variant (vc189 note4 matrix): the dark glass's
+         * full mirror — the SAME alpha structure (0.18 / 0.22 / 0.14 / 0.75 /
+         * 0.55) on light surfaces, with dark content. Same components, same
+         * layout, same behaviour; only the glass colour family differs.
+         */
+        fun transparentLight(colorScheme: ColorScheme): PlayerTokens = PlayerTokens(
+            scrimTop = Color.White.copy(alpha = TRANSPARENT_TOP_SCRIM_ALPHA),
+            scrimBottom = Color.White.copy(alpha = TRANSPARENT_BOTTOM_SCRIM_ALPHA),
+            surface = Color.White.copy(alpha = TRANSPARENT_SURFACE_ALPHA),
+            content = Color.Black,
+            secondary = Color.Black.copy(alpha = TRANSPARENT_SECONDARY_ALPHA),
+            accent = colorScheme.primary,
+            stageBackground = colorScheme.surfaceContainerLow.copy(alpha = TRANSPARENT_STAGE_ALPHA),
+            sheetContainer = colorScheme.surfaceContainerLow
+        )
+
         /** LIGHT variant: light surface wash with dark content (spec §3.6). */
         fun light(colorScheme: ColorScheme): PlayerTokens = PlayerTokens(
             scrimTop = colorScheme.surface.copy(alpha = LIGHT_TOP_SCRIM_ALPHA),
@@ -156,3 +196,8 @@ fun playerTokens(variant: PlayerTokenVariant): PlayerTokens =
 @Composable
 fun playerTokens(theme: PlayerTheme): PlayerTokens =
     PlayerTokens.forTheme(theme, MaterialTheme.colorScheme)
+
+/** Composable form of the vc189 note4 matrix resolution (mode x pill). */
+@Composable
+fun playerTokens(theme: PlayerTheme, pillEnabled: Boolean): PlayerTokens =
+    PlayerTokens.forModeAndPill(theme, pillEnabled, MaterialTheme.colorScheme)

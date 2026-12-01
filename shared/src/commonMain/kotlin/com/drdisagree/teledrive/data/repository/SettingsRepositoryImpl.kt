@@ -144,12 +144,23 @@ class SettingsRepositoryImpl(
                 this[PreferenceKeys.PREVIEW_BACKGROUND_MODE],
                 defaults.previewBackgroundMode
             ),
-            playerTheme = enumOrDefault(
-                this[PreferenceKeys.PLAYER_THEME],
-                defaults.playerTheme
-            ),
-            playerPillEnabled = this[PreferenceKeys.PLAYER_PILL_ENABLED]
-                ?: defaults.playerPillEnabled,
+            // vc189 note4 matrix migration: the pre-matrix TRANSPARENT
+            // theme value is superseded by mode x pill — a stored
+            // TRANSPARENT resolves to DARK + pill ON, exactly the dark
+            // glass the user has been seeing. The write path then persists
+            // the migrated pair, so the migration runs once.
+            playerTheme = when (
+                val stored = enumOrDefault(
+                    this[PreferenceKeys.PLAYER_THEME],
+                    defaults.playerTheme
+                )
+            ) {
+                PlayerTheme.TRANSPARENT -> PlayerTheme.DARK
+                else -> stored
+            },
+            playerPillEnabled = (this[PreferenceKeys.PLAYER_PILL_ENABLED]
+                ?: defaults.playerPillEnabled) ||
+                this[PreferenceKeys.PLAYER_THEME] == PlayerTheme.TRANSPARENT.name,
             playerIconColor = enumOrDefault(
                 this[PreferenceKeys.PLAYER_ICON_COLOR],
                 defaults.playerIconColor
