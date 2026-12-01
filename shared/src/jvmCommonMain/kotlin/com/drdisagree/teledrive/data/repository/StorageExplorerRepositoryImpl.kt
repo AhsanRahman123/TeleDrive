@@ -1,6 +1,8 @@
 package com.drdisagree.teledrive.data.repository
 
 import com.drdisagree.teledrive.core.files.AppStoragePaths
+import com.drdisagree.teledrive.core.files.allocatedBytes
+import com.drdisagree.teledrive.core.files.fileIdentityKey
 import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.domain.repository.CacheRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
@@ -230,7 +232,7 @@ class StorageExplorerRepositoryImpl(
                 parentPath = root.parentFile?.path ?: root.path,
                 name = root.name,
                 category = CATEGORY_APP_PACKAGE,
-                sizeBytes = runCatching { Files.size(root.toPath()) }.getOrDefault(root.length()).coerceAtLeast(0L),
+                sizeBytes = allocatedBytes(root),
                 lastModifiedAt = root.lastModified(),
                 isDirectory = false,
                 canDelete = false,
@@ -300,7 +302,16 @@ class StorageExplorerRepositoryImpl(
                 " unreadable path(s) under " + root.path + " were skipped."
         }
 
-        val fileEntries = regularFiles.map { file ->
+        // vc189 Note 13: one allocated-bytes measure for every file entry
+        // (directory aggregates and root totals derive from these, so they
+        // follow automatically), and a hardlinked second name of an inode
+        // already counted in this root is not listed/counted twice.
+        val seenIdentities = mutableSetOf<String>()
+        val uniqueFiles = regularFiles.filter { file ->
+            val identity = fileIdentityKey(file) ?: return@filter true
+            seenIdentities.add(identity)
+        }
+        val fileEntries = uniqueFiles.map { file ->
             val normalized = canonical(file)
             val category = categoryFor(normalized, spec.kind, downloadRoot, cacheRoots)
             val safe = isDeletable(normalized, safeRoots)
@@ -310,8 +321,7 @@ class StorageExplorerRepositoryImpl(
                 parentPath = normalized.parentFile?.path ?: root.path,
                 name = normalized.name,
                 category = category,
-                sizeBytes = runCatching { Files.size(normalized.toPath()) }
-                    .getOrDefault(normalized.length()).coerceAtLeast(0L),
+                sizeBytes = allocatedBytes(normalized),
                 lastModifiedAt = normalized.lastModified(),
                 isDirectory = false,
                 canDelete = safe,
@@ -407,7 +417,7 @@ class StorageExplorerRepositoryImpl(
             }
 
             val sizesBeforeDelete = filesToDelete.mapValues { (_, file) ->
-                runCatching { file.length() }.getOrDefault(0L)
+                allocatedBytes(file)
             }
             val cachePaths = filesToDelete.values
                 .filter { file -> isWithinAny(file, cacheDeleteRoots()) }

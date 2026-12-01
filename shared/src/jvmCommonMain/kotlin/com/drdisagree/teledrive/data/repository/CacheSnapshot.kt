@@ -1,5 +1,7 @@
 package com.drdisagree.teledrive.data.repository
 
+import com.drdisagree.teledrive.core.files.allocatedBytes
+import com.drdisagree.teledrive.core.files.fileIdentityKey
 import com.drdisagree.teledrive.domain.repository.CacheFolderUsage
 import java.io.File
 
@@ -20,7 +22,11 @@ import java.io.File
  *
  * Invariants that hold by construction:
  *  - `totalBytes == Σ bucket bytes` (the total is the buckets' sum, nothing else)
- *  - every measured file is counted exactly once, at its measured length
+ *  - every measured file is counted exactly once, at its measured ALLOCATED
+ *    size (vc189 Note 13: `allocatedBytes`, `st_blocks × 512` on Android —
+ *    sparse TDLib temp partials count only the blocks they really occupy,
+ *    never their logical length; two hardlinked names of one inode also
+ *    count once)
  *  - folder rows derive from the same snapshot, so `row ≤ total` for every row
  *
  * The measured roots are an explicit list. This code never walks `filesDir`
@@ -163,7 +169,8 @@ class CacheSnapshot(
  *  4. under `tdlib/files` → UNTRACKED_TDLIB
  *  5. otherwise by the root it was found under (thumbnails dir → THUMBNAIL,
  *     previews dir → PREVIEW)
- * Bucket bytes are always the measured on-disk length, never the DB value.
+ * Bucket bytes are always the measured on-disk ALLOCATED size, never the
+ * DB value and never the file's logical length (vc189 Note 13).
  */
 fun buildCacheSnapshot(
     previewDir: File,
@@ -198,6 +205,11 @@ fun buildCacheSnapshot(
         path == root || path.startsWith(root + File.separator)
 
     val measured = LinkedHashMap<String, MeasuredCacheFile>()
+    // Every path found on disk (including hardlink duplicates of an already
+    // counted inode) is "present", so its index row is not stale — it is
+    // simply not counted twice.
+    val presentPaths = mutableSetOf<String>()
+    val countedIdentities = mutableSetOf<String>()
     val roots = listOf(previewDir, thumbnailDir) + workingDirs + tdlibFilesDir
     for (root in roots) {
         if (!root.exists()) continue
@@ -205,7 +217,13 @@ fun buildCacheSnapshot(
             .filter { it.isFile }
             .forEach { file ->
                 val path = canonical(file)
+                presentPaths += path
                 if (path in measured) return@forEach // each real file exactly once
+                // vc189 Note 13: a second hardlinked name of an inode that
+                // was already counted contributes 0 additional bytes —
+                // Android's block accounting counts the inode once too.
+                val identity = fileIdentityKey(file)
+                if (identity != null && !countedIdentities.add(identity)) return@forEach
                 val indexEntry = indexedByPath[path]
                 val bucket = when {
                     indexEntry != null -> indexEntry.bucket
@@ -216,7 +234,7 @@ fun buildCacheSnapshot(
                 }
                 measured[path] = MeasuredCacheFile(
                     path = path,
-                    sizeBytes = file.length(),
+                    sizeBytes = allocatedBytes(file),
                     lastModified = file.lastModified(),
                     bucket = bucket,
                     fileId = indexEntry?.fileId,
@@ -225,6 +243,6 @@ fun buildCacheSnapshot(
             }
     }
 
-    val stale = indexedByPath.keys.count { it !in measured }
+    val stale = indexedByPath.keys.count { it !in presentPaths }
     return CacheSnapshot(files = measured.values.toList(), staleIndexRows = stale)
 }

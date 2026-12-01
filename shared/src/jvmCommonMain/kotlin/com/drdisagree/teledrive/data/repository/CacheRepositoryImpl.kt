@@ -4,6 +4,7 @@ import com.drdisagree.teledrive.core.archive.ArchiveEntryThumbnailPolicy
 import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.core.files.AppStoragePaths
 import com.drdisagree.teledrive.core.files.StorageInspector
+import com.drdisagree.teledrive.core.files.allocatedBytes
 import com.drdisagree.teledrive.core.media.ThumbnailMemoryCache
 import com.drdisagree.teledrive.core.media.ThumbnailStore
 import com.drdisagree.teledrive.data.local.dao.FileDao
@@ -241,7 +242,19 @@ class CacheRepositoryImpl(
         } else {
             emptyList()
         }
-        val combined = tracked + thumbnails
+        // vc189 Note 13 (§4.4 residual): the entry rows below the checklist
+        // must not show DB-recorded sizes either — the DB is an index, never
+        // a measure. Remap every row through the same measured snapshot as
+        // the headline (missing file → 0), falling back to a direct measured
+        // value for a file outside the snapshot's roots, then sort by the
+        // measured sizes so row order stays truthful.
+        val measuredByPath = measuredSnapshot().files.associate { it.path to it.sizeBytes }
+        val combined = (tracked + thumbnails).map { row ->
+            val file = File(row.path)
+            val measured = measuredByPath[runCatching { file.canonicalPath }.getOrElse { file.absolutePath }]
+                ?: if (file.isFile) allocatedBytes(file) else 0L
+            if (measured == row.sizeBytes) row else row.copy(sizeBytes = measured)
+        }
         val sorted = when (sortOrder) {
             "SMALLEST" -> combined.sortedBy { it.sizeBytes }
             "NEWEST" -> combined.sortedByDescending { it.lastAccessAt }
@@ -291,6 +304,15 @@ class CacheRepositoryImpl(
     }
 
     override suspend fun removeCacheEntries(paths: List<String>): CacheRemovalResult {
+        // vc189 Note 13: measure every target's allocated bytes BEFORE any
+        // deletion, so the reported freed bytes are measured values for the
+        // paths actually removed — never DB-recorded sizes.
+        val snapshotSizes = measuredSnapshot().files.associate { it.path to it.sizeBytes }
+        val measuredBeforeRemoval: Map<String, Long> = paths.distinct().associateWith { path ->
+            val file = File(path)
+            snapshotSizes[runCatching { file.canonicalPath }.getOrElse { file.absolutePath }]
+                ?: if (file.isFile) allocatedBytes(file) else 0L
+        }
         var removedEntries = 0
         var removedBytes = 0L
         val thumbnailFileIds = linkedSetOf<String>()
@@ -306,14 +328,19 @@ class CacheRepositoryImpl(
             }
             if (removedPaths.isNotEmpty()) {
                 val removedSet = removedPaths.toSet()
-                removedBytes += entries.filter { it.path in removedSet }.sumOf { it.sizeBytes }
+                // vc189 Note 13: report the measured allocated bytes
+                // captured before removal, never the DB-recorded size.
+                removedBytes += removedSet.sumOf { measuredBeforeRemoval[it] ?: 0L }
                 removedEntries += removedPaths.size
                 cacheDao.deletePaths(removedPaths)
             }
 
             thumbnailDao.entriesByPaths(batch).forEach { thumbnail ->
                 thumbnailFileIds += thumbnail.fileId
-                thumbnailSizesByPath[thumbnail.path] = thumbnail.sizeBytes
+                thumbnailSizesByPath[thumbnail.path] =
+                    measuredBeforeRemoval[thumbnail.path]
+                        ?: File(thumbnail.path).takeIf { it.isFile }?.let { allocatedBytes(it) }
+                        ?: 0L
             }
         }
 
