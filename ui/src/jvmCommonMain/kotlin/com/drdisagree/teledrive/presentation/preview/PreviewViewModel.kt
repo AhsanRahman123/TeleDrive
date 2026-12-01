@@ -228,7 +228,10 @@ class PreviewViewModel(
                 )
             }
             val siblings = fileRepository.observeFiles(spec).first()
-            val files = if (siblings.any { it.id == target.id }) siblings else listOf(target)
+            val ordered = if (siblings.any { it.id == target.id }) siblings else listOf(target)
+            // Note 37: a shuffle entry point (Gallery audio Shuffle all) marks
+            // the route; the queue starts at the opened file, rest shuffled.
+            val files = applyShuffleQueue(ordered, target.id, route.shuffleQueue)
             _uiState.update {
                 it.copy(
                     files = files,

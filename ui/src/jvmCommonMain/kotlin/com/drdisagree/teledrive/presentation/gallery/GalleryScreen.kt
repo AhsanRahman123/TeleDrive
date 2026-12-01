@@ -5,6 +5,7 @@ import androidx.compose.ui.Alignment
 import com.drdisagree.teledrive.core.publish.PublishInteractionGate
 import com.drdisagree.teledrive.presentation.components.DesktopHorizontalScrollbar
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Archive
@@ -87,6 +88,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.ZoomIn
@@ -111,6 +113,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -163,6 +166,7 @@ import com.drdisagree.teledrive.resources.gallery_filter_not_backed_up
 import com.drdisagree.teledrive.resources.gallery_view_grid
 import com.drdisagree.teledrive.resources.gallery_view_list
 import com.drdisagree.teledrive.resources.gallery_search_hint
+import com.drdisagree.teledrive.resources.gallery_shuffle_all
 import com.drdisagree.teledrive.resources.gallery_tab_all
 import com.drdisagree.teledrive.resources.gallery_tab_audio
 import com.drdisagree.teledrive.resources.gallery_tab_photos
@@ -440,6 +444,11 @@ fun GalleryScreen(
     val selectionModeEnabled by viewModel.selectionModeEnabled.collectAsStateWithLifecycle()
     val selectionMode = state.selectionMode || selectionModeEnabled
     val media = viewModel.pagedMedia.collectAsLazyPagingItems()
+    val shuffleScope = rememberCoroutineScope()
+    // Note 37: Shuffle-all belongs to the audio contexts — the Audio tab, and
+    // an album view filtered to its audio files.
+    val audioShuffleContext = (state.tab == GalleryTab.AUDIO && !state.isAlbumView) ||
+        (state.isAlbumView && state.filters.mediaType == GalleryMediaType.AUDIO)
     val galleryFiltersScrollState = rememberScrollState()
     // The gallery renders exactly the selected column count on every window size;
     // galleryGridColumnsForWindow no longer adds hidden wide-window columns.
@@ -1089,6 +1098,21 @@ fun GalleryScreen(
                             selected = state.filters.mediaType == GalleryMediaType.AUDIO,
                             onClick = { viewModel.setMediaTypeFilter(GalleryMediaType.AUDIO) },
                             label = { Text(stringResource(Res.string.gallery_tab_audio)) }
+                        )
+                    }
+                    if (audioShuffleContext) {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                shuffleScope.launch {
+                                    viewModel.shuffleAllTarget()
+                                        ?.let { (id, sequence) -> onOpenFile(id, sequence) }
+                                }
+                            },
+                            label = { Text(stringResource(Res.string.gallery_shuffle_all)) },
+                            leadingIcon = {
+                                Icon(Icons.Filled.Shuffle, contentDescription = null)
+                            }
                         )
                     }
                     FilterChip(

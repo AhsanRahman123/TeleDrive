@@ -497,6 +497,18 @@ class GalleryViewModel(
         tab.update { value }
     }
 
+    /**
+     * Note 37 Shuffle-all entry point (Musicolet pattern): a random file from
+     * the current listing plus the listing's preview sequence marked
+     * shuffled, so the player opens on that file with the rest of the queue
+     * in random order. Null when the listing is empty.
+     */
+    suspend fun shuffleAllTarget(): Pair<String, PreviewSequence>? {
+        val ids = fileRepository.fileIds(spec.first())
+        if (ids.isEmpty()) return null
+        return ids.random() to previewSequence.value.copy(shuffleQueue = true)
+    }
+
     fun setSort(field: FileSortField, direction: SortDirection) {
         viewModelScope.launch {
             settingsRepository.update {

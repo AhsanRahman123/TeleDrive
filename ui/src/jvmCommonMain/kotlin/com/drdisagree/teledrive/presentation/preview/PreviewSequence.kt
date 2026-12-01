@@ -26,7 +26,9 @@ data class PreviewSequence(
     val hiddenOnly: Boolean = false,
     val archivedOnly: Boolean = false,
     val sortField: FileSortField = FileSortField.NAME,
-    val sortDirection: SortDirection = SortDirection.ASCENDING
+    val sortDirection: SortDirection = SortDirection.ASCENDING,
+    /** Note 37: play this sequence shuffled, starting from the opened file. */
+    val shuffleQueue: Boolean = false
 ) {
 
     fun routeFor(fileId: String): Route.Preview = Route.Preview(
@@ -50,8 +52,26 @@ data class PreviewSequence(
         hiddenOnly = hiddenOnly,
         archivedOnly = archivedOnly,
         sortField = sortField.name,
-        sortDescending = sortDirection == SortDirection.DESCENDING
+        sortDescending = sortDirection == SortDirection.DESCENDING,
+        shuffleQueue = shuffleQueue
     )
+}
+
+/**
+ * The queue a shuffle entry point plays: the opened file first, the rest of
+ * the sequence in random order. With [shuffle] off (every existing entry
+ * point) the sequence is returned untouched. Pure and seedable for tests.
+ */
+internal fun applyShuffleQueue(
+    files: List<DriveFile>,
+    targetId: String,
+    shuffle: Boolean,
+    random: kotlin.random.Random = kotlin.random.Random.Default
+): List<DriveFile> {
+    if (!shuffle || files.size <= 1) return files
+    val target = files.firstOrNull { it.id == targetId } ?: return files
+    val rest = files.filterNot { it.id == targetId }.shuffled(random)
+    return listOf(target) + rest
 }
 
 const val CATEGORY_SEPARATOR = ","

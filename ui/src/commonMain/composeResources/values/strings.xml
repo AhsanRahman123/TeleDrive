@@ -461,6 +461,7 @@
     <string name="gallery_tab_photos">Photos</string>
     <string name="gallery_tab_videos">Videos</string>
     <string name="gallery_tab_audio">Audio</string>
+    <string name="gallery_shuffle_all">Shuffle all</string>
     <string name="gallery_title">Gallery</string>
     <string name="gallery_new_album">New album</string>
     <string name="gallery_filter_backed_up">Backed up</string>

@@ -48,7 +48,10 @@ sealed interface Route {
         val hiddenOnly: Boolean = false,
         val archivedOnly: Boolean = false,
         val sortField: String? = null,
-        val sortDescending: Boolean = false
+        val sortDescending: Boolean = false,
+        /** Note 37: start with the sequence shuffled (target first) — the
+         * Gallery audio section's Shuffle-all entry point. */
+        val shuffleQueue: Boolean = false
     ) : Route
 
     /** In-app preview of a saved local file that has no drive file row (vc181 Transfers rows). */
