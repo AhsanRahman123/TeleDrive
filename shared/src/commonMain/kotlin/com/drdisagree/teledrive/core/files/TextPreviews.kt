@@ -302,3 +302,83 @@ object HtmlWebViewPolicy {
     const val USE_WIDE_VIEW_PORT = true
     const val SUPPORT_ZOOM = false
 }
+
+/**
+ * vc189 Note 21: one step of the WebView teardown the Android `HtmlPreview`
+ * runs when its composable leaves composition, as pure data so host tests can
+ * pin the ORDER (the Android application of the steps is not host-testable —
+ * the same reason [HtmlWebViewPolicy] is pinned as values).
+ *
+ * Since vc188 Note 14 every in-zip HTML switch destroys the old WebView
+ * (`key(entryIndex)`), and the vc188 teardown was a bare synchronous
+ * `destroy()` with the client swapped to a bare `WebViewClient()` FIRST —
+ * whose default `onRenderProcessGone` returns false, which crashes the whole
+ * app if the renderer dies in that window, and which meets a renderer still
+ * busy with the page's scripts/storage/compositor work after the user has
+ * interacted with the page (the field crash: tick a checkbox, then switch).
+ */
+enum class HtmlReleaseStep {
+    /** Stop any load in flight before anything else touches the view. */
+    STOP_LOADING,
+
+    /**
+     * Load a blank page while the REAL client is still installed: ends the
+     * document's scripts, timers and pending DOM work, gives the storage
+     * layer a clean page to flush against, and a renderer death during this
+     * quiesce is still handled by the real client's `onRenderProcessGone`.
+     */
+    LOAD_BLANK,
+
+    /** Halt JS execution and rendering callbacks on the now-blank view. */
+    PAUSE,
+
+    /** Detach from the parent so `destroy()` meets a detached view. */
+    DETACH_FROM_PARENT,
+
+    /**
+     * Only once the page is blank and paused may the client be swapped for
+     * the bare one whose unhandled renderer-gone would crash the app — by
+     * now no renderer work remains to die noisily.
+     */
+    SWAP_CLIENT,
+
+    /** Null the download listener so no tap path outlives the view. */
+    CLEAR_DOWNLOAD_LISTENER,
+
+    /** Destroy last, on a quiescent, detached view. */
+    DESTROY
+}
+
+/**
+ * vc189 Note 21: the quiesce-then-destroy teardown contract for `HtmlPreview`,
+ * plus the ghost-flicker repaint contract. See [HtmlReleaseStep].
+ */
+object HtmlTeardownPolicy {
+    /** The blank page loaded to quiesce the document before destroy. */
+    const val QUIESCE_URL = "about:blank"
+
+    /** The exact release sequence `HtmlPreview.onRelease` executes, in order. */
+    val RELEASE_STEPS: List<HtmlReleaseStep> = listOf(
+        HtmlReleaseStep.STOP_LOADING,
+        HtmlReleaseStep.LOAD_BLANK,
+        HtmlReleaseStep.PAUSE,
+        HtmlReleaseStep.DETACH_FROM_PARENT,
+        HtmlReleaseStep.SWAP_CLIENT,
+        HtmlReleaseStep.CLEAR_DOWNLOAD_LISTENER,
+        HtmlReleaseStep.DESTROY
+    )
+}
+
+/**
+ * vc189 Note 21 (ghost-flicker): the checklist progress header ghost-flickers
+ * between its pre-tick and post-tick states while scrolling — stale
+ * compositor tiles inside the ONE live WebView, exposed because nothing
+ * opaque sits behind the raster and nothing forces a clean repaint after
+ * the page (and its localStorage restore) commits. The fix contract: the
+ * WebView and its wrapping column carry an opaque background, and the
+ * client forces exactly one full invalidate when a page finishes.
+ */
+object HtmlRepaintPolicy {
+    const val OPAQUE_BACKGROUND = true
+    const val INVALIDATE_ON_PAGE_FINISHED = true
+}

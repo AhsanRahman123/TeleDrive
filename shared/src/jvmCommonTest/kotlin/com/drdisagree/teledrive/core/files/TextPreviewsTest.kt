@@ -156,4 +156,59 @@ class TextPreviewsTest {
         assertFalse(HtmlWebViewPolicy.SUPPORT_MULTIPLE_WINDOWS)
         assertTrue(HtmlWebViewPolicy.MEDIA_PLAYBACK_REQUIRES_USER_GESTURE)
     }
+
+    // ---- vc189 Note 21: quiesce-then-destroy teardown order ----
+
+    @Test
+    fun htmlReleaseStepsAreTheExactQuiesceThenDestroySequence() {
+        assertEquals(
+            listOf(
+                HtmlReleaseStep.STOP_LOADING,
+                HtmlReleaseStep.LOAD_BLANK,
+                HtmlReleaseStep.PAUSE,
+                HtmlReleaseStep.DETACH_FROM_PARENT,
+                HtmlReleaseStep.SWAP_CLIENT,
+                HtmlReleaseStep.CLEAR_DOWNLOAD_LISTENER,
+                HtmlReleaseStep.DESTROY
+            ),
+            HtmlTeardownPolicy.RELEASE_STEPS
+        )
+    }
+
+    @Test
+    fun htmlReleaseQuiescesBeforeTheBareClientIsInstalled() {
+        val steps = HtmlTeardownPolicy.RELEASE_STEPS
+        // The blank load and the pause must land while the REAL client (the
+        // one whose onRenderProcessGone returns true) is still installed:
+        // swapping the bare client in first re-opens the vc188 crash window.
+        assertTrue(steps.indexOf(HtmlReleaseStep.LOAD_BLANK) < steps.indexOf(HtmlReleaseStep.SWAP_CLIENT))
+        assertTrue(steps.indexOf(HtmlReleaseStep.PAUSE) < steps.indexOf(HtmlReleaseStep.SWAP_CLIENT))
+        assertTrue(steps.indexOf(HtmlReleaseStep.STOP_LOADING) < steps.indexOf(HtmlReleaseStep.LOAD_BLANK))
+    }
+
+    @Test
+    fun htmlReleaseDetachesAndSwapsBeforeDestroyWhichIsLastAndUnique() {
+        val steps = HtmlTeardownPolicy.RELEASE_STEPS
+        assertTrue(steps.indexOf(HtmlReleaseStep.DETACH_FROM_PARENT) < steps.indexOf(HtmlReleaseStep.DESTROY))
+        assertTrue(steps.indexOf(HtmlReleaseStep.SWAP_CLIENT) < steps.indexOf(HtmlReleaseStep.DESTROY))
+        assertTrue(steps.indexOf(HtmlReleaseStep.CLEAR_DOWNLOAD_LISTENER) < steps.indexOf(HtmlReleaseStep.DESTROY))
+        assertEquals(HtmlReleaseStep.DESTROY, steps.last())
+        assertEquals(1, steps.count { it == HtmlReleaseStep.DESTROY }, "destroy must run exactly once")
+        assertEquals(steps.size, steps.toSet().size, "no step may repeat")
+    }
+
+    @Test
+    fun htmlQuiesceUrlIsTheBlankPageTheSubresourcePolicyAlreadyAllows() {
+        assertEquals("about:blank", HtmlTeardownPolicy.QUIESCE_URL)
+        assertTrue(htmlSubresourceAllowed(HtmlTeardownPolicy.QUIESCE_URL))
+        assertTrue(htmlNavigationAllowed(HtmlTeardownPolicy.QUIESCE_URL))
+    }
+
+    // ---- vc189 Note 21: ghost-flicker repaint contract ----
+
+    @Test
+    fun htmlRepaintPolicyForcesOneCleanRepaintBehindAnOpaqueSurface() {
+        assertTrue(HtmlRepaintPolicy.OPAQUE_BACKGROUND)
+        assertTrue(HtmlRepaintPolicy.INVALIDATE_ON_PAGE_FINISHED)
+    }
 }
