@@ -245,7 +245,30 @@ class TransferQueueDrainer(
             val current = transferDao.byId(transferId) ?: return
             if (current.state != TransferState.RUNNING) return
 
-            when (val outcome = transferExecutor.execute(current)) {
+            // vc189 Note 17 §5.1.2 (L3): per-slot isolation. The executor now
+            // converts its own failures to outcomes, but an escaped exception
+            // must STILL never propagate out of this slot — inside the shared
+            // coroutineScope it would cancel every sibling slot and kill the
+            // whole drain. Convert it here into the exact same Failed path
+            // below (single terminal write, one onTerminalFailure), so one
+            // poisoned transfer fails alone and the drain continues.
+            val outcome = try {
+                transferExecutor.execute(current)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: com.drdisagree.teledrive.core.telegram.TelegramException) {
+                com.drdisagree.teledrive.core.common.SafeLog.e(
+                    TAG, "Transfer execution escaped executor boundary: id=${current.id} name=${current.displayName}", error
+                )
+                TransferOutcome.Failed(error.message, error.retryAfterSeconds)
+            } catch (error: Exception) {
+                com.drdisagree.teledrive.core.common.SafeLog.e(
+                    TAG, "Transfer execution escaped executor boundary: id=${current.id} name=${current.displayName}", error
+                )
+                TransferOutcome.Failed(error.message ?: error::class.simpleName ?: "Transfer failed")
+            }
+
+            when (outcome) {
                 is TransferOutcome.Completed -> {
                     refreshSession(current.backupSessionId)
                     return
@@ -301,6 +324,7 @@ class TransferQueueDrainer(
     }
 
     private companion object {
+        const val TAG = "TransferQueueDrainer"
         const val MAX_CONCURRENCY = 6
         const val SLOT_WAIT_MS = 5_000L
         const val IDLE_POLL_MS = 1_000L

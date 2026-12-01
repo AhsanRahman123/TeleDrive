@@ -71,6 +71,16 @@ class TransferQueueWorker(
                 TransferDrainResult.COMPLETED -> Result.success()
                 TransferDrainResult.INTERRUPTED -> Result.retry()
             }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            // WorkManager cancellation (REPLACE / stop) is not a failure.
+            throw cancelled
+        } catch (error: Exception) {
+            // vc189 Note 17 §5.1.3: an exception escaping doWork() used to be
+            // recorded by WorkManager as an unretried failure, silently
+            // killing the queue until the next manual kick. Log it and ask
+            // WorkManager for a bounded, backed-off retry instead.
+            SafeLog.e(TAG, "Transfer queue worker failed; scheduling retry", error)
+            Result.retry()
         } finally {
             SafeLog.d(TAG, "Transfer queue worker ending (stopped=$isStopped)")
             clearBannerIfQueueEmpty()
