@@ -132,8 +132,16 @@ class FileRepositoryImpl(
                     enablePlaceholders = false
                 ),
                 pagingSourceFactory = {
+                    // vc189 Note 44: a thumbnail-filtered spec reads the thumbnails
+                    // table, so its paging source must observe that table or the
+                    // listing never learns a thumbnail was generated/cleared.
+                    val query = FileQueryBuilder.build(spec.copy(chatId = chatId))
                     OffsetRefreshPagingSource(
-                        fileDao.pagingSource(FileQueryBuilder.build(spec.copy(chatId = chatId)))
+                        if (spec.readsThumbnails()) {
+                            fileDao.pagingSourceWithThumbnails(query)
+                        } else {
+                            fileDao.pagingSource(query)
+                        }
                     )
                 }
             ).flow.map { paging -> paging.map { it.toDomain() } }
@@ -141,7 +149,14 @@ class FileRepositoryImpl(
 
     override fun observeFiles(spec: FileQuerySpec): Flow<List<DriveFile>> =
         activeChannel.observe().flatMapLatest { chatId ->
-            fileDao.observeList(FileQueryBuilder.build(spec.copy(chatId = chatId)))
+            // vc189 Note 44: same thumbnail-table observation rule as pagedFiles.
+            val query = FileQueryBuilder.build(spec.copy(chatId = chatId))
+            val source = if (spec.readsThumbnails()) {
+                fileDao.observeListWithThumbnails(query)
+            } else {
+                fileDao.observeList(query)
+            }
+            source
                 .distinctUntilChanged()
                 .map { list -> list.map { it.toDomain() } }
         }
@@ -1508,3 +1523,7 @@ class FileRepositoryImpl(
     private fun escapeLike(value: String): String =
         value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 }
+
+/** vc189 Note 44: the spec's SQL reads the thumbnails table (FileQueryBuilder). */
+private fun FileQuerySpec.readsThumbnails(): Boolean =
+    missingThumbnailOnly || withThumbnailOnly

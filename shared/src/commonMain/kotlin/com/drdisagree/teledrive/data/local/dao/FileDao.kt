@@ -14,6 +14,7 @@ import com.drdisagree.teledrive.data.local.entity.FileEntity
 import com.drdisagree.teledrive.data.local.entity.FolderEntity
 import com.drdisagree.teledrive.data.local.entity.HomeAggregates
 import com.drdisagree.teledrive.data.local.entity.LocalCopyRef
+import com.drdisagree.teledrive.data.local.entity.ThumbnailEntity
 import com.drdisagree.teledrive.domain.model.BackupState
 import kotlinx.coroutines.flow.Flow
 
@@ -170,6 +171,21 @@ interface FileDao {
 
     @RawQuery(observedEntities = [FileEntity::class, FolderEntity::class])
     fun observeList(query: RoomRawQuery): Flow<List<FileEntity>>
+
+    /**
+     * vc189 Note 44: variants for specs whose FileQueryBuilder clauses read the
+     * thumbnails table (missingThumbnailOnly / withThumbnailOnly). A @RawQuery
+     * is invalidated only by writes to its observedEntities, so the plain
+     * variants above never refresh when a thumbnail row appears or disappears —
+     * a "No thumbnail" listing kept showing items after the tile renderer
+     * generated their thumbnails on display. Specs without a thumbnail clause
+     * keep the plain variants and their exact previous invalidation behaviour.
+     */
+    @RawQuery(observedEntities = [FileEntity::class, FolderEntity::class, ThumbnailEntity::class])
+    fun pagingSourceWithThumbnails(query: RoomRawQuery): PagingSource<Int, FileEntity>
+
+    @RawQuery(observedEntities = [FileEntity::class, FolderEntity::class, ThumbnailEntity::class])
+    fun observeListWithThumbnails(query: RoomRawQuery): Flow<List<FileEntity>>
 
     @RawQuery
     suspend fun idList(query: RoomRawQuery): List<String>
