@@ -123,6 +123,18 @@ private data class GalleryBrowseState(
  * base set is images+videos. On a typed tab (PHOTOS/VIDEOS/AUDIO) the two
  * sets still intersect, so a conflicting filter narrows to nothing.
  */
+/**
+ * vc190 Note 2: the tab a Gallery destination opens on, parsed from
+ * [Route.Gallery.tab] (a [GalleryTab] name, as written by the Home
+ * Photos/Videos tiles). Null, blank or unknown names fall back to
+ * [GalleryTab.ALL] — the plain Gallery (bottom bar / rail, which passes no
+ * tab) therefore keeps landing on All, exactly as before. This is only the
+ * seed: once landed, the user can still switch tabs freely via
+ * [GalleryViewModel.setTab].
+ */
+fun galleryTabFromRouteName(name: String?): GalleryTab =
+    GalleryTab.entries.firstOrNull { it.name == name } ?: GalleryTab.ALL
+
 fun mediaCategories(tab: GalleryTab, mediaType: GalleryMediaType): List<FileCategory> {
     val tabCategories = when (tab) {
         GalleryTab.PHOTOS -> listOf(FileCategory.IMAGE)
@@ -261,10 +273,23 @@ class GalleryViewModel(
         savedStateHandle.toRoute<Route.GalleryAlbum>()
     }.getOrNull()
 
+    // vc190 Note 2: beside the album read above, the plain Gallery route
+    // carries the tab the Home Photos/Videos tiles asked for. Seeding the
+    // tab flow here (not from a screen effect) means the very first frame
+    // already shows the requested tab — no All -> Photos/Videos flip. On an
+    // album entry this parse yields no tab (GalleryAlbum has no tab
+    // argument), and the album view keeps its stuck-at-ALL assumption.
+    private val galleryRoute: Route.Gallery? = runCatching {
+        savedStateHandle.toRoute<Route.Gallery>()
+    }.getOrNull()
+
     private val albumFolderId: String? = route?.folderId
     private val isAlbumView: Boolean = route != null
 
-    private val tab = MutableStateFlow(GalleryTab.ALL)
+    private val tab = MutableStateFlow(
+        if (isAlbumView) GalleryTab.ALL
+        else galleryTabFromRouteName(galleryRoute?.tab)
+    )
     private val sort = settingsRepository.preferences
         .map { it.gallerySortField to it.gallerySortDirection }
         .distinctUntilChanged()

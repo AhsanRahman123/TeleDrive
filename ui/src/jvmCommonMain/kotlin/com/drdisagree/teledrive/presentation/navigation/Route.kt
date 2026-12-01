@@ -16,8 +16,17 @@ sealed interface Route {
         val focusFileId: String? = null
     ) : Route
 
+    /**
+     * Gallery, optionally opened on a specific tab (vc190 Note 2: the Home
+     * Photos/Videos tiles open Gallery on their tab instead of always
+     * landing on All). [tab] is a
+     * [com.drdisagree.teledrive.presentation.gallery.GalleryTab] name, or
+     * null for the plain Gallery, which opens on All — the bottom-bar /
+     * rail Gallery entry keeps passing no tab, so it still lands on All.
+     * Mirrors [Search.category]'s shape exactly.
+     */
     @Serializable
-    data object Gallery : Route
+    data class Gallery(val tab: String? = null) : Route
 
     @Serializable
     data class GalleryAlbum(val folderId: String?, val title: String) : Route
