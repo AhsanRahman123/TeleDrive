@@ -135,6 +135,8 @@ fun MediaPlayer(
     onDownload: () -> Unit = {},
     onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     session: PlayerSession = remember { PlayerSession() },
+    /** Note 37: embedded-lyrics state for the audio surface; null = no chip. */
+    lyricsState: LyricsState? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -857,7 +859,8 @@ fun MediaPlayer(
                 playerTheme = playerTheme,
                 pillEnabled = playerPillEnabled,
                 iconColor = playerIconColor,
-                onSeekStepSecondsChange = onDoubleTapSeekSecondsChange
+                onSeekStepSecondsChange = onDoubleTapSeekSecondsChange,
+                lyricsState = lyricsState
             )
         }
         if (locked) {

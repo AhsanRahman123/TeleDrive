@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SlowMotionVideo
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Timer
@@ -124,7 +126,14 @@ import com.drdisagree.teledrive.resources.player_track
 import com.drdisagree.teledrive.resources.player_unmute
 import com.drdisagree.teledrive.resources.preview_back_10_seconds
 import com.drdisagree.teledrive.resources.preview_forward_10_seconds
+import com.drdisagree.teledrive.resources.player_lyrics
+import com.drdisagree.teledrive.resources.player_lyrics_loading
+import com.drdisagree.teledrive.resources.player_lyrics_none
+import com.drdisagree.teledrive.resources.player_lyrics_unavailable
+import com.drdisagree.teledrive.resources.player_lyrics_unsynced
 import com.drdisagree.teledrive.resources.preview_playback_speed
+import com.drdisagree.teledrive.core.media.LyricsContent
+import com.drdisagree.teledrive.core.media.activeLyricIndex
 import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.presentation.common.Formatters
@@ -163,6 +172,9 @@ fun PlayerControls(
     pillEnabled: Boolean = true,
     iconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
     onSeekStepSecondsChange: (Int) -> Unit = {},
+    /** Note 37: embedded-lyrics state for the audio surface; null hides the
+     * Lyrics chip entirely (video, local-preview and other non-wired paths). */
+    lyricsState: LyricsState? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = playerTokens(playerTheme, pillEnabled)
@@ -194,6 +206,7 @@ fun PlayerControls(
     var showResizeHint by remember { mutableStateOf(false) }
     var showAdjustments by remember { mutableStateOf(false) }
     var showSleepTimer by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var showAudioTracks by remember { mutableStateOf(false) }
     var showTextTracks by remember { mutableStateOf(false) }
@@ -212,7 +225,7 @@ fun PlayerControls(
     // force-closed the moment the chrome auto-hid, which is exactly the "the menu
     // closes itself while I'm still using it" behaviour this replaces.
     val anySheetOpen = showMore || showSpeeds || showSeekSteps || showAdjustments ||
-            showSleepTimer || showQueue || showAudioTracks || showTextTracks ||
+            showSleepTimer || showLyrics || showQueue || showAudioTracks || showTextTracks ||
             showSubtitleSettings || showVideoScale
     LaunchedEffect(anySheetOpen) {
         onSheetOpenChanged(anySheetOpen)
@@ -468,6 +481,11 @@ fun PlayerControls(
                         playerTheme = playerTheme,
                         onSpeed = { onInteraction(); showSpeeds = true },
                         onSleepTimer = { onInteraction(); showSleepTimer = true },
+                        onLyrics = if (lyricsState != null) {
+                            { onInteraction(); showLyrics = true }
+                        } else {
+                            null
+                        },
                         onQueue = { onInteraction(); showQueue = true },
                         onMore = { onInteraction(); showMore = true },
                         modifier = Modifier
@@ -855,6 +873,17 @@ fun PlayerControls(
         }
     }
 
+    if (showLyrics && lyricsState != null) {
+        ModalBottomSheet(onDismissRequest = { showLyrics = false }, containerColor = tokens.sheetContainer) {
+            LyricsSheetContent(
+                state = lyricsState,
+                positionMs = position,
+                tokens = tokens,
+                playerTheme = playerTheme
+            )
+        }
+    }
+
     if (showSpeeds) {
         // Spec §6.4 full speed sheet: preset chips (the existing PLAYER_SPEEDS
         // values) + -/+ steppers to adjacent entries + a slider that snaps to
@@ -1188,6 +1217,7 @@ private fun AudioActionRow(
     playerTheme: PlayerTheme,
     onSpeed: () -> Unit,
     onSleepTimer: () -> Unit,
+    onLyrics: (() -> Unit)? = null,
     onQueue: () -> Unit,
     onMore: () -> Unit,
     modifier: Modifier = Modifier
@@ -1213,6 +1243,16 @@ private fun AudioActionRow(
             playerTheme = playerTheme,
             onClick = onSleepTimer
         )
+        if (onLyrics != null) {
+            AudioActionButton(
+                icon = Icons.Filled.Lyrics,
+                label = stringResource(Res.string.player_lyrics),
+                value = null,
+                tokens = tokens,
+                playerTheme = playerTheme,
+                onClick = onLyrics
+            )
+        }
         if (queueValue != null) {
             AudioActionButton(
                 icon = Icons.Filled.QueueMusic,
@@ -1593,6 +1633,113 @@ private const val SEEK_TOLERANCE_MS = 500L
 // before. (vc189 Note 31 removed TRANSPORT_ALPHA: the transport discs now
 // take the pill surface colour directly, or transparent when floating.)
 private const val SURFACE_ALPHA = 0.35f
+/**
+ * Note 37: the embedded-lyrics sheet. Synced lyrics (real timestamps only)
+ * highlight the line being sung and auto-scroll to it, driven by the
+ * player's own position state; untimed lyrics render plainly and are
+ * labelled unsynced — timings are never estimated.
+ */
+@Composable
+private fun LyricsSheetContent(
+    state: LyricsState,
+    positionMs: Long,
+    tokens: PlayerTokens,
+    playerTheme: PlayerTheme
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 560.dp)
+            .navigationBarsPadding()
+    ) {
+        Text(
+            text = stringResource(Res.string.player_lyrics),
+            style = MaterialTheme.typography.titleMedium,
+            color = playerContentColor(tokens, playerTheme),
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
+        )
+        when (state) {
+            LyricsState.Idle, LyricsState.Loading -> Text(
+                text = stringResource(Res.string.player_lyrics_loading),
+                style = MaterialTheme.typography.bodyMedium,
+                color = playerSecondaryColor(tokens, playerTheme),
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+            )
+
+            LyricsState.None -> Text(
+                text = stringResource(Res.string.player_lyrics_none),
+                style = MaterialTheme.typography.bodyMedium,
+                color = playerSecondaryColor(tokens, playerTheme),
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+            )
+
+            LyricsState.Unavailable -> Text(
+                text = stringResource(Res.string.player_lyrics_unavailable),
+                style = MaterialTheme.typography.bodyMedium,
+                color = playerSecondaryColor(tokens, playerTheme),
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+            )
+
+            is LyricsState.Found -> LyricsLines(
+                content = state.content,
+                positionMs = positionMs,
+                tokens = tokens,
+                playerTheme = playerTheme
+            )
+        }
+    }
+}
+
+@Composable
+private fun LyricsLines(
+    content: LyricsContent,
+    positionMs: Long,
+    tokens: PlayerTokens,
+    playerTheme: PlayerTheme
+) {
+    if (!content.synced) {
+        Text(
+            text = stringResource(Res.string.player_lyrics_unsynced),
+            style = MaterialTheme.typography.labelMedium,
+            color = playerSecondaryColor(tokens, playerTheme),
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+        )
+    }
+    val listState = rememberLazyListState()
+    val activeIndex = if (content.synced) {
+        activeLyricIndex(content.lines, positionMs)
+    } else {
+        -1
+    }
+    LaunchedEffect(activeIndex) {
+        if (activeIndex >= 0) listState.animateScrollToItem(activeIndex)
+    }
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 8.dp)
+    ) {
+        itemsIndexed(content.lines) { index, line ->
+            val active = index == activeIndex
+            Text(
+                text = line.text,
+                style = if (active) {
+                    MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                    )
+                } else {
+                    MaterialTheme.typography.bodyLarge
+                },
+                color = if (active) tokens.accent else playerContentColor(tokens, playerTheme),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 6.dp)
+            )
+        }
+    }
+}
+
 private val THUMB_WIDTH = 5.dp
 private val THUMB_HEIGHT = 26.dp
 private val PLAY_BUTTON_SIZE = 64.dp

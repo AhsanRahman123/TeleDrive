@@ -255,6 +255,7 @@ fun PreviewScreen(
     viewModel: PreviewViewModel = koinViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
     val infoTarget by viewModel.infoTarget.collectAsStateWithLifecycle()
     val archiveInfoTarget by viewModel.archiveInfoTarget.collectAsStateWithLifecycle()
     val backgroundPlayback by viewModel.backgroundPlayback.collectAsStateWithLifecycle()
@@ -556,7 +557,9 @@ fun PreviewScreen(
                     archiveSortField = archiveSort.first,
                     archiveSortDirection = archiveSort.second,
                     onArchiveSortChange = viewModel::setArchiveSort,
-                    onRegisterArchiveBackStep = { handler -> archiveBackHandler = handler }
+                    onRegisterArchiveBackStep = { handler -> archiveBackHandler = handler },
+                    lyricsState = lyricsState,
+                    onLoadLyrics = viewModel::loadLyrics
                 )
             }
 
@@ -927,7 +930,10 @@ private fun PreviewPage(
     archiveSortField: FileSortField,
     archiveSortDirection: SortDirection,
     onArchiveSortChange: (FileSortField, SortDirection) -> Unit,
-    onRegisterArchiveBackStep: ((() -> Boolean)?) -> Unit = {}
+    onRegisterArchiveBackStep: ((() -> Boolean)?) -> Unit = {},
+    /** Note 37: embedded-lyrics state + loader for this page's audio file. */
+    lyricsState: LyricsState? = null,
+    onLoadLyrics: (DriveFile) -> Unit = {}
 ) {
     // One state for the screen's life: re-creating it on save would leave the gesture writing to a
     // state nothing renders.
@@ -1020,7 +1026,16 @@ private fun PreviewPage(
         )
 
         is PreviewContent.LocalMedia,
-        is PreviewContent.StreamedMedia ->
+        is PreviewContent.StreamedMedia -> {
+            // Note 37: kick the embedded-lyrics read for this page's audio.
+            val isAudioContent = when (content) {
+                is PreviewContent.LocalMedia -> content.isAudio
+                is PreviewContent.StreamedMedia -> content.isAudio
+                else -> false
+            }
+            LaunchedEffect(file.id, isAudioContent) {
+                if (isAudioContent) onLoadLyrics(file)
+            }
             MediaPlayer(
                 content = content,
                 title = file.name,
@@ -1049,8 +1064,10 @@ private fun PreviewPage(
                 doubleTapSeekSeconds = doubleTapSeekSeconds,
                 onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
                 onDownload = onDownload,
-                session = playerSession
+                session = playerSession,
+                lyricsState = if (isAudioContent) lyricsState else null
             )
+        }
 
         is PreviewContent.Pdf -> PdfPreview(path = content.path)
         is PreviewContent.Html -> HtmlPreview(html = content.text, truncated = content.truncated)
@@ -1340,22 +1357,34 @@ private fun ArchiveEntryPreviewOverlay(
                         }
                     )
 
-                    is ArchiveEntryPreview.Audio -> MediaPlayer(
-                        content = PreviewContent.LocalMedia(preview.path, isAudio = true),
-                        title = preview.name,
-                        fileId = "archive-entry-${preview.name}",
-                        dataSourceFactory = dataSourceFactory,
-                        isActivePage = true,
-                        controlsVisible = overlayControlsVisible,
-                        onControlsVisibilityChanged = { overlayControlsVisible = it },
-                        playerTheme = playerTheme,
-                        playerPillEnabled = playerPillEnabled,
-                        playerIconColor = playerIconColor,
-                        doubleTapSeekSeconds = doubleTapSeekSeconds,
-                        onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
-                        onDownload = onDownload,
-                        session = overlaySession
-                    )
+                    is ArchiveEntryPreview.Audio -> {
+                        // Note 37: in-zip lyrics — the entry already plays
+                        // from an extracted temp file, so its tag block is
+                        // read from that file's head, never a re-download.
+                        LaunchedEffect(preview.entryIndex, preview.path) {
+                            viewModel.loadLyricsForPath(
+                                "archive-${preview.entryIndex}",
+                                preview.path
+                            )
+                        }
+                        MediaPlayer(
+                            content = PreviewContent.LocalMedia(preview.path, isAudio = true),
+                            title = preview.name,
+                            fileId = "archive-entry-${preview.name}",
+                            dataSourceFactory = dataSourceFactory,
+                            isActivePage = true,
+                            controlsVisible = overlayControlsVisible,
+                            onControlsVisibilityChanged = { overlayControlsVisible = it },
+                            playerTheme = playerTheme,
+                            playerPillEnabled = playerPillEnabled,
+                            playerIconColor = playerIconColor,
+                            doubleTapSeekSeconds = doubleTapSeekSeconds,
+                            onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
+                            onDownload = onDownload,
+                            session = overlaySession,
+                            lyricsState = lyricsState
+                        )
+                    }
 
                     is ArchiveEntryPreview.Pdf -> PdfPreview(path = preview.path)
 
