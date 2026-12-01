@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.SkipNext
@@ -130,6 +131,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.drdisagree.teledrive.core.media.activeLyricIndex
+import com.drdisagree.teledrive.presentation.preview.LyricsState
+import androidx.compose.ui.text.font.FontWeight
 import org.jetbrains.compose.resources.stringResource
 import uk.co.caprica.vlcj.media.TrackType
 import uk.co.caprica.vlcj.player.base.MediaPlayer
@@ -166,7 +173,9 @@ internal fun DesktopMediaPlayer(
     onClearSleepTimer: () -> Unit = {},
     onPlaybackFinished: () -> Unit = {},
     onControlsVisibilityChange: (Boolean) -> Unit = {},
-    onDelete: () -> Unit = {}
+    onDelete: () -> Unit = {},
+    // Note 37: non-null only for audio playback; the Lyrics button and panel render from it.
+    lyricsState: LyricsState? = null
 ) {
     val factory = VlcPlayback.factory ?: return
     var frame by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -1244,6 +1253,7 @@ private fun PlayerControlsBar(
     var showAudioMenu by remember { mutableStateOf(false) }
     var showSubtitleMenu by remember { mutableStateOf(false) }
     var showQueueMenu by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(false) }
     var showSleepMenu by remember { mutableStateOf(false) }
     var showCustomSleepDialog by remember { mutableStateOf(false) }
     var customSleepHours by remember { mutableStateOf("0") }
@@ -1312,6 +1322,82 @@ private fun PlayerControlsBar(
             },
             dismissButton = {
                 TextButton(onClick = { showCustomSleepDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Note 37: lyrics panel (desktop). Synced lines highlight and auto-scroll from the
+    // player's own timeMs position state; unsynced lyrics are labelled, never fake-synced.
+    if (showLyrics && lyricsState != null) {
+        AlertDialog(
+            onDismissRequest = { showLyrics = false },
+            title = { Text(stringResource(Res.string.player_lyrics)) },
+            text = {
+                when (val state = lyricsState) {
+                    LyricsState.Idle, LyricsState.Loading ->
+                        Text(stringResource(Res.string.player_lyrics_loading))
+                    is LyricsState.Found -> {
+                        val content = state.content
+                        if (content.synced) {
+                            val listState = rememberLazyListState()
+                            val activeIndex = activeLyricIndex(content.lines, timeMs)
+                            LaunchedEffect(activeIndex) {
+                                if (activeIndex >= 0) {
+                                    listState.animateScrollToItem(activeIndex)
+                                }
+                            }
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.heightIn(max = 420.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                itemsIndexed(content.lines) { index, line ->
+                                    Text(
+                                        text = line.text,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = if (index == activeIndex) {
+                                            FontWeight.SemiBold
+                                        } else {
+                                            FontWeight.Normal
+                                        },
+                                        color = if (index == activeIndex) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                }
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.heightIn(max = 420.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                item {
+                                    Text(
+                                        text = stringResource(Res.string.player_lyrics_unsynced),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                itemsIndexed(content.lines) { _, line ->
+                                    Text(
+                                        text = line.text,
+                                        style = MaterialTheme.typography.bodyLarge
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    LyricsState.None -> Text(stringResource(Res.string.player_lyrics_none))
+                    LyricsState.Unavailable ->
+                        Text(stringResource(Res.string.player_lyrics_unavailable))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLyrics = false }) {
+                    Text(stringResource(Res.string.common_close))
+                }
             }
         )
     }
@@ -1702,6 +1788,19 @@ private fun PlayerControlsBar(
                         contentDescription = "Shuffle queue",
                         tint = if (shuffle) MaterialTheme.colorScheme.primary else Color.White
                     )
+                }
+                if (lyricsState != null) {
+                    TooltipIconButton(
+                        tooltip = stringResource(Res.string.player_lyrics),
+                        onClick = { onInteraction(); showLyrics = true },
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lyrics,
+                            contentDescription = stringResource(Res.string.player_lyrics),
+                            tint = Color.White
+                        )
+                    }
                 }
                 Box {
                     TooltipIconButton(

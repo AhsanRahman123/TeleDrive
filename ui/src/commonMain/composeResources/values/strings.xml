@@ -107,6 +107,7 @@
     <string name="common_backup_queued">Queued</string>
     <string name="common_backup_uploading">Uploading</string>
     <string name="common_cancel">Cancel</string>
+    <string name="common_close">Close</string>
     <string name="common_category_archives">Archives</string>
     <string name="common_category_audio">Audio</string>
     <string name="common_category_documents">Documents</string>

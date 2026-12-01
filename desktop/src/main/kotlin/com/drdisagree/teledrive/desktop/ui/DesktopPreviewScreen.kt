@@ -1025,6 +1025,7 @@ private fun PreviewPane(
     onPlayerControlsVisibilityChange: (Boolean) -> Unit
 ) {
     val content by viewModel.contentFor(file).collectAsState()
+    val lyricsState by viewModel.lyricsState.collectAsState()
     // Keep the old local media source mounted while the next queued video resolves. This
     // preserves the single VLC surface across the transient Loading state and prevents the
     // black flash that otherwise occurs between adjacent local videos.
@@ -1087,6 +1088,10 @@ private fun PreviewPane(
         is PreviewContent.LocalMedia -> media.isAudio
         is PreviewContent.StreamedMedia -> media.isAudio
         else -> false
+    }
+    // Note 37: lyrics load for the desktop audio surface (same ViewModel seam as Android).
+    LaunchedEffect(file.id, mediaIsAudio) {
+        if (mediaIsAudio) viewModel.loadLyrics(file)
     }
 
     val edgeToEdge = when (displayedContent) {
@@ -1655,7 +1660,8 @@ private fun PreviewPane(
                 onClearSleepTimer = onClearSleepTimer,
                 onPlaybackFinished = onPlaybackFinished,
                 onControlsVisibilityChange = onPlayerControlsVisibilityChange,
-                onDelete = onDelete
+                onDelete = onDelete,
+                lyricsState = if (mediaIsAudio) lyricsState else null
             )
         }
     }
