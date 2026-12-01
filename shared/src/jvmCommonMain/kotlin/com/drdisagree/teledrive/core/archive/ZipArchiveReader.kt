@@ -128,6 +128,30 @@ class ZipArchiveReader(
         return parseCentralDirectory(directory, totalEntries.toInt())
     }
 
+    /**
+     * The archive offset at which [entry]'s (possibly compressed) data begins
+     * (vc189, Note 35): the local header is read and validated exactly as
+     * [extract] validates it. The partial-fetch range reader
+     * ([ZipEntryRangeReader]) serves the entry's bytes from this offset
+     * without extracting the whole entry. Eligibility (method, encryption)
+     * is the caller's gate — this only locates the data.
+     */
+    suspend fun entryDataStart(entry: ZipEntryInfo): Long {
+        val fileSize = source.size()
+        if (entry.localHeaderOffset < 0 || entry.localHeaderOffset + LOCAL_HEADER_SIZE > fileSize) {
+            throw corrupt("The local header of \"${entry.name}\" is outside the file.")
+        }
+        val header = LeReader(readExactly(entry.localHeaderOffset, LOCAL_HEADER_SIZE), 0)
+        if (header.u32(0) != LOCAL_HEADER_SIG) {
+            throw corrupt("The local header of \"${entry.name}\" is damaged.")
+        }
+        val dataStart = entry.localHeaderOffset + LOCAL_HEADER_SIZE + header.u16(26) + header.u16(28)
+        if (dataStart + entry.compressedBytes > fileSize) {
+            throw corrupt("\"${entry.name}\" extends past the end of the archive.")
+        }
+        return dataStart
+    }
+
     suspend fun extract(entry: ZipEntryInfo, out: OutputStream) {
         if (entry.isEncrypted) {
             throw ArchiveException(

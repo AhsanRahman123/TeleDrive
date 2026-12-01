@@ -385,6 +385,39 @@ class ArchiveThumbnailSession internal constructor(
         }
     }
 
+    /**
+     * A partial-fetch range reader over [info]'s entry bytes (vc189, Note 35),
+     * or null for a 7z session — 7z records carry sentinel method/offset
+     * values and solid blocks make random access meaningless, so the partial
+     * poster path is ZIP-only. The reader's every archive read is serialized
+     * on this session's mutex (the shared source's single read buffer stays
+     * safe), and the reader never closes the source: this session remains
+     * its owner and closer, exactly as with extraction.
+     */
+    suspend fun entryRangeReader(
+        info: ZipEntryInfo,
+        fetchBudgetBytes: Long
+    ): ZipEntryRangeReader? {
+        if (isSevenZ) return null
+        val dataStart = mutex.withLock {
+            check(!closed) { "Archive thumbnail session is closed." }
+            reader.entryDataStart(info)
+        }
+        return ZipEntryRangeReader(
+            entrySizeBytes = info.sizeBytes,
+            entryCompressedBytes = info.compressedBytes,
+            method = info.method,
+            dataStart = dataStart,
+            fetchBudgetBytes = fetchBudgetBytes,
+            rangeRead = { position, count ->
+                mutex.withLock {
+                    check(!closed) { "Archive thumbnail session is closed." }
+                    source.read(position, count)
+                }
+            }
+        )
+    }
+
     override fun close() {
         if (!closed) {
             closed = true
