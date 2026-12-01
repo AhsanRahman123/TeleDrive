@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_retry
 
@@ -49,7 +50,7 @@ fun EmptyState(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(32.dp),
+            .padding(space.xxl),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -59,14 +60,14 @@ fun EmptyState(
             modifier = Modifier.size(56.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(space.lg))
         Text(
             text = title,
             style = MaterialTheme.typography.titleLarge,
             textAlign = TextAlign.Center
         )
         description?.let {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(space.sm))
             Text(
                 text = it,
                 style = MaterialTheme.typography.bodyMedium,
@@ -93,7 +94,7 @@ fun ErrorState(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(32.dp),
+            .padding(space.xxl),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -104,7 +105,7 @@ fun ErrorState(
             textAlign = TextAlign.Center
         )
         onRetry?.let {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(space.lg))
             Button(
                 onClick = it,
                 shapes = ButtonDefaults.shapes()

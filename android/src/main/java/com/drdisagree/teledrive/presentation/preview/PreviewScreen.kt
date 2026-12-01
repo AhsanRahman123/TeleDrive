@@ -47,7 +47,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -144,6 +143,7 @@ import com.drdisagree.teledrive.presentation.common.add
 import com.drdisagree.teledrive.presentation.common.normalizeUrl
 import com.drdisagree.teledrive.presentation.common.scaledBy
 import com.drdisagree.teledrive.presentation.common.soleUrlOf
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.presentation.components.ArchiveEntryInfoSheet
 import com.drdisagree.teledrive.presentation.components.ConfirmDialog
 import com.drdisagree.teledrive.presentation.files.FolderPickerHost
@@ -949,7 +949,7 @@ private fun PreviewPage(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 12.dp)
+                modifier = Modifier.padding(top = space.md)
             )
         }
 
@@ -1064,7 +1064,7 @@ private fun PreviewPage(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(16.dp)
+                    .padding(space.lg)
             )
         }
 
@@ -1350,7 +1350,7 @@ private fun ArchiveEntryPreviewOverlay(
                             text = Formatters.bytes(preview.sizeBytes),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 8.dp, bottom = 20.dp)
+                            modifier = Modifier.padding(top = space.sm, bottom = 20.dp)
                         )
                         Button(onClick = onPlayVideo) {
                             Text(text = stringResource(Res.string.player_play))
@@ -1424,7 +1424,7 @@ private fun ArchiveEntryPreviewOverlay(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(16.dp)
+                    .padding(space.lg)
             )
         }
         // vc188 Note 10: the header hides and returns with the overlay's
@@ -1452,7 +1452,7 @@ private fun ArchiveEntryPreviewOverlay(
                     // Fit/subtitles/PiP/Lock/⋮ row rendered greyed underneath
                     // this surface and its taps were eaten by it.
                     .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top))
-                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                    .padding(horizontal = space.xs, vertical = space.xs)
             ) {
                 IconButton(onClick = onDismiss) {
                     Icon(
@@ -1531,7 +1531,7 @@ private fun ArchiveEntryPreviewOverlay(
 private fun previewContentPadding(): PaddingValues =
     WindowInsets.systemBars
         .asPaddingValues()
-        .add(horizontal = 16.dp, top = PreviewTopBarHeight + 8.dp, bottom = 16.dp)
+        .add(horizontal = space.lg, top = PreviewTopBarHeight + space.sm, bottom = space.lg)
 
 @Composable
 private fun ArchiveList(
@@ -1684,16 +1684,19 @@ private fun ArchiveList(
             state = listState,
             modifier = Modifier.fillMaxSize().then(if (archive.remote) dragSelect else Modifier),
             contentPadding = previewContentPadding(),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(space.xs)
         ) {
             item {
                 Card(
+                    // vc188 slice 12 (spec §3.3): cards take the large
+                    // (16dp) radius app-wide; content and actions unchanged.
+                    shape = MaterialTheme.shapes.large,
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp)
+                        .padding(bottom = space.md)
                 ) {
                     Column(modifier = Modifier.padding(20.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1748,7 +1751,7 @@ private fun ArchiveList(
                             },
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(top = 4.dp)
+                            modifier = Modifier.padding(top = space.xs)
                         )
                         Text(
                             text = if (saved > 0) {
@@ -1791,7 +1794,7 @@ private fun ArchiveList(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 12.dp)
+                                .padding(top = space.md)
                         )
                         // vc184 P7: Big / Medium / Small thumbnail switcher
                         // for the ZIP contents list, mirroring the Gallery's
@@ -1806,17 +1809,17 @@ private fun ArchiveList(
                         // only the leftover width, so on phone widths the
                         // last chip (Big) was starved to a sliver and its
                         // label wrapped vertically ("B"/"i"/"g").
-                        Column(modifier = Modifier.padding(top = 12.dp)) {
+                        Column(modifier = Modifier.padding(top = space.md)) {
                             Text(
                                 text = stringResource(Res.string.preview_thumbnail_size),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(space.sm),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 8.dp)
+                                    .padding(top = space.sm)
                             ) {
                                 for (size in ThumbnailSize.entries) {
                                     FilterChip(
@@ -1856,7 +1859,7 @@ private fun ArchiveList(
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 12.dp)
+                                    .padding(top = space.md)
                             )
                             Text(
                                 text = stringResource(
@@ -1865,7 +1868,7 @@ private fun ArchiveList(
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp)
+                                modifier = Modifier.padding(top = space.xs)
                             )
                         }
                         if (queuedDownloads > 0) {
@@ -1881,7 +1884,7 @@ private fun ArchiveList(
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp)
+                                modifier = Modifier.padding(top = space.xs)
                             )
                         }
                     }
@@ -1964,7 +1967,7 @@ private fun ArchiveList(
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 16.dp, bottom = 96.dp)
+                    modifier = Modifier.padding(top = space.lg, bottom = 96.dp)
                 )
             }
         }
@@ -1977,9 +1980,9 @@ private fun ArchiveList(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
+                    .padding(horizontal = space.sm)
                     .navigationBarsPadding()
-                    .padding(bottom = 8.dp),
+                    .padding(bottom = space.sm),
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 4.dp
@@ -1987,7 +1990,7 @@ private fun ArchiveList(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = space.sm, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
@@ -2123,13 +2126,13 @@ private fun ArchiveRow(
                     else -> Modifier
                 }
             )
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .padding(horizontal = space.md, vertical = space.md)
     ) {
         if (selectionMode || selected) {
             SelectionCheckbox(
                 checked = selected,
                 onClick = onToggleSelection,
-                modifier = Modifier.padding(end = 4.dp)
+                modifier = Modifier.padding(end = space.xs)
             )
         }
         // vc182 item 6: for image entries of a remote archive, the slot shows
@@ -2194,7 +2197,10 @@ private fun ArchiveRow(
                 // (Small 40dp / Medium 56dp / Big 80dp) instead of the fixed
                 // vc183 56dp. The generic icon inside keeps its own 20dp.
                 .size(thumbnailSize.slotDp.dp)
-                .clip(CircleShape)
+                // vc188 slice 12 (Note 13 / spec §3.3): the tile is the
+                // rounded-rectangle medium (12dp) tile of the §4 row system,
+                // not the old circle — same slot size, same backgrounds.
+                .clip(MaterialTheme.shapes.medium)
                 .background(
                     if (node.isDirectory) {
                         MaterialTheme.colorScheme.secondaryContainer
@@ -2226,7 +2232,7 @@ private fun ArchiveRow(
                 // Keep the row's height identical with and without the 48.dp
                 // selection checkbox, so flipping selection mode never resizes rows.
                 .defaultMinSize(minHeight = 48.dp)
-                .padding(start = 14.dp)
+                .padding(start = space.md)
         ) {
             Text(
                 text = node.name,
