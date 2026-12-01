@@ -147,4 +147,116 @@ class ViewerRound3Test {
         val atEdge = clampPdfOffset(Offset(500f, 0f), 2f, viewport)
         assertEquals(atEdge, clampPdfOffset(atEdge + Offset(50f, 0f), 2f, viewport))
     }
+
+    // ---- vc188 Note 11: pdfGestureStep (transition guard + anchoring) ----
+
+    private val pdfViewport = IntSize(1000, 2000)
+    private val pdfCentre = Offset(500f, 1000f)
+
+    private fun pdfEvent(
+        pressed: Int,
+        prev: Int,
+        zoom: Float = 1f,
+        pan: Offset = Offset.Zero,
+        centroid: Offset = pdfCentre
+    ) = PinchEvent(
+        pressedCount = pressed,
+        prevPressedCount = prev,
+        zoom = zoom,
+        pan = pan,
+        centroid = centroid
+    )
+
+    @Test
+    fun `pdf 2-to-1 transition event leaves the offset untouched`() {
+        // The sticky-pan spike: on the transition the centroid teleports
+        // to the remaining finger and calculatePan reports a huge pan.
+        // The step must ignore the event entirely — no offset change, and
+        // nothing spent (it falls through like an unspent drag).
+        val step = pdfGestureStep(
+            scale = 2f,
+            offset = Offset(100f, -50f),
+            event = pdfEvent(pressed = 1, prev = 2, pan = Offset(-450f, 300f)),
+            viewport = pdfViewport
+        )
+        assertEquals(2f, step.scale, 0f)
+        assertEquals(Offset(100f, -50f), step.offset)
+        assertFalse(step.spendsDrag)
+    }
+
+    @Test
+    fun `pdf 1-to-2 transition event contributes no zoom`() {
+        val step = pdfGestureStep(
+            scale = 1f,
+            offset = Offset.Zero,
+            event = pdfEvent(pressed = 2, prev = 1, zoom = 2.5f),
+            viewport = pdfViewport
+        )
+        assertEquals(1f, step.scale, 0f)
+        assertEquals(Offset.Zero, step.offset)
+        assertFalse(step.spendsDrag)
+    }
+
+    @Test
+    fun `pdf pinch anchors on the centroid like the double tap does`() {
+        // Pinching x2 with the fingers at (750, 1000) must move the offset
+        // by exactly what the double-tap handler computes for the same
+        // focus: (centre - tap) x (target - 1), clamped.
+        val step = pdfGestureStep(
+            scale = 1f,
+            offset = Offset.Zero,
+            event = pdfEvent(pressed = 2, prev = 2, zoom = 2f, centroid = Offset(750f, 1000f)),
+            viewport = pdfViewport
+        )
+        assertEquals(2f, step.scale, 0f)
+        assertEquals(
+            clampPdfOffset(Offset((500f - 750f) * (2f - 1f), 0f), 2f, pdfViewport),
+            step.offset
+        )
+        assertTrue(step.spendsDrag)
+    }
+
+    @Test
+    fun `pdf A8 spend rule is unchanged by the step extraction`() {
+        // Scale 1, one finger: a swipe spends nothing and escapes.
+        val swipe = pdfGestureStep(
+            scale = 1f,
+            offset = Offset.Zero,
+            event = pdfEvent(pressed = 1, prev = 1, pan = Offset(120f, 0f)),
+            viewport = pdfViewport
+        )
+        assertFalse(swipe.spendsDrag)
+        assertEquals(Offset.Zero, swipe.offset)
+        // Zoomed, one finger, pan inside the range: the transform spends it.
+        val pan = pdfGestureStep(
+            scale = 2f,
+            offset = Offset.Zero,
+            event = pdfEvent(pressed = 1, prev = 1, pan = Offset(50f, 0f)),
+            viewport = pdfViewport
+        )
+        assertTrue(pan.spendsDrag)
+        assertEquals(Offset(50f, 0f), pan.offset)
+        // Zoomed but already clamped at the edge: the same pan spends
+        // nothing, so the swipe still escapes to the pager.
+        val atEdge = pdfGestureStep(
+            scale = 2f,
+            offset = Offset(500f, 0f),
+            event = pdfEvent(pressed = 1, prev = 1, pan = Offset(50f, 0f)),
+            viewport = pdfViewport
+        )
+        assertFalse(atEdge.spendsDrag)
+        assertEquals(Offset(500f, 0f), atEdge.offset)
+    }
+
+    // ---- vc188 Note 11: placeholder ratio (cold scroll) ----
+
+    @Test
+    fun `pdf placeholder uses the real page ratio once dimensions are known`() {
+        assertEquals(612f / 792f, pdfPlaceholderRatio(612, 792), 0.0001f)
+        assertEquals(1f, pdfPlaceholderRatio(1000, 1000), 0f)
+        // Falls back to the historical 0.7 guess only for unknown/broken dims.
+        assertEquals(0.7f, pdfPlaceholderRatio(0, 792), 0f)
+        assertEquals(0.7f, pdfPlaceholderRatio(612, 0), 0f)
+        assertEquals(0.7f, pdfPlaceholderRatio(-612, -792), 0f)
+    }
 }

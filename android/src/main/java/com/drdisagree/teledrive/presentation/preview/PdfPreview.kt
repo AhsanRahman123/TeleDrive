@@ -12,6 +12,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -39,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -65,8 +67,13 @@ import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
 
 /**
- * Rendering is serialized because PdfRenderer is not thread-safe; bitmaps are kept only while
- * visible.
+ * Rendering is serialized because PdfRenderer is not thread-safe.
+ * vc188 Note 11: rendered pages are additionally kept in a bounded LRU
+ * (see [BoundedLruCache]: at most PDF_PAGE_CACHE_MAX_PAGES pages /
+ * PDF_PAGE_CACHE_MAX_BYTES bytes, evicted bitmaps recycled) so scrolling
+ * back to a recent page is a cache hit instead of a re-render through the
+ * mutex — the old "bitmaps are kept only while visible" posture made
+ * every direction change re-pay the full cold-render cost.
  */
 @Composable
 fun PdfPreview(path: String, modifier: Modifier = Modifier) {
@@ -85,6 +92,18 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     val rendererState = remember(path) { mutableStateOf<PdfRenderer?>(null) }
     val renderMutex = remember(path) { Mutex() }
     val error = remember(path) { mutableStateOf<String?>(null) }
+    // vc188 Note 11: bounded rendered-page cache (see the file header).
+    val pageCache = remember(path) {
+        BoundedLruCache<RenderedPage>(
+            maxBytes = PDF_PAGE_CACHE_MAX_BYTES,
+            maxPages = PDF_PAGE_CACHE_MAX_PAGES,
+            sizeOf = { it.bitmap.byteCount.toLong() },
+            onEvict = { it.bitmap.recycle() }
+        )
+    }
+    DisposableEffect(pageCache) {
+        onDispose { pageCache.clear() }
+    }
 
     val openFailedMessage = stringResource(Res.string.preview_pdf_open_failed)
     DisposableEffect(path) {
@@ -110,6 +129,26 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     val renderer = rendererState.value ?: run {
         LoadingState(modifier = modifier)
         return
+    }
+
+    // vc188 Note 11 (cold scroll): page dimensions are read in one cheap
+    // mutex-guarded pass at open (openPage + width/height only, NO
+    // rendering), so an unrendered page's placeholder can use the page's
+    // real aspect ratio instead of the fixed 0.7 guess. With the guess,
+    // every page resized when its bitmap landed and the LazyColumn shifts
+    // above the viewport ate the user's first swipes.
+    val pageSizes by produceState<List<IntSize>?>(initialValue = null, renderer) {
+        value = withContext(Dispatchers.IO) {
+            renderMutex.withLock {
+                runCatching {
+                    List(renderer.pageCount) { index ->
+                        renderer.openPage(index).use { page ->
+                            IntSize(page.width, page.height)
+                        }
+                    }
+                }.getOrNull()
+            }
+        }
     }
 
     Box(
@@ -170,27 +209,47 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
             // Anything else is left unconsumed for the LazyColumn (vertical
             // page scroll) and the pager (horizontal file switching), exactly
             // like the text viewer's pinch handler.
+            // vc188 Note 11: an event whose pressed-pointer count changed
+            // (a finger landing/leaving) is a transition event — it is
+            // spent by nobody and falls through like an unspent drag. On
+            // the 2→1 transition the centroid teleports to the remaining
+            // finger, and feeding that teleport to calculatePan slammed
+            // the offset into its clamp in one step: the "sticky pan".
             .pointerInput(path) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
+                    // vc188 Note 11: the step math (transition guard,
+                    // centroid anchoring, clamp, A8 spend rule) is the pure
+                    // pdfGestureStep below; this loop only collects events
+                    // and applies a step the transform actually spends.
+                    var prevPressedCount = 0
                     var event = awaitPointerEvent()
                     while (event.changes.any { it.pressed }) {
                         val pressed = event.changes.filter { it.pressed }
-                        val zoomChange = event.calculateZoom()
-                        val panChange = event.calculatePan()
-                        val target = pdfZoomTarget(scale, zoomChange)
-                        val moved = if (target > 1f) {
-                            clampPdfOffset(offset + panChange, target, viewport)
+                        val rawCentroid = event.calculateCentroid(useTouchSlop = false)
+                        val centroid = if (rawCentroid.isSpecified) {
+                            rawCentroid
                         } else {
-                            Offset.Zero
+                            Offset(viewport.width / 2f, viewport.height / 2f)
                         }
-                        val spendsDrag = pressed.size >= 2 ||
-                            (target > 1f && (zoomChange != 1f || moved != offset))
-                        if (spendsDrag && pressed.any { !it.isConsumed }) {
-                            scale = target
-                            offset = moved
+                        val step = pdfGestureStep(
+                            scale = scale,
+                            offset = offset,
+                            event = PinchEvent(
+                                pressedCount = pressed.size,
+                                prevPressedCount = prevPressedCount,
+                                zoom = event.calculateZoom(),
+                                pan = event.calculatePan(),
+                                centroid = centroid
+                            ),
+                            viewport = viewport
+                        )
+                        if (step.spendsDrag && pressed.any { !it.isConsumed }) {
+                            scale = step.scale
+                            offset = step.offset
                             event.changes.forEach { it.consume() }
                         }
+                        prevPressedCount = pressed.size
                         event = awaitPointerEvent()
                     }
                 }
@@ -215,6 +274,8 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                 PdfPage(
                     renderer = renderer,
                     renderMutex = renderMutex,
+                    pageCache = pageCache,
+                    knownSize = pageSizes?.getOrNull(pageIndex),
                     pageIndex = pageIndex,
                     onJumpToPage = { target ->
                         scope.launch { listState.animateScrollToItem(target) }
@@ -229,26 +290,41 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
 private fun PdfPage(
     renderer: PdfRenderer,
     renderMutex: Mutex,
+    pageCache: BoundedLruCache<RenderedPage>,
+    knownSize: IntSize?,
     pageIndex: Int,
     onJumpToPage: (Int) -> Unit
 ) {
     val uriHandler = LocalUriHandler.current
-    val rendered by produceState<RenderedPage?>(initialValue = null, renderer, pageIndex) {
-        value = withContext(Dispatchers.IO) {
-            renderMutex.withLock {
-                runCatching {
-                    renderer.openPage(pageIndex).use { page ->
-                        val scale = TARGET_WIDTH.toFloat() / page.width
-                        val bitmap = createBitmap(
-                            TARGET_WIDTH,
-                            (page.height * scale).toInt().coerceAtLeast(1)
-                        )
-                        bitmap.eraseColor(Color.WHITE)
-                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        RenderedPage(bitmap, linksOf(page))
-                    }
-                }.getOrNull()
+    // vc188 Note 11: a cache hit (the page was rendered recently and has
+    // not been evicted) skips the mutex render entirely — this is what
+    // makes scroll-back warm. A miss renders as before and is then cached.
+    val rendered by produceState<RenderedPage?>(
+        initialValue = pageCache.get(pageIndex),
+        renderer,
+        pageIndex
+    ) {
+        val cached = pageCache.get(pageIndex)
+        if (cached != null) {
+            value = cached
+        } else {
+            value = withContext(Dispatchers.IO) {
+                renderMutex.withLock {
+                    runCatching {
+                        renderer.openPage(pageIndex).use { page ->
+                            val scale = TARGET_WIDTH.toFloat() / page.width
+                            val bitmap = createBitmap(
+                                TARGET_WIDTH,
+                                (page.height * scale).toInt().coerceAtLeast(1)
+                            )
+                            bitmap.eraseColor(Color.WHITE)
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            RenderedPage(bitmap, linksOf(page))
+                        }
+                    }.getOrNull()
+                }
             }
+            value?.let { pageCache.put(pageIndex, it) }
         }
     }
 
@@ -257,7 +333,9 @@ private fun PdfPage(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(PLACEHOLDER_RATIO)
+                .aspectRatio(
+                    pdfPlaceholderRatio(knownSize?.width ?: 0, knownSize?.height ?: 0)
+                )
         )
         return
     }
@@ -332,6 +410,80 @@ private fun RectF.toLink(
 
 private const val TARGET_WIDTH = 1080
 private const val PLACEHOLDER_RATIO = 0.7f
+
+// vc188 Note 11: the rendered-page cache bounds (see BoundedLruCache).
+// ~8 pages covers the visible window plus scroll-back in both directions;
+// 64 MB of ARGB bitmaps is the memory ceiling (a 1080-wide page is ~5 MB).
+private const val PDF_PAGE_CACHE_MAX_PAGES = 8
+private const val PDF_PAGE_CACHE_MAX_BYTES = 64L * 1024 * 1024
+
+/**
+ * vc188 Note 11 — the aspect ratio an unrendered page's placeholder uses:
+ * the page's real width/height once the dimensions pre-pass has read them,
+ * falling back to the historical 0.7 guess only when the dimensions are
+ * unknown or non-positive (pre-pass not finished yet, or a broken page).
+ */
+internal fun pdfPlaceholderRatio(pageWidth: Int, pageHeight: Int): Float =
+    if (pageWidth > 0 && pageHeight > 0) {
+        pageWidth.toFloat() / pageHeight.toFloat()
+    } else {
+        PLACEHOLDER_RATIO
+    }
+
+/** The outcome of one PDF gesture event: the new transform, and whether the transform spends the drag. */
+internal data class PdfGestureStep(
+    val scale: Float,
+    val offset: Offset,
+    val spendsDrag: Boolean
+)
+
+/**
+ * vc188 Note 11 — one step of the PDF gesture handler, as a pure function
+ * (the handler in PdfPreview only collects events and applies a step whose
+ * [PdfGestureStep.spendsDrag] is true).
+ *
+ * Two changes over the vc186 A8 inline math, both upstream of the spend
+ * rule so the A8 arbitration shape is untouched:
+ *  - a pointer-count TRANSITION event (a finger landing or leaving,
+ *    pressedCount != prevPressedCount) contributes no zoom and no pan and
+ *    spends nothing. On the 2→1 transition calculatePan reports the
+ *    centroid's teleport to the remaining finger as a pan; adding it
+ *    slammed the offset into its clamp in one step — the sticky pan.
+ *  - the pan is CENTROID-ANCHORED via [anchoredPanOffset] (the same
+ *    fixed-point formula as the text pinch, and the same equation the
+ *    double-tap handler below already uses), then clamped by the
+ *    unchanged [clampPdfOffset]. Before this, pinch scaled about the
+ *    LazyColumn's centre and the content drifted from the fingers.
+ *
+ * The spend rule itself is vc186 A8 verbatim: two or more pointers, or a
+ * zoomed drag the transform really moves with — a scale-1 swipe and a pan
+ * already clamped at the edge spend nothing and escape to the pager.
+ */
+internal fun pdfGestureStep(
+    scale: Float,
+    offset: Offset,
+    event: PinchEvent,
+    viewport: IntSize
+): PdfGestureStep {
+    if (event.pressedCount != event.prevPressedCount) {
+        return PdfGestureStep(scale = scale, offset = offset, spendsDrag = false)
+    }
+    val target = pdfZoomTarget(scale, event.zoom)
+    val moved = if (target > 1f) {
+        val appliedZoom = if (scale > 0f) target / scale else 1f
+        val centre = Offset(viewport.width / 2f, viewport.height / 2f)
+        clampPdfOffset(
+            anchoredPanOffset(offset, event.centroid, centre, appliedZoom, event.pan),
+            target,
+            viewport
+        )
+    } else {
+        Offset.Zero
+    }
+    val spendsDrag = event.pressedCount >= 2 ||
+        (target > 1f && (event.zoom != 1f || moved != offset))
+    return PdfGestureStep(scale = target, offset = moved, spendsDrag = spendsDrag)
+}
 
 /** The scale one pinch step lands on, clamped to the viewer's range. */
 internal fun pdfZoomTarget(currentScale: Float, zoomChange: Float): Float =
