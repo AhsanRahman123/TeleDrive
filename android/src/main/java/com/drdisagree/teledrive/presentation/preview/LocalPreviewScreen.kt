@@ -1,9 +1,18 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -13,17 +22,21 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,32 +114,50 @@ fun LocalPreviewScreen(
     // here could never hide the player controls either.
     var controlsVisible by remember { mutableStateOf(true) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = displayName,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(Res.string.common_back)
-                        )
-                    }
-                }
-            )
+    // vc189 Note 30: the header must hide and return WITH the player
+    // controls, exactly like the main media route (PreviewScreen): there
+    // the TopAppBar is an AnimatedVisibility overlay driven by the SAME
+    // chromeVisible state the player controls consume — one state, one
+    // auto-hide timer (MediaPlayer's), no separate header state. This
+    // route previously rendered its header as a Scaffold topBar:
+    // unconditional, outside controlsVisible, and it also inset the stage
+    // below the bar. Now the header is the same kind of overlay here, the
+    // stage is full-bleed like the main route, and non-media content
+    // (which keeps the header, mirroring the main route's
+    // `chromeVisible || !immersive`) gets top padding instead.
+    val immersive = content is PreviewContent.LocalMedia || content is PreviewContent.Image
+    val headerShown = controlsVisible || !immersive
+    val localView = LocalView.current
+    val localActivity = LocalActivity.current
+    LaunchedEffect(headerShown, localActivity) {
+        val window = localActivity?.window ?: return@LaunchedEffect
+        val controller = WindowInsetsControllerCompat(window, localView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (headerShown) {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
         }
-    ) { padding ->
+    }
+    DisposableEffect(localActivity) {
+        onDispose {
+            val window = localActivity?.window ?: return@onDispose
+            WindowInsetsControllerCompat(window, localView)
+                .show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
+            modifier = if (immersive) {
+                Modifier.fillMaxSize()
+            } else {
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(top = 64.dp)
+            }
         ) {
             when (val current = content) {
                 is PreviewContent.Loading,
@@ -213,6 +244,35 @@ fun LocalPreviewScreen(
                     message = current.messageText ?: stringResource(current.messageRes)
                 )
             }
+        }
+
+        // vc189 Note 30: same overlay header + slide/fade as the main route
+        // (PreviewScreen's AnimatedVisibility TopAppBar), driven by the
+        // same controlsVisible state as the player controls below it.
+        AnimatedVisibility(
+            visible = headerShown,
+            enter = slideInVertically { height -> -height } + fadeIn(),
+            exit = slideOutVertically { height -> -height } + fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = displayName,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(Res.string.common_back)
+                        )
+                    }
+                }
+            )
         }
     }
 }
