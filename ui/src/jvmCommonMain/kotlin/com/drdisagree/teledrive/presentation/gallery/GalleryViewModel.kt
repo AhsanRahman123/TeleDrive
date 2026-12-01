@@ -25,6 +25,7 @@ import com.drdisagree.teledrive.resources.files_copied_partial
 import com.drdisagree.teledrive.resources.files_share_needs_local
 import com.drdisagree.teledrive.resources.files_kept_offline_copies
 import com.drdisagree.teledrive.resources.files_removed_local_copies
+import com.drdisagree.teledrive.domain.model.AlbumSortField
 import com.drdisagree.teledrive.domain.model.DriveFile
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
@@ -146,23 +147,6 @@ fun mediaCategories(tab: GalleryTab, mediaType: GalleryMediaType): List<FileCate
     }
 }
 
-private fun albumComparator(
-    field: FileSortField,
-    direction: SortDirection
-): Comparator<MediaAlbum> {
-    val ascending = when (field) {
-        FileSortField.SIZE -> compareBy<MediaAlbum> { it.itemCount }
-        FileSortField.DATE_MODIFIED, FileSortField.DATE_ADDED ->
-            compareBy<MediaAlbum> { it.latestAt }
-        else -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name.orEmpty() }
-    }
-    return if (direction == SortDirection.ASCENDING) {
-        ascending.thenBy { it.folderId.orEmpty() }
-    } else {
-        ascending.reversed().thenBy { it.folderId.orEmpty() }
-    }
-}
-
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class GalleryViewModel(
     savedStateHandle: SavedStateHandle,
@@ -264,6 +248,12 @@ class GalleryViewModel(
     private val sort = settingsRepository.preferences
         .map { it.gallerySortField to it.gallerySortDirection }
         .distinctUntilChanged()
+    // vc189 Note 46: the Albums tab has its own sort state (its field set
+    // includes the albums-only ITEM_COUNT), persisted separately from the
+    // gallery media sort above.
+    private val albumSort = settingsRepository.preferences
+        .map { it.albumSortField to it.albumSortDirection }
+        .distinctUntilChanged()
     private val filters = MutableStateFlow(GalleryFilters())
 
     // Pinch zoom is a temporary, in-session adjustment only. The persisted Settings values
@@ -358,20 +348,20 @@ class GalleryViewModel(
         )
     }.distinctUntilChanged()
 
-    private val albums: Flow<List<MediaAlbum>> = combine(debouncedQuery, sort) { query, sortValue ->
+    private val albums: Flow<List<MediaAlbum>> = combine(debouncedQuery, albumSort) { query, sortValue ->
         query to sortValue
     }.flatMapLatest { (query, sortValue) ->
         if (isAlbumView) {
             flowOf(emptyList())
         } else {
             fileRepository.observeAlbums(showHidden = false, showArchived = false).map { rows ->
-                val filtered = rows.asSequence()
-                    .filter { album ->
-                        query.isBlank() || album.name?.contains(query, ignoreCase = true) == true
-                    }
-                    .sortedWith(albumComparator(sortValue.first, sortValue.second))
-                    .toList()
-                labelDuplicateAlbums(filtered)
+                // Sorting applies to whatever rows the albums query emits
+                // (Note 45's per-section empty-album hiding composes: it
+                // only narrows the visible set this sort then orders).
+                val filtered = rows.filter { album ->
+                    query.isBlank() || album.name?.contains(query, ignoreCase = true) == true
+                }
+                labelDuplicateAlbums(sortAlbums(filtered, sortValue.first, sortValue.second))
             }
         }
     }
@@ -429,11 +419,12 @@ class GalleryViewModel(
         effectiveGridSizes,
         combine(
             albums,
-            settingsRepository.preferences.map { it.galleryViewMode }.distinctUntilChanged()
-        ) { albumList, mode -> albumList to mode }
+            settingsRepository.preferences.map { it.galleryViewMode }.distinctUntilChanged(),
+            albumSort
+        ) { albumList, mode, currentAlbumSort -> Triple(albumList, mode, currentAlbumSort) }
     ) { browse, selectionState, selectedAlbums, sizes, extras ->
         val (selected, capabilities) = selectionState
-        val (albumList, mode) = extras
+        val (albumList, mode, currentAlbumSort) = extras
         val (gridSize, albumGridSize) = sizes
         GalleryUiState(
             tab = browse.tab,
@@ -445,6 +436,8 @@ class GalleryViewModel(
             albumGridSize = albumGridSize,
             sortField = browse.sortField,
             sortDirection = browse.sortDirection,
+            albumSortField = currentAlbumSort.first,
+            albumSortDirection = currentAlbumSort.second,
             filters = browse.filters,
             selection = selected,
             albumSelection = selectedAlbums,
@@ -513,6 +506,15 @@ class GalleryViewModel(
         viewModelScope.launch {
             settingsRepository.update {
                 it.copy(gallerySortField = field, gallerySortDirection = direction)
+            }
+        }
+    }
+
+    /** vc189 Note 46: the Albums tab's own sort, persisted as its own pair. */
+    fun setAlbumSort(field: AlbumSortField, direction: SortDirection) {
+        viewModelScope.launch {
+            settingsRepository.update {
+                it.copy(albumSortField = field, albumSortDirection = direction)
             }
         }
     }

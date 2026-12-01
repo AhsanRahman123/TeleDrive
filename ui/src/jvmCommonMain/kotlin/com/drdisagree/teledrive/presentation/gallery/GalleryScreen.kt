@@ -181,7 +181,6 @@ import com.drdisagree.teledrive.resources.info_details
 import com.drdisagree.teledrive.resources.nav_gallery
 import com.drdisagree.teledrive.resources.preview_share_chooser_title
 import com.drdisagree.teledrive.domain.model.MediaAlbum
-import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.ViewMode
 import com.drdisagree.teledrive.presentation.common.DayBucket
 import com.drdisagree.teledrive.presentation.common.Formatters
@@ -1003,25 +1002,33 @@ fun GalleryScreen(
                                 contentDescription = stringResource(Res.string.files_sort)
                             )
                         }
-                        SortMenu(
-                            expanded = showSortMenu,
-                            current = state.sortField,
-                            direction = state.sortDirection,
-                            onDismiss = { showSortMenu = false },
-                            onSelect = { field, direction ->
-                                showSortMenu = false
-                                viewModel.setSort(field, direction)
-                            },
-                            fields = if (state.tab == GalleryTab.ALBUMS && !state.isAlbumView) {
-                                listOf(
-                                    FileSortField.NAME,
-                                    FileSortField.SIZE,
-                                    FileSortField.DATE_MODIFIED
-                                )
-                            } else {
-                                FileSortField.entries
-                            }
-                        )
+                        if (state.tab == GalleryTab.ALBUMS && !state.isAlbumView) {
+                            // vc189 Note 46: Albums sort over the albums-scoped
+                            // field set (incl. Item count) with a visible
+                            // direction choice, behind the same single Sort
+                            // icon — no new header element.
+                            AlbumSortMenu(
+                                expanded = showSortMenu,
+                                current = state.albumSortField,
+                                direction = state.albumSortDirection,
+                                onDismiss = { showSortMenu = false },
+                                onSelect = { field, direction ->
+                                    showSortMenu = false
+                                    viewModel.setAlbumSort(field, direction)
+                                }
+                            )
+                        } else {
+                            SortMenu(
+                                expanded = showSortMenu,
+                                current = state.sortField,
+                                direction = state.sortDirection,
+                                onDismiss = { showSortMenu = false },
+                                onSelect = { field, direction ->
+                                    showSortMenu = false
+                                    viewModel.setSort(field, direction)
+                                }
+                            )
+                        }
                         RefreshAction(refreshing = refreshing, onRefresh = viewModel::refresh)
                     }
                 )

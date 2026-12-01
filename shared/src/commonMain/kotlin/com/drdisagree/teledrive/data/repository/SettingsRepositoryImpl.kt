@@ -7,6 +7,7 @@ import com.drdisagree.teledrive.core.crypto.CredentialCipher
 import kotlin.io.encoding.Base64
 import com.drdisagree.teledrive.core.telegram.TelegramCredentials
 import com.drdisagree.teledrive.data.local.preferences.PreferenceKeys
+import com.drdisagree.teledrive.domain.model.AlbumSortField
 import com.drdisagree.teledrive.domain.model.AppLanguage
 import com.drdisagree.teledrive.domain.model.UserPreferences
 import com.drdisagree.teledrive.domain.model.PlayerTheme
@@ -180,6 +181,22 @@ class SettingsRepositoryImpl(
                 this[PreferenceKeys.GALLERY_SORT_DIRECTION],
                 defaults.gallerySortDirection
             ),
+            // vc189 Note 46: until an albums sort is stored under its own
+            // keys, seed it from the gallery sort the Albums tab used to
+            // share, so an existing user's album order does not change on
+            // upgrade. The write path persists the seeded pair under the
+            // album keys, so the seed runs once.
+            albumSortField = this[PreferenceKeys.ALBUM_SORT_FIELD]?.let { stored ->
+                enumOrDefault(stored, defaults.albumSortField)
+            } ?: AlbumSortField.fromFileSortField(
+                enumOrDefault(this[PreferenceKeys.GALLERY_SORT_FIELD], defaults.gallerySortField)
+            ),
+            albumSortDirection = this[PreferenceKeys.ALBUM_SORT_DIRECTION]?.let { stored ->
+                enumOrDefault(stored, defaults.albumSortDirection)
+            } ?: enumOrDefault(
+                this[PreferenceKeys.GALLERY_SORT_DIRECTION],
+                defaults.albumSortDirection
+            ),
             archiveThumbnailSize = enumOrDefault(
                 this[PreferenceKeys.ARCHIVE_THUMBNAIL_SIZE],
                 defaults.archiveThumbnailSize
@@ -271,6 +288,8 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.SORT_DIRECTION] = prefs.sortDirection.name
         this[PreferenceKeys.GALLERY_SORT_FIELD] = prefs.gallerySortField.name
         this[PreferenceKeys.GALLERY_SORT_DIRECTION] = prefs.gallerySortDirection.name
+        this[PreferenceKeys.ALBUM_SORT_FIELD] = prefs.albumSortField.name
+        this[PreferenceKeys.ALBUM_SORT_DIRECTION] = prefs.albumSortDirection.name
         this[PreferenceKeys.ARCHIVE_THUMBNAIL_SIZE] = prefs.archiveThumbnailSize.name
         this[PreferenceKeys.ARCHIVE_SORT_FIELD] = prefs.archiveSortField.name
         this[PreferenceKeys.ARCHIVE_SORT_DIRECTION] = prefs.archiveSortDirection.name

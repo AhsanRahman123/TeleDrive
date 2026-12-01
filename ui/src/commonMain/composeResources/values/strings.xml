@@ -457,6 +457,7 @@
     <string name="gallery_no_albums">No albums</string>
     <string name="gallery_no_media">No media</string>
     <string name="gallery_photos_videos_appear_here">Photos and videos appear here after import or backup.</string>
+    <string name="gallery_sort_item_count">Item count</string>
     <string name="gallery_tab_albums">Albums</string>
     <string name="gallery_tab_all">All</string>
     <string name="gallery_tab_photos">Photos</string>

@@ -596,6 +596,92 @@ class DesktopDatabaseTest {
     }
 
     @Test
+    fun `gallery albums carry total bytes and latest added for the Note 46 sorts`() = runBlocking {
+        val file = File.createTempFile("teledrive", ".db")
+        val database = openDatabase(file)
+        try {
+            database.folderDao().upsert(
+                FolderEntity(
+                    id = "media-album",
+                    chatId = 7L,
+                    parentId = null,
+                    name = "Media album",
+                    createdAt = 10L,
+                    modifiedAt = 40L
+                )
+            )
+            database.folderDao().upsert(
+                FolderEntity(
+                    id = "empty-album",
+                    chatId = 7L,
+                    parentId = null,
+                    name = "Empty album",
+                    createdAt = 15L,
+                    modifiedAt = 20L
+                )
+            )
+            database.fileDao().upsertAll(
+                listOf(
+                    FileEntity(
+                        id = "photo",
+                        folderId = "media-album",
+                        name = "photo.jpg",
+                        sizeBytes = 1200L,
+                        mimeType = "image/jpeg",
+                        category = FileCategory.IMAGE,
+                        localPath = null,
+                        contentHash = null,
+                        chatId = 7L,
+                        messageId = null,
+                        remoteFileId = null,
+                        remoteUniqueId = null,
+                        backupState = BackupState.NONE,
+                        createdAt = 10L,
+                        modifiedAt = 40L,
+                        addedAt = 25L
+                    ),
+                    FileEntity(
+                        id = "clip",
+                        folderId = "media-album",
+                        name = "clip.mp4",
+                        sizeBytes = 800L,
+                        mimeType = "video/mp4",
+                        category = FileCategory.VIDEO,
+                        localPath = null,
+                        contentHash = null,
+                        chatId = 7L,
+                        messageId = null,
+                        remoteFileId = null,
+                        remoteUniqueId = null,
+                        backupState = BackupState.NONE,
+                        createdAt = 10L,
+                        modifiedAt = 30L,
+                        addedAt = 35L
+                    )
+                )
+            )
+
+            val albums = database.fileDao()
+                .observeAlbumsScoped(showHidden = false, showArchived = false, chatId = 7L)
+                .first()
+            val media = albums.single { it.folderId == "media-album" }
+            val empty = albums.single { it.folderId == "empty-album" }
+
+            assertEquals(2, media.itemCount)
+            assertEquals(2000L, media.totalBytes)
+            assertEquals(40L, media.latestAt)
+            assertEquals(35L, media.latestAddedAt)
+            assertEquals(0, empty.itemCount)
+            assertEquals(0L, empty.totalBytes)
+            assertEquals(20L, empty.latestAt)
+            assertEquals(15L, empty.latestAddedAt)
+        } finally {
+            database.close()
+            file.delete()
+        }
+    }
+
+    @Test
     fun `raw file query runs against an empty database`() = runBlocking {
         val file = File.createTempFile("teledrive", ".db")
         val database = openDatabase(file)

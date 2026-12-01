@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.gallery
 
+import com.drdisagree.teledrive.domain.model.AlbumSortField
 import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.MediaAlbum
 import com.drdisagree.teledrive.domain.model.SortDirection
@@ -41,6 +42,9 @@ data class GalleryUiState(
     val capabilities: SelectionCapabilities = SelectionCapabilities(),
     val sortField: FileSortField = FileSortField.DATE_MODIFIED,
     val sortDirection: SortDirection = SortDirection.DESCENDING,
+    /** vc189 Note 46: the Albums tab's own sort (see AlbumSortField). */
+    val albumSortField: AlbumSortField = AlbumSortField.DATE_MODIFIED,
+    val albumSortDirection: SortDirection = SortDirection.DESCENDING,
     val filters: GalleryFilters = GalleryFilters(),
     val selection: Set<String> = emptySet(),
     val albumSelection: Set<String> = emptySet()

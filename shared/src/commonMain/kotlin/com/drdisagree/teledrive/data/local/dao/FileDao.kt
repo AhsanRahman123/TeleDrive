@@ -704,7 +704,7 @@ interface FileDao {
      * stay fully visible and usable in Files.
      */
     @Query(
-        """SELECT f.folderId AS folderId,
+"""SELECT f.folderId AS folderId,
                   fo.name AS name,
                   COUNT(*) AS itemCount,
                   (SELECT c.id FROM files c
@@ -715,7 +715,9 @@ interface FileDao {
                        AND (:showHidden = 1 OR c.isHidden = 0)
                        AND (:showArchived = 1 OR c.isArchived = 0)
                      ORDER BY c.modifiedAt DESC LIMIT 1) AS coverFileId,
-                  MAX(f.modifiedAt) AS latestAt
+                  MAX(f.modifiedAt) AS latestAt,
+                  SUM(f.sizeBytes) AS totalBytes,
+                  MAX(f.addedAt) AS latestAddedAt
            FROM files f
            LEFT JOIN folders fo ON fo.id = f.folderId
            WHERE f.trashedAt IS NULL AND f.chatId IS :chatId

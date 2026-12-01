@@ -55,6 +55,14 @@ data class UserPreferences(
     val sortDirection: SortDirection = SortDirection.ASCENDING,
     val gallerySortField: FileSortField = FileSortField.DATE_MODIFIED,
     val gallerySortDirection: SortDirection = SortDirection.DESCENDING,
+    /**
+     * vc189 Note 46: the Albums tab's own remembered sort. Separate from the
+     * gallery media sort because [AlbumSortField.ITEM_COUNT] is albums-only.
+     * Defaults mirror the gallery media sort so a fresh install orders
+     * albums exactly as before Note 46.
+     */
+    val albumSortField: AlbumSortField = AlbumSortField.DATE_MODIFIED,
+    val albumSortDirection: SortDirection = SortDirection.DESCENDING,
     /** The ZIP viewer's own remembered sort, mirroring the gallery's per-view pair. */
     val archiveSortField: FileSortField = FileSortField.NAME,
     val archiveSortDirection: SortDirection = SortDirection.ASCENDING,

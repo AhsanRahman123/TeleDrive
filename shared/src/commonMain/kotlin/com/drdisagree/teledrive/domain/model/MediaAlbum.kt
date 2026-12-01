@@ -7,6 +7,18 @@ data class MediaAlbum(
     val coverFileId: String?,
     val latestAt: Long,
     /**
+     * vc189 Note 46: total bytes of the album's counted items, backing the
+     * Albums SIZE sort. (Before Note 46 the SIZE key sorted by [itemCount];
+     * that meaning now belongs to the dedicated ITEM_COUNT key.)
+     */
+    val totalBytes: Long = 0,
+    /**
+     * vc189 Note 46: when the album's most recently added item was added,
+     * backing the Albums DATE_ADDED sort (distinct from [latestAt], the
+     * latest modification).
+     */
+    val latestAddedAt: Long = 0,
+    /**
      * Parent-folder path, set only when another album in the same list carries
      * the same display name, so same-named folders in different places can be
      * told apart. Null means the name is unique in the list — nothing to show.
