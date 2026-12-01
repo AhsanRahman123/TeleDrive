@@ -85,6 +85,7 @@ import com.drdisagree.teledrive.presentation.components.liftedTopAppBarColors
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollection
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_back
 import com.drdisagree.teledrive.resources.common_actions
@@ -407,7 +408,7 @@ fun TrashScreen(
                                 showSelectionOverflow = true
                             }
                         }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = space.md, vertical = space.sm),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (row.selectable) {
@@ -415,7 +416,7 @@ fun TrashScreen(
                             checked = selected,
                             onClick = { viewModel.toggleSelection(item.id) },
                             highContrast = true,
-                            modifier = Modifier.padding(end = 4.dp)
+                            modifier = Modifier.padding(end = space.xs)
                         )
                     }
                     when (item) {
@@ -427,11 +428,19 @@ fun TrashScreen(
                                 .clip(MaterialTheme.shapes.medium)
                         )
 
-                        is TrashItem.Folder -> Icon(
-                            imageVector = Icons.Filled.Folder,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        is TrashItem.Folder -> Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                                .background(MaterialTheme.colorScheme.surfaceContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {

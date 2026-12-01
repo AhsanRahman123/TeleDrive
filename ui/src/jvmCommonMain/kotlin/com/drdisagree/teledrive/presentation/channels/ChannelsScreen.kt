@@ -293,7 +293,7 @@ private fun ChannelRow(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.extraLarge)
+            .clip(MaterialTheme.shapes.large)
             .background(container)
             .clickable(enabled = !channel.isActive, role = Role.Button, onClick = onOpen)
             .focusable(enabled = channel.isActive)
