@@ -89,6 +89,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleFloatingActionButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -195,6 +196,8 @@ import com.drdisagree.teledrive.presentation.platform.LocalPlatformCapabilities
 import com.drdisagree.teledrive.presentation.platform.PickResult
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
 import com.drdisagree.teledrive.presentation.theme.space
+import com.drdisagree.teledrive.presentation.transfers.FILES_SELECTION_BAR_LIFT_DP
+import com.drdisagree.teledrive.presentation.transfers.SelectionBarPresence
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.item_count
 import com.drdisagree.teledrive.resources.common_actions
@@ -294,6 +297,18 @@ fun FilesScreen(
     val selectedCount = selectionSnapshot.count
     val selectionMode = selectedCount > 0 || selectionSnapshot.selectionModeEnabled
     val touchSelectionActionBar = LocalPlatformCapabilities.current.supportsTouchSelectionActionBar
+    // vc189 Note 8: while the touch selection action bar is showing, claim a
+    // lift so the Android transfer bottom strip displaces above this bar
+    // instead of being overlapped by it. The claim lives exactly as long as
+    // the bar's own gate (touchSelectionActionBar && selectionMode) holds.
+    DisposableEffect(touchSelectionActionBar && selectionMode) {
+        if (touchSelectionActionBar && selectionMode) {
+            val token = SelectionBarPresence.acquire(FILES_SELECTION_BAR_LIFT_DP)
+            onDispose { SelectionBarPresence.release(token) }
+        } else {
+            onDispose { }
+        }
+    }
     val renameTarget by viewModel.renameTarget.collectAsStateWithLifecycle()
     val files = viewModel.pagedFiles.collectAsLazyPagingItems()
     val infoTarget by viewModel.infoTarget.collectAsStateWithLifecycle()

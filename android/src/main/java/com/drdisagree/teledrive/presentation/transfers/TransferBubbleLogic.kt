@@ -223,9 +223,17 @@ object TransferStripLayout {
     const val SIDE_MARGIN_DP = 16f
 
     /** The bar floats this far above the window's bottom edge. */
-    const val BOTTOM_MARGIN_DP = 12f
+    const val BOTTOM_MARGIN_DP = 10f
 
-    const val BAR_HEIGHT_DP = 44f
+    /**
+     * vc189 Note 9: the strip is compact — 36 dp tall instead of 44. The row's
+     * content (labelMedium speeds, bodySmall count, 6 dp progress bar, 18 dp
+     * chevron) centres comfortably in 36 dp, and the bar is one wide tap
+     * target end to end, so the smaller height stays easy to hit while the
+     * strip's footprint over the file lists shrinks by ~23% (36 + 10 margin
+     * vs 44 + 12). Content and tap behaviour are unchanged.
+     */
+    const val BAR_HEIGHT_DP = 36f
 
     /** The hidden state's handle tab. */
     const val TAB_WIDTH_DP = 84f

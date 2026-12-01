@@ -969,7 +969,14 @@ private fun StripShell(
         // handle tab and its panel all render nothing.
         if (mediaViewerOpen) return@BoxWithConstraints
         val windowWidth = maxWidth.value
-        val windowHeight = (maxHeight.value - BOTTOM_NAV_LIFT_DP).coerceAtLeast(0f)
+        // vc189 Note 8: while the Files selection action bar is showing, the
+        // strip's whole layout area shrinks by the claimed lift, so the bar,
+        // its expanded panel and its hidden handle tab all stack ABOVE the
+        // selection bar instead of being overlapped by it. Nothing about the
+        // strip's own behaviour changes — same content, same tap, same panel.
+        val selectionLiftDp by SelectionBarPresence.liftDp.collectAsState()
+        val windowHeight = (maxHeight.value - BOTTOM_NAV_LIFT_DP - selectionLiftDp)
+            .coerceAtLeast(0f)
         val densityFloat = LocalDensity.current.density
         val accentCol = accentColor(accent)
 
