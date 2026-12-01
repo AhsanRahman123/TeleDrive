@@ -59,7 +59,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -85,7 +85,7 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.AudioFile
-import androidx.compose.material.icons.outlined.Image as OutlinedImage
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.VideoFile
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.ContentCopy
@@ -110,6 +110,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -161,6 +162,12 @@ import com.drdisagree.teledrive.resources.date_yesterday
 import com.drdisagree.teledrive.resources.gallery_albums_appear_organise_media
 import com.drdisagree.teledrive.resources.gallery_no_albums
 import com.drdisagree.teledrive.resources.gallery_no_media
+import com.drdisagree.teledrive.resources.gallery_no_photos
+import com.drdisagree.teledrive.resources.gallery_no_videos
+import com.drdisagree.teledrive.resources.gallery_no_audio
+import com.drdisagree.teledrive.resources.gallery_photos_appear_here
+import com.drdisagree.teledrive.resources.gallery_videos_appear_here
+import com.drdisagree.teledrive.resources.gallery_audio_appear_here
 import com.drdisagree.teledrive.resources.gallery_new_album
 import com.drdisagree.teledrive.resources.gallery_filter_backed_up
 import com.drdisagree.teledrive.resources.gallery_filter_no_thumbnail
@@ -240,43 +247,47 @@ private fun GalleryTabSelector(
     // the Files view control uses (Slice 3). Tab semantics are unchanged —
     // every segment calls the same onSelect(tab) -> GalleryViewModel.setTab,
     // with the same GalleryTab.entries order and label resources.
-    // vc190 Note 4: this is no longer a SingleChoiceSegmentedButtonRow —
-    // that row force-divides its width equally among its segments, so at
-    // ~328 dp each of the five tabs got 65.6 dp and "Albums" ellipsised to
-    // "Albu…". The segments are now standalone SegmentedButtons in a plain
-    // Row: each sizes to its full label with an 84 dp floor, and the row
-    // scrolls horizontally when the five segments exceed the viewport, so
-    // no label ever truncates. The -1 dp arrangement overlaps adjacent
-    // segment borders into a single 1 dp seam, exactly what the segmented
-    // row did internally (default border width), keeping the joined Demo 3
-    // group look. The scroll is horizontal-only, so it does not fight the
-    // screen's vertical scrolling or pull gestures.
+    // vc190 Note 4 / fix-ci1: the row keeps its scoped SegmentedButtons —
+    // in CMP material3 1.12.0-alpha03 those are the ONLY SegmentedButton
+    // overloads (there is no standalone one; the first Note 4 attempt used
+    // standalone calls in a plain Row and did not compile). Inside the row
+    // each segment carries weight(1f) (library implementation), so the five
+    // segments divide the row's own measured width equally — at full screen
+    // width that was ~65 dp per segment and "Albums" ellipsised to "Albu…".
+    // The row is therefore given an explicit 500 dp width inside a
+    // horizontally scrollable Row: (500 + 4) / 5 ≈ 100 dp per segment,
+    // which covers a segment's full content budget from the library tokens
+    // (12+12 dp content padding + 18 dp selected-check icon + 8 dp icon
+    // spacing, both always reserved by the segment content measure policy,
+    // + ~50 dp for the widest label at labelLarge), so no label truncates
+    // in the selected or unselected state; the outer Row scrolls instead.
+    // The scroll is horizontal-only, so it does not fight the screen's
+    // vertical scrolling or pull gestures.
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = space.lg, vertical = space.sm),
-        horizontalArrangement = Arrangement.spacedBy((-1).dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = space.lg, vertical = space.sm)
     ) {
-        GalleryTab.entries.forEachIndexed { index, tab ->
-            SegmentedButton(
-                selected = tab == selected,
-                onClick = { onSelect(tab) },
-                modifier = Modifier.defaultMinSize(minWidth = 84.dp),
-                shape = SegmentedButtonDefaults.itemShape(
-                    index = index,
-                    count = GalleryTab.entries.size
-                ),
-                label = {
-                    Text(
-                        text = stringResource(tab.labelRes),
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            )
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.width(500.dp)) {
+            GalleryTab.entries.forEachIndexed { index, tab ->
+                SegmentedButton(
+                    selected = tab == selected,
+                    onClick = { onSelect(tab) },
+                    shape = SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = GalleryTab.entries.size
+                    ),
+                    label = {
+                        Text(
+                            text = stringResource(tab.labelRes),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
+            }
         }
     }
 }
@@ -1391,7 +1402,7 @@ fun GalleryScreen(
                         }
                         when (emptyMediaType) {
                             GalleryMediaType.PHOTOS -> EmptyState(
-                                icon = OutlinedImage,
+                                icon = Icons.Outlined.Image,
                                 title = stringResource(Res.string.gallery_no_photos),
                                 description = stringResource(Res.string.gallery_photos_appear_here)
                             )
