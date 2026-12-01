@@ -1241,9 +1241,17 @@ class FileRepositoryImpl(
         if (chatId != null && messageId != null) {
             runCatching { telegramClient.deleteMessages(chatId, listOf(messageId)) }
         }
+        // vc189 (Note 5): the rename to the .md note name must carry the
+        // markdown mime/category with it. Before this, a .txt-origin note
+        // kept text/plain forever and the viewer rendered its markdown
+        // literally. Recompute from the NEW name, exactly like a fresh
+        // import does.
+        val noteMime = com.drdisagree.teledrive.core.files.NoteFileMetadata.mimeType(name)
         fileDao.upsert(
             existing.copy(
                 name = name,
+                mimeType = noteMime,
+                category = com.drdisagree.teledrive.core.files.NoteFileMetadata.category(name),
                 localPath = file.absolutePath,
                 sizeBytes = file.length(),
                 contentHash = null,

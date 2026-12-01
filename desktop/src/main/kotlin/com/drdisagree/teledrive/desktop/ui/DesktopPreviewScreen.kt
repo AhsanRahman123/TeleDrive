@@ -1515,7 +1515,7 @@ private fun PreviewPane(
                             .padding(end = 10.dp)
                             .padding(24.dp)
                     ) {
-                if (MimeTypes.isMarkdown(file.mimeType)) {
+                if (MimeTypes.isMarkdown(file.mimeType, file.name)) {
                     MarkdownText(
                         text = current.text,
                         onOpenUrl = { url -> urlOpener.open(url) }

@@ -1076,7 +1076,7 @@ private fun PreviewPage(
                 .padding(previewContentPadding())
         ) {
             val linkContext = LocalContext.current
-            if (MimeTypes.isMarkdown(file.mimeType)) {
+            if (MimeTypes.isMarkdown(file.mimeType, file.name)) {
                 MarkdownText(
                     text = content.text,
                     textScale = textScale,

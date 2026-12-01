@@ -303,6 +303,18 @@ object MimeTypes {
 
     fun isMarkdown(mimeType: String): Boolean = mimeType == "text/markdown"
 
+    /**
+     * vc189 (Note 5): viewer-gate healing for notes saved before saveNote
+     * recomputed the mime type on rename. A file NAMED `.md` whose stored
+     * mime is any text-family type is markdown content (notes are stored as
+     * `.md` markdown), so the viewer renders it formatted instead of showing
+     * literal `**`. Pure gate widening — no stored data is rewritten; the
+     * row itself is healed the next time the note is saved.
+     */
+    fun isMarkdown(mimeType: String, fileName: String?): Boolean =
+        isMarkdown(mimeType) ||
+            (fileName != null && fileName.lowercase().endsWith(".md") && isText(mimeType))
+
     fun isEpub(mimeType: String): Boolean = mimeType == "application/epub+zip"
 
     /** The OOXML trio with a text-extraction preview (legacy .doc/.xls/.ppt excluded). */
