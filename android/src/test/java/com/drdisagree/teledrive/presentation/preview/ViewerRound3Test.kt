@@ -29,6 +29,29 @@ class ViewerRound3Test {
         assertFalse(toggledControlsVisible(toggledControlsVisible(false)))
     }
 
+    // ---- vc188 Note 10: in-zip overlay header visibility ----
+
+    @Test
+    fun `in-zip header follows the controls state on media entries only`() {
+        val image = ArchiveEntryPreview.Image("a.jpg", "/tmp/a.jpg", 0)
+        val audio = ArchiveEntryPreview.Audio("a.mp3", "/tmp/a.mp3", 1)
+        val video = ArchiveEntryPreview.Video("a.mp4", "/tmp/a.mp4", 2)
+        for (media in listOf(image, audio, video)) {
+            assertTrue(archiveOverlayHeaderVisible(media, overlayControlsVisible = true))
+            assertFalse(archiveOverlayHeaderVisible(media, overlayControlsVisible = false))
+        }
+        // Non-media entries can never lose their header — the controls state
+        // persists across entry switches, so a hidden-controls video swiped
+        // away from must not strand a text/PDF/placeholder entry headerless.
+        val text = ArchiveEntryPreview.Text("a.txt", "hello", 3)
+        val pdf = ArchiveEntryPreview.Pdf("a.pdf", "/tmp/a.pdf", 4)
+        val placeholder = ArchiveEntryPreview.VideoPlaceholder("b.mp4", 5, 4096L)
+        for (other in listOf(text, pdf, placeholder)) {
+            assertTrue(archiveOverlayHeaderVisible(other, overlayControlsVisible = true))
+            assertTrue(archiveOverlayHeaderVisible(other, overlayControlsVisible = false))
+        }
+    }
+
     // ---- A11: header step target ----
 
     @Test

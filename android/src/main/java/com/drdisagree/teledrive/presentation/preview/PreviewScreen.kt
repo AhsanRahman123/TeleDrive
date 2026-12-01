@@ -1402,11 +1402,20 @@ private fun ArchiveEntryPreviewOverlay(
                     .padding(16.dp)
             )
         }
+        // vc188 Note 10: the header hides and returns with the overlay's
+        // controls, exactly like the normal route's TopAppBar follows
+        // chromeShown — media entries follow overlayControlsVisible, other
+        // entries always keep the header (archiveOverlayHeaderVisible). The
+        // align modifier moves to the wrapper, mirroring the normal route.
+        AnimatedVisibility(
+            visible = archiveOverlayHeaderVisible(preview, overlayControlsVisible),
+            enter = slideInVertically { height -> -height } + fadeIn(),
+            exit = slideOutVertically { height -> -height } + fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
         Surface(
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
+            modifier = Modifier.fillMaxWidth()
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1485,6 +1494,7 @@ private fun ArchiveEntryPreviewOverlay(
                     )
                 }
             }
+        }
         }
     }
 }

@@ -16,6 +16,26 @@ package com.drdisagree.teledrive.presentation.preview
 fun toggledControlsVisible(current: Boolean): Boolean = !current
 
 /**
+ * vc188 Note 10 — whether the in-zip overlay's header shows for [preview]:
+ * media entries (image / audio / video) follow the overlay's controls state,
+ * so the header hides and returns together with the controls those surfaces
+ * toggle; every other entry type keeps its header unconditionally. The guard
+ * matters because the controls state is an unkeyed remember that persists
+ * across entry switches — without it, hiding controls on a video and then
+ * swiping to a text/PDF entry would strand that entry headerless, with no
+ * tap surface that could bring the header back.
+ */
+fun archiveOverlayHeaderVisible(
+    preview: ArchiveEntryPreview,
+    overlayControlsVisible: Boolean
+): Boolean = when (preview) {
+    is ArchiveEntryPreview.Image,
+    is ArchiveEntryPreview.Audio,
+    is ArchiveEntryPreview.Video -> overlayControlsVisible
+    else -> true
+}
+
+/**
  * A11 — the linear header step: the page a Previous/Next header press moves
  * to, or null when the press is a no-op (already at that end, or an empty
  * sequence). Deliberately linear — no shuffle, no repeat wrap: the header
