@@ -43,6 +43,7 @@ import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.LinkMetadata
+import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
 import com.drdisagree.teledrive.domain.model.SortDirection
 import com.drdisagree.teledrive.domain.repository.FileRepository
@@ -223,6 +224,14 @@ class PreviewViewModel(
             viewModelScope,
             SharingStarted.WhileSubscribed(5_000),
             PreviewBackgroundMode.THEME
+        )
+
+    val playerTheme: StateFlow<PlayerTheme> = settingsRepository.preferences
+        .map { it.playerTheme }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            PlayerTheme.DARK
         )
 
     val preferredAudioLanguage: StateFlow<String> = settingsRepository.preferences

@@ -1099,4 +1099,7 @@
     <string name="settings_preview_background">Image and video background</string>
     <string name="settings_preview_background_theme">Match app theme (default)</string>
     <string name="settings_preview_background_black">Black</string>
+    <string name="settings_player_theme">Player theme</string>
+    <string name="settings_player_theme_dark">Dark</string>
+    <string name="settings_player_theme_light">Light</string>
 </resources>

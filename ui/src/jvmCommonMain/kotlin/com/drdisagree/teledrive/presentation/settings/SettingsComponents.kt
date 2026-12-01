@@ -24,11 +24,12 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.presentation.components.GroupedList
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.presentation.components.GroupedListScope
 
 @Composable
 fun SettingsGroup(content: GroupedListScope.() -> Unit) {
-    GroupedList(horizontalPadding = 16.dp, content = content)
+    GroupedList(horizontalPadding = space.lg, content = content)
 }
 
 @Composable
@@ -38,7 +39,7 @@ fun SettingsSectionTitle(title: String) {
         style = MaterialTheme.typography.titleSmall,
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier
-            .padding(start = 16.dp, top = 20.dp, bottom = 4.dp)
+            .padding(start = space.lg, top = 20.dp, bottom = space.xs)
             .semantics { heading() }
     )
 }
@@ -61,7 +62,7 @@ fun SettingsSwitchRow(
                 role = Role.Switch,
                 onValueChange = onChange
             )
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = space.lg, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         RowIcon(icon)
@@ -75,7 +76,7 @@ fun SettingsSwitchRow(
                 )
             }
         }
-        Spacer(Modifier.width(16.dp))
+        Spacer(Modifier.width(space.lg))
         Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
@@ -93,7 +94,7 @@ fun SettingsClickRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = space.lg, vertical = space.md),
         verticalAlignment = Alignment.CenterVertically
     ) {
         RowIcon(icon)
@@ -112,7 +113,7 @@ fun SettingsClickRow(
             }
         }
         trailing?.let {
-            Spacer(Modifier.width(16.dp))
+            Spacer(Modifier.width(space.lg))
             it()
         }
     }
@@ -127,7 +128,7 @@ private fun RowIcon(icon: ImageVector?) {
         tint = MaterialTheme.colorScheme.primary,
         modifier = Modifier.size(ROW_ICON_SIZE)
     )
-    Spacer(Modifier.width(16.dp))
+    Spacer(Modifier.width(space.lg))
 }
 
 @Composable
@@ -141,7 +142,7 @@ fun SettingsSliderRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(horizontal = space.lg, vertical = 6.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(

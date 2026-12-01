@@ -38,6 +38,7 @@ import com.drdisagree.teledrive.presentation.components.liftedTopAppBarColors
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
 import com.drdisagree.teledrive.presentation.platform.LocalPlatformCapabilities
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_back
 import com.drdisagree.teledrive.resources.settings
@@ -77,7 +78,7 @@ fun SettingsScreen(
                 .padding(top = padding.calculateTopPadding())
                 .verticalScroll(scrollState)
         ) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(space.sm))
             val capabilities = LocalPlatformCapabilities.current
             val hiddenSections = buildSet {
                 if (!capabilities.supportsAutoBackup) add(SettingsSectionType.BACKUP)
@@ -91,7 +92,7 @@ fun SettingsScreen(
             }
             Spacer(
                 Modifier.height(
-                    24.dp + padding.calculateBottomPadding() + LocalBottomBarInset.current
+                    space.xl + padding.calculateBottomPadding() + LocalBottomBarInset.current
                 )
             )
         }
@@ -113,7 +114,7 @@ private fun SectionRow(section: SettingsSectionType, onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = space.lg, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -132,7 +133,7 @@ private fun SectionRow(section: SettingsSectionType, onClick: () -> Unit) {
                 tint = MaterialTheme.colorScheme.onPrimaryContainer
             )
         }
-        Spacer(Modifier.width(16.dp))
+        Spacer(Modifier.width(space.lg))
         Column(modifier = Modifier.weight(1f)) {
             Text(stringResource(section.titleRes), style = MaterialTheme.typography.bodyLarge)
             Text(

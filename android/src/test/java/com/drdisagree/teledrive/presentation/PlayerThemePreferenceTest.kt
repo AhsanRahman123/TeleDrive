@@ -1,0 +1,158 @@
+package com.drdisagree.teledrive.presentation
+
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.graphics.Color
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import com.drdisagree.teledrive.core.crypto.CredentialCipher
+import com.drdisagree.teledrive.data.local.preferences.PreferenceKeys
+import com.drdisagree.teledrive.data.repository.SettingsRepositoryImpl
+import com.drdisagree.teledrive.domain.model.PlayerTheme
+import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
+import com.drdisagree.teledrive.domain.model.UserPreferences
+import com.drdisagree.teledrive.domain.repository.SettingsRepository
+import com.drdisagree.teledrive.presentation.preview.PlayerTokenVariant
+import com.drdisagree.teledrive.presentation.preview.PlayerTokens
+import com.drdisagree.teledrive.presentation.preview.toPlayerTokenVariant
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okio.Path.Companion.toOkioPath
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/**
+ * Pins the player-theme preference (design-system spec §7, Slice 9 ledger):
+ * default DARK, DataStore round-trip through [SettingsRepositoryImpl],
+ * unknown stored values fall back to the default, toggling touches no
+ * other preference field, and the preference resolves to the matching
+ * [PlayerTokens] variant.
+ */
+class PlayerThemePreferenceTest {
+
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val scopes = mutableListOf<CoroutineScope>()
+
+    @After
+    fun tearDown() {
+        scopes.forEach { it.cancel() }
+    }
+
+    @Test
+    fun defaultIsDarkWhenNothingStored() = runBlocking {
+        val settings = newSettingsRepository()
+
+        assertEquals(PlayerTheme.DARK, settings.preferences.first().playerTheme)
+        assertEquals(PlayerTheme.DARK, UserPreferences().playerTheme)
+    }
+
+    @Test
+    fun themeChangeIsWrittenToTheStore() = runBlocking {
+        val settings = newSettingsRepository()
+
+        settings.update { it.copy(playerTheme = PlayerTheme.LIGHT) }
+
+        val stored = withTimeout(5_000) {
+            settings.preferences.first { it.playerTheme == PlayerTheme.LIGHT }
+        }
+        assertEquals(PlayerTheme.LIGHT, stored.playerTheme)
+    }
+
+    @Test
+    fun storedThemeSurvivesAFreshRepositoryOverTheSameStore() = runBlocking {
+        val store = newStore()
+        val writer = SettingsRepositoryImpl(store, IdentityCipher)
+        writer.update { it.copy(playerTheme = PlayerTheme.LIGHT) }
+
+        // SettingsRepositoryImpl is stateless: a second instance can only see
+        // the value if it round-tripped through the DataStore file.
+        val reader = SettingsRepositoryImpl(store, IdentityCipher)
+        assertEquals(PlayerTheme.LIGHT, reader.preferences.first().playerTheme)
+    }
+
+    @Test
+    fun toggleRoundTripsDarkLightDark() = runBlocking {
+        val settings = newSettingsRepository()
+
+        settings.update { it.copy(playerTheme = PlayerTheme.LIGHT) }
+        assertEquals(PlayerTheme.LIGHT, settings.preferences.first().playerTheme)
+
+        settings.update { it.copy(playerTheme = PlayerTheme.DARK) }
+        assertEquals(PlayerTheme.DARK, settings.preferences.first().playerTheme)
+    }
+
+    @Test
+    fun unknownStoredValueFallsBackToDark() = runBlocking {
+        val store = newStore()
+        store.edit { it[PreferenceKeys.PLAYER_THEME] = "PURPLE" }
+
+        val settings = SettingsRepositoryImpl(store, IdentityCipher)
+        assertEquals(PlayerTheme.DARK, settings.preferences.first().playerTheme)
+    }
+
+    @Test
+    fun changingThemeLeavesOtherPreferencesUntouched() = runBlocking {
+        val settings = newSettingsRepository()
+        settings.update {
+            it.copy(
+                transfersSortOrder = "NAME",
+                streamBeforeDownload = false,
+                previewBackgroundMode = PreviewBackgroundMode.BLACK
+            )
+        }
+
+        settings.update { it.copy(playerTheme = PlayerTheme.LIGHT) }
+
+        val prefs = settings.preferences.first()
+        assertEquals(PlayerTheme.LIGHT, prefs.playerTheme)
+        assertEquals("NAME", prefs.transfersSortOrder)
+        assertEquals(false, prefs.streamBeforeDownload)
+        assertEquals(PreviewBackgroundMode.BLACK, prefs.previewBackgroundMode)
+    }
+
+    @Test
+    fun preferenceResolvesToMatchingTokenVariant() {
+        assertEquals(PlayerTokenVariant.DARK, PlayerTheme.DARK.toPlayerTokenVariant())
+        assertEquals(PlayerTokenVariant.LIGHT, PlayerTheme.LIGHT.toPlayerTokenVariant())
+
+        val scheme = lightColorScheme()
+        val dark = PlayerTokens.forTheme(PlayerTheme.DARK, scheme)
+        assertEquals(Color.White, dark.content)
+        assertEquals(Color.Black.copy(alpha = 0.5f), dark.scrimTop)
+        assertEquals(Color.Black.copy(alpha = 0.55f), dark.scrimBottom)
+
+        val light = PlayerTokens.forTheme(PlayerTheme.LIGHT, scheme)
+        assertEquals(scheme.onSurface, light.content)
+        assertEquals(scheme.onSurfaceVariant, light.secondary)
+        assertEquals(scheme.surfaceContainerHigh, light.surface)
+    }
+
+    private fun newStore(): DataStore<Preferences> =
+        PreferenceDataStoreFactory.createWithPath(
+            scope = CoroutineScope(Dispatchers.IO + SupervisorJob()).also { scopes += it }
+        ) {
+            // The file must not exist yet: DataStore treats a pre-created empty
+            // file as corrupt.
+            File(folder.newFolder(), "settings.preferences_pb").toOkioPath()
+        }
+
+    private fun newSettingsRepository(): SettingsRepository =
+        SettingsRepositoryImpl(newStore(), IdentityCipher)
+
+    private object IdentityCipher : CredentialCipher {
+        override fun encrypt(plaintext: ByteArray): ByteArray = plaintext
+        override fun decrypt(ciphertext: ByteArray): ByteArray = ciphertext
+    }
+}

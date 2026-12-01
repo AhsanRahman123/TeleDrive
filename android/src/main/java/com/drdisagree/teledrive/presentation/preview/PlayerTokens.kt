@@ -4,11 +4,24 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import com.drdisagree.teledrive.domain.model.PlayerTheme
 
 /** Which player token variant to resolve (design-system spec §3.6). */
 enum class PlayerTokenVariant {
     DARK,
     LIGHT
+}
+
+/**
+ * The single preference → variant resolution (design-system spec §7).
+ * Pure and total: every [PlayerTheme] maps to exactly one variant, and
+ * DARK maps to the variant carrying today's player look. Slice 10's
+ * player screens consume tokens only through this mapping (directly, or
+ * via [PlayerTokens.forTheme] / [playerTokens]).
+ */
+fun PlayerTheme.toPlayerTokenVariant(): PlayerTokenVariant = when (this) {
+    PlayerTheme.DARK -> PlayerTokenVariant.DARK
+    PlayerTheme.LIGHT -> PlayerTokenVariant.LIGHT
 }
 
 /**
@@ -66,6 +79,10 @@ data class PlayerTokens(
                 PlayerTokenVariant.LIGHT -> light(colorScheme)
             }
 
+        /** Resolve tokens straight from the persisted [PlayerTheme] preference. */
+        fun forTheme(theme: PlayerTheme, colorScheme: ColorScheme): PlayerTokens =
+            forVariant(theme.toPlayerTokenVariant(), colorScheme)
+
         /** DARK variant: today's over-video values, formalised (spec §3.6). */
         fun dark(colorScheme: ColorScheme): PlayerTokens = PlayerTokens(
             scrimTop = Color.Black.copy(alpha = TOP_SCRIM_ALPHA),
@@ -96,3 +113,8 @@ data class PlayerTokens(
 @Composable
 fun playerTokens(variant: PlayerTokenVariant): PlayerTokens =
     PlayerTokens.forVariant(variant, MaterialTheme.colorScheme)
+
+/** Composable form of [PlayerTokens.forTheme] against the current theme. */
+@Composable
+fun playerTokens(theme: PlayerTheme): PlayerTokens =
+    PlayerTokens.forTheme(theme, MaterialTheme.colorScheme)

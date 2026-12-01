@@ -98,6 +98,9 @@ import com.drdisagree.teledrive.resources.settings_background_playback
 import com.drdisagree.teledrive.resources.settings_preview_background
 import com.drdisagree.teledrive.resources.settings_preview_background_theme
 import com.drdisagree.teledrive.resources.settings_preview_background_black
+import com.drdisagree.teledrive.resources.settings_player_theme
+import com.drdisagree.teledrive.resources.settings_player_theme_dark
+import com.drdisagree.teledrive.resources.settings_player_theme_light
 import com.drdisagree.teledrive.resources.settings_backup_folders_title
 import com.drdisagree.teledrive.resources.settings_backup_interval
 import com.drdisagree.teledrive.resources.settings_backup_results
@@ -193,10 +196,12 @@ import com.drdisagree.teledrive.resources.theme_system
 import com.drdisagree.teledrive.resources.trash_clear_labels
 import com.drdisagree.teledrive.core.telegram.TelegramConnectionState
 import com.drdisagree.teledrive.domain.model.AppTheme
+import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
 import com.drdisagree.teledrive.domain.model.LayoutDensity
 import com.drdisagree.teledrive.domain.model.ViewMode
 import com.drdisagree.teledrive.presentation.platform.LocalDownloadLocationConfigurable
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.presentation.platform.LocalDisplayRefreshRateController
 import com.drdisagree.teledrive.resources.settings_download_location
 import com.drdisagree.teledrive.resources.settings_download_location_default
@@ -310,7 +315,7 @@ fun SettingsSectionScreen(
                         .padding(top = padding.calculateTopPadding())
                         .verticalScroll(scrollState)
                 ) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(space.sm))
                     when (section) {
                         SettingsSectionType.ACCOUNT -> AccountSection(
                             onPickChannel = onOpenChannels,
@@ -348,7 +353,7 @@ fun SettingsSectionScreen(
                         )
                         SettingsSectionType.ABOUT -> AboutSection(state, viewModel)
                     }
-                    Spacer(Modifier.height(24.dp + padding.calculateBottomPadding()))
+                    Spacer(Modifier.height(space.xl + padding.calculateBottomPadding()))
                 }
                     DesktopScrollEdgeControls(
                         state = scrollState,
@@ -1364,6 +1369,23 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
             onDismiss = { showPreviewBackgroundDialog = false }
         )
     }
+    var showPlayerThemeDialog by remember { mutableStateOf(false) }
+    val playerThemeOptions = listOf(
+        PlayerTheme.DARK to stringResource(Res.string.settings_player_theme_dark),
+        PlayerTheme.LIGHT to stringResource(Res.string.settings_player_theme_light)
+    )
+    if (showPlayerThemeDialog) {
+        ChoiceDialog(
+            title = stringResource(Res.string.settings_player_theme),
+            options = playerThemeOptions,
+            selected = prefs.playerTheme,
+            onSelect = { theme ->
+                showPlayerThemeDialog = false
+                viewModel.update { it.copy(playerTheme = theme) }
+            },
+            onDismiss = { showPlayerThemeDialog = false }
+        )
+    }
     SettingsGroup {
         add(visible = isAndroid) {
             SettingsClickRow(
@@ -1373,6 +1395,16 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                     PreviewBackgroundMode.BLACK -> stringResource(Res.string.settings_preview_background_black)
                 },
                 onClick = { showPreviewBackgroundDialog = true }
+            )
+        }
+        add(visible = isAndroid) {
+            SettingsClickRow(
+                title = stringResource(Res.string.settings_player_theme),
+                subtitle = when (prefs.playerTheme) {
+                    PlayerTheme.DARK -> stringResource(Res.string.settings_player_theme_dark)
+                    PlayerTheme.LIGHT -> stringResource(Res.string.settings_player_theme_light)
+                },
+                onClick = { showPlayerThemeDialog = true }
             )
         }
         add {
