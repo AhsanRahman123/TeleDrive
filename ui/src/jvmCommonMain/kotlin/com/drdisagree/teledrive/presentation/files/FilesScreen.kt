@@ -19,12 +19,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.DriveFolderUpload
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.CloudQueue
@@ -76,6 +79,9 @@ import com.drdisagree.teledrive.core.publish.PublishInteractionGate
 import com.drdisagree.teledrive.presentation.components.TooltipIconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -120,6 +126,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -187,7 +194,9 @@ import com.drdisagree.teledrive.presentation.platform.LocalMultiFilePicker
 import com.drdisagree.teledrive.presentation.platform.LocalPlatformCapabilities
 import com.drdisagree.teledrive.presentation.platform.PickResult
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
+import com.drdisagree.teledrive.resources.item_count
 import com.drdisagree.teledrive.resources.common_actions
 import com.drdisagree.teledrive.resources.common_add
 import com.drdisagree.teledrive.resources.common_add_favorites
@@ -254,6 +263,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
 
@@ -296,6 +306,7 @@ fun FilesScreen(
 
     var showCreateFolder by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var showSortRowMenu by remember { mutableStateOf(false) }
     var showViewMenu by remember { mutableStateOf(false) }
     var showAddMenu by remember { mutableStateOf(false) }
     var showMovePicker by remember { mutableStateOf(false) }
@@ -965,7 +976,13 @@ fun FilesScreen(
                                     showAddMenu = false
                                     onPickUploads()
                                 },
-                                icon = { Icon(Icons.Filled.Upload, contentDescription = null) },
+                                icon = {
+                                    Icon(
+                                        Icons.Filled.Upload,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
                                 text = { Text(stringResource(Res.string.files_add_files)) }
                             )
                             FloatingActionButtonMenuItem(
@@ -976,7 +993,8 @@ fun FilesScreen(
                                 icon = {
                                     Icon(
                                         Icons.Filled.DriveFolderUpload,
-                                        contentDescription = null
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
                                     )
                                 },
                                 text = { Text(stringResource(Res.string.files_add_folder)) }
@@ -986,7 +1004,13 @@ fun FilesScreen(
                                     showAddMenu = false
                                     onNewNote(state.folderId)
                                 },
-                                icon = { Icon(Icons.Filled.EditNote, contentDescription = null) },
+                                icon = {
+                                    Icon(
+                                        Icons.Filled.EditNote,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
                                 text = { Text(stringResource(Res.string.note_new)) }
                             )
                         }
@@ -1096,8 +1120,64 @@ fun FilesScreen(
                             }
                         }
                     }
-                    if (state.breadcrumbs.size > 1) {
-                        Breadcrumbs(crumbs = state.breadcrumbs, onOpen = ::openCrumb)
+                    Breadcrumbs(
+                        crumbs = state.breadcrumbs,
+                        onOpen = ::openCrumb,
+                        itemCount = state.folders.size + files.itemCount
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = space.md, vertical = space.xs),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SingleChoiceSegmentedButtonRow {
+                            SegmentedButton(
+                                selected = state.viewMode == ViewMode.LIST,
+                                onClick = { viewModel.setViewMode(ViewMode.LIST) },
+                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                icon = {
+                                    Icon(
+                                        Icons.Filled.ViewList,
+                                        contentDescription = null
+                                    )
+                                },
+                                label = { Text(stringResource(Res.string.files_view_list)) }
+                            )
+                            SegmentedButton(
+                                selected = state.viewMode == ViewMode.GRID,
+                                onClick = { viewModel.setViewMode(ViewMode.GRID) },
+                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                icon = {
+                                    Icon(
+                                        Icons.Filled.GridView,
+                                        contentDescription = null
+                                    )
+                                },
+                                label = { Text(stringResource(Res.string.files_view_grid)) }
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Box {
+                            TextButton(onClick = { showSortRowMenu = true }) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Sort,
+                                    contentDescription = stringResource(Res.string.files_sort)
+                                )
+                                Spacer(Modifier.width(space.xs))
+                                Text(stringResource(Res.string.files_sort))
+                            }
+                            SortMenu(
+                                expanded = showSortRowMenu,
+                                current = state.sortField,
+                                direction = state.sortDirection,
+                                onDismiss = { showSortRowMenu = false },
+                                onSelect = { field, direction ->
+                                    showSortRowMenu = false
+                                    viewModel.setSort(field, direction)
+                                }
+                            )
+                        }
                     }
                     RefreshableContent(
                         isRefreshing = refreshing,
@@ -1430,50 +1510,69 @@ private fun TouchSelectionAction(
 @Composable
 private fun Breadcrumbs(
     crumbs: List<FolderCrumb>,
-    onOpen: (String?) -> Unit
+    onOpen: (String?) -> Unit,
+    itemCount: Int
 ) {
     var showCollapsed by remember { mutableStateOf(false) }
     val inlineCount = INLINE_CRUMBS.coerceAtMost(crumbs.size)
     val collapsed = crumbs.dropLast(inlineCount)
     val inline = crumbs.takeLast(inlineCount)
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+    // Demo-3 path bar (spec §4): a full-width bar under the app bar on its own
+    // surface step. It does not lift with the app bar (spec §3.5).
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
-        if (collapsed.isNotEmpty()) {
-            Box {
-                CrumbLabel(
-                    text = "…",
-                    current = false,
-                    onClick = { showCollapsed = true }
-                )
-                DropdownMenu(
-                    expanded = showCollapsed,
-                    onDismissRequest = { showCollapsed = false }
-                ) {
-                    collapsed.forEach { crumb ->
-                        DropdownMenuItem(
-                            text = { Text(crumb.name.resolve()) },
-                            onClick = {
-                                showCollapsed = false
-                                onOpen(crumb.id)
-                            }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = space.md, vertical = space.xs),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (collapsed.isNotEmpty()) {
+                    Box {
+                        CrumbLabel(
+                            text = "…",
+                            current = false,
+                            onClick = { showCollapsed = true }
                         )
+                        DropdownMenu(
+                            expanded = showCollapsed,
+                            onDismissRequest = { showCollapsed = false }
+                        ) {
+                            collapsed.forEach { crumb ->
+                                DropdownMenuItem(
+                                    text = { Text(crumb.name.resolve()) },
+                                    onClick = {
+                                        showCollapsed = false
+                                        onOpen(crumb.id)
+                                    }
+                                )
+                            }
+                        }
                     }
+                    CrumbSeparator()
+                }
+                inline.forEachIndexed { index, crumb ->
+                    if (index > 0) CrumbSeparator()
+                    CrumbLabel(
+                        text = crumb.name.resolve(),
+                        current = index == inline.lastIndex,
+                        onClick = { onOpen(crumb.id) },
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
                 }
             }
-            CrumbSeparator()
-        }
-        inline.forEachIndexed { index, crumb ->
-            if (index > 0) CrumbSeparator()
-            CrumbLabel(
-                text = crumb.name.resolve(),
-                current = index == inline.lastIndex,
-                onClick = { onOpen(crumb.id) },
-                modifier = Modifier.weight(1f, fill = false)
+            Text(
+                text = pluralStringResource(Res.plurals.item_count, itemCount, itemCount),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
             )
         }
     }
@@ -1498,7 +1597,13 @@ private fun CrumbLabel(
 ) {
     Text(
         text = text,
-        style = MaterialTheme.typography.labelLarge,
+        // Path bar type assignment (spec §3.4): segments are labelLarge, the
+        // current segment is titleSmall semibold. Every segment stays tappable.
+        style = if (current) {
+            MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+        } else {
+            MaterialTheme.typography.labelLarge
+        },
         color = if (current) {
             MaterialTheme.colorScheme.onSurface
         } else {
@@ -1508,9 +1613,7 @@ private fun CrumbLabel(
         overflow = TextOverflow.Ellipsis,
         modifier = modifier
             .clip(MaterialTheme.shapes.small)
-            .then(
-                if (current) Modifier else Modifier.clickable(role = Role.Button, onClick = onClick)
-            )
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 4.dp)
     )
 }
