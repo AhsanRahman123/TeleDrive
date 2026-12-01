@@ -60,5 +60,8 @@ data class FileEntity(
     val modifiedAt: Long,
     val addedAt: Long,
     val manifestExtra: String? = null,
-    val remoteBase: String? = null
+    val remoteBase: String? = null,
+    /** vc189 Note 1: permanent publish failures are counted, never silently dropped. */
+    val publishAttempts: Int = 0,
+    val lastPublishError: String? = null
 )

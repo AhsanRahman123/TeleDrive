@@ -4,6 +4,14 @@ import androidx.room.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 
+/** vc189 Note 1: per-row publish-failure state for dead-lettering poison rows. */
+val MIGRATION_20_21 = object : Migration(20, 21) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE `files` ADD COLUMN `publishAttempts` INTEGER NOT NULL DEFAULT 0")
+        connection.execSQL("ALTER TABLE `files` ADD COLUMN `lastPublishError` TEXT")
+    }
+}
+
 val MIGRATION_16_17 = object : Migration(16, 17) {
     override fun migrate(connection: SQLiteConnection) {
         connection.execSQL("ALTER TABLE `files` ADD COLUMN `remoteBase` TEXT")

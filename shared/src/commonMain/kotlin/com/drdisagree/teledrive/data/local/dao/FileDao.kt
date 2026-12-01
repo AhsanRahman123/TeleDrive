@@ -47,7 +47,14 @@ interface FileDao {
     )
     fun observeUsageByCategory(chatId: Long?): Flow<List<CategoryUsage>>
 
-    @Query("UPDATE files SET pendingPublish = 1 WHERE id IN (:ids)")
+    /**
+     * A fresh user edit is a new publish attempt: any dead-letter state from an
+     * earlier, different change is reset so the row is at full priority again.
+     */
+    @Query(
+        "UPDATE files SET pendingPublish = 1, publishAttempts = 0, lastPublishError = NULL " +
+            "WHERE id IN (:ids)"
+    )
     suspend fun markPendingPublish(ids: List<String>)
 
     @Query("UPDATE files SET pendingPublish = 1 WHERE folderId IN (:folderIds)")
@@ -56,8 +63,50 @@ interface FileDao {
     @Query("UPDATE files SET partCount = :partCount WHERE id = :id")
     suspend fun setPartCount(id: String, partCount: Int)
 
-    @Query("UPDATE files SET pendingPublish = 0 WHERE id = :id")
+    @Query(
+        "UPDATE files SET pendingPublish = 0, publishAttempts = 0, lastPublishError = NULL " +
+            "WHERE id = :id"
+    )
     suspend fun clearPendingPublish(id: String)
+
+    /** vc189 Note 1: record one permanent publish failure; the row stays pending. */
+    @Query(
+        "UPDATE files SET publishAttempts = publishAttempts + 1, lastPublishError = :error " +
+            "WHERE id = :id"
+    )
+    suspend fun recordPublishFailure(id: String, error: String)
+
+    /** A caption was accepted (or already correct): failure state no longer applies. */
+    @Query("UPDATE files SET publishAttempts = 0, lastPublishError = NULL WHERE id = :id")
+    suspend fun resetPublishFailure(id: String)
+
+    /**
+     * Rows at the attempt cap (3, kept in sync with
+     * PublishOutboxDrainer.MAX_PUBLISH_ATTEMPTS) are dead-lettered: still
+     * pending and counted, but no longer fetched for automatic publishing.
+     */
+    @Query(
+        "SELECT COUNT(*) FROM files WHERE pendingPublish = 1 AND publishAttempts >= 3"
+    )
+    suspend fun failedPublishCount(): Int
+
+    @Query(
+        "SELECT COUNT(*) FROM files WHERE pendingPublish = 1 AND publishAttempts >= 3"
+    )
+    fun observeFailedPublishCount(): Flow<Int>
+
+    @Query(
+        "SELECT * FROM files WHERE pendingPublish = 1 AND publishAttempts >= 3 " +
+            "ORDER BY addedAt ASC, id ASC"
+    )
+    suspend fun failedPublish(): List<FileEntity>
+
+    /** Manual retry from the Home failed-items surface: back to full priority. */
+    @Query(
+        "UPDATE files SET publishAttempts = 0, lastPublishError = NULL " +
+            "WHERE pendingPublish = 1 AND publishAttempts >= 3"
+    )
+    suspend fun resetFailedPublishAttempts()
 
     @Query("SELECT COUNT(*) FROM files WHERE pendingPublish = 1")
     suspend fun pendingPublishCount(): Int
@@ -75,7 +124,15 @@ interface FileDao {
     @Query("SELECT COUNT(*) FROM files WHERE pendingPublish = 1")
     fun observePendingPublishCount(): Flow<Int>
 
-    @Query("SELECT * FROM files WHERE pendingPublish = 1 LIMIT :limit")
+    /**
+     * Deterministic, deprioritised order (vc189 Note 1): dead-lettered rows
+     * (attempts at the cap) are skipped entirely, fresher failures sort after
+     * never-failed rows, and `addedAt, id` makes retries monotonic.
+     */
+    @Query(
+        "SELECT * FROM files WHERE pendingPublish = 1 AND publishAttempts < 3 " +
+            "ORDER BY publishAttempts ASC, addedAt ASC, id ASC LIMIT :limit"
+    )
     suspend fun pendingPublish(limit: Int): List<FileEntity>
 
     @Query("SELECT * FROM files WHERE id = :id")
