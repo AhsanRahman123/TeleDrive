@@ -44,6 +44,10 @@ import com.drdisagree.teledrive.resources.preview_open_with
 import com.drdisagree.teledrive.resources.preview_open_with_failed
 import com.drdisagree.teledrive.resources.preview_truncated_download_view
 import org.jetbrains.compose.resources.stringResource
+import com.drdisagree.teledrive.domain.model.UserPreferences
+import com.drdisagree.teledrive.domain.repository.SettingsRepository
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import org.koin.compose.koinInject
 
 /**
@@ -72,6 +76,16 @@ fun LocalPreviewScreen(
     }
     val resolver = koinInject<PreviewContentResolver>()
     val dataSourceFactory = koinInject<TelegramDataSourceFactory>()
+    // vc189 Note 7 addendum + Notes 4/24 reach: this route shares MediaPlayer/
+    // PlayerControls/PlayerGestureArea wholesale (no own control composables),
+    // so the Note 7 slimming, Note 23 portrait raise and Note 25 zones already
+    // flow through. What did NOT reach it was the persisted playerTheme and
+    // doubleTapSeekSeconds — it called MediaPlayer with the DARK/10s defaults.
+    // Wire the same persisted preferences the main route consumes.
+    val settingsRepository = koinInject<SettingsRepository>()
+    val localPrefs by settingsRepository.preferences
+        .collectAsStateWithLifecycle(initialValue = UserPreferences())
+    val localScope = rememberCoroutineScope()
     val context = LocalContext.current
     val playerSession = remember {
         PlayerSession().apply {
@@ -134,6 +148,15 @@ fun LocalPreviewScreen(
                     isActivePage = true,
                     controlsVisible = controlsVisible,
                     onControlsVisibilityChanged = { controlsVisible = it },
+                    playerTheme = localPrefs.playerTheme,
+                    doubleTapSeekSeconds = localPrefs.doubleTapSeekSeconds,
+                    onDoubleTapSeekSecondsChange = { seconds ->
+                        localScope.launch {
+                            settingsRepository.update {
+                                it.copy(doubleTapSeekSeconds = seconds.coerceAtLeast(1))
+                            }
+                        }
+                    },
                     session = playerSession
                 )
 
