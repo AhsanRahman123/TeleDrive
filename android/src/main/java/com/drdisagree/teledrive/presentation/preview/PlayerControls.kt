@@ -27,6 +27,9 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -64,6 +67,9 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -117,6 +123,7 @@ import com.drdisagree.teledrive.resources.player_unmute
 import com.drdisagree.teledrive.resources.preview_back_10_seconds
 import com.drdisagree.teledrive.resources.preview_forward_10_seconds
 import com.drdisagree.teledrive.resources.preview_playback_speed
+import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.presentation.common.Formatters
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -127,7 +134,7 @@ import kotlin.time.Duration.Companion.milliseconds
  * Not the Media3 controller: it ignores window insets, leaves no side padding and anchors its popup
  * to the top.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlayerControls(
     player: Player,
@@ -149,8 +156,10 @@ fun PlayerControls(
     onPreferredAudioLanguage: (String) -> Unit = {},
     onPreferredSubtitleLanguage: (String) -> Unit = {},
     onSheetOpenChanged: (Boolean) -> Unit = {},
+    playerTheme: PlayerTheme = PlayerTheme.DARK,
     modifier: Modifier = Modifier
 ) {
+    val tokens = playerTokens(playerTheme)
     var playing by remember(player) { mutableStateOf(player.isPlaying) }
     var ended by remember(player) { mutableStateOf(player.playbackState == Player.STATE_ENDED) }
     var playbackState by remember(player) { mutableIntStateOf(player.playbackState) }
@@ -183,6 +192,10 @@ fun PlayerControls(
     var showSubtitleSettings by remember { mutableStateOf(false) }
     var showVideoScale by remember { mutableStateOf(false) }
     var subtitleAppearance by session::subtitleAppearance
+    // Slice 10d: the ONE speed commit path (session + player together).
+    val speedCommitter = remember(player, session) {
+        SpeedCommitter(writeSession = { session.speed = it }, writePlayer = { player.setPlaybackSpeed(it) })
+    }
     var videoScale by session::videoScale
 
     // While ANY option sheet is open the controls auto-hide is suspended (reported to
@@ -322,8 +335,8 @@ fun PlayerControls(
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                Color.Black.copy(alpha = TOP_SCRIM_ALPHA),
-                                Color.Black.copy(alpha = 0f)
+                                tokens.scrimTop,
+                                tokens.scrimTop.copy(alpha = 0f)
                             )
                         )
                     )
@@ -333,12 +346,15 @@ fun PlayerControls(
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .padding(top = TOP_BAR_HEIGHT, start = 12.dp, end = 12.dp)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (!audioOnly) {
                     AspectButton(
+                        tokens = tokens,
+                        playerTheme = playerTheme,
                         mode = resizeMode,
                         onClick = {
                             onInteraction()
@@ -346,7 +362,7 @@ fun PlayerControls(
                             showResizeHint = true
                         }
                     )
-                    ControlButton(
+                    ControlButton(tokens = tokens, playerTheme = playerTheme,
                         icon = if (subtitlesOn) {
                             Icons.Filled.Subtitles
                         } else {
@@ -365,7 +381,7 @@ fun PlayerControls(
                     )
                 }
                 if (onEnterPip != null) {
-                    ControlButton(
+                    ControlButton(tokens = tokens, playerTheme = playerTheme,
                         icon = Icons.Filled.PictureInPictureAlt,
                         description = stringResource(Res.string.player_picture_in_picture),
                         onClick = {
@@ -375,7 +391,7 @@ fun PlayerControls(
                     )
                 }
                 if (!audioOnly) {
-                    ControlButton(
+                    ControlButton(tokens = tokens, playerTheme = playerTheme,
                         icon = Icons.Filled.Lock,
                         description = stringResource(Res.string.player_lock_controls),
                         onClick = {
@@ -384,7 +400,7 @@ fun PlayerControls(
                         }
                     )
                 }
-                ControlButton(
+                ControlButton(tokens = tokens, playerTheme = playerTheme,
                     icon = Icons.Filled.MoreVert,
                     description = stringResource(Res.string.player_more_controls),
                     onClick = {
@@ -398,8 +414,8 @@ fun PlayerControls(
                 Surface(
                     modifier = Modifier.align(Alignment.Center).padding(top = 104.dp),
                     shape = MaterialTheme.shapes.extraLarge,
-                    color = Color.Black.copy(alpha = 0.78f),
-                    contentColor = Color.White
+                    color = tokens.surface.copy(alpha = 0.78f),
+                    contentColor = tokens.content
                 ) {
                     Text(
                         text = resizeMode.description,
@@ -416,15 +432,37 @@ fun PlayerControls(
                     .background(
                         Brush.verticalGradient(
                             listOf(
-                                Color.Black.copy(alpha = 0f),
-                                Color.Black.copy(alpha = BOTTOM_SCRIM_ALPHA)
+                                tokens.scrimBottom.copy(alpha = 0f),
+                                tokens.scrimBottom
                             )
                         )
                     )
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
+                if (audioOnly) {
+                    AudioActionRow(
+                        speedValue = speedLabel(speed),
+                        sleepTimerOn = sleepTimerDeadlineMillis > 0L,
+                        queueValue = if (queueItems.isNotEmpty()) {
+                            "${currentQueueIndex + 1} / ${queueItems.size}"
+                        } else {
+                            null
+                        },
+                        tokens = tokens,
+                        playerTheme = playerTheme,
+                        onSpeed = { onInteraction(); showSpeeds = true },
+                        onSleepTimer = { onInteraction(); showSleepTimer = true },
+                        onQueue = { onInteraction(); showQueue = true },
+                        onMore = { onInteraction(); showMore = true },
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(bottom = 8.dp)
+                    )
+                }
                 TransportRow(
+                    tokens = tokens,
+                    playerTheme = playerTheme,
                     player = player,
                     playing = playing,
                     ended = ended,
@@ -458,13 +496,13 @@ fun PlayerControls(
                             } else {
                                 stringResource(Res.string.player_mute)
                             },
-                            tint = playerContentColor()
+                            tint = playerContentColor(tokens, playerTheme)
                         )
                     }
                     Text(
                         text = Formatters.duration(scrubTarget?.toLong() ?: position),
                         style = MaterialTheme.typography.labelLarge,
-                        color = playerContentColor(),
+                        color = playerContentColor(tokens, playerTheme),
                         modifier = Modifier.padding(start = 4.dp)
                     )
                     Slider(
@@ -488,7 +526,7 @@ fun PlayerControls(
                                 modifier = Modifier
                                     .size(width = THUMB_WIDTH, height = THUMB_HEIGHT)
                                     .background(
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = tokens.accent,
                                         shape = CircleShape
                                     )
                             )
@@ -501,14 +539,14 @@ fun PlayerControls(
                         Text(
                             text = speedLabel(speed),
                             style = MaterialTheme.typography.labelLarge,
-                            color = playerSecondaryColor(),
+                            color = playerSecondaryColor(tokens, playerTheme),
                             modifier = Modifier.padding(end = 8.dp)
                         )
                     }
                     Text(
                         text = Formatters.duration(duration),
                         style = MaterialTheme.typography.labelLarge,
-                        color = playerSecondaryColor()
+                        color = playerSecondaryColor(tokens, playerTheme)
                     )
                     if (!audioOnly) {
                         IconButton(
@@ -527,7 +565,7 @@ fun PlayerControls(
                                 tint = if (rotation != PlayerRotation.AUTO) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
-                                    playerContentColor()
+                                    playerContentColor(tokens, playerTheme)
                                 }
                             )
                         }
@@ -539,7 +577,7 @@ fun PlayerControls(
     }
 
     if (showMore) {
-        ModalBottomSheet(onDismissRequest = { showMore = false }) {
+        ModalBottomSheet(onDismissRequest = { showMore = false }, containerColor = tokens.sheetContainer) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -677,7 +715,7 @@ fun PlayerControls(
     }
 
     if (showAdjustments) {
-        ModalBottomSheet(onDismissRequest = { showAdjustments = false }) {
+        ModalBottomSheet(onDismissRequest = { showAdjustments = false }, containerColor = tokens.sheetContainer) {
             Column(
                 modifier = Modifier.fillMaxWidth()
                     .padding(horizontal = 24.dp)
@@ -727,7 +765,7 @@ fun PlayerControls(
     }
 
     if (showSleepTimer) {
-        ModalBottomSheet(onDismissRequest = { showSleepTimer = false }) {
+        ModalBottomSheet(onDismissRequest = { showSleepTimer = false }, containerColor = tokens.sheetContainer) {
             Column(
                 modifier = Modifier.fillMaxWidth().navigationBarsPadding()
                     .padding(bottom = 12.dp)
@@ -766,7 +804,7 @@ fun PlayerControls(
     }
 
     if (showQueue) {
-        ModalBottomSheet(onDismissRequest = { showQueue = false }) {
+        ModalBottomSheet(onDismissRequest = { showQueue = false }, containerColor = tokens.sheetContainer) {
             Column(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp)
                     .navigationBarsPadding()
@@ -802,41 +840,114 @@ fun PlayerControls(
     }
 
     if (showSpeeds) {
-        ModalBottomSheet(onDismissRequest = { showSpeeds = false }) {
+        // Spec §6.4 full speed sheet: preset chips (the existing PLAYER_SPEEDS
+        // values) + -/+ steppers to adjacent entries + a slider that snaps to
+        // the nearest entry ON RELEASE + a custom 0.25-4.0 input. Every path
+        // commits through speedCommitter, the one setter path (Slice 10d
+        // ledger). Local slider/custom state never touches the session or
+        // the player until a commit, so dismissing changes nothing.
+        var sliderSpeed by remember(speed) { mutableFloatStateOf(speed) }
+        var customSpeedText by remember { mutableStateOf("") }
+        var customSpeedError by remember { mutableStateOf(false) }
+        ModalBottomSheet(onDismissRequest = { showSpeeds = false }, containerColor = tokens.sheetContainer) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 520.dp)
+                    .heightIn(max = 560.dp)
                     .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp)
             ) {
                 Text(
                     text = stringResource(Res.string.preview_playback_speed),
                     style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp)
+                    modifier = Modifier.padding(bottom = 8.dp)
                 )
-                SPEEDS.forEach { option ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = speed == option,
-                                role = Role.RadioButton,
-                                onClick = {
-                                    speed = option
-                                    player.setPlaybackSpeed(option)
-                                    onInteraction()
-                                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TextButton(onClick = {
+                        speedCommitter.commit(steppedSpeed(speed, -1))
+                        onInteraction()
+                    }) { Text("−") }
+                    Slider(
+                        value = sliderSpeed.coerceIn(PLAYER_SPEEDS.first(), PLAYER_SPEEDS.last()),
+                        onValueChange = { sliderSpeed = it },
+                        onValueChangeFinished = {
+                            speedCommitter.commit(nearestListedSpeed(sliderSpeed))
+                            onInteraction()
+                        },
+                        valueRange = PLAYER_SPEEDS.first()..PLAYER_SPEEDS.last(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = {
+                        speedCommitter.commit(steppedSpeed(speed, +1))
+                        onInteraction()
+                    }) { Text("+") }
+                }
+                Text(
+                    text = speedLabel(speed),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = tokens.accent,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    PLAYER_SPEEDS.forEach { option ->
+                        FilterChip(
+                            selected = speed == option,
+                            onClick = {
+                                speedCommitter.commit(option)
+                                onInteraction()
+                            },
+                            label = { Text(speedLabel(option)) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
                             )
-                            .padding(horizontal = 24.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(selected = speed == option, onClick = null)
-                        Text(
-                            text = speedLabel(option),
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.padding(start = 16.dp)
                         )
                     }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 16.dp)
+                ) {
+                    OutlinedTextField(
+                        value = customSpeedText,
+                        onValueChange = {
+                            customSpeedText = it
+                            customSpeedError = false
+                        },
+                        label = { Text("Custom (0.25–4)") },
+                        isError = customSpeedError,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            val parsed = parseCustomSpeed(customSpeedText)
+                            if (parsed == null) {
+                                customSpeedError = true
+                            } else {
+                                speedCommitter.commit(parsed)
+                                onInteraction()
+                            }
+                        },
+                        modifier = Modifier.padding(start = 8.dp)
+                    ) { Text("Apply") }
+                }
+                if (customSpeedError) {
+                    Text(
+                        text = "Enter a number between 0.25 and 4",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
                 }
                 Spacer(Modifier.navigationBarsPadding().height(8.dp))
             }
@@ -844,7 +955,7 @@ fun PlayerControls(
     }
 
     if (showVideoScale) {
-        ModalBottomSheet(onDismissRequest = { showVideoScale = false }) {
+        ModalBottomSheet(onDismissRequest = { showVideoScale = false }, containerColor = tokens.sheetContainer) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -885,7 +996,7 @@ fun PlayerControls(
     }
 
     if (showSeekSteps) {
-        ModalBottomSheet(onDismissRequest = { showSeekSteps = false }) {
+        ModalBottomSheet(onDismissRequest = { showSeekSteps = false }, containerColor = tokens.sheetContainer) {
             Column(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
                 Text(
                     "Double-tap seek interval",
@@ -1000,9 +1111,104 @@ fun PlayerControls(
     }
 }
 
+/**
+ * Slice 10b / spec §6.1: the audio page's Arc-style action row — labelled,
+ * value-showing buttons for actions that already exist, each opening the
+ * same sheet its More-sheet row opens. Presentation only.
+ */
+@Composable
+private fun AudioActionRow(
+    speedValue: String,
+    sleepTimerOn: Boolean,
+    queueValue: String?,
+    tokens: PlayerTokens,
+    playerTheme: PlayerTheme,
+    onSpeed: () -> Unit,
+    onSleepTimer: () -> Unit,
+    onQueue: () -> Unit,
+    onMore: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AudioActionButton(
+            icon = Icons.Filled.SlowMotionVideo,
+            label = stringResource(Res.string.preview_playback_speed),
+            value = speedValue,
+            tokens = tokens,
+            playerTheme = playerTheme,
+            onClick = onSpeed
+        )
+        AudioActionButton(
+            icon = Icons.Filled.Timer,
+            label = "Sleep timer",
+            value = if (sleepTimerOn) "On" else "Off",
+            tokens = tokens,
+            playerTheme = playerTheme,
+            onClick = onSleepTimer
+        )
+        if (queueValue != null) {
+            AudioActionButton(
+                icon = Icons.Filled.QueueMusic,
+                label = "Preview queue",
+                value = queueValue,
+                tokens = tokens,
+                playerTheme = playerTheme,
+                onClick = onQueue
+            )
+        }
+        AudioActionButton(
+            icon = Icons.Filled.MoreVert,
+            label = stringResource(Res.string.player_more_controls),
+            value = null,
+            tokens = tokens,
+            playerTheme = playerTheme,
+            onClick = onMore
+        )
+    }
+}
+
+@Composable
+private fun AudioActionButton(
+    icon: ImageVector,
+    label: String,
+    value: String?,
+    tokens: PlayerTokens,
+    playerTheme: PlayerTheme,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.extraLarge,
+        color = playerSurfaceColor(tokens, playerTheme).copy(alpha = SURFACE_ALPHA),
+        contentColor = playerContentColor(tokens, playerTheme)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(imageVector = icon, contentDescription = label, modifier = Modifier.size(18.dp))
+            Text(text = label, style = MaterialTheme.typography.labelLarge)
+            if (value != null) {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = playerSecondaryColor(tokens, playerTheme)
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun TransportRow(
+    tokens: PlayerTokens,
+    playerTheme: PlayerTheme,
     player: Player,
     playing: Boolean,
     ended: Boolean,
@@ -1014,8 +1220,16 @@ private fun TransportRow(
     hasNextFile: Boolean,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    // Arc-feel (Slice 10b): the five transport controls sit in ONE grouped,
+    // rounded, tinted cluster surface; buttons, order and callbacks unchanged.
+    Surface(
         modifier = modifier,
+        shape = MaterialTheme.shapes.extraLarge,
+        color = tokens.surface,
+        contentColor = playerContentColor(tokens, playerTheme)
+    ) {
+    Row(
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1023,8 +1237,8 @@ private fun TransportRow(
             enabled = hasPreviousFile,
             onClick = { onInteraction(); onPreviousFile() },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = playerSurfaceColor().copy(alpha = TRANSPORT_ALPHA),
-                contentColor = playerContentColor()
+                containerColor = playerSurfaceColor(tokens, playerTheme).copy(alpha = TRANSPORT_ALPHA),
+                contentColor = playerContentColor(tokens, playerTheme)
             )
         ) {
             Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous file")
@@ -1035,8 +1249,8 @@ private fun TransportRow(
                 player.seekTo((player.currentPosition - SEEK_STEP_MS).coerceAtLeast(0))
             },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = playerSurfaceColor().copy(alpha = TRANSPORT_ALPHA),
-                contentColor = playerContentColor()
+                containerColor = playerSurfaceColor(tokens, playerTheme).copy(alpha = TRANSPORT_ALPHA),
+                contentColor = playerContentColor(tokens, playerTheme)
             )
         ) {
             Icon(
@@ -1058,8 +1272,8 @@ private fun TransportRow(
                 }
             },
             colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = playerSurfaceColor().copy(alpha = TRANSPORT_ALPHA),
-                contentColor = playerContentColor()
+                containerColor = playerSurfaceColor(tokens, playerTheme).copy(alpha = TRANSPORT_ALPHA),
+                contentColor = playerContentColor(tokens, playerTheme)
             ),
             modifier = Modifier.size(PLAY_BUTTON_SIZE)
         ) {
@@ -1091,8 +1305,8 @@ private fun TransportRow(
                 player.seekTo((player.currentPosition + SEEK_STEP_MS).coerceAtMost(limit))
             },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = playerSurfaceColor().copy(alpha = TRANSPORT_ALPHA),
-                contentColor = playerContentColor()
+                containerColor = playerSurfaceColor(tokens, playerTheme).copy(alpha = TRANSPORT_ALPHA),
+                contentColor = playerContentColor(tokens, playerTheme)
             )
         ) {
             Icon(
@@ -1104,23 +1318,29 @@ private fun TransportRow(
             enabled = hasNextFile,
             onClick = { onInteraction(); onNextFile() },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = playerSurfaceColor().copy(alpha = TRANSPORT_ALPHA),
-                contentColor = playerContentColor()
+                containerColor = playerSurfaceColor(tokens, playerTheme).copy(alpha = TRANSPORT_ALPHA),
+                contentColor = playerContentColor(tokens, playerTheme)
             )
         ) {
             Icon(Icons.Filled.SkipNext, contentDescription = "Next file")
         }
     }
+    }
 }
 
 /** The aspect-cycle button in the header row, showing the current mode's name, MX-style. */
 @Composable
-private fun AspectButton(mode: PlayerResizeMode, onClick: () -> Unit) {
+private fun AspectButton(
+    tokens: PlayerTokens,
+    playerTheme: PlayerTheme,
+    mode: PlayerResizeMode,
+    onClick: () -> Unit
+) {
     Surface(
         onClick = onClick,
         shape = MaterialTheme.shapes.extraLarge,
-        color = playerSurfaceColor().copy(alpha = SURFACE_ALPHA),
-        contentColor = playerContentColor()
+        color = playerSurfaceColor(tokens, playerTheme).copy(alpha = SURFACE_ALPHA),
+        contentColor = playerContentColor(tokens, playerTheme)
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -1217,6 +1437,8 @@ private fun MoreToggleRow(
 
 @Composable
 private fun ControlButton(
+    tokens: PlayerTokens,
+    playerTheme: PlayerTheme,
     icon: ImageVector,
     description: String,
     onClick: () -> Unit,
@@ -1228,11 +1450,11 @@ private fun ControlButton(
         enabled = enabled,
         colors = IconButtonDefaults.filledTonalIconButtonColors(
             containerColor = if (active) {
-                MaterialTheme.colorScheme.primary.copy(alpha = SURFACE_ALPHA)
+                tokens.accent.copy(alpha = SURFACE_ALPHA)
             } else {
-                playerSurfaceColor().copy(alpha = SURFACE_ALPHA)
+                playerSurfaceColor(tokens, playerTheme).copy(alpha = SURFACE_ALPHA)
             },
-            contentColor = playerContentColor()
+            contentColor = playerContentColor(tokens, playerTheme)
         )
     ) {
         Icon(imageVector = icon, contentDescription = description)
@@ -1241,37 +1463,43 @@ private fun ControlButton(
 
 private val LocalOverVideo = compositionLocalOf { true }
 
+/**
+ * Slice 10a / spec R1: the branch point is unchanged — over video the
+ * resolved [PlayerTokens] drive the chrome; on the audio page the DARK
+ * variant returns exactly the theme colours these helpers returned before
+ * tokens existed, and only the LIGHT variant swaps in the token values
+ * (whose content/secondary are the same scheme colours, per §3.6).
+ */
 @Composable
-private fun playerSurfaceColor(): Color =
-    if (LocalOverVideo.current) Color.Black else MaterialTheme.colorScheme.surface
+private fun playerSurfaceColor(tokens: PlayerTokens, playerTheme: PlayerTheme): Color =
+    if (LocalOverVideo.current || playerTheme == PlayerTheme.LIGHT) {
+        tokens.surface
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
 
 @Composable
-private fun playerContentColor(): Color =
-    if (LocalOverVideo.current) Color.White else MaterialTheme.colorScheme.onSurface
+private fun playerContentColor(tokens: PlayerTokens, playerTheme: PlayerTheme): Color =
+    if (LocalOverVideo.current || playerTheme == PlayerTheme.LIGHT) {
+        tokens.content
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
 
 @Composable
-private fun playerSecondaryColor(): Color =
-    if (LocalOverVideo.current) {
-        Color.White.copy(alpha = SECONDARY_ALPHA)
+private fun playerSecondaryColor(tokens: PlayerTokens, playerTheme: PlayerTheme): Color =
+    if (LocalOverVideo.current || playerTheme == PlayerTheme.LIGHT) {
+        tokens.secondary
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-
-private fun speedLabel(speed: Float): String =
-    if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x"
-
-private val SPEEDS = listOf(
-    0.5f, 0.6f, 0.7f, 0.8f, 0.9f,
-    1f, 1.15f, 1.2f, 1.25f, 1.3f, 1.4f, 1.5f, 1.75f,
-    2f, 2.5f, 3f, 4f
-)
 private const val SEEK_STEP_MS = 10_000L
 private const val PROGRESS_INTERVAL_MS = 250L
 private const val SEEK_TOLERANCE_MS = 500L
-private const val TOP_SCRIM_ALPHA = 0.5f
-private const val BOTTOM_SCRIM_ALPHA = 0.55f
+// Scrim/secondary alphas now live in PlayerTokens (Slice 10a); SURFACE_ALPHA
+// and TRANSPORT_ALPHA remain as the call-site alphas applied over the token
+// surface, exactly as before.
 private const val SURFACE_ALPHA = 0.35f
-private const val SECONDARY_ALPHA = 0.7f
 private const val TRANSPORT_ALPHA = 0.7f
 private val THUMB_WIDTH = 5.dp
 private val THUMB_HEIGHT = 26.dp
