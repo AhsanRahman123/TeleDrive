@@ -643,6 +643,7 @@ private fun StorageSection(
 ) {
     val prefs = state.preferences
     val reclaimable by viewModel.reclaimableBytes.collectAsStateWithLifecycle()
+    val strandedCopies by viewModel.strandedUploadCopies.collectAsStateWithLifecycle()
     var showTrashDialog by remember { mutableStateOf(false) }
 
     if (showTrashDialog) {
@@ -714,6 +715,21 @@ private fun StorageSection(
                     stringResource(Res.string.settings_free_up_none)
                 },
                 onClick = { onOpenCacheManager("ALL") }
+            )
+        }
+        add {
+            // vc188 Note 6 §3: permanent counter — shown even at 0, so a
+            // stranded upload copy can never again hide behind silence.
+            // Tapping opens the Local copies tab, whose existing consent
+            // flow handles CONSENT_REQUIRED copies.
+            SettingsClickRow(
+                title = "Copies left after upload: ${strandedCopies.count}",
+                subtitle = if (strandedCopies.count > 0) {
+                    "${Formatters.bytes(strandedCopies.measuredBytes)} still on this device — tap to review"
+                } else {
+                    "No uploaded copies are waiting to be removed"
+                },
+                onClick = { onOpenCacheManager("LOCAL_COPIES") }
             )
         }
         add {

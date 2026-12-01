@@ -9,8 +9,11 @@ import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.core.logging.DebugLogController
 import com.drdisagree.teledrive.core.proxy.ProxyFailover
 import com.drdisagree.teledrive.core.publish.PublishScheduler
+import com.drdisagree.teledrive.core.telegram.TelegramClient
+import com.drdisagree.teledrive.core.telegram.TelegramConnectionState
 import com.drdisagree.teledrive.core.transfer.MaintenanceScheduler
 import com.drdisagree.teledrive.core.transfer.MediaStoreWatcher
+import com.drdisagree.teledrive.core.transfer.UploadCopyCleanupService
 import com.drdisagree.teledrive.di.appModules
 import com.drdisagree.teledrive.data.repository.FolderOwnershipRepair
 import com.drdisagree.teledrive.domain.repository.FileRepository
@@ -41,6 +44,10 @@ class TeleDriveApplication : Application(), SingletonImageLoader.Factory {
 
     private val fileRepository: FileRepository by inject()
 
+    private val uploadCopyCleanup: UploadCopyCleanupService by inject()
+
+    private val telegramClient: TelegramClient by inject()
+
     private val folderOwnershipRepair: FolderOwnershipRepair by inject()
 
     private val trashRepository: TrashRepository by inject()
@@ -67,6 +74,18 @@ class TeleDriveApplication : Application(), SingletonImageLoader.Factory {
         }
         appNotifications.createChannels()
         mediaStoreWatcher.start()
+        // vc188 Note 6 §3: TDLib becoming ready is a retry trigger — the
+        // transient UNVERIFIED_TDLIB strand clears when resolveFile can
+        // succeed again. StateFlow only emits on change, so this fires on
+        // transitions into READY, not on a polling loop.
+        applicationScope.launch {
+            telegramClient.connectionState
+                .collect { state ->
+                    if (state == TelegramConnectionState.READY) {
+                        runCatching { uploadCopyCleanup.retryPending("tdlib-ready") }
+                    }
+                }
+        }
         proxyFailover.start(applicationScope)
         debugLogController.start(applicationScope, alwaysVerbose = BuildConfig.DEBUG)
         applicationScope.launch {
@@ -82,6 +101,10 @@ class TeleDriveApplication : Application(), SingletonImageLoader.Factory {
             }
             transferRepository.recoverOrphanedTransfers()
             fileRepository.sweepImportOrphans()
+            // vc188 Note 6 §3: app start is a retry trigger for durable
+            // pending upload-copy cleanups (covers process death between
+            // upload completion and cleanup — the row was written first).
+            runCatching { uploadCopyCleanup.retryPending("app-start") }
             folderOwnershipRepair.runOnce()
             folderOwnershipRepair.refileStrayFiles()
             publishScheduler.kick()

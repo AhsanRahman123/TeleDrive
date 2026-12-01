@@ -79,7 +79,11 @@ class TransferExecutor(
     private val partUploader: PartUploader,
     private val partDownloader: PartDownloader,
     private val apkIconUploader: ApkIconUploader,
-    private val localCopyDeleter: LocalCopyDeleter
+    private val localCopyDeleter: LocalCopyDeleter,
+    // vc188 Note 6 §3: Koin always supplies the real service in production;
+    // the default only keeps direct test constructions compiling, and those
+    // fall back to the pre-vc188 single-attempt behaviour below.
+    private val uploadCopyCleanup: UploadCopyCleanupService? = null
 ) {
 
     /**
@@ -977,49 +981,21 @@ class TransferExecutor(
         contentHash: String?
     ) {
         if (storagePaths.autoRemoveManagedCopiesAfterUpload) {
-            // Android imports user-selected files into Pranto Drive-owned storage. After a successful
-            // Telegram upload, use the repository's guarded cleanup instead of deleting the
-            // transfer path directly. That routine verifies the remote mapping, respects
-            // Available Offline pins, and only removes paths inside Pranto Drive-managed roots.
-            val latest = fileDao.byId(entity.id) ?: return
-            if (
-                latest.localPath != localPath ||
-                latest.messageId == null ||
-                latest.remoteFileId == null ||
-                latest.backupState != BackupState.BACKED_UP
-            ) {
+            // Android imports user-selected files into Pranto Drive-owned storage. After a
+            // successful Telegram upload, the guarded cleanup verifies the remote mapping,
+            // respects Available Offline pins, and only removes paths inside Pranto
+            // Drive-managed roots. vc188 Note 6 §3: the cleanup service first writes a
+            // durable pending-cleanup record (this call happens before the transfer is
+            // marked completed at both upload trigger points), then attempts with the
+            // full gate set; any non-full outcome stays recorded, counted and retried
+            // on state changes instead of degrading to a log line.
+            val cleanupService = uploadCopyCleanup
+            if (cleanupService == null) {
+                releaseLocalCopyLegacy(entity, localPath, contentHash)
                 return
             }
-
-            val source = File(localPath)
-            if (!source.isFile || source.length() != latest.sizeBytes) return
-            if (source.length() <= EAGER_HASH_LIMIT &&
-                (contentHash == null || Hashing.sha256(source) != contentHash)
-            ) {
-                return
-            }
-
             try {
-                when (val result = fileRepository.deleteLocalCopy(listOf(entity.id))) {
-                    is AppResult.Success -> {
-                        val cleanup = result.value
-                        if (cleanup.consentRequest != null) {
-                            SafeLog.w(
-                                TAG,
-                                "Automatic local-copy cleanup needs Android confirmation; the copy was retained."
-                            )
-                        }
-                        if (cleanup.failedCount > 0 || cleanup.unverifiedCount > 0) {
-                            SafeLog.w(
-                                TAG,
-                                "Automatic local-copy cleanup was incomplete; remaining files were retained."
-                            )
-                        }
-                    }
-                    is AppResult.Failure -> {
-                        SafeLog.w(TAG, "Automatic local-copy cleanup was skipped after upload.")
-                    }
-                }
+                cleanupService.recordAndAttempt(entity.id, localPath, contentHash)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -1049,6 +1025,60 @@ class TransferExecutor(
         }
         val cleanup = localCopyDeleter.delete(listOf(localPath))
         if (cleanup.deletedCount > 0) fileDao.setLocalPath(entity.id, null)
+    }
+
+    /**
+     * Pre-vc188 single-attempt cleanup, kept only for direct test
+     * constructions that do not supply an [UploadCopyCleanupService].
+     * Production always goes through the durable, retried service.
+     */
+    private suspend fun releaseLocalCopyLegacy(
+        entity: FileEntity,
+        localPath: String,
+        contentHash: String?
+    ) {
+        val latest = fileDao.byId(entity.id) ?: return
+        if (
+            latest.localPath != localPath ||
+            latest.messageId == null ||
+            latest.remoteFileId == null ||
+            latest.backupState != BackupState.BACKED_UP
+        ) {
+            return
+        }
+        val source = File(localPath)
+        if (!source.isFile || source.length() != latest.sizeBytes) return
+        if (source.length() <= EAGER_HASH_LIMIT &&
+            (contentHash == null || Hashing.sha256(source) != contentHash)
+        ) {
+            return
+        }
+        try {
+            when (val result = fileRepository.deleteLocalCopy(listOf(entity.id))) {
+                is AppResult.Success -> {
+                    val cleanup = result.value
+                    if (cleanup.consentRequest != null) {
+                        SafeLog.w(
+                            TAG,
+                            "Automatic local-copy cleanup needs Android confirmation; the copy was retained."
+                        )
+                    }
+                    if (cleanup.failedCount > 0 || cleanup.unverifiedCount > 0) {
+                        SafeLog.w(
+                            TAG,
+                            "Automatic local-copy cleanup was incomplete; remaining files were retained."
+                        )
+                    }
+                }
+                is AppResult.Failure -> {
+                    SafeLog.w(TAG, "Automatic local-copy cleanup was skipped after upload.")
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            SafeLog.w(TAG, "Automatic local-copy cleanup failed after upload.", error)
+        }
     }
 
     private suspend fun checkControl(transferId: String) {

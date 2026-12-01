@@ -10,6 +10,7 @@ import com.drdisagree.teledrive.core.security.AppLockManager
 import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.telegram.TelegramUser
 import com.drdisagree.teledrive.core.transfer.MaintenanceScheduler
+import com.drdisagree.teledrive.core.transfer.UploadCopyCleanupService
 import com.drdisagree.teledrive.core.transfer.TransferScheduler
 import com.drdisagree.teledrive.core.update.UpdateChecker
 import com.drdisagree.teledrive.data.repository.LocalDataWiper
@@ -22,6 +23,7 @@ import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.domain.repository.KeyBackupRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.repository.SyncRepository
+import com.drdisagree.teledrive.domain.repository.StrandedCopies
 import com.drdisagree.teledrive.domain.repository.TelegramAuthRepository
 import com.drdisagree.teledrive.presentation.common.UiText
 import com.drdisagree.teledrive.presentation.common.toUiText
@@ -73,6 +75,7 @@ class SettingsViewModel(
     private val appLockManager: AppLockManager,
     private val maintenanceScheduler: MaintenanceScheduler,
     private val transferScheduler: TransferScheduler,
+    private val uploadCopyCleanup: UploadCopyCleanupService,
     val permissionChecker: PermissionChecker,
     private val updateChecker: UpdateChecker,
     private val debugLogRecorder: DebugLogRecorder
@@ -271,6 +274,13 @@ class SettingsViewModel(
 
     val reclaimableBytes: StateFlow<Long> = fileRepository.observeReclaimableBytes()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+
+    /**
+     * vc188 Note 6 §3: permanent "Copies left after upload" counter — always
+     * present (including at 0), so its absence can never masquerade as success.
+     */
+    val strandedUploadCopies: StateFlow<StrandedCopies> = uploadCopyCleanup.observeStrandedCopies()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StrandedCopies())
 
     private val _deleteConsentRequests = MutableSharedFlow<DeleteConsentRequest>(extraBufferCapacity = 1)
     val deleteConsentRequests = _deleteConsentRequests.asSharedFlow()

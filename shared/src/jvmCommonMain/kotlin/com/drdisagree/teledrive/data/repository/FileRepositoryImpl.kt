@@ -1461,29 +1461,8 @@ class FileRepositoryImpl(
         )
     }
 
-    private suspend fun managedLocalCopyRoots(): List<File> {
-        val preferences = settingsRepository.preferences.first()
-        val defaultDownloads = File(System.getProperty("user.home").orEmpty(), "Downloads")
-        val configuredDownloads = preferences.downloadDirectory?.let(::File) ?: defaultDownloads
-        return buildList {
-            add(File(storagePaths.filesDir, "local-copies"))
-            add(File(storagePaths.filesDir, "imports")) // legacy staged import directory
-            add(File(storagePaths.filesDir, "notes"))
-            add(File(File(storagePaths.filesDir, "tdlib"), "files"))
-            add(File(configuredDownloads, "TeleDrive"))
-            storagePaths.externalStorageRoot?.let { add(File(it, "Download/TeleDrive")) }
-        }
-    }
-
-    private fun isWithinManagedRoots(path: String, roots: List<File>): Boolean {
-        val candidate = runCatching { File(path).canonicalFile.toPath() }.getOrNull()
-            ?: return false
-        return roots.any { root ->
-            val normalizedRoot = runCatching { root.canonicalFile.toPath() }.getOrNull()
-                ?: return@any false
-            candidate.startsWith(normalizedRoot)
-        }
-    }
+    private suspend fun managedLocalCopyRoots(): List<File> =
+        managedLocalCopyRoots(storagePaths, settingsRepository)
 
     companion object {
         private const val TAG = "FileRepository"

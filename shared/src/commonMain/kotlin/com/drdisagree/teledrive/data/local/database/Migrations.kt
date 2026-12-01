@@ -16,6 +16,26 @@ val MIGRATION_17_18 = object : Migration(17, 18) {
     }
 }
 
+/** vc188 Note 6 §3: durable pending-cleanup records for upload working copies. */
+val MIGRATION_19_20 = object : Migration(19, 20) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `pending_upload_cleanups` (" +
+                "`fileId` TEXT NOT NULL, " +
+                "`localPath` TEXT NOT NULL, " +
+                "`expectedSizeBytes` INTEGER NOT NULL, " +
+                "`contentHash` TEXT, " +
+                "`createdAt` INTEGER NOT NULL, " +
+                "`attempts` INTEGER NOT NULL, " +
+                "`lastAttemptAt` INTEGER, " +
+                "`lastOutcome` TEXT NOT NULL, " +
+                "`blocked` INTEGER NOT NULL, " +
+                "`blockedSizeBytes` INTEGER, " +
+                "PRIMARY KEY(`fileId`))"
+        )
+    }
+}
+
 val MIGRATION_18_19 = object : Migration(18, 19) {
     override fun migrate(connection: SQLiteConnection) {
         connection.execSQL(

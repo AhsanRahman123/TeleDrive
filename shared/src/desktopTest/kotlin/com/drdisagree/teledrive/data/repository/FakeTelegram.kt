@@ -23,6 +23,7 @@ internal class FakeTelegram : TelegramClient by unused() {
     val deletedMessages = mutableListOf<Long>()
     val managedDownloadRemovalRequests = mutableListOf<String>()
     var failManagedDownloadRemoval = false
+    var failResolveFile = false
     var failDownloads = false
     val resolvedLocalPaths = mutableMapOf<String, String?>()
     val changes = MutableSharedFlow<MessageChange>(extraBufferCapacity = 1_000)
@@ -167,8 +168,9 @@ internal class FakeTelegram : TelegramClient by unused() {
 
     override suspend fun pauseManagedDownload(remoteFileId: String) = Unit
 
-    override suspend fun resolveFile(remoteFileId: String): TelegramFileInfo =
-        TelegramFileInfo(
+    override suspend fun resolveFile(remoteFileId: String): TelegramFileInfo {
+        if (failResolveFile) error("simulated TDLib resolve failure")
+        return TelegramFileInfo(
             fileId = 1,
             sizeBytes = 4L,
             localPath = resolvedLocalPaths[remoteFileId],
@@ -177,6 +179,7 @@ internal class FakeTelegram : TelegramClient by unused() {
             downloadOffset = 0L,
             downloadedPrefixSize = 0L
         )
+    }
 
     override suspend fun removeManagedDownload(remoteFileId: String) {
         managedDownloadRemovalRequests += remoteFileId

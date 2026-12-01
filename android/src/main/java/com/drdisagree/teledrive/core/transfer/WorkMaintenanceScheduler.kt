@@ -3,7 +3,9 @@ package com.drdisagree.teledrive.core.transfer
 import android.content.Context
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
@@ -94,6 +96,20 @@ class WorkMaintenanceScheduler(
             CacheCleanupWorker.UNIQUE_NAME,
             ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<CacheCleanupWorker>(1, TimeUnit.DAYS).build()
+        )
+
+        // vc188 Note 6 §3: pending upload-copy cleanups re-verify when the
+        // network is (back) up; the worker is a trigger, not a polling loop.
+        workManager.enqueueUniqueWork(
+            UploadCleanupWorker.UNIQUE_NAME,
+            ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<UploadCleanupWorker>()
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .build()
+                )
+                .build()
         )
     }
 

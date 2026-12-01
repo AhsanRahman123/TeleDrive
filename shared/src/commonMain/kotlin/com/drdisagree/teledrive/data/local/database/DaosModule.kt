@@ -14,6 +14,7 @@ val daosModule = module {
     single { get<TeleDriveDatabase>().thumbnailJobDao() }
     single { get<TeleDriveDatabase>().cacheDao() }
     single { get<TeleDriveDatabase>().pendingDeleteDao() }
+    single { get<TeleDriveDatabase>().pendingUploadCleanupDao() }
     single { get<TeleDriveDatabase>().filePartDao() }
     single { get<TeleDriveDatabase>().proxyDao() }
     single { get<TeleDriveDatabase>().folderTombstoneDao() }

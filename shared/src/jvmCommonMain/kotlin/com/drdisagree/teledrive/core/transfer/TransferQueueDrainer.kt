@@ -32,7 +32,10 @@ class TransferQueueDrainer(
     private val settingsRepository: SettingsRepository,
     private val networkMonitor: NetworkMonitor,
     private val powerMonitor: PowerMonitor,
-    private val backupResumeScheduler: BackupResumeScheduler
+    private val backupResumeScheduler: BackupResumeScheduler,
+    // vc188 Note 6 §3: optional so direct test constructions keep compiling;
+    // Koin supplies the real service in production.
+    private val uploadCopyCleanup: UploadCopyCleanupService? = null
 ) {
 
     private val claimLock = Mutex()
@@ -74,7 +77,21 @@ class TransferQueueDrainer(
         onTerminalFailure: suspend (TransferEntity) -> Unit
     ): TransferDrainResult {
         if (pauseHold) return TransferDrainResult.COMPLETED
-        return drainMutex.withLock { drainLocked(isStopped, onTerminalFailure) }
+        val result = drainMutex.withLock { drainLocked(isStopped, onTerminalFailure) }
+        if (result == TransferDrainResult.COMPLETED) {
+            // vc188 Note 6 §3: the queue draining to idle is a state change —
+            // TDLib is no longer busy, so pending upload-copy cleanups get a
+            // full re-verification pass. Best-effort: cleanup must never fail
+            // or delay the drain's own result.
+            try {
+                uploadCopyCleanup?.retryPending("transfer-queue-idle")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Best-effort only; the obligation stays recorded for the next trigger.
+            }
+        }
+        return result
     }
 
     private suspend fun drainLocked(
