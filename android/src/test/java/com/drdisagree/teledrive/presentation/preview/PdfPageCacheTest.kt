@@ -18,7 +18,7 @@ class PdfPageCacheTest {
         maxBytes: Long = 1000,
         maxPages: Int = 100,
         evicted: MutableList<String> = mutableListOf()
-    ) = BoundedLruCache<String>(
+    ) = BoundedLruCache<Int, String>(
         maxBytes = maxBytes,
         maxPages = maxPages,
         sizeOf = { it.length.toLong() },
@@ -86,6 +86,67 @@ class PdfPageCacheTest {
         cache.put(0, page('a', 50))
         assertEquals(1, cache.size)
         assertEquals(page('a', 50), cache.get(0))
+    }
+
+    // vc189 Note 11: the bucket is part of the key. A page's base render
+    // (bucket 0) and its settled hi-res render (bucket 20) coexist, and
+    // neither lookup can return the other's bitmap. PLANTED FAILURE:
+    // if PdfPageKey ever collapsed to the page index alone, the second
+    // put would replace the first and the base lookup below would
+    // return the hi-res string — this test would fail.
+    @Test
+    fun `bucket keys keep base and hi-res renders of one page apart`() {
+        val cache = BoundedLruCache<PdfPageKey, String>(
+            maxBytes = 1000,
+            maxPages = 100,
+            sizeOf = { it.length.toLong() }
+        )
+        cache.put(PdfPageKey(pageIndex = 3, bucketTenths = 0), "base")
+        cache.put(PdfPageKey(pageIndex = 3, bucketTenths = 20), "hires")
+        assertEquals(2, cache.size)
+        assertEquals("base", cache.get(PdfPageKey(3, 0)))
+        assertEquals("hires", cache.get(PdfPageKey(3, 20)))
+        assertNull(cache.get(PdfPageKey(3, 25)))
+        assertNull(cache.get(PdfPageKey(4, 0)))
+    }
+
+    @Test
+    fun `region keys keep two regions of one page and bucket apart`() {
+        val cache = BoundedLruCache<PdfPageKey, String>(
+            maxBytes = 1000,
+            maxPages = 100,
+            sizeOf = { it.length.toLong() }
+        )
+        cache.put(PdfPageKey(3, 40, regionKey = 85), "top")
+        cache.put(PdfPageKey(3, 40, regionKey = 170), "bottom")
+        assertEquals("top", cache.get(PdfPageKey(3, 40, 85)))
+        assertEquals("bottom", cache.get(PdfPageKey(3, 40, 170)))
+        // A full-page entry (regionKey -1) is a third, distinct entry.
+        assertNull(cache.get(PdfPageKey(3, 40, -1)))
+    }
+
+    // vc189 Note 11: the split budgets are independent caches — filling
+    // and evicting the hi-res cache must never touch a base entry.
+    @Test
+    fun `hi-res cache eviction never touches the base cache`() {
+        val baseEvicted = mutableListOf<String>()
+        val baseCache = BoundedLruCache<PdfPageKey, String>(
+            maxBytes = 100,
+            maxPages = 100,
+            sizeOf = { it.length.toLong() },
+            onEvict = { baseEvicted += it }
+        )
+        val hiResCache = BoundedLruCache<PdfPageKey, String>(
+            maxBytes = 30,
+            maxPages = 100,
+            sizeOf = { it.length.toLong() }
+        )
+        baseCache.put(PdfPageKey(0, 0), page('a', 40))
+        hiResCache.put(PdfPageKey(0, 20), page('b', 20))
+        hiResCache.put(PdfPageKey(1, 20), page('c', 20)) // over 30: evicts b
+        assertNull(hiResCache.get(PdfPageKey(0, 20)))
+        assertEquals(page('a', 40), baseCache.get(PdfPageKey(0, 0)))
+        assertTrue(baseEvicted.isEmpty())
     }
 
     @Test

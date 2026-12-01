@@ -1,6 +1,26 @@
 package com.drdisagree.teledrive.presentation.preview
 
 /**
+ * vc189 Note 11 — the cache key for one rendered PDF page: the page
+ * index plus the render bucket it was rendered at, in tenths of the
+ * base width (bucket 0 = the base render at TARGET_WIDTH; 20 = a
+ * settled-zoom hi-res render at 2.0x base width). Region renders
+ * (above the full-page pixel cap) additionally carry [regionKey],
+ * the quantized visible-region code from `pdfRegionKey`; full-page
+ * renders use regionKey -1.
+ *
+ * The bucket is part of the key by contract: a lookup that ignored it
+ * could serve a hi-res bitmap where the base render was asked for (or
+ * the blurry base where a settled hi-res render exists), which is
+ * exactly the "zoomed pages never settle sharp" defect in reverse.
+ */
+internal data class PdfPageKey(
+    val pageIndex: Int,
+    val bucketTenths: Int,
+    val regionKey: Int = -1
+)
+
+/**
  * vc188 Note 11 — a small byte- and count-bounded LRU for rendered PDF
  * pages. Before this, a page's bitmap lived only while the page was
  * composed ("bitmaps are kept only while visible"), so every scroll-back
@@ -16,19 +36,25 @@ package com.drdisagree.teledrive.presentation.preview
  * entry's recency, so the entries evicted are the ones that left the
  * viewport longest ago.
  *
- * Generic over the value so the eviction policy is host-testable without
- * android.graphics.Bitmap; the PDF route instantiates it with
- * RenderedPage, sizeOf = bitmap byte count, onEvict = bitmap recycle.
- * All operations are synchronized: renders complete on Dispatchers.IO
- * while composition reads on the main thread.
+ * Generic over the key and the value so the eviction policy is
+ * host-testable without android.graphics.Bitmap; the PDF route
+ * instantiates it with RenderedPage, sizeOf = bitmap byte count,
+ * onEvict = bitmap recycle. All operations are synchronized: renders
+ * complete on Dispatchers.IO while composition reads on the main thread.
+ *
+ * vc189 Note 11: the key type is now a parameter (the PDF route uses
+ * [PdfPageKey]) so a page's base render and its settled-zoom hi-res
+ * renders live under different keys and can never be served for each
+ * other — with the old page-index-only key a hi-res bitmap could be
+ * returned where the base render was asked for, and vice versa.
  */
-internal class BoundedLruCache<T>(
+internal class BoundedLruCache<K, T>(
     private val maxBytes: Long,
     private val maxPages: Int,
     private val sizeOf: (T) -> Long,
     private val onEvict: (T) -> Unit = {}
 ) {
-    private val entries = LinkedHashMap<Int, T>(16, 0.75f, true)
+    private val entries = LinkedHashMap<K, T>(16, 0.75f, true)
     private var bytes = 0L
 
     val size: Int
@@ -38,12 +64,12 @@ internal class BoundedLruCache<T>(
         @Synchronized get() = bytes
 
     @Synchronized
-    fun get(index: Int): T? = entries[index]
+    fun get(key: K): T? = entries[key]
 
     @Synchronized
-    fun put(index: Int, value: T) {
-        entries.remove(index)?.let { bytes -= sizeOf(it) }
-        entries[index] = value
+    fun put(key: K, value: T) {
+        entries.remove(key)?.let { bytes -= sizeOf(it) }
+        entries[key] = value
         bytes += sizeOf(value)
         while (entries.size > 1 && (bytes > maxBytes || entries.size > maxPages)) {
             val eldest = entries.entries.first()

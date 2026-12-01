@@ -1,6 +1,9 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.os.Build
@@ -31,13 +34,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
@@ -60,6 +66,8 @@ import com.drdisagree.teledrive.resources.preview_page_number
 import com.drdisagree.teledrive.resources.preview_pdf_open_failed
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -74,6 +82,17 @@ import org.jetbrains.compose.resources.stringResource
  * back to a recent page is a cache hit instead of a re-render through the
  * mutex — the old "bitmaps are kept only while visible" posture made
  * every direction change re-pay the full cold-render cost.
+ *
+ * vc189 Note 11: zoom used to be a graphicsLayer upscale of that one
+ * 1080-px render, so a zoomed page could never settle sharp. The motion
+ * path is unchanged (same base renders, same transform-only layer
+ * writes — the praised vc188 speed is a protected pass), but when the
+ * view settles (scale/offset/scroll quiet for PDF_SETTLE_DELAY_MS) the
+ * visible pages re-render at the settled zoom bucket into a separate
+ * hi-res cache (PdfHiRes.kt) and swap over the base bitmap in one
+ * recomposition; the base bitmap is never blanked while waiting. Above
+ * the full-page pixel cap the visible region is rendered at native
+ * resolution instead, so on-screen pixels are always full quality.
  */
 @Composable
 fun PdfPreview(path: String, modifier: Modifier = Modifier) {
@@ -93,8 +112,11 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     val renderMutex = remember(path) { Mutex() }
     val error = remember(path) { mutableStateOf<String?>(null) }
     // vc188 Note 11: bounded rendered-page cache (see the file header).
+    // vc189 Note 11: keyed by PdfPageKey (page, bucket) and retuned to
+    // 48 MB — the hi-res cache below owns the other 64 MB of the split
+    // budget, so hi-res renders can never evict these base pages.
     val pageCache = remember(path) {
-        BoundedLruCache<RenderedPage>(
+        BoundedLruCache<PdfPageKey, RenderedPage>(
             maxBytes = PDF_PAGE_CACHE_MAX_BYTES,
             maxPages = PDF_PAGE_CACHE_MAX_PAGES,
             sizeOf = { it.bitmap.byteCount.toLong() },
@@ -103,6 +125,24 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     }
     DisposableEffect(pageCache) {
         onDispose { pageCache.clear() }
+    }
+    // vc189 Note 11: the hi-res cache for settled-zoom re-renders,
+    // split from the base cache above (3 entries / 64 MB).
+    val hiResCache = remember(path) {
+        BoundedLruCache<PdfPageKey, PdfHiResEntry>(
+            maxBytes = PDF_HIRES_CACHE_MAX_BYTES,
+            maxPages = PDF_HIRES_CACHE_MAX_ENTRIES,
+            sizeOf = { it.bitmap.byteCount.toLong() },
+            onEvict = { it.bitmap.recycle() }
+        )
+    }
+    DisposableEffect(hiResCache) {
+        onDispose { hiResCache.clear() }
+    }
+    // vc189 Note 11: the last settled zoom the detector published;
+    // bucket 0 (with no pages) means "show base renders".
+    var settled by remember(path) {
+        mutableStateOf(PdfSettledZoom(bucketTenths = 0, regions = emptyMap()))
     }
 
     val openFailedMessage = stringResource(Res.string.preview_pdf_open_failed)
@@ -149,6 +189,50 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                 }.getOrNull()
             }
         }
+    }
+
+    // vc189 Note 11: settle detector. While a pinch or scroll is in
+    // motion this only resets its own timer (collectLatest cancels the
+    // pending delay on every emission) — zero renders are triggered in
+    // motion, so the gesture path stays bit-for-bit the vc188 one. Only
+    // after scale/offset/scroll have all been quiet for
+    // PDF_SETTLE_DELAY_MS does it publish the settled bucket plus, per
+    // visible page, the visible-region spec for pages whose hi-res plan
+    // exceeds the full-page cap.
+    LaunchedEffect(path) {
+        snapshotFlow { Triple(scale, offset, listState.isScrollInProgress) }
+            .collectLatest {
+                delay(PDF_SETTLE_DELAY_MS)
+                val bucket = pdfZoomBucketTenths(scale)
+                val regions: Map<Int, PdfRegionSpec?> = if (bucket <= 0) {
+                    emptyMap()
+                } else {
+                    val info = listState.layoutInfo
+                    info.visibleItemsInfo.associate { item ->
+                        val pointSize = pageSizes?.getOrNull(item.index)
+                        val plan = pointSize?.let {
+                            pdfHiResPlan(it.width, it.height, bucket)
+                        }
+                        item.index to if (plan?.kind == PdfRenderKind.VISIBLE_REGION) {
+                            pdfVisibleRegion(
+                                viewportWidth = info.viewportSize.width,
+                                viewportHeight = info.viewportSize.height,
+                                scale = scale,
+                                offsetX = offset.x,
+                                offsetY = offset.y,
+                                itemLeft = item.offset.x,
+                                itemTop = item.offset.y,
+                                itemWidth = item.size.width,
+                                itemHeight = item.size.height
+                            )
+                        } else {
+                            null
+                        }
+                    }
+                }
+                val next = PdfSettledZoom(bucketTenths = bucket, regions = regions)
+                if (next != settled) settled = next
+            }
     }
 
     Box(
@@ -275,8 +359,15 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                     renderer = renderer,
                     renderMutex = renderMutex,
                     pageCache = pageCache,
+                    hiResCache = hiResCache,
                     knownSize = pageSizes?.getOrNull(pageIndex),
                     pageIndex = pageIndex,
+                    settledBucketTenths = if (pageIndex in settled.regions) {
+                        settled.bucketTenths
+                    } else {
+                        0
+                    },
+                    settledRegion = settled.regions[pageIndex],
                     onJumpToPage = { target ->
                         scope.launch { listState.animateScrollToItem(target) }
                     }
@@ -290,21 +381,26 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
 private fun PdfPage(
     renderer: PdfRenderer,
     renderMutex: Mutex,
-    pageCache: BoundedLruCache<RenderedPage>,
+    pageCache: BoundedLruCache<PdfPageKey, RenderedPage>,
+    hiResCache: BoundedLruCache<PdfPageKey, PdfHiResEntry>,
     knownSize: IntSize?,
     pageIndex: Int,
+    settledBucketTenths: Int,
+    settledRegion: PdfRegionSpec?,
     onJumpToPage: (Int) -> Unit
 ) {
     val uriHandler = LocalUriHandler.current
     // vc188 Note 11: a cache hit (the page was rendered recently and has
     // not been evicted) skips the mutex render entirely — this is what
     // makes scroll-back warm. A miss renders as before and is then cached.
+    // vc189 Note 11: the base render lives under the bucket-0 key.
+    val baseKey = PdfPageKey(pageIndex, bucketTenths = 0)
     val rendered by produceState<RenderedPage?>(
-        initialValue = pageCache.get(pageIndex),
+        initialValue = pageCache.get(baseKey),
         renderer,
         pageIndex
     ) {
-        val cached = pageCache.get(pageIndex)
+        val cached = pageCache.get(baseKey)
         if (cached != null) {
             value = cached
         } else {
@@ -324,7 +420,54 @@ private fun PdfPage(
                     }.getOrNull()
                 }
             }
-            value?.let { pageCache.put(pageIndex, it) }
+            value?.let { pageCache.put(baseKey, it) }
+        }
+    }
+
+    // vc189 Note 11: the settled-zoom hi-res render for this page. The
+    // base render above is NEVER cleared while this runs — the Image
+    // below keeps showing the base bitmap (same aspect ratio, zero
+    // layout shift) and the hi-res bitmap replaces it in a single
+    // recomposition when ready. A result whose bucket/region is no
+    // longer the settled one is recycled immediately, never cached,
+    // never shown. Links are not re-extracted: they are stored as page
+    // fractions, so the base render's list is reused as-is.
+    val currentBucket = rememberUpdatedState(settledBucketTenths)
+    val currentRegion = rememberUpdatedState(settledRegion)
+    // Keyed on the renderer too: a new PDF must not inherit a hi-res
+    // entry whose bitmap the old PDF's cache clear() just recycled.
+    var hiRes by remember(pageIndex, renderer) { mutableStateOf<PdfHiResEntry?>(null) }
+    LaunchedEffect(settledBucketTenths, settledRegion, rendered) {
+        if (settledBucketTenths <= 0 || rendered == null) {
+            hiRes = null
+            return@LaunchedEffect
+        }
+        val key = PdfPageKey(
+            pageIndex = pageIndex,
+            bucketTenths = settledBucketTenths,
+            regionKey = settledRegion?.let(::pdfRegionKey) ?: -1
+        )
+        hiResCache.get(key)?.let {
+            hiRes = it
+            return@LaunchedEffect
+        }
+        val entry = withContext(Dispatchers.IO) {
+            renderMutex.withLock {
+                runCatching {
+                    renderer.openPage(pageIndex).use { page ->
+                        renderSettledBitmap(page, settledBucketTenths, settledRegion)
+                    }
+                }.getOrNull()
+            }
+        }
+        if (entry != null &&
+            currentBucket.value == settledBucketTenths &&
+            currentRegion.value == settledRegion
+        ) {
+            hiResCache.put(key, entry)
+            hiRes = entry
+        } else {
+            entry?.bitmap?.recycle()
         }
     }
 
@@ -346,11 +489,37 @@ private fun PdfPage(
             .fillMaxWidth()
             .aspectRatio(ratio)
     ) {
-        Image(
-            bitmap = page.bitmap.asImageBitmap(),
-            contentDescription = stringResource(Res.string.preview_page_number, pageIndex + 1),
-            modifier = Modifier.fillMaxSize()
-        )
+        // vc189 Note 11: the displayed bitmap is the settled hi-res
+        // render when one is ready, the base render otherwise — one
+        // Image slot, one recomposition swap, never a blank. A region
+        // render covers only its part of the page, so the base render
+        // stays underneath it and the region is laid over its fraction
+        // of the page box.
+        val hi = hiRes
+        val hiRegion = hi?.region
+        if (hi != null && hiRegion != null) {
+            Image(
+                bitmap = page.bitmap.asImageBitmap(),
+                contentDescription = stringResource(Res.string.preview_page_number, pageIndex + 1),
+                modifier = Modifier.fillMaxSize()
+            )
+            Image(
+                bitmap = hi.bitmap.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier
+                    .offset(x = maxWidth * hiRegion.left, y = maxHeight * hiRegion.top)
+                    .size(
+                        width = maxWidth * (hiRegion.right - hiRegion.left),
+                        height = maxHeight * (hiRegion.bottom - hiRegion.top)
+                    )
+            )
+        } else {
+            Image(
+                bitmap = (hi?.bitmap ?: page.bitmap).asImageBitmap(),
+                contentDescription = stringResource(Res.string.preview_page_number, pageIndex + 1),
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         page.links.forEach { link ->
             val linkLabel = link.uri
                 ?: link.targetPage?.let { stringResource(Res.string.preview_page_number, it + 1) }
@@ -408,14 +577,65 @@ private fun RectF.toLink(
     targetPage = targetPage
 )
 
-private const val TARGET_WIDTH = 1080
+/**
+ * vc189 Note 11 — one settled-zoom hi-res render: the bitmap plus the
+ * visible region it covers (null = the whole page). Kept as a small
+ * holder beside PdfPreview instead of widening RenderedPage: links stay
+ * with the base render, whose fractional rects overlay identically at
+ * any render resolution.
+ */
+internal data class PdfHiResEntry(val bitmap: Bitmap, val region: PdfRegionSpec?)
+
+/**
+ * vc189 Note 11 — render one page at a settled bucket, beside the base
+ * render path (same mutex, same white background, same render mode).
+ * Full-page plans render the whole page at bucket width; region plans
+ * render only the visible region at the same pixels-per-point, via a
+ * matrix that maps page points into the region bitmap — the on-screen
+ * region is native-resolution even though the full page would exceed
+ * the pixel cap.
+ */
+private fun renderSettledBitmap(
+    page: PdfRenderer.Page,
+    bucketTenths: Int,
+    region: PdfRegionSpec?
+): PdfHiResEntry {
+    if (region == null) {
+        val plan = pdfHiResPlan(page.width, page.height, bucketTenths)
+        val bitmap = createBitmap(plan.renderWidth, plan.renderHeight)
+        bitmap.eraseColor(Color.WHITE)
+        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+        return PdfHiResEntry(bitmap, region = null)
+    }
+    val (width, height) = pdfRegionRenderSizePx(page.width, page.height, bucketTenths, region)
+    val bitmap = createBitmap(width, height)
+    bitmap.eraseColor(Color.WHITE)
+    val fullScale = pdfRenderWidthPx(bucketTenths).toFloat() / page.width
+    val matrix = Matrix().apply {
+        postScale(fullScale, fullScale)
+        postTranslate(
+            -region.left * page.width * fullScale,
+            -region.top * page.height * fullScale
+        )
+    }
+    page.render(
+        bitmap,
+        Rect(0, 0, width, height),
+        matrix,
+        PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
+    )
+    return PdfHiResEntry(bitmap, region = region)
+}
+
+private const val TARGET_WIDTH = PDF_BASE_RENDER_WIDTH
 private const val PLACEHOLDER_RATIO = 0.7f
 
 // vc188 Note 11: the rendered-page cache bounds (see BoundedLruCache).
-// ~8 pages covers the visible window plus scroll-back in both directions;
-// 64 MB of ARGB bitmaps is the memory ceiling (a 1080-wide page is ~5 MB).
+// ~8 pages covers the visible window plus scroll-back in both directions.
+// vc189 Note 11: the byte bound is 48 MB (was 64 MB) — the budget is
+// split with the hi-res cache (64 MB) for a ~112 MB combined ceiling.
 private const val PDF_PAGE_CACHE_MAX_PAGES = 8
-private const val PDF_PAGE_CACHE_MAX_BYTES = 64L * 1024 * 1024
+private const val PDF_PAGE_CACHE_MAX_BYTES = 48L * 1024 * 1024
 
 /**
  * vc188 Note 11 — the aspect ratio an unrendered page's placeholder uses:
