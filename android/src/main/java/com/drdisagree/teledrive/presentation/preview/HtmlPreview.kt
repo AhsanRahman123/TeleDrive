@@ -8,6 +8,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -19,9 +20,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
+import com.drdisagree.teledrive.core.files.HtmlReleaseStep
+import com.drdisagree.teledrive.core.files.HtmlRepaintPolicy
+import com.drdisagree.teledrive.core.files.HtmlTeardownPolicy
 import com.drdisagree.teledrive.core.files.HtmlWebViewPolicy
 import com.drdisagree.teledrive.core.files.htmlNavigationAllowed
 import com.drdisagree.teledrive.core.files.htmlSubresourceAllowed
@@ -53,6 +58,29 @@ import java.io.ByteArrayInputStream
  * the null base URL bypassed the navigation callback. All three are closed below,
  * and the WebView is destroyed when the composable leaves composition (the Files
  * pager disposes pages aggressively) so no load can outlive its view.
+ *
+ * vc189 Note 21 teardown: since vc188 Note 14 (`key(entryIndex)` in the in-zip
+ * pager) EVERY switch away from an HTML entry destroys its WebView, and the
+ * vc188 release was a bare synchronous `destroy()` with a bare `WebViewClient()`
+ * swapped in first — if the page had been interacted with (a ticked checkbox:
+ * pending JS, a localStorage flush, compositor frames in flight), destroy met a
+ * busy renderer, and a renderer death in the swap→destroy window hit the bare
+ * client's default `onRenderProcessGone` (returns false ⇒ app crash). The
+ * release below therefore executes [HtmlTeardownPolicy.RELEASE_STEPS] in order:
+ * stop, load `about:blank` and pause WITH THE REAL CLIENT STILL INSTALLED (a
+ * death during quiesce is still handled), detach, and only then swap the
+ * client, clear the download listener and destroy a quiescent view.
+ * Interactivity is untouched: scripts and DOM storage stay exactly as
+ * [HtmlWebViewPolicy] pins them.
+ *
+ * vc189 Note 21 ghost-flicker: a ticked checklist's progress header could show
+ * its pre-tick and post-tick states in alternating tiles while scrolling —
+ * stale compositor tiles inside the one live WebView. Per [HtmlRepaintPolicy]
+ * the WebView and its column carry the opaque surface colour (nothing shows
+ * through a stale raster) and the client forces one full `invalidate()` when
+ * a page finishes, so the committed document — ticks restored from
+ * localStorage included — repaints clean instead of scrolling stale tiles
+ * into view.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -67,7 +95,15 @@ fun HtmlPreview(html: String, truncated: Boolean = false, modifier: Modifier = M
     // update could load into the destroyed view. Instead the flag removes
     // the AndroidView from composition, and onRelease does the destroy.
     var rendererGone by remember { mutableStateOf(false) }
-    Column(modifier = modifier.fillMaxSize()) {
+    // vc189 Note 21 ghost fix: one opaque surface colour behind and inside the
+    // WebView, so a stale compositor tile can never show a second state
+    // through a transparent gap (HtmlRepaintPolicy.OPAQUE_BACKGROUND).
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(surfaceColor)
+    ) {
         Text(
             text = stringResource(Res.string.preview_html_safe_mode),
             style = MaterialTheme.typography.bodySmall,
@@ -98,6 +134,11 @@ fun HtmlPreview(html: String, truncated: Boolean = false, modifier: Modifier = M
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
+                    // vc189 Note 21 ghost fix: opaque background on the view
+                    // itself (HtmlRepaintPolicy.OPAQUE_BACKGROUND).
+                    if (HtmlRepaintPolicy.OPAQUE_BACKGROUND) {
+                        setBackgroundColor(surfaceColor.toArgb())
+                    }
                     settings.javaScriptEnabled = HtmlWebViewPolicy.JAVA_SCRIPT_ENABLED
                     settings.domStorageEnabled = HtmlWebViewPolicy.DOM_STORAGE_ENABLED
                     settings.allowFileAccess = HtmlWebViewPolicy.ALLOW_FILE_ACCESS
@@ -165,6 +206,18 @@ fun HtmlPreview(html: String, truncated: Boolean = false, modifier: Modifier = M
                             return true
                         }
 
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            // vc189 Note 21 ghost fix: one forced full repaint
+                            // of the committed document (its DOMContentLoaded
+                            // localStorage restore included), so pre-restore
+                            // tiles are not left for scrolling to expose
+                            // (HtmlRepaintPolicy.INVALIDATE_ON_PAGE_FINISHED).
+                            if (HtmlRepaintPolicy.INVALIDATE_ON_PAGE_FINISHED) {
+                                view?.invalidate()
+                            }
+                        }
+
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             // Defence in depth alongside shouldOverrideUrlLoading:
                             // a main-frame load that is not the document itself or
@@ -189,10 +242,32 @@ fun HtmlPreview(html: String, truncated: Boolean = false, modifier: Modifier = M
                 }
             },
             onRelease = { webView ->
-                webView.stopLoading()
-                webView.webViewClient = WebViewClient()
-                webView.setDownloadListener(null)
-                webView.destroy()
+                // vc189 Note 21: quiesce-then-destroy, in the exact order
+                // HtmlTeardownPolicy pins (host-tested as data in
+                // TextPreviewsTest). The blank load and the pause run while
+                // the REAL client above is still installed, so a renderer
+                // death during quiesce is handled by its onRenderProcessGone
+                // instead of the bare client's default (false ⇒ app crash);
+                // destroy then meets a blank, paused, detached view — the
+                // same quiescent condition that made the passive
+                // view-and-switch path safe all along. No step suspends or
+                // waits on a callback: if the renderer is already dead every
+                // step is still a safe no-op on the way to destroy().
+                for (step in HtmlTeardownPolicy.RELEASE_STEPS) {
+                    when (step) {
+                        HtmlReleaseStep.STOP_LOADING -> webView.stopLoading()
+                        HtmlReleaseStep.LOAD_BLANK ->
+                            webView.loadUrl(HtmlTeardownPolicy.QUIESCE_URL)
+                        HtmlReleaseStep.PAUSE -> webView.onPause()
+                        HtmlReleaseStep.DETACH_FROM_PARENT ->
+                            (webView.parent as? ViewGroup)?.removeView(webView)
+                        HtmlReleaseStep.SWAP_CLIENT ->
+                            webView.webViewClient = WebViewClient()
+                        HtmlReleaseStep.CLEAR_DOWNLOAD_LISTENER ->
+                            webView.setDownloadListener(null)
+                        HtmlReleaseStep.DESTROY -> webView.destroy()
+                    }
+                }
             }
         )
         }
