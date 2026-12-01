@@ -1,6 +1,8 @@
 package com.drdisagree.teledrive.presentation.files
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +23,9 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -39,7 +44,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.domain.repository.DuplicateFileGroup
 import com.drdisagree.teledrive.domain.repository.DuplicateFileSort
@@ -66,6 +73,7 @@ private enum class DuplicateTypeFilter(val label: String) {
     OTHER("Other")
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DuplicateManagerScreen(
     folderId: String,
@@ -323,42 +331,73 @@ fun DuplicateManagerScreen(
         )
     }
 
-    Column(modifier = modifier.fillMaxSize().padding(12.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TooltipIconButton(tooltip = "Back to Files", onClick = {
-                if (showQueue) showQueue = false else onBack()
-            }) {
-                androidx.compose.material3.Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back"
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Duplicate manager", style = MaterialTheme.typography.titleLarge)
+    // vc189 Note 42 redesign: the section now follows the app's standard
+    // section pattern (Files / Free up space / Exclusions). The header is a
+    // real TopAppBar — its title slot sits beside the navigation icon and
+    // ellipsizes instead of wrapping into it, and actions are icon-only, so
+    // nothing competes with the title for width. The stats line and the
+    // queue toggle move to their own full-width sub-header row below (the
+    // ThumbnailManager sub-header shape: weighted text + one single-line
+    // button), so the stats can wrap naturally without squeezing anything.
+    // The old hand-rolled header Row put title + 3-line stats + a text
+    // button + refresh in one fixed row, which is what crushed the title.
+    Column(modifier = modifier.fillMaxSize()) {
+        TopAppBar(
+            title = {
                 Text(
-                    state.groups.size.toString() + " duplicate group(s) · " +
-                        state.groups.sumOf { it.duplicateCount } + " extra copy/copies · " +
-                        Formatters.bytes(state.groups.sumOf { it.wastedBytes }) + " reclaimable",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    "Duplicate manager",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+            },
+            navigationIcon = {
+                TooltipIconButton(tooltip = "Back to Files", onClick = {
+                    if (showQueue) showQueue = false else onBack()
+                }) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back"
+                    )
+                }
+            },
+            actions = {
+                TooltipIconButton(tooltip = "Scan this folder again", onClick = {
+                    selectedIds = emptySet()
+                    selectedQueueIds = emptySet()
+                    showCheckedQueue = false
+                    showFailedQueue = false
+                    scope.launch { repository.startScan(folderId, resetQueue = true) }
+                }) {
+                    Icon(Icons.Filled.Refresh, contentDescription = "Rescan")
+                }
             }
-            TextButton(onClick = { showQueue = !showQueue }) {
-                Text(if (showQueue) "View results" else "View queue (" + visibleQueueCount + ")")
-            }
-            TooltipIconButton(tooltip = "Scan this folder again", onClick = {
-                selectedIds = emptySet()
-                selectedQueueIds = emptySet()
-                showCheckedQueue = false
-                showFailedQueue = false
-                scope.launch { repository.startScan(folderId, resetQueue = true) }
-            }) {
-                androidx.compose.material3.Icon(Icons.Filled.Refresh, contentDescription = "Rescan")
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .padding(horizontal = space.lg, vertical = space.sm),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(space.sm)
+        ) {
+            Text(
+                state.groups.size.toString() + " duplicate group(s) · " +
+                    state.groups.sumOf { it.duplicateCount } + " extra copy/copies · " +
+                    Formatters.bytes(state.groups.sumOf { it.wastedBytes }) + " reclaimable",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            OutlinedButton(onClick = { showQueue = !showQueue }) {
+                Text(
+                    if (showQueue) "View results" else "View queue (" + visibleQueueCount + ")",
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
+        Column(
+            modifier = Modifier.fillMaxSize()
+                .padding(horizontal = space.lg)
+        ) {
 
         if (state.totalFiles > 0) {
             val progress = state.scannedFiles.toFloat() / state.totalFiles.toFloat()
@@ -388,19 +427,25 @@ fun DuplicateManagerScreen(
         }
 
         if (showQueue) {
+            // Note 42: every button row in this section is horizontally
+            // scrollable with single-line, non-wrapping labels (the
+            // CacheManager segmented-row / ThumbnailManager chip-row rule).
+            // A button sizes to its label and the row scrolls; no button is
+            // ever squeezed into wrapping or per-character stacking.
             if (!showCheckedQueue && !showFailedQueue) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
                         enabled = state.isRunning && !state.isPaused,
                         onClick = repository::pauseAll
-                    ) { Text("Pause all") }
+                    ) { Text("Pause all", maxLines = 1, softWrap = false) }
                     OutlinedButton(
                         enabled = state.isPaused,
                         onClick = repository::resumeAll
-                    ) { Text("Resume all") }
+                    ) { Text("Resume all", maxLines = 1, softWrap = false) }
                     OutlinedButton(
                         enabled = state.queue.any {
                             it.status == DuplicateScanStatus.WAITING ||
@@ -411,11 +456,12 @@ fun DuplicateManagerScreen(
                             repository.cancelAll()
                             selectedQueueIds = emptySet()
                         }
-                    ) { Text("Cancel all") }
+                    ) { Text("Cancel all", maxLines = 1, softWrap = false) }
                 }
             } else if (showFailedQueue) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
@@ -424,7 +470,7 @@ fun DuplicateManagerScreen(
                             repository.retryFailed()
                             selectedQueueIds = emptySet()
                         }
-                    ) { Text("Retry all failed") }
+                    ) { Text("Retry all failed", maxLines = 1, softWrap = false) }
                 }
             }
 
@@ -434,26 +480,36 @@ fun DuplicateManagerScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(onClick = {
                     showCheckedQueue = false
                     showFailedQueue = false
                 }) {
-                    Text((if (!showCheckedQueue && !showFailedQueue) "● " else "") + "Current (" + visibleQueueCount + ")")
+                    Text(
+                        (if (!showCheckedQueue && !showFailedQueue) "● " else "") + "Current (" + visibleQueueCount + ")",
+                        maxLines = 1, softWrap = false
+                    )
                 }
                 OutlinedButton(onClick = {
                     showCheckedQueue = true
                     showFailedQueue = false
                 }) {
-                    Text((if (showCheckedQueue) "● " else "") + "Checked (" + checkedQueueCount + ")")
+                    Text(
+                        (if (showCheckedQueue) "● " else "") + "Checked (" + checkedQueueCount + ")",
+                        maxLines = 1, softWrap = false
+                    )
                 }
                 OutlinedButton(onClick = {
                     showCheckedQueue = false
                     showFailedQueue = true
                 }) {
-                    Text((if (showFailedQueue) "● " else "") + "Failed (" + failedQueueCount + ")")
+                    Text(
+                        (if (showFailedQueue) "● " else "") + "Failed (" + failedQueueCount + ")",
+                        maxLines = 1, softWrap = false
+                    )
                 }
             }
             OutlinedTextField(
@@ -471,18 +527,27 @@ fun DuplicateManagerScreen(
                     )
                 }
             )
+            // Note 42: the count line gets its own full-width line and the
+            // actions move to a scrollable single-line row below it. The old
+            // layout put the weighted count text in one fixed row with the
+            // sort button and three text buttons; the buttons took the width
+            // and the count text (and "Clear") were crushed into stacking
+            // one character per line.
+            Text(
+                when {
+                    showCheckedQueue -> "$checkedQueueCount checked"
+                    showFailedQueue -> selectedQueueIds.size.toString() + " failed selected"
+                    else -> selectedQueueIds.size.toString() + " selected"
+                },
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                style = MaterialTheme.typography.labelLarge
+            )
             Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    when {
-                        showCheckedQueue -> "$checkedQueueCount checked"
-                        showFailedQueue -> selectedQueueIds.size.toString() + " failed selected"
-                        else -> selectedQueueIds.size.toString() + " selected"
-                    },
-                    modifier = Modifier.weight(1f)
-                )
                 Box {
                     OutlinedButton(onClick = { showQueueSortMenu = true }) {
                         Text(
@@ -493,7 +558,8 @@ fun DuplicateManagerScreen(
                                 DuplicateFileSort.SIZE_SMALLEST -> "Smallest"
                                 DuplicateFileSort.OLDEST_FIRST -> "Oldest"
                                 DuplicateFileSort.NEWEST_FIRST -> "Newest"
-                            }
+                            },
+                            maxLines = 1, softWrap = false
                         )
                     }
                     DropdownMenu(
@@ -523,37 +589,40 @@ fun DuplicateManagerScreen(
                     TextButton(
                         enabled = sortedQueue.isNotEmpty(),
                         onClick = { selectedQueueIds = sortedQueue.map { it.file.id }.toSet() }
-                    ) { Text("Select all") }
+                    ) { Text("Select all", maxLines = 1, softWrap = false) }
                     TextButton(
                         enabled = sortedQueue.isNotEmpty(),
                         onClick = { selectedQueueIds = sortedQueue.map { it.file.id }.toSet() }
-                    ) { Text("Select visible") }
+                    ) { Text("Select visible", maxLines = 1, softWrap = false) }
                     TextButton(
                         enabled = selectedQueueIds.isNotEmpty(),
                         onClick = { selectedQueueIds = emptySet() }
-                    ) { Text("Clear") }
+                    ) { Text("Clear", maxLines = 1, softWrap = false) }
                 }
             }
             if (!showCheckedQueue && selectedQueueIds.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     if (showFailedQueue) {
                         OutlinedButton(
                             onClick = {
                                 repository.retryFiles(selectedQueueIds)
                                 selectedQueueIds = emptySet()
                             }
-                        ) { Text("Retry selected") }
+                        ) { Text("Retry selected", maxLines = 1, softWrap = false) }
                     } else {
                         OutlinedButton(onClick = { repository.pauseFiles(selectedQueueIds) }) {
-                            Text("Pause selected")
+                            Text("Pause selected", maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(onClick = { repository.resumeFiles(selectedQueueIds) }) {
-                            Text("Resume selected")
+                            Text("Resume selected", maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(onClick = {
                             repository.cancelFiles(selectedQueueIds)
                             selectedQueueIds = emptySet()
-                        }) { Text("Cancel selected") }
+                        }) { Text("Cancel selected", maxLines = 1, softWrap = false) }
                     }
                 }
             }
@@ -572,8 +641,14 @@ fun DuplicateManagerScreen(
                         showFailedQueue ->
                             "No failed or cancelled files. Great—nothing needs retrying."
                         state.queue.isEmpty() -> "There are no files in this folder tree."
-                        else -> "Queue complete."
-                    }
+                        // Note 42: this branch used to print "Queue complete."
+                        // while the queueEta line directly above already
+                        // prints "Queue complete" in exactly this state, so
+                        // the message appeared twice. The eta line keeps the
+                        // status; the empty state now says what is empty.
+                        else -> "No files are waiting to be checked."
+                    },
+                    modifier = Modifier.padding(top = space.sm)
                 )
             } else {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -641,24 +716,24 @@ fun DuplicateManagerScreen(
                                         DuplicateScanStatus.GENERATING -> {
                                             TextButton(onClick = {
                                                 repository.pauseFiles(setOf(item.file.id))
-                                            }) { Text("Pause") }
+                                            }) { Text("Pause", maxLines = 1, softWrap = false) }
                                             TextButton(onClick = {
                                                 repository.cancelFiles(setOf(item.file.id))
-                                            }) { Text("Cancel") }
+                                            }) { Text("Cancel", maxLines = 1, softWrap = false) }
                                         }
                                         DuplicateScanStatus.PAUSED -> {
                                             TextButton(onClick = {
                                                 repository.resumeFiles(setOf(item.file.id))
-                                            }) { Text("Resume") }
+                                            }) { Text("Resume", maxLines = 1, softWrap = false) }
                                             TextButton(onClick = {
                                                 repository.cancelFiles(setOf(item.file.id))
-                                            }) { Text("Cancel") }
+                                            }) { Text("Cancel", maxLines = 1, softWrap = false) }
                                         }
                                         DuplicateScanStatus.FAILED,
                                         DuplicateScanStatus.CANCELLED -> {
                                             TextButton(onClick = {
                                                 repository.retryFiles(setOf(item.file.id))
-                                            }) { Text("Retry") }
+                                            }) { Text("Retry", maxLines = 1, softWrap = false) }
                                         }
                                         DuplicateScanStatus.SCANNED -> Unit
                                     }
@@ -685,13 +760,22 @@ fun DuplicateManagerScreen(
                 label = { Text("Search duplicate files") }
             )
 
+            // Note 42: this row was a fixed Row of three content-sized
+            // dropdown buttons whose combined labels exceed a phone's
+            // width; the last button ("Files: Name A–Z") got only the
+            // leftover slot and its text stacked one character per line.
+            // Now the row scrolls horizontally and every label is
+            // single-line, so each button sizes to its content.
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box {
-                    OutlinedButton(onClick = { showTypeMenu = true }) { Text(typeFilter.label) }
+                    OutlinedButton(onClick = { showTypeMenu = true }) {
+                        Text(typeFilter.label, maxLines = 1, softWrap = false)
+                    }
                     DropdownMenu(expanded = showTypeMenu, onDismissRequest = { showTypeMenu = false }) {
                         DuplicateTypeFilter.entries.forEach { option ->
                             DropdownMenuItem(
@@ -708,7 +792,8 @@ fun DuplicateManagerScreen(
                                 DuplicateGroupSort.MOST_COPIES -> "Sort: Most copies"
                                 DuplicateGroupSort.LARGEST_WASTED -> "Sort: Most space"
                                 DuplicateGroupSort.NAME_ASC -> "Sort: Name"
-                            }
+                            },
+                            maxLines = 1, softWrap = false
                         )
                     }
                     DropdownMenu(
@@ -741,7 +826,8 @@ fun DuplicateManagerScreen(
                                 DuplicateFileSort.SIZE_SMALLEST -> "Files: Smallest"
                                 DuplicateFileSort.OLDEST_FIRST -> "Files: Oldest"
                                 DuplicateFileSort.NEWEST_FIRST -> "Files: Newest"
-                            }
+                            },
+                            maxLines = 1, softWrap = false
                         )
                     }
                     DropdownMenu(
@@ -769,39 +855,53 @@ fun DuplicateManagerScreen(
                 }
             }
 
+            // Note 42: same restructure as the queue view — the count line
+            // stands alone full-width, and the four text actions move to a
+            // scrollable single-line row (they previously shared one fixed
+            // row with the weighted count text and squeezed each other).
+            Text(
+                selectedIds.size.toString() + " selected · " + filteredGroups.size + " matching groups",
+                modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                style = MaterialTheme.typography.labelLarge
+            )
             Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    selectedIds.size.toString() + " selected · " + filteredGroups.size + " matching groups",
-                    modifier = Modifier.weight(1f)
-                )
                 TextButton(onClick = { selectedIds = visibleFileIds() }) {
-                    Text("Select visible")
+                    Text("Select visible", maxLines = 1, softWrap = false)
                 }
-                TextButton(onClick = ::selectAllMatches) { Text("Select all") }
-                TextButton(onClick = ::autoSelectExtras) { Text("Auto-select extras") }
+                TextButton(onClick = ::selectAllMatches) {
+                    Text("Select all", maxLines = 1, softWrap = false)
+                }
+                TextButton(onClick = ::autoSelectExtras) {
+                    Text("Auto-select extras", maxLines = 1, softWrap = false)
+                }
                 TextButton(
                     enabled = selectedIds.isNotEmpty(),
                     onClick = { selectedIds = emptySet() }
-                ) { Text("Clear") }
+                ) { Text("Clear", maxLines = 1, softWrap = false) }
             }
 
             if (selectedIds.isNotEmpty()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(onClick = {
                         clipboard.copy(CutItems(selectedIds.toList(), emptyList(), isCut = false))
                         message = "Copied " + selectedIds.size + " duplicate file(s). Navigate to a Files folder and press Ctrl+V."
-                    }) { Text("Copy") }
+                    }) { Text("Copy", maxLines = 1, softWrap = false) }
                     OutlinedButton(onClick = {
                         clipboard.cut(CutItems(selectedIds.toList(), emptyList(), isCut = true))
                         message = "Cut " + selectedIds.size + " duplicate file(s). Navigate to a Files folder and press Ctrl+V."
-                    }) { Text("Cut") }
-                    OutlinedButton(onClick = { confirmTrash = true }) { Text("Move to Trash") }
+                    }) { Text("Cut", maxLines = 1, softWrap = false) }
+                    OutlinedButton(onClick = { confirmTrash = true }) {
+                        Text("Move to Trash", maxLines = 1, softWrap = false)
+                    }
                 }
             }
 
@@ -829,7 +929,7 @@ fun DuplicateManagerScreen(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow
                         ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
+                            Column(modifier = Modifier.padding(space.md)) {
                                 Text(
                                     group.files.size.toString() + " identical files · " +
                                         Formatters.bytes(group.wastedBytes) + " extra space",
@@ -877,6 +977,7 @@ fun DuplicateManagerScreen(
                     }
                 }
             }
+        }
         }
     }
 }
