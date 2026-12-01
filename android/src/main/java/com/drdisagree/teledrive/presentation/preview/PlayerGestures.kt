@@ -70,7 +70,7 @@ import org.jetbrains.compose.resources.stringResource
 @Composable
 fun PlayerGestureArea(
     onTap: () -> Unit,
-    onDoubleTap: (forward: Boolean) -> Unit = {},
+    onDoubleTap: (zone: DoubleTapZone) -> Unit = {},
     onLongPressStart: () -> Unit = {},
     onLongPressEnd: () -> Unit = {},
     onAdjustStart: () -> Unit,
@@ -192,7 +192,14 @@ fun PlayerGestureArea(
                         },
                         onTap = { tap() },
                         onDoubleTap = { offset ->
-                            doubleTap(offset.x >= size.width / 2f)
+                            // vc189 Note 25: zone by fraction of width via the pure
+                            // doubleTapZone() (centre 0.30-0.70, sides 30% each).
+                            val fraction = if (size.width > 0) {
+                                (offset.x / size.width).toDouble()
+                            } else {
+                                0.5
+                            }
+                            doubleTap(doubleTapZone(fraction))
                         },
                         onLongPress = {
                             longPressStarted = true
