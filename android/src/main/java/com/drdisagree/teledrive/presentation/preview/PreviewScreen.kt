@@ -134,6 +134,7 @@ import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.SortDirection
 import com.drdisagree.teledrive.domain.model.LinkMetadata
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
+import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.ThumbnailSize
 import com.drdisagree.teledrive.presentation.common.CollectSnackbarMessages
 import com.drdisagree.teledrive.presentation.common.Formatters
@@ -253,6 +254,7 @@ fun PreviewScreen(
     val archiveThumbnailSize by viewModel.archiveThumbnailSize.collectAsStateWithLifecycle()
     val archiveSort by viewModel.archiveSort.collectAsStateWithLifecycle()
     val previewBackgroundMode by viewModel.previewBackgroundMode.collectAsStateWithLifecycle()
+    val playerTheme by viewModel.playerTheme.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val shareChooserTitle = stringResource(Res.string.preview_share_chooser_title)
@@ -445,6 +447,7 @@ fun PreviewScreen(
                     content = content,
                     isActivePage = pagerState.currentPage == page,
                     previewBackgroundMode = previewBackgroundMode,
+                    playerTheme = playerTheme,
                     dataSourceFactory = dataSourceFactory,
                     onDownload = { viewModel.download(file) },
                     onPreviousFile = {
@@ -764,6 +767,7 @@ fun PreviewScreen(
                     // Not gated on the busy index (vc183 N8): the overlay's
                     // Download queues behind a running extraction in the
                     // ViewModel instead of being disabled/dropped.
+                    playerTheme = playerTheme,
                     dataSourceFactory = dataSourceFactory,
                     onDismiss = stepBack
                 )
@@ -839,6 +843,7 @@ private fun PreviewPage(
     content: PreviewContent,
     isActivePage: Boolean,
     previewBackgroundMode: PreviewBackgroundMode,
+    playerTheme: PlayerTheme = PlayerTheme.DARK,
     dataSourceFactory: TelegramDataSourceFactory,
     onDownload: () -> Unit,
     onPreviousFile: () -> Unit,
@@ -983,6 +988,7 @@ private fun PreviewPage(
                 controlsVisible = chromeVisible,
                 allowBackgroundPlayback = allowBackgroundPlayback,
                 previewBackgroundMode = previewBackgroundMode,
+                playerTheme = playerTheme,
                 preferredAudioLanguage = preferredAudioLanguage,
                 preferredSubtitleLanguage = preferredSubtitleLanguage,
                 onPreferredAudioLanguage = onPreferredAudioLanguage,
@@ -1194,6 +1200,7 @@ private fun ArchiveEntryPreviewOverlay(
     storedTextScale: Float = 1f,
     onTextScaleChange: (Float) -> Unit = {},
     downloadBusy: Boolean = false,
+    playerTheme: PlayerTheme = PlayerTheme.DARK,
     dataSourceFactory: TelegramDataSourceFactory,
     onDismiss: () -> Unit
 ) {
@@ -1282,6 +1289,7 @@ private fun ArchiveEntryPreviewOverlay(
                         isActivePage = true,
                         controlsVisible = overlayControlsVisible,
                         onControlsVisibilityChanged = { overlayControlsVisible = it },
+                        playerTheme = playerTheme,
                         session = overlaySession
                     )
 
@@ -1314,6 +1322,7 @@ private fun ArchiveEntryPreviewOverlay(
                         // change callback out (see overlayControlsVisible).
                         controlsVisible = overlayControlsVisible,
                         onControlsVisibilityChanged = { overlayControlsVisible = it },
+                        playerTheme = playerTheme,
                         session = overlaySession
                     )
 

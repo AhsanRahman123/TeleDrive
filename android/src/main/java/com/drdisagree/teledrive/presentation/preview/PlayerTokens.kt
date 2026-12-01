@@ -27,9 +27,9 @@ fun PlayerTheme.toPlayerTokenVariant(): PlayerTokenVariant = when (this) {
 /**
  * The media player's colour tokens (design-system spec §3.6).
  *
- * Types only in this slice: nothing consumes these values yet, and
- * PlayerControls.kt keeps using its existing private colour helpers and
- * alpha constants until a later slice wires the tokens in.
+ * Consumed since Slice 10: PlayerControls/MediaPlayer resolve tokens via
+ * [playerTokens] from the persisted PlayerTheme preference and the old
+ * private colour helpers delegate to these values (spec R1 branch kept).
  *
  * Representation choice: the scrims are single alpha-bearing [Color]s, the
  * same form PlayerControls.kt uses today (`Color.Black.copy(alpha =

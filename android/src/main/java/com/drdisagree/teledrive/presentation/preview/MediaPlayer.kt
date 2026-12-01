@@ -80,6 +80,9 @@ import coil3.compose.AsyncImage
 import com.drdisagree.teledrive.core.media.PipController
 import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
+import com.drdisagree.teledrive.domain.model.PlayerTheme
+import androidx.compose.ui.graphics.Brush
+import android.graphics.Bitmap
 import com.drdisagree.teledrive.core.media.ThumbnailModel
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.player_codec_unsupported
@@ -115,6 +118,7 @@ fun MediaPlayer(
     controlsVisible: Boolean = true,
     allowBackgroundPlayback: Boolean = false,
     previewBackgroundMode: PreviewBackgroundMode = PreviewBackgroundMode.THEME,
+    playerTheme: PlayerTheme = PlayerTheme.DARK,
     preferredAudioLanguage: String = "",
     preferredSubtitleLanguage: String = "",
     onPreferredAudioLanguage: (String) -> Unit = {},
@@ -249,6 +253,7 @@ fun MediaPlayer(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    val tokens = playerTokens(playerTheme)
     val audioOnly = when (content) {
         is PreviewContent.LocalMedia -> content.isAudio
         is PreviewContent.StreamedMedia -> content.isAudio
@@ -443,7 +448,9 @@ fun MediaPlayer(
             AudioStage(
                 player = player,
                 fallbackTitle = title,
-                modifier = Modifier.align(Alignment.Center)
+                tokens = tokens,
+                playerTheme = playerTheme,
+                modifier = Modifier.fillMaxSize()
             )
         }
         if (!audioOnly && player != null) {
@@ -631,8 +638,8 @@ fun MediaPlayer(
             Surface(
                 modifier = Modifier.align(Alignment.Center),
                 shape = MaterialTheme.shapes.extraLarge,
-                color = ComposeColor.Black.copy(alpha = 0.78f),
-                contentColor = ComposeColor.White
+                color = tokens.surface.copy(alpha = 0.78f),
+                contentColor = tokens.content
             ) {
                 Text(
                     "2× speed",
@@ -650,8 +657,8 @@ fun MediaPlayer(
             ) {
                 Surface(
                     shape = MaterialTheme.shapes.extraLarge,
-                    color = ComposeColor.Black.copy(alpha = 0.78f),
-                    contentColor = ComposeColor.White
+                    color = tokens.surface.copy(alpha = 0.78f),
+                    contentColor = tokens.content
                 ) {
                     Text(
                         feedback,
@@ -696,7 +703,8 @@ fun MediaPlayer(
                     notifyControls(false)
                 },
                 onPreferredAudioLanguage = onPreferredAudioLanguage,
-                onPreferredSubtitleLanguage = onPreferredSubtitleLanguage
+                onPreferredSubtitleLanguage = onPreferredSubtitleLanguage,
+                playerTheme = playerTheme
             )
         }
         if (locked) {
@@ -716,8 +724,8 @@ fun MediaPlayer(
                         notifyControls(true)
                     },
                     colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = ComposeColor.Black.copy(alpha = LOCK_ALPHA),
-                        contentColor = ComposeColor.White
+                        containerColor = tokens.surface.copy(alpha = LOCK_ALPHA),
+                        contentColor = tokens.content
                     )
                 ) {
                     Icon(
@@ -732,7 +740,13 @@ fun MediaPlayer(
 
 /** Embedded cover art is used when present, with the track tags falling back to the file name. */
 @Composable
-private fun AudioStage(player: Player, fallbackTitle: String, modifier: Modifier = Modifier) {
+private fun AudioStage(
+    player: Player,
+    fallbackTitle: String,
+    tokens: PlayerTokens,
+    playerTheme: PlayerTheme,
+    modifier: Modifier = Modifier
+) {
     var metadata by remember(player) { mutableStateOf(player.mediaMetadata) }
 
     DisposableEffect(player) {
@@ -745,16 +759,36 @@ private fun AudioStage(player: Player, fallbackTitle: String, modifier: Modifier
         onDispose { player.removeListener(listener) }
     }
 
-    val artwork = remember(metadata) {
+    // ONE decode of the embedded artwork (spec R13): the ImageBitmap renders
+    // it and the tint below is an average sampled from this same Bitmap.
+    val artworkBitmap = remember(metadata) {
         metadata.artworkData?.let { bytes ->
-            runCatching {
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            }.getOrNull()
+            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
         }
     }
+    val artwork = remember(artworkBitmap) { artworkBitmap?.asImageBitmap() }
+    val artworkTint = remember(artworkBitmap) { artworkBitmap?.let { averageColor(it) } }
 
+    // Artwork-tint layer (spec §6.6): a soft vertical gradient of the
+    // artwork's average colour at token strength over the stageBackground
+    // token; the plain token colour is the fallback with no artwork.
+    val tintAlpha = if (playerTheme == PlayerTheme.LIGHT) TINT_ALPHA_LIGHT else TINT_ALPHA_DARK
+    val stageBrush = if (artworkTint != null) {
+        Brush.verticalGradient(
+            listOf(
+                artworkTint.copy(alpha = tintAlpha),
+                tokens.stageBackground
+            )
+        )
+    } else {
+        Brush.verticalGradient(listOf(tokens.stageBackground, tokens.stageBackground))
+    }
+
+    Box(modifier = modifier.background(stageBrush)) {
     Column(
-        modifier = modifier.padding(horizontal = 32.dp),
+        modifier = Modifier
+            .align(Alignment.Center)
+            .padding(horizontal = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Surface(
@@ -813,7 +847,40 @@ private fun AudioStage(player: Player, fallbackTitle: String, modifier: Modifier
             )
         }
     }
+    }
 }
+
+/** Average colour of an already-decoded bitmap, sampled (never a second decode). */
+private fun averageColor(bitmap: Bitmap): ComposeColor {
+    val stepX = (bitmap.width / 32).coerceAtLeast(1)
+    val stepY = (bitmap.height / 32).coerceAtLeast(1)
+    var r = 0L
+    var g = 0L
+    var b = 0L
+    var count = 0L
+    var x = 0
+    while (x < bitmap.width) {
+        var y = 0
+        while (y < bitmap.height) {
+            val pixel = bitmap.getPixel(x, y)
+            r += Color.red(pixel)
+            g += Color.green(pixel)
+            b += Color.blue(pixel)
+            count++
+            y += stepY
+        }
+        x += stepX
+    }
+    if (count == 0L) return ComposeColor.Unspecified
+    return ComposeColor(
+        red = (r / count).toInt(),
+        green = (g / count).toInt(),
+        blue = (b / count).toInt()
+    )
+}
+
+private const val TINT_ALPHA_DARK = 0.32f
+private const val TINT_ALPHA_LIGHT = 0.16f
 
 private fun VideoSize.toRational(): Rational? =
     if (width > 0 && height > 0) Rational(width, height) else null
