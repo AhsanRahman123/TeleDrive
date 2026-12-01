@@ -136,13 +136,18 @@ class PublishOutboxDrainer(
             val fetched = fileDao.pendingPublish(BATCH_SIZE)
             val batch = fetched.filter { it.id !in attempted }
             if (batch.isEmpty()) {
-                // vc190 Note 9 fix 2b: the fetch came back empty while rows
-                // are still pending, so every pending row is dead-lettered
-                // (attempts at the cap). Reset the counters once and refetch
-                // within this drain instead of parking the queue forever;
-                // the revived rows get a fresh set of attempts, and rows
-                // that fail permanently again are re-recorded as before.
-                if (fetched.isEmpty() && !revivedDeadLetter &&
+                // vc190 Note 9 fix 2b: the drain STARTED with an empty fetch
+                // while rows are still pending, so every pending row is
+                // dead-lettered (attempts at the cap). Reset the counters
+                // once and refetch within this drain instead of parking the
+                // queue forever; the revived rows get a fresh set of
+                // attempts, and rows that fail permanently again are
+                // re-recorded as before. The attempted.isEmpty() guard is
+                // load-bearing: without it the fallback would also fire
+                // mid-drain, the moment this drain's own failures push the
+                // last rows to the cap, and no row would ever rest in the
+                // dead-letter / Home failed-items surface.
+                if (fetched.isEmpty() && attempted.isEmpty() && !revivedDeadLetter &&
                     fileDao.pendingPublishCount() > 0
                 ) {
                     revivedDeadLetter = true
