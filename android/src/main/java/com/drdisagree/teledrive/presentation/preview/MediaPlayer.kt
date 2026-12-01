@@ -285,6 +285,10 @@ fun MediaPlayer(
     }
 
     val tokens = playerTokens(playerTheme)
+    // vc189 Note 32: the explicit icon-colour choice wins for MediaPlayer's
+    // own over-video badges/buttons too (PlayerControls applies the same
+    // precedence to the control glyphs).
+    val glyphContentColor = playerIconColor.glyphColorOrNull() ?: tokens.content
     val audioOnly = when (content) {
         is PreviewContent.LocalMedia -> content.isAudio
         is PreviewContent.StreamedMedia -> content.isAudio
@@ -778,7 +782,7 @@ fun MediaPlayer(
                 modifier = Modifier.align(Alignment.Center),
                 shape = MaterialTheme.shapes.extraLarge,
                 color = tokens.surface.copy(alpha = 0.78f),
-                contentColor = tokens.content
+                contentColor = glyphContentColor
             ) {
                 Text(
                     "2× speed",
@@ -797,7 +801,7 @@ fun MediaPlayer(
                 Surface(
                     shape = MaterialTheme.shapes.extraLarge,
                     color = tokens.surface.copy(alpha = 0.78f),
-                    contentColor = tokens.content
+                    contentColor = glyphContentColor
                 ) {
                     Text(
                         feedback,
@@ -845,6 +849,7 @@ fun MediaPlayer(
                 onPreferredSubtitleLanguage = onPreferredSubtitleLanguage,
                 playerTheme = playerTheme,
                 pillEnabled = playerPillEnabled,
+                iconColor = playerIconColor,
                 onSeekStepSecondsChange = onDoubleTapSeekSecondsChange
             )
         }
@@ -866,7 +871,7 @@ fun MediaPlayer(
                     },
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = tokens.surface.copy(alpha = LOCK_ALPHA),
-                        contentColor = tokens.content
+                        contentColor = glyphContentColor
                     )
                 ) {
                     Icon(

@@ -34,6 +34,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
 import com.drdisagree.teledrive.resources.settings_player_pill
+import com.drdisagree.teledrive.resources.settings_player_icon_color
+import com.drdisagree.teledrive.resources.settings_player_icon_color_black
+import com.drdisagree.teledrive.resources.settings_player_icon_color_theme
+import com.drdisagree.teledrive.resources.settings_player_icon_color_white
 import com.drdisagree.teledrive.resources.settings_player_pill_subtitle
 import com.drdisagree.teledrive.resources.settings_player_theme_transparent
 import com.drdisagree.teledrive.resources.settings_double_tap_seek
@@ -203,6 +207,7 @@ import com.drdisagree.teledrive.resources.theme_system
 import com.drdisagree.teledrive.resources.trash_clear_labels
 import com.drdisagree.teledrive.core.telegram.TelegramConnectionState
 import com.drdisagree.teledrive.domain.model.AppTheme
+import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
 import com.drdisagree.teledrive.domain.model.LayoutDensity
@@ -1387,6 +1392,24 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
             onDismiss = { showDoubleTapSeekDialog = false }
         )
     }
+    var showPlayerIconColorDialog by remember { mutableStateOf(false) }
+    val playerIconColorOptions = listOf(
+        PlayerIconColor.THEME_DEFAULT to stringResource(Res.string.settings_player_icon_color_theme),
+        PlayerIconColor.BLACK to stringResource(Res.string.settings_player_icon_color_black),
+        PlayerIconColor.WHITE to stringResource(Res.string.settings_player_icon_color_white)
+    )
+    if (showPlayerIconColorDialog) {
+        ChoiceDialog(
+            title = stringResource(Res.string.settings_player_icon_color),
+            options = playerIconColorOptions,
+            selected = prefs.playerIconColor,
+            onSelect = { color ->
+                showPlayerIconColorDialog = false
+                viewModel.update { it.copy(playerIconColor = color) }
+            },
+            onDismiss = { showPlayerIconColorDialog = false }
+        )
+    }
     var showPlayerThemeDialog by remember { mutableStateOf(false) }
     val playerThemeOptions = listOf(
         PlayerTheme.DARK to stringResource(Res.string.settings_player_theme_dark),
@@ -1425,6 +1448,17 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                     PlayerTheme.TRANSPARENT -> stringResource(Res.string.settings_player_theme_transparent)
                 },
                 onClick = { showPlayerThemeDialog = true }
+            )
+        }
+        add(visible = isAndroid) {
+            SettingsClickRow(
+                title = stringResource(Res.string.settings_player_icon_color),
+                subtitle = when (prefs.playerIconColor) {
+                    PlayerIconColor.THEME_DEFAULT -> stringResource(Res.string.settings_player_icon_color_theme)
+                    PlayerIconColor.BLACK -> stringResource(Res.string.settings_player_icon_color_black)
+                    PlayerIconColor.WHITE -> stringResource(Res.string.settings_player_icon_color_white)
+                },
+                onClick = { showPlayerIconColorDialog = true }
             )
         }
         add(visible = isAndroid) {

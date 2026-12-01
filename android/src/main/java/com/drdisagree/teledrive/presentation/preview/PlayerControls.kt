@@ -161,6 +161,7 @@ fun PlayerControls(
     onSheetOpenChanged: (Boolean) -> Unit = {},
     playerTheme: PlayerTheme = PlayerTheme.DARK,
     pillEnabled: Boolean = true,
+    iconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
     onSeekStepSecondsChange: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -323,7 +324,10 @@ fun PlayerControls(
         exit = fadeOut(),
         modifier = modifier.fillMaxSize()
     ) {
-      CompositionLocalProvider(LocalOverVideo provides !audioOnly) {
+      CompositionLocalProvider(
+          LocalOverVideo provides !audioOnly,
+          LocalPlayerIconColor provides iconColor
+      ) {
         Box(
             modifier = Modifier.fillMaxSize().windowInsetsPadding(
                 WindowInsets.systemBars.only(WindowInsetsSides.Horizontal)
@@ -1543,6 +1547,9 @@ private fun ControlButton(
 
 private val LocalOverVideo = compositionLocalOf { true }
 
+/** vc189 Note 32: the user's explicit icon-colour choice, provided once at the controls root. */
+private val LocalPlayerIconColor = compositionLocalOf { PlayerIconColor.THEME_DEFAULT }
+
 /**
  * Slice 10a / spec R1: the branch point is unchanged — over video the
  * resolved [PlayerTokens] drive the chrome; on the audio page the DARK
@@ -1559,12 +1566,17 @@ private fun playerSurfaceColor(tokens: PlayerTokens, playerTheme: PlayerTheme): 
     }
 
 @Composable
-private fun playerContentColor(tokens: PlayerTokens, playerTheme: PlayerTheme): Color =
-    if (LocalOverVideo.current || playerTheme == PlayerTheme.LIGHT || playerTheme == PlayerTheme.TRANSPARENT) {
+private fun playerContentColor(tokens: PlayerTokens, playerTheme: PlayerTheme): Color {
+    // vc189 Note 32: an explicit Black/White icon-colour choice wins for
+    // glyph (content) colour over the theme — on both routes, with or
+    // without the pill, in every theme.
+    LocalPlayerIconColor.current.glyphColorOrNull()?.let { return it }
+    return if (LocalOverVideo.current || playerTheme == PlayerTheme.LIGHT || playerTheme == PlayerTheme.TRANSPARENT) {
         tokens.content
     } else {
         MaterialTheme.colorScheme.onSurface
     }
+}
 
 @Composable
 private fun playerSecondaryColor(tokens: PlayerTokens, playerTheme: PlayerTheme): Color =

@@ -4,7 +4,19 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
+
+/**
+ * vc189 Note 32 precedence: an explicit icon-colour choice (BLACK/WHITE)
+ * wins for the player controls' glyph colour over the theme's content
+ * colour; THEME_DEFAULT returns null here, meaning "use the theme's".
+ */
+fun PlayerIconColor.glyphColorOrNull(): Color? = when (this) {
+    PlayerIconColor.THEME_DEFAULT -> null
+    PlayerIconColor.BLACK -> Color.Black
+    PlayerIconColor.WHITE -> Color.White
+}
 
 /** Which player token variant to resolve (design-system spec §3.6). */
 enum class PlayerTokenVariant {
