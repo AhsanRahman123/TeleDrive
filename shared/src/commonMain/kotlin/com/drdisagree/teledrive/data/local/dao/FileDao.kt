@@ -751,6 +751,20 @@ interface FileDao {
     @Query("SELECT name FROM files WHERE folderId IS :folderId AND trashedAt IS NULL")
     suspend fun namesInFolder(folderId: String?): List<String>
 
+    /**
+     * vc190 Note 3 heal pass: stored AUDIO rows that still have a local copy
+     * on disk, newest first. Only these can be probed against their container;
+     * rows with no local copy are unprovable and are never selected. Bounded
+     * by [limit] per run — flipped rows leave the AUDIO set, so repeated runs
+     * drain the backlog instead of re-scanning it forever.
+     */
+    @Query(
+        """SELECT * FROM files
+           WHERE category = 'AUDIO' AND localPath IS NOT NULL AND trashedAt IS NULL
+           ORDER BY addedAt DESC LIMIT :limit"""
+    )
+    suspend fun audioRowsWithLocalCopy(limit: Int): List<FileEntity>
+
     @Query(
         """SELECT name FROM files
            WHERE folderId IS :folderId AND trashedAt IS NULL AND id != :excludeId"""
