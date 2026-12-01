@@ -9,10 +9,10 @@ package com.drdisagree.teledrive.presentation.preview
  * viewer as text), in the normal route and inside a ZIP alike, so a size
  * chosen in one viewer is the size in all of them.
  *
- * Buttons only: each press multiplies/divides by [TEXT_ZOOM_STEP_FACTOR].
- * No pinch gesture is added by this logic (the standing rule keeps pinch
- * zoom removed); the pre-existing Android text pinch writes the same value
- * through the same clamp.
+ * Buttons step by [TEXT_ZOOM_STEP_FACTOR]. The Android text pinch
+ * (vc186 A7, rebuilt vc188 in TextPinch.kt) is a separate gesture layer
+ * that writes the same value through the same clamp — on the normal route
+ * and in the in-zip overlay alike — so buttons and pinch never disagree.
  */
 const val TEXT_PREVIEW_SCALE_MIN: Float = 0.7f
 const val TEXT_PREVIEW_SCALE_MAX: Float = 3f

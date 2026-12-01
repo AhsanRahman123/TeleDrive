@@ -23,9 +23,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -108,10 +105,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color as ComposeColor
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
@@ -886,7 +880,7 @@ private fun PreviewPage(
     LaunchedEffect(storedTextScale) {
         if (storedTextScale != textScale) textScale = storedTextScale
     }
-    // vc186 A7: during a pinch only this transient factor (and pan) changes,
+    // vc186 A7: during a pinch only a transient factor (and pan) changes,
     // applied to the text column as a graphicsLayer transform — the same
     // transform-only update the image viewer's zoom uses, so a gesture frame
     // costs a draw, not a measurement. The old handler wrote textScale on
@@ -895,38 +889,17 @@ private fun PreviewPage(
     // lagged while image zoom did not. On release the accumulated factor is
     // committed once through settledTextScale and exactly one re-layout at
     // the final size happens.
-    var pinchFactor by remember { mutableFloatStateOf(1f) }
-    var pinchPan by remember { mutableStateOf(Offset.Zero) }
-    val pinchToScale = Modifier.pointerInput(file.id) {
-        awaitEachGesture {
-            do {
-                val event = awaitPointerEvent()
-                if (event.changes.count { it.pressed } >= 2) {
-                    val zoom = event.calculateZoom()
-                    val pan = event.calculatePan()
-                    if (zoom != 1f || pan != Offset.Zero) {
-                        pinchFactor = (pinchFactor * zoom).coerceIn(
-                            TEXT_PREVIEW_SCALE_MIN / textScale,
-                            TEXT_PREVIEW_SCALE_MAX / textScale
-                        )
-                        pinchPan += pan
-                        event.changes.forEach { it.consume() }
-                    }
-                }
-            } while (event.changes.any { it.pressed })
-            if (pinchFactor != 1f) {
-                textScale = settledTextScale(textScale, pinchFactor)
-            }
-            pinchFactor = 1f
-            pinchPan = Offset.Zero
-        }
-    }
-    val pinchTransform = Modifier.graphicsLayer {
-        scaleX = pinchFactor
-        scaleY = pinchFactor
-        translationX = pinchPan.x
-        translationY = pinchPan.y
-    }
+    // vc188 Notes 1/2/3: the pinch itself now lives in the shared holder
+    // (TextPinch.kt) — atomic settle, guarded accumulation (deadband +
+    // pointer-count transition events ignored), cancel-safe reset in a
+    // finally, centroid anchoring and a clamped pan — and the in-zip
+    // overlay's Text branch uses the very same holder, so both routes
+    // pinch identically and settle into this same textScale.
+    val textPinch = rememberTextPinchModifiers(
+        key = file.id,
+        currentScale = { textScale },
+        onSettle = { textScale = it }
+    )
     // Written once the pinch settles, not on every frame of the gesture.
     LaunchedEffect(textScale) {
         if (textScale != storedTextScale) {
@@ -1028,8 +1001,8 @@ private fun PreviewPage(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
-                    .then(pinchToScale)
-                    .then(pinchTransform)
+                    .then(textPinch.input)
+                    .then(textPinch.transform)
                     .padding(previewContentPadding())
             ) {
                 SavedLink(
@@ -1043,8 +1016,8 @@ private fun PreviewPage(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .then(pinchToScale)
-                .then(pinchTransform)
+                .then(textPinch.input)
+                .then(textPinch.transform)
                 .padding(previewContentPadding())
         ) {
             val linkContext = LocalContext.current
@@ -1236,7 +1209,11 @@ private fun ArchiveEntryPreviewOverlay(
     var overlayControlsVisible by remember { mutableStateOf(true) }
     // vc184 P5: the in-zip text viewer shares the normal viewer's persisted
     // text scale (and its save path), so a size set in either place is the
-    // size in both. Buttons step it; no pinch is added here.
+    // size in both. Buttons step it.
+    // vc188 Note 5: the Text branch below now wires the SAME shared pinch
+    // holder the normal route uses (rememberTextPinchModifiers), settling
+    // into this same overlayTextScale — before this, the branch had no
+    // pinch modifier at all and two-finger gestures were never collected.
     var overlayTextScale by remember { mutableFloatStateOf(storedTextScale) }
     LaunchedEffect(storedTextScale) {
         if (storedTextScale != overlayTextScale) overlayTextScale = storedTextScale
@@ -1383,10 +1360,23 @@ private fun ArchiveEntryPreviewOverlay(
                         key(preview.entryIndex) {
                             HtmlPreview(html = preview.text, truncated = preview.truncated)
                         }
-                    } else Column(
+                    } else {
+                        // vc188 Note 5: the shared pinch holder, keyed by
+                        // entry so switching entries starts from a clean
+                        // transient state; it consumes only ≥2-pointer
+                        // changes, so one-finger drags still belong to
+                        // verticalScroll and the overlay pager.
+                        val entryPinch = rememberTextPinchModifiers(
+                            key = preview.entryIndex,
+                            currentScale = { overlayTextScale },
+                            onSettle = { overlayTextScale = it }
+                        )
+                        Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
+                            .then(entryPinch.input)
+                            .then(entryPinch.transform)
                             .padding(previewContentPadding())
                     ) {
                         val overlayContext = LocalContext.current
@@ -1411,6 +1401,7 @@ private fun ArchiveEntryPreviewOverlay(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
                         }
                     }
                 }
