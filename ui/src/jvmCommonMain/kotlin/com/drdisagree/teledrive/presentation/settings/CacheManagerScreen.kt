@@ -32,7 +32,12 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import com.drdisagree.teledrive.presentation.components.TooltipIconButton
 import com.drdisagree.teledrive.presentation.components.collectionCommandShortcuts
 import com.drdisagree.teledrive.presentation.components.rememberCollectionCommandFocusRequester
@@ -66,6 +71,7 @@ import com.drdisagree.teledrive.domain.repository.CacheRepository
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.common.CollectSnackbarMessages
 import com.drdisagree.teledrive.presentation.common.AppBackHandler
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
 import com.drdisagree.teledrive.presentation.common.Formatters
@@ -88,6 +94,57 @@ private fun formatCacheQueueEta(totalSeconds: Long): String {
 
 private const val CACHE_MANAGER_PAGE_SIZE = 60
 
+/**
+ * vc188 Slice 8 (Option C cleanup checklist): one checklist pile.
+ * Every [bytes] value comes from the single Note 5 [CacheManagerSummary]
+ * snapshot — the piles are its buckets, so Σ piles == totalBytes by
+ * construction and no second accounting is introduced here.
+ * [countLabel] is only set where the summary itself exposes a count
+ * (thumbnails); per-type entry counts for the other buckets are not
+ * exposed by the summary and are not invented.
+ */
+private data class CachePile(
+    val key: String,
+    val name: String,
+    val description: String,
+    val bytes: Long,
+    val countLabel: String? = null
+)
+
+private fun cachePiles(summary: CacheManagerSummary): List<CachePile> = listOf(
+    CachePile(
+        key = "DOWNLOADED",
+        name = "Downloaded & streamed files",
+        description = "Copies Telegram kept of files you opened or played, plus unindexed working files",
+        bytes = summary.untrackedBytes
+    ),
+    CachePile(
+        key = "PREVIEW",
+        name = "Preview copies",
+        description = "Files fetched to view, including inside zips",
+        bytes = summary.previewBytes
+    ),
+    CachePile(
+        key = "STREAM",
+        name = "Stream cache",
+        description = "Parts fetched while playing, kept for replay",
+        bytes = summary.streamBytes
+    ),
+    CachePile(
+        key = "TEMP",
+        name = "Temp files",
+        description = "Working files and leftovers from stopped jobs",
+        bytes = summary.tempBytes
+    ),
+    CachePile(
+        key = "THUMBNAIL",
+        name = "Thumbnail cache",
+        description = "Generated previews shown in file lists",
+        bytes = summary.thumbnailBytes,
+        countLabel = "${summary.thumbnailEntries} cached thumbnails"
+    )
+).sortedByDescending { it.bytes }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CacheManagerScreen(
@@ -107,6 +164,12 @@ fun CacheManagerScreen(
     var thumbnailManagerBackAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var confirmClearAllCache by remember { mutableStateOf(false) }
     var confirmClearThumbnailCache by remember { mutableStateOf(false) }
+    // Option C checklist state: UI-local tick set over the snapshot piles.
+    var selectedPiles by remember { mutableStateOf(emptySet<String>()) }
+    var confirmClearPile by remember { mutableStateOf<String?>(null) }
+    var confirmClearSelectedPiles by remember { mutableStateOf(false) }
+    // Note 6 status line data — the same permanent counter Settings shows.
+    val strandedCopies by settingsViewModel.strandedUploadCopies.collectAsStateWithLifecycle()
 
     var summary by remember { mutableStateOf(CacheManagerSummary()) }
     var thumbnailQueueCount by remember { mutableStateOf(0) }
@@ -277,6 +340,40 @@ fun CacheManagerScreen(
         loading = false
     }
 
+    /**
+     * Clears one checklist pile through the exact mechanism that already
+     * existed for that pile before this layout — no new deletion path:
+     * Preview/Stream go through the same matching-paths + removeCacheEntries
+     * flow as "Remove selected", Temp through [CacheRepository.clearTemp],
+     * Downloaded through [CacheRepository.clearUntrackedCache] (the old
+     * "Clear other cache"), Thumbnails through the ViewModel's existing
+     * clearThumbnails, and the snapshot is then re-read via refreshKey.
+     */
+    fun clearPile(key: String) {
+        if (key == "THUMBNAIL") {
+            settingsViewModel.clearThumbnails { refreshKey++ }
+            return
+        }
+        scope.launch {
+            busy = true
+            try {
+                when (key) {
+                    "PREVIEW", "STREAM" -> {
+                        val paths = repository.cacheEntryPathsMatching(null, key, "")
+                        if (paths.isNotEmpty()) repository.removeCacheEntries(paths)
+                    }
+                    "TEMP" -> repository.clearTemp()
+                    "DOWNLOADED" -> repository.clearUntrackedCache()
+                }
+                selectedPiles = selectedPiles - key
+                pageOffset = 0
+                refreshKey++
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     fun sortLabel(): String = when (sortOrder) {
         "SMALLEST" -> "Smallest first"
         "NEWEST" -> "Recently used"
@@ -285,9 +382,42 @@ fun CacheManagerScreen(
         else -> "Largest first"
     }
 
+    // The checklist piles for the sticky bar, derived from the same snapshot.
+    val piles = cachePiles(summary)
+    val selectedPileBytes = piles.filter { it.key in selectedPiles }.sumOf { it.bytes }
+
     Scaffold(
         modifier = modifier,
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            // Option C sticky bar: always visible on the Cache section,
+            // showing the ticked piles and the one Clear selected action.
+            if (selectedTool == "CACHE") {
+                Surface(tonalElevation = 3.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = space.lg, vertical = space.md),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "${selectedPiles.size} piles selected",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Text(
+                                "${Formatters.bytes(selectedPileBytes)} will be freed",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Button(
+                            enabled = selectedPiles.isNotEmpty() && !busy,
+                            onClick = { confirmClearSelectedPiles = true }
+                        ) { Text("Clear selected") }
+                    }
+                }
+            }
+        },
         topBar = {
             TopAppBar(
                 title = { Text("Free up space") },
@@ -311,34 +441,30 @@ fun CacheManagerScreen(
         }
     ) { padding ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(top = padding.calculateTopPadding())
+            modifier = Modifier.fillMaxSize().padding(
+                top = padding.calculateTopPadding(),
+                bottom = padding.calculateBottomPadding()
+            )
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth()
-                    .then(if (androidLayout) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // Option C: one switch at the top across the four sections.
+            // Same selectedTool values and tap behaviour as the old chips.
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp)
             ) {
-                FilterChip(
-                    selected = selectedTool == "CACHE",
-                    onClick = { selectedTool = "CACHE" },
-                    label = { Text("Cache cleanup", maxLines = 1, softWrap = false) }
-                )
-                FilterChip(
-                    selected = selectedTool == "THUMBNAILS",
-                    onClick = { selectedTool = "THUMBNAILS" },
-                    label = { Text("Thumbnail manager", maxLines = 1, softWrap = false) }
-                )
-                FilterChip(
-                    selected = selectedTool == "QUEUE",
-                    onClick = { selectedTool = "QUEUE" },
-                    label = { Text("View queue", maxLines = 1, softWrap = false) }
-                )
-                FilterChip(
-                    selected = selectedTool == "LOCAL_COPIES",
-                    onClick = { selectedTool = "LOCAL_COPIES" },
-                    label = { Text("Local copies", maxLines = 1, softWrap = false) }
-                )
+                listOf(
+                    "CACHE" to "Cache",
+                    "THUMBNAILS" to "Thumbnails",
+                    "LOCAL_COPIES" to "Copies",
+                    "QUEUE" to "Queue"
+                ).forEachIndexed { index, (tool, label) ->
+                    SegmentedButton(
+                        selected = selectedTool == tool,
+                        onClick = { selectedTool = tool },
+                        shape = SegmentedButtonDefaults.itemShape(index = index, count = 4),
+                        modifier = Modifier.weight(1f),
+                        label = { Text(label, maxLines = 1, softWrap = false) }
+                    )
+                }
             }
             when (selectedTool) {
                 "LOCAL_COPIES" -> LocalCopyInventoryScreen(
@@ -388,78 +514,167 @@ fun CacheManagerScreen(
                             ),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().then(
-                    if (androidLayout) Modifier.horizontalScroll(rememberScrollState()) else Modifier
-                ),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Card(modifier = if (androidLayout) Modifier.width(220.dp) else Modifier.weight(1f)) {
-                    Column(Modifier.padding(14.dp)) {
-                        Text("Total cache footprint", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(Formatters.bytes(summary.totalBytes), style = MaterialTheme.typography.headlineSmall)
-                        Text(
-                            "Tracked entries plus temporary and Telegram-managed cache",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = if (androidLayout) 2 else Int.MAX_VALUE,
-                            overflow = if (androidLayout) TextOverflow.Ellipsis else TextOverflow.Clip
-                        )
+            // Option C total: the single Note 5 snapshot total. The piles
+            // below are that snapshot's buckets, so they add up to it.
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "${Formatters.bytes(summary.totalBytes)} on this phone",
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+                    Text(
+                        "Everything Pranto Drive keeps locally in its cache. " +
+                            "The piles below add up to this number · ${summary.entryCount} tracked entries.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Largest first", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                TextButton(
+                    onClick = {
+                        selectedPiles = if (selectedPiles.size == piles.size) emptySet()
+                            else piles.map { it.key }.toSet()
+                    }
+                ) { Text(if (selectedPiles.size == piles.size && piles.isNotEmpty()) "Select none" else "Select all") }
+            }
+
+            // Option C checklist: one row per pile, largest first, each with
+            // its own size from the snapshot and its own Clear action.
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
+                    piles.forEachIndexed { index, pile ->
+                        if (index > 0) HorizontalDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .toggleable(
+                                    value = pile.key in selectedPiles,
+                                    role = Role.Checkbox,
+                                    onValueChange = { checked ->
+                                        selectedPiles = if (checked) selectedPiles + pile.key
+                                            else selectedPiles - pile.key
+                                    }
+                                )
+                                .padding(vertical = space.sm),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = pile.key in selectedPiles, onCheckedChange = null)
+                            Spacer(Modifier.width(space.sm))
+                            Column(Modifier.weight(1f)) {
+                                Text(pile.name, style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    pile.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                pile.countLabel?.let {
+                                    Text(
+                                        it,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Text(
+                                Formatters.bytes(pile.bytes),
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1
+                            )
+                            Spacer(Modifier.width(space.sm))
+                            TextButton(
+                                enabled = pile.bytes > 0L && !busy,
+                                onClick = {
+                                    // Thumbnails and Downloaded keep their
+                                    // existing dedicated confirmations; the
+                                    // rest share the per-pile one below.
+                                    when (pile.key) {
+                                        "THUMBNAIL" -> confirmClearThumbnailCache = true
+                                        "DOWNLOADED" -> confirmUntracked = true
+                                        else -> confirmClearPile = pile.key
+                                    }
+                                }
+                            ) { Text("Clear") }
+                        }
                     }
                 }
-                Card(modifier = if (androidLayout) Modifier.width(220.dp) else Modifier.weight(1f)) {
-                    Column(Modifier.padding(14.dp)) {
-                        Text("Individually selectable", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(Formatters.bytes(summary.previewBytes + summary.streamBytes + summary.tempBytes + summary.thumbnailBytes),
-                            style = MaterialTheme.typography.headlineSmall)
-                        Text(
-                            "${summary.entryCount} entries · thumbnails, previews, streams and temporary files",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = if (androidLayout) 2 else Int.MAX_VALUE,
-                            overflow = if (androidLayout) TextOverflow.Ellipsis else TextOverflow.Clip
-                        )
+            }
+
+            Text(
+                "Unticked piles stay. Original files in their real place, Telegram cloud files, " +
+                    "Downloads and Available Offline files are never in this list and are never deleted.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Button(
+                onClick = { confirmClearAllCache = true },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text("Clear all cache") }
+
+            // Note 6 status line: one line, no file list. The button appears
+            // only when leftovers exist and opens the Copies section, whose
+            // existing consent flow is the clear action for app copies.
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "Copies left after upload: ${strandedCopies.count}",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Text(
+                        if (strandedCopies.count > 0) {
+                            "${Formatters.bytes(strandedCopies.measuredBytes)} left over. Copies are deleted " +
+                                "automatically after each upload — this should be 0. Originals are never touched."
+                        } else {
+                            "Copies are deleted automatically after each upload — nothing is left over. " +
+                                "Originals are never touched."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (strandedCopies.count > 0) {
+                        OutlinedButton(onClick = { selectedTool = "LOCAL_COPIES" }) {
+                            Text("Review and clear app copies only")
+                        }
                     }
                 }
             }
 
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Thumbnail preparation queue", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        "$thumbnailQueueCount queued + running",
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        thumbnailQueueEstimate,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Thumbnail preparation queue", style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            "$thumbnailQueueCount queued + running",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            thumbnailQueueEstimate,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    TextButton(onClick = { selectedTool = "QUEUE" }) { Text("View queue") }
                 }
             }
 
             Text(
-                "Thumbnail previews are included here for selective cleanup. Use the tabs above for thumbnail generation rules, sorting, bulk actions and every queue control.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = if (androidLayout) 2 else Int.MAX_VALUE,
-                overflow = if (androidLayout) TextOverflow.Ellipsis else TextOverflow.Clip
+                "Individual files",
+                style = MaterialTheme.typography.titleMedium
             )
-            Row(
-                modifier = Modifier.then(if (androidLayout) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(onClick = { confirmClearAllCache = true }) {
-                    Text("Clear all app cache", maxLines = 1, softWrap = false)
-                }
-                OutlinedButton(onClick = { confirmClearThumbnailCache = true }) {
-                    Text("Clear thumbnail cache", maxLines = 1, softWrap = false)
-                }
-            }
+            Text(
+                "Search, filter by type, sort and browse by folder to pick individual cached files.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
             OutlinedTextField(
                 value = searchInput,
@@ -677,27 +892,9 @@ fun CacheManagerScreen(
                 }
             }
 
-            if (summary.untrackedBytes > 0L) {
-                Spacer(Modifier.height(8.dp))
-                Card {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Other app-managed cache", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "${Formatters.bytes(summary.untrackedBytes)} · temporary working files and Telegram-managed downloads",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            "These files are not individually indexed, so they cannot be selected one by one here.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedButton(onClick = { confirmUntracked = true }) {
-                            Text("Clear other cache")
-                        }
-                    }
-                }
-            }
+            // The old "Other app-managed cache" card is gone: those bytes are
+            // the checklist's Downloaded pile above, with the same Clear
+            // action and confirmation (confirmUntracked).
             Spacer(Modifier.height(24.dp))
                     }
                     DesktopScrollEdgeControls(
@@ -718,7 +915,7 @@ fun CacheManagerScreen(
             onDismissRequest = { confirmClearAllCache = false },
             title = { Text("Clear all app cache?") },
             text = {
-                Text("This clears the app-managed preview, stream and temporary cache. It does not delete original Telegram files or thumbnail queue jobs.")
+                Text("This clears preview copies, stream cache, temp files and Telegram-managed downloads. Thumbnails are cleared separately with their own Clear. It never deletes originals in their real place, Telegram cloud files, Downloads or Available Offline files. A cleared file downloads again only when you open it.")
             },
             confirmButton = {
                 Button(onClick = {
@@ -737,7 +934,7 @@ fun CacheManagerScreen(
             onDismissRequest = { confirmClearThumbnailCache = false },
             title = { Text("Clear thumbnail cache?") },
             text = {
-                Text("This removes generated thumbnail previews. It does not delete the original media or cancel queued thumbnail jobs.")
+                Text("This removes generated thumbnail previews only. It never deletes the original media, Telegram cloud files, Downloads or Available Offline files, and it does not cancel queued thumbnail jobs. Thumbnails are generated again when needed while browsing.")
             },
             confirmButton = {
                 Button(onClick = {
@@ -756,7 +953,7 @@ fun CacheManagerScreen(
             onDismissRequest = { confirmRemove = false },
             title = { Text("Remove selected cache?") },
             text = {
-                Text("Only the selected cache entries and the contents of selected folders will be removed. Original Telegram files are not deleted.")
+                Text("Only the selected cache entries and the contents of selected folders will be removed. It never deletes originals in their real place, Telegram cloud files, Downloads or Available Offline files. A removed file downloads again only when you open it.")
             },
             confirmButton = {
                 Button(
@@ -792,9 +989,9 @@ fun CacheManagerScreen(
     if (confirmUntracked) {
         AlertDialog(
             onDismissRequest = { confirmUntracked = false },
-            title = { Text("Clear other app-managed cache?") },
+            title = { Text("Clear downloaded & streamed files?") },
             text = {
-                Text("This removes temporary working files and Telegram-managed downloaded cache. Wait until active downloads and transfers finish first. Original files and thumbnail previews are not deleted.")
+                Text("This removes temporary working files and Telegram-managed downloaded cache. Wait until active downloads and transfers finish first. It never deletes originals in their real place, Telegram cloud files, Downloads, Available Offline files or thumbnail previews. A cleared file downloads again only when you open it.")
             },
             confirmButton = {
                 Button(onClick = {
@@ -809,10 +1006,67 @@ fun CacheManagerScreen(
                             busy = false
                         }
                     }
-                }) { Text("Clear other cache") }
+                }) { Text("Clear downloaded") }
             },
             dismissButton = {
                 TextButton(onClick = { confirmUntracked = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    confirmClearPile?.let { pileKey ->
+        val pile = piles.firstOrNull { it.key == pileKey }
+        AlertDialog(
+            onDismissRequest = { confirmClearPile = null },
+            title = { Text("Clear ${pile?.name ?: "cache"}?") },
+            text = {
+                Text(
+                    "This clears ${pile?.name?.lowercase() ?: "this cache"} (${Formatters.bytes(pile?.bytes ?: 0L)}). " +
+                        "It never deletes originals in their real place, Telegram cloud files, Downloads or " +
+                        "Available Offline files. A cleared file downloads again only when you open it."
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        confirmClearPile = null
+                        pileKey.let { clearPile(it) }
+                    }
+                ) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearPile = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (confirmClearSelectedPiles) {
+        AlertDialog(
+            onDismissRequest = { confirmClearSelectedPiles = false },
+            title = { Text("Clear selected piles?") },
+            text = {
+                Text(
+                    "This clears the ${selectedPiles.size} ticked piles (${Formatters.bytes(selectedPileBytes)}). " +
+                        "Unticked piles stay. If Downloaded & streamed files is ticked, wait until active downloads " +
+                        "and transfers finish first. It never deletes originals in their real place, Telegram cloud files, " +
+                        "Downloads or Available Offline files. A cleared file downloads again only when you open it."
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        confirmClearSelectedPiles = false
+                        // Snapshot the tick set: clearPile unticks as it goes.
+                        val keys = selectedPiles.toList()
+                        keys.forEach { clearPile(it) }
+                        selectedPiles = emptySet()
+                    }
+                ) { Text("Clear selected") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearSelectedPiles = false }) { Text("Cancel") }
             }
         )
     }
