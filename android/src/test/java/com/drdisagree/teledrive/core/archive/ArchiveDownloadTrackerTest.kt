@@ -216,6 +216,60 @@ class ArchiveDownloadTrackerTest {
     }
 
     @Test
+    fun `beginQueued inserts a queued row and start flips it to running`() = runBlocking {
+        // vc189 Note 28: the record is born QUEUED at acceptance and only
+        // becomes RUNNING when the download actually starts.
+        val id = tracker.beginQueued("small.dat", 6_000_000L)
+        assertNotNull(id)
+        val queued = dao.byId(id!!)!!
+        assertEquals(TransferType.ARCHIVE_DOWNLOAD, queued.type)
+        assertEquals(TransferState.QUEUED, queued.state)
+        assertEquals("small.dat", queued.displayName)
+
+        assertTrue(tracker.start(id))
+        assertEquals(TransferState.RUNNING, dao.byId(id)!!.state)
+
+        tracker.complete(id, "/downloads/small.dat")
+        assertEquals(TransferState.COMPLETED, dao.byId(id)!!.state)
+    }
+
+    @Test
+    fun `start refuses a row the user stopped while it was queued`() = runBlocking {
+        // vc189 Note 28: pause/cancel from Transfers can now land on a
+        // QUEUED archive row; the conditional flip must not land and the
+        // tracker must tell the caller not to run the download.
+        val cancelledId = tracker.beginQueued("cancelled.dat", 10L)!!
+        dao.setState(cancelledId, TransferState.CANCELLED, 1L)
+        assertEquals(false, tracker.start(cancelledId))
+        assertEquals(TransferState.CANCELLED, dao.byId(cancelledId)!!.state)
+
+        val pausedId = tracker.beginQueued("paused.dat", 10L)!!
+        dao.setState(pausedId, TransferState.PAUSED, 1L)
+        assertEquals(false, tracker.start(pausedId))
+        assertEquals(TransferState.PAUSED, dao.byId(pausedId)!!.state)
+
+        // A deleted row (cancel tap followed by the history delete) also
+        // refuses: there is nothing left to run for.
+        assertEquals(false, tracker.start("no-such-row"))
+    }
+
+    @Test
+    fun `abandonQueued cancels only a still-queued row`() = runBlocking {
+        // vc189 Note 28: dropped/abandoned requests land CANCELLED;
+        // started or terminated rows are never touched.
+        val queuedId = tracker.beginQueued("dropped.dat", 10L)!!
+        tracker.abandonQueued(queuedId)
+        awaitTrue("queued row abandoned to CANCELLED") {
+            dao.byId(queuedId)!!.state == TransferState.CANCELLED
+        }
+
+        val runningId = tracker.begin("running.dat", 10L)!!
+        tracker.abandonQueued(runningId)
+        delay(250)
+        assertEquals(TransferState.RUNNING, dao.byId(runningId)!!.state)
+    }
+
+    @Test
     fun `null record ids are no-ops and the NoOp reporter never tracks`() = runBlocking {
         tracker.attach(null, Job())
         tracker.progress(null, 100L)

@@ -49,6 +49,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1075,5 +1076,200 @@ class AndroidArchiveQueueTest {
                     it.displayName == "one.bin" && it.state == TransferState.COMPLETED
                 }
         }
+    }
+
+    /**
+     * vc189 Note 28 regression — Pranto's field sequence, encoded:
+     * (1) a large entry is tapped to VIEW and its extraction holds the
+     * archive extraction gate; (2)/(3) while it loads, Download is tapped
+     * on other entries (a generic .dat and an image — the failure was
+     * universal across entry types); (4) the load is abandoned (the
+     * preview is dismissed, as his Back presses did); (5) the downloads
+     * must still arrive in Transfers and complete.
+     *
+     * The seam assertion is step (2): under the records-at-start design
+     * the tapped downloads had NO Transfers row for as long as the gate
+     * was held (and none ever, once the viewer went away) even though the
+     * "Downloading…" toast had fired. With record-at-acceptance each tap
+     * has a QUEUED row immediately, and after the abandon both downloads
+     * run to COMPLETED.
+     */
+    @Test
+    fun `downloads tapped during a long preview load are visible at once and complete after the load is abandoned`() {
+        val entries = listOf(
+            "big.png" to ByteArray(128 * 1024) { 7 },
+            "small.dat" to ByteArray(64) { 1 },
+            "pic.jpg" to ByteArray(64) { 2 }
+        )
+        val zipBytes = archiveZipBytes(entries)
+        // Holds every remote read once armed, so the big entry's preview
+        // extraction stays in flight — holding the extraction gate — for
+        // exactly as long as the test wants.
+        val readsArmed = AtomicBoolean(false)
+        val readHeld = CountDownLatch(1)
+        val releaseReads = CountDownLatch(1)
+        val telegram = archiveFakeTelegram(zipBytes, onReadPart = {
+            if (readsArmed.get()) {
+                readHeld.countDown()
+                releaseReads.await(30, TimeUnit.SECONDS)
+            }
+        })
+        val writer = RecordingDownloadWriter()
+        val transferDao = FakeTransferDao()
+        val tracker = ArchiveDownloadTracker(transferDao.dao, ArchiveExtractionJobs())
+        val (viewModel, file) = buildViewModel(
+            zipBytes, writer, tracker, telegram = telegram
+        )
+        rule.setContent { MaterialTheme { } }
+        val messages = CopyOnWriteArrayList<UiText>()
+        val scope = CoroutineScope(Dispatchers.Default)
+        scope.launch { viewModel.messages.collect { messages += it } }
+        awaitListing(viewModel, file)
+
+        // (1) View the large entry; its extraction goes in flight and holds.
+        readsArmed.set(true)
+        viewModel.previewArchiveEntry(file, 0)
+        assertTrue(
+            "preview extraction never reached a held read",
+            readHeld.await(15, TimeUnit.SECONDS)
+        )
+
+        // (2)/(3) Download two other entries, of two different types,
+        // while the load holds the gate.
+        viewModel.downloadArchiveEntry(file, 1)
+        viewModel.downloadArchiveEntry(file, 2)
+
+        // Both taps are visible in Transfers AT ONCE, as QUEUED rows —
+        // the assertion the old design fails (it created no row until a
+        // download actually started, which the held gate prevented).
+        waitUntil("both downloads have QUEUED records while the preview load holds the gate") {
+            transferDao.rows.values.filter {
+                it.displayName == "small.dat" || it.displayName == "pic.jpg"
+            }.let { rows ->
+                rows.size == 2 && rows.all { it.state == TransferState.QUEUED }
+            }
+        }
+        waitUntil("start messages emitted after the records exist") {
+            startedMessages(messages).containsAll(listOf("small.dat", "pic.jpg"))
+        }
+        assertEquals(emptyList<String>(), writer.writtenNames.toList())
+
+        // (4) Abandon the load, as his Back presses did, and let the held
+        // read return so the cancelled load can unwind and free the gate.
+        viewModel.dismissArchivePreview()
+        readsArmed.set(false)
+        releaseReads.countDown()
+
+        // (5) Both downloads now run, in tap order, to COMPLETED records.
+        waitUntil("both downloads complete after the load was abandoned") {
+            writer.writtenNames == listOf("small.dat", "pic.jpg") &&
+                transferDao.rows.values.filter {
+                    it.displayName == "small.dat" || it.displayName == "pic.jpg"
+                }.all { it.state == TransferState.COMPLETED }
+        }
+    }
+
+    /**
+     * vc189 Note 28, the session leg: the bulk Pause-all latch is
+     * process-singleton state that survives leaving and re-entering the
+     * viewer (a fresh ViewModel over the same control). A download tapped
+     * while latched used to vanish entirely — toast, no row, no start,
+     * for the rest of the session. Now it sits QUEUED and visible in the
+     * new viewer too, and Resume all lets it run.
+     */
+    @Test
+    fun `download tapped while the pause latch is set stays visible across viewer re-entry and runs after resume`() {
+        val zipBytes = archiveZipBytes(entryData.take(2))
+        val writer = RecordingDownloadWriter()
+        val transferDao = FakeTransferDao()
+        val tracker = ArchiveDownloadTracker(transferDao.dao, ArchiveExtractionJobs())
+        val control = ArchiveDownloadQueueControl()
+        val (viewModel, file) = buildViewModel(
+            zipBytes, writer, tracker, queueControl = control
+        )
+        rule.setContent { MaterialTheme { } }
+        awaitListing(viewModel, file)
+
+        // Pause all landed earlier in the session (the repository latches
+        // the archive queue control before anything else).
+        control.pauseAll()
+        viewModel.downloadArchiveEntry(file, 0)
+        waitUntil("latched download has a QUEUED record in the first viewer") {
+            transferDao.rows.values.any {
+                it.displayName == "one.bin" && it.state == TransferState.QUEUED
+            }
+        }
+        Thread.sleep(500)
+        assertEquals(emptyList<String>(), writer.writtenNames.toList())
+
+        // Leave and re-enter: a FRESH viewer over the same process state.
+        val (viewModel2, file2) = buildViewModel(
+            zipBytes, writer, tracker, queueControl = control
+        )
+        awaitListing(viewModel2, file2)
+        viewModel2.downloadArchiveEntry(file2, 1)
+        waitUntil("latched download has a QUEUED record in the re-entered viewer") {
+            transferDao.rows.values.any {
+                it.displayName == "two.bin" && it.state == TransferState.QUEUED
+            }
+        }
+
+        // Resume all releases the latch: the re-entered viewer's download runs.
+        control.resumeAll()
+        waitUntil("re-entered viewer's download completes after resume") {
+            writer.writtenNames.contains("two.bin") &&
+                transferDao.rows.values.any {
+                    it.displayName == "two.bin" && it.state == TransferState.COMPLETED
+                }
+        }
+    }
+
+    /**
+     * vc189 Note 28, the queued-row stop: a record that exists from
+     * acceptance can be cancelled from Transfers BEFORE it starts. The
+     * start flip then does not land and the download must not run — the
+     * user's stop is honoured instead of the file being saved anyway.
+     */
+    @Test
+    fun `a queued download cancelled from Transfers before it starts does not run`() {
+        val zipBytes = archiveZipBytes(entryData.take(2))
+        val downloadWriter = GatingDownloadWriter()
+        val transferDao = FakeTransferDao()
+        val tracker = ArchiveDownloadTracker(transferDao.dao, ArchiveExtractionJobs())
+        val (viewModel, file) = buildViewModel(zipBytes, downloadWriter, tracker)
+        rule.setContent { MaterialTheme { } }
+        awaitListing(viewModel, file)
+
+        // First download runs, held in the writer; the second queues.
+        viewModel.downloadArchiveEntry(file, 0)
+        assertTrue(
+            "first extraction never reached the writer",
+            downloadWriter.firstWriteEntered.await(15, TimeUnit.SECONDS)
+        )
+        viewModel.downloadArchiveEntry(file, 1)
+        waitUntil("second download has its QUEUED record") {
+            transferDao.rows.values.any {
+                it.displayName == "two.bin" && it.state == TransferState.QUEUED
+            }
+        }
+
+        // Cancel the queued row, exactly as the repository's per-record
+        // cancel does for a report-only row (state write; no job exists
+        // in the registry yet to cancel).
+        val queuedId = recordIdOf(transferDao, "two.bin")
+        runBlocking { transferDao.dao.setState(queuedId, TransferState.CANCELLED, 1L) }
+
+        downloadWriter.releaseFirstWrite.countDown()
+        waitUntil("first download completes and the queue drains") {
+            downloadWriter.writtenNames == listOf("one.bin") &&
+                viewModel.uiState.value.archiveQueuedDownloads == 0 &&
+                viewModel.uiState.value.archiveEntryBusyIndex == null
+        }
+        Thread.sleep(500)
+        assertEquals(listOf("one.bin"), downloadWriter.writtenNames.toList())
+        assertEquals(
+            TransferState.CANCELLED,
+            transferDao.rows.getValue(queuedId).state
+        )
     }
 }
