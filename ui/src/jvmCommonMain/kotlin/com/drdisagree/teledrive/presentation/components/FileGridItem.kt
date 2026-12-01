@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.domain.model.BackupState
 import com.drdisagree.teledrive.domain.model.DriveFile
 import com.drdisagree.teledrive.presentation.common.Formatters
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_content_description_available_offline
 import com.drdisagree.teledrive.resources.common_content_description_favorite
@@ -94,7 +95,7 @@ fun FileGridItem(
             }
         }
         if (!compact || location != null) {
-            Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Column(modifier = Modifier.padding(horizontal = space.sm, vertical = 6.dp)) {
                 if (!compact) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -105,7 +106,7 @@ fun FileGridItem(
                             modifier = Modifier.weight(1f)
                         )
                         if (file.isFavorite && showFavorite) {
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(space.xs))
                             Icon(
                                 imageVector = Icons.Filled.Star,
                                 contentDescription = stringResource(
@@ -116,7 +117,7 @@ fun FileGridItem(
                             )
                         }
                         if (file.isAvailableOffline) {
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(space.xs))
                             Icon(
                                 imageVector = Icons.Filled.OfflinePin,
                                 contentDescription = stringResource(

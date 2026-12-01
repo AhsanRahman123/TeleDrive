@@ -6,10 +6,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -28,6 +27,11 @@ import org.jetbrains.compose.resources.stringResource
 
 /**
  * A persistent, high-contrast selection control with a 48 dp touch target.
+ * Demo-3 form (design-system spec §4): a filled primary disc with an onPrimary
+ * check when checked — the treatment the Files rows previously opted into via
+ * [highContrast], now the checked appearance for every caller. [highContrast]
+ * is retained for call-site compatibility and still raises the desktop
+ * surface's tonal elevation when checked.
  * Android uses a lighter single-node implementation to reduce the cost of drawing
  * a checkbox over every visible tile. Desktop retains the original Material surface.
  */
@@ -39,25 +43,20 @@ fun SelectionCheckbox(
     highContrast: Boolean = false
 ) {
     val emphasized = highContrast && checked
-    val shape = RoundedCornerShape(12.dp)
-    val background = if (emphasized) {
+    val shape = CircleShape
+    val background = if (checked) {
         MaterialTheme.colorScheme.primary
     } else {
         MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
     }
-    val borderColor = if (emphasized) {
+    val borderColor = if (checked) {
         MaterialTheme.colorScheme.primary
     } else {
         MaterialTheme.colorScheme.outlineVariant
     }
-    val iconTint = if (emphasized) MaterialTheme.colorScheme.onPrimary
-    else if (checked) MaterialTheme.colorScheme.primary
+    val iconTint = if (checked) MaterialTheme.colorScheme.onPrimary
     else MaterialTheme.colorScheme.onSurface
-    val icon = when {
-        emphasized -> Icons.Filled.Check
-        checked -> Icons.Filled.CheckBox
-        else -> Icons.Filled.CheckBoxOutlineBlank
-    }
+    val icon = if (checked) Icons.Filled.Check else Icons.Filled.CheckBoxOutlineBlank
     val description = stringResource(
         if (checked) Res.string.common_content_description_selected else Res.string.common_select
     )
@@ -88,7 +87,7 @@ fun SelectionCheckbox(
             modifier = modifier.size(48.dp),
             shape = shape,
             color = background,
-            contentColor = if (emphasized) MaterialTheme.colorScheme.onPrimary
+            contentColor = if (checked) MaterialTheme.colorScheme.onPrimary
             else MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(1.dp, borderColor),
             tonalElevation = if (emphasized) 4.dp else 2.dp

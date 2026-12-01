@@ -27,6 +27,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.domain.model.DriveFolder
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_content_description_available_offline
 import com.drdisagree.teledrive.resources.common_content_description_favorite
@@ -62,7 +63,10 @@ fun FolderRow(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 8.dp),
+            .padding(
+                horizontal = space.md,
+                vertical = if (compact) space.xs else space.sm
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (showSelectionCheckbox && (selectionMode || selected)) {
@@ -70,14 +74,14 @@ fun FolderRow(
                 checked = selected,
                 onClick = onToggleSelection ?: onClick,
                 highContrast = prominentSelectionCheckbox,
-                modifier = Modifier.padding(end = 4.dp)
+                modifier = Modifier.padding(end = space.xs)
             )
         }
         Box(
             modifier = Modifier
                 .size(if (compact) 38.dp else 48.dp)
                 .clip(MaterialTheme.shapes.medium)
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                .background(MaterialTheme.colorScheme.surfaceContainer),
             contentAlignment = Alignment.Center
         ) {
             Icon(

@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.domain.model.DriveFile
 import com.drdisagree.teledrive.presentation.common.Formatters
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_content_description_available_offline
 import com.drdisagree.teledrive.resources.common_content_description_favorite
@@ -73,7 +74,10 @@ fun FileListItem(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 12.dp, vertical = if (compact) 4.dp else if (prominent) 12.dp else 8.dp),
+            .padding(
+                horizontal = space.md,
+                vertical = if (compact) space.xs else if (prominent) space.md else space.sm
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (showSelectionCheckbox && (selectionMode || selected)) {
@@ -81,7 +85,7 @@ fun FileListItem(
                 checked = selected,
                 onClick = onToggleSelection ?: onClick,
                 highContrast = prominentSelectionCheckbox,
-                modifier = Modifier.padding(end = 4.dp)
+                modifier = Modifier.padding(end = space.xs)
             )
         }
         Box {
@@ -157,10 +161,10 @@ fun FileListItem(
             )
         }
         if (status != null) {
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(space.sm))
             status()
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(space.sm))
         BackupStateBadge(file = file)
     }
 }
