@@ -682,8 +682,16 @@ class ArchiveEntryThumbnailStoreTest {
         val cacheDir = Files.createTempDirectory("archive-thumbs-slowvideo").toFile()
         try {
             val content = "fake mp4 bytes".toByteArray()
+            // The pad entry pushes the entry data and the central directory
+            // into different 512 KiB buffer windows of the session's
+            // BufferedMediaByteSource: without it the whole tiny zip is
+            // served by ONE telegram read (listing and extraction share the
+            // chunk), and the readCalls >= 2 pin below could never hold.
             val telegram = SlowTelegram(
-                storedZip(listOf("clip.mp4" to content)), delayMs = 400
+                storedZip(
+                    listOf("clip.mp4" to content, "pad.bin" to ByteArray(600 * 1024))
+                ),
+                delayMs = 400
             )
             val store = ArchiveEntryThumbnailStore.forCacheDir(
                 cacheDir, service(telegram.client), videoFetchTimeoutMs = 100
@@ -893,15 +901,27 @@ class ArchiveEntryThumbnailStoreTest {
         try {
             val image = "fake jpg bytes".toByteArray()
             val video = "fake mp4 bytes".toByteArray()
+            // The pad entry (index 1) pushes clip.mp4 (index 2) more than
+            // the byte source's 512 KiB buffer window away from pic.jpg:
+            // without it the lazy pic.jpg fetch buffers the WHOLE tiny zip
+            // in the session, and the force-generate fetches below are
+            // served from that chunk with zero new telegram reads — the
+            // re-read pin could never observe the retry it exists to prove.
             val telegram = CountingTelegram(
-                storedZip(listOf("pic.jpg" to image, "clip.mp4" to video))
+                storedZip(
+                    listOf(
+                        "pic.jpg" to image,
+                        "pad.bin" to ByteArray(600 * 1024),
+                        "clip.mp4" to video
+                    )
+                )
             )
             val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
             val imageKey = ArchiveEntryThumbnailPolicy.cacheKey(
                 "file-1", 0, image.size.toLong(), image.size.toLong(), 0
             )
             val videoKey = ArchiveEntryThumbnailPolicy.cacheKey(
-                "file-1", 1, video.size.toLong(), video.size.toLong(), 0
+                "file-1", 2, video.size.toLong(), video.size.toLong(), 0
             )
 
             // The lazy path tries the image once and fails (host decode) —
@@ -923,7 +943,7 @@ class ArchiveEntryThumbnailStoreTest {
                 driveFile(),
                 listOf(
                     ArchiveThumbnailEntryRef(0, "pic.jpg", image.size.toLong(), image.size.toLong(), 0),
-                    ArchiveThumbnailEntryRef(1, "clip.mp4", video.size.toLong(), video.size.toLong(), 0)
+                    ArchiveThumbnailEntryRef(2, "clip.mp4", video.size.toLong(), video.size.toLong(), 0)
                 ),
                 ArchiveBatchMode.SELECTION
             )
@@ -1003,7 +1023,17 @@ class ArchiveEntryThumbnailStoreTest {
         val cacheDir = Files.createTempDirectory("archive-thumbs-forcegen-pin").toFile()
         try {
             val image = "fake jpg bytes".toByteArray()
-            val telegram = SlowTelegram(storedZip(listOf("pic.jpg" to image)), delayMs = 400)
+            // Pad entry: see the slow-video test — it separates the entry
+            // data from the central directory by more than the byte source's
+            // 512 KiB buffer window, so the fetch performs a second telegram
+            // read (the readCalls >= 2 pin below) instead of serving the
+            // extraction from the listing's chunk.
+            val telegram = SlowTelegram(
+                storedZip(
+                    listOf("pic.jpg" to image, "pad.bin" to ByteArray(600 * 1024))
+                ),
+                delayMs = 400
+            )
             val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
             val key = ArchiveEntryThumbnailPolicy.cacheKey(
                 "file-1", 0, image.size.toLong(), image.size.toLong(), 0
@@ -1294,7 +1324,11 @@ class ArchiveEntryThumbnailStoreTest {
             w32(0); w32(entrySize); w32(entrySize); w16(name.size)
             w16(0); w16(0); w16(0); w16(0); w32(0); w32(0)
             raf.write(name)
-            w32(0x05054b50); w16(0); w16(0); w16(1); w16(1)
+            // The real End Of Central Directory signature (PK\x05\x06);
+            // 0x05054b50 here wrote PK\x05\x05, which no ZIP reader can
+            // find — the store correctly answered EXTRACT:NOT_A_ZIP and
+            // the partial-fetch routing below was never exercised.
+            w32(0x06054b50); w16(0); w16(0); w16(1); w16(1)
             w32(cdSize); w32(cdOffset); w16(0)
         }
     }
