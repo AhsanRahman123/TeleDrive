@@ -1477,11 +1477,19 @@ class ArchiveEntryThumbnailStoreTest {
             assertEquals("cached lrc was re-read", readsAfterFirst, telegram.readCalls.get())
 
             // No companion in the archive: null, and the "none" is persisted.
+            // This is a DIFFERENT archive, so it gets its own archive id —
+            // reusing "file-1" would give solo.mp3 the exact cache key of
+            // Music/song.mp3 above (same id, index, size, compressed size
+            // and modified time), and its ask would be served the first
+            // archive's .lrc sidecar instead of testing the no-companion
+            // path at all. Distinct archives carry distinct ids everywhere
+            // else in this file (file-A/file-B) for the same reason.
             val telegram2 = CountingTelegram(storedZip(listOf("solo.mp3" to song)))
             val store2 = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram2.client))
             assertNull(
                 store2.syncedLyricsText(
-                    driveFile(), entryIndex = 0, entryName = "solo.mp3",
+                    driveFile(id = "file-2", remoteFileId = "remote-2"),
+                    entryIndex = 0, entryName = "solo.mp3",
                     sizeBytes = song.size.toLong(),
                     compressedBytes = song.size.toLong(),
                     modifiedAtMillis = 0
