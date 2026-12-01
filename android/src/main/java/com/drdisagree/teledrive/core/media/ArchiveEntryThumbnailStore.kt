@@ -29,6 +29,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -485,7 +486,7 @@ class ArchiveEntryThumbnailStore private constructor(
      *
      * Progress is published on [generationProgress] until the run settles.
      */
-    fun generateBatch(
+    internal fun generateBatch(
         archiveFile: DriveFile,
         entries: List<ArchiveThumbnailEntryRef>,
         mode: ArchiveBatchMode,
