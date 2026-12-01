@@ -22,6 +22,8 @@ import com.drdisagree.teledrive.core.media.ThumbnailModel
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.presentation.components.FileTypePlaceholder
+import com.drdisagree.teledrive.presentation.components.typeLabelFontSizeSp
+import com.drdisagree.teledrive.presentation.components.typePlaceholderIconSizeDp
 
 /** The category comes from the file name because a transfer can outlive its file record. */
 @Composable
@@ -52,12 +54,15 @@ fun TransferThumbnail(
                 onError = { failed = true }
             )
         } else {
+            // vc189 Note 18: same shared TypeLabelSizing rule as every other
+            // layout, keyed on this 44 dp slot (was a fixed 9 sp).
             FileTypePlaceholder(
                 name = transfer.displayName,
                 mimeType = mimeType,
                 category = category,
-                iconSize = 16.dp,
-                labelSize = 9.sp
+                iconSize = typePlaceholderIconSizeDp(44f).dp,
+                labelSize = (typeLabelFontSizeSp(44f) ?: 12f).sp,
+                showLabel = typeLabelFontSizeSp(44f) != null
             )
         }
     }

@@ -120,6 +120,9 @@ fun FileTypePlaceholder(
             // Note 13: the type label is a filled chip — primary background,
             // onPrimary bold labelSmall text, extraSmall corners — under the
             // category icon. The label text itself (fileTypeLabel) is unchanged.
+            // vc189 Note 18: the chip's padding scales with the label size
+            // (callers pass a size from the shared TypeLabelSizing rule), so a
+            // bigger label keeps proportional breathing room in its chip.
             Surface(
                 shape = MaterialTheme.shapes.extraSmall,
                 color = MaterialTheme.colorScheme.primary,
@@ -131,7 +134,10 @@ fun FileTypePlaceholder(
                         fontSize = labelSize,
                         fontWeight = FontWeight.Bold
                     ),
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                    modifier = Modifier.padding(
+                        horizontal = (labelSize.value * 0.45f).dp,
+                        vertical = (labelSize.value * 0.12f).dp
+                    ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

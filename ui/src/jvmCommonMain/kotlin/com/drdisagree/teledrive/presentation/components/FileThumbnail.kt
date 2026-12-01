@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.drdisagree.teledrive.core.files.MimeTypes
 import com.drdisagree.teledrive.core.media.ThumbnailModel
@@ -80,14 +81,22 @@ fun FileThumbnail(
             // No thumbnail (or it failed to load): the placeholder names the
             // file type under the category icon. Very small slots (the 38.dp
             // compact list thumb) keep the plain icon — there is no room for
-            // a readable label.
-            val showTypeLabel = shortestSide >= TYPE_LABEL_MIN_SIDE
+            // a readable label. vc189 Note 18: the label and icon sizes come
+            // from the shared TypeLabelSizing rule, so grid tiles (100+ dp)
+            // get a proportionally big label and list tiles scale with their
+            // slot, under the same rule as every other layout.
+            val labelSizeSp = typeLabelFontSizeSp(shortestSide.value)
             FileTypePlaceholder(
                 name = file.name,
                 mimeType = file.mimeType,
                 category = file.category,
-                iconSize = if (showTypeLabel) 22.dp else 28.dp,
-                showLabel = showTypeLabel
+                iconSize = if (labelSizeSp != null) {
+                    typePlaceholderIconSizeDp(shortestSide.value).dp
+                } else {
+                    28.dp
+                },
+                labelSize = labelSizeSp?.sp ?: 11.sp,
+                showLabel = labelSizeSp != null
             )
         }
 
@@ -124,4 +133,3 @@ fun FileThumbnail(
 private val SCRIM = Color.Black.copy(alpha = 0.45f)
 private const val BADGE_RATIO = 0.34f
 private val DURATION_MIN_SIDE = 72.dp
-private val TYPE_LABEL_MIN_SIDE = 44.dp

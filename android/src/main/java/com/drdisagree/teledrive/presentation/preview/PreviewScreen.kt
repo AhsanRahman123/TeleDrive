@@ -160,6 +160,8 @@ import com.drdisagree.teledrive.presentation.components.SortMenu
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.components.RenameDialog
 import com.drdisagree.teledrive.presentation.components.FileTypePlaceholder
+import com.drdisagree.teledrive.presentation.components.typeLabelFontSizeSp
+import com.drdisagree.teledrive.presentation.components.typePlaceholderIconSizeDp
 import com.drdisagree.teledrive.presentation.transfers.MediaViewerPresence
 import com.drdisagree.teledrive.presentation.components.iconFor
 import androidx.compose.ui.layout.ContentScale
@@ -2341,13 +2343,19 @@ private fun ArchiveRow(
             } else {
                 // No thumbnail for this entry: the placeholder names the type
                 // (jpg, pdf, mp4, ...) under the category icon, like every
-                // other no-thumbnail placeholder in the app.
+                // other no-thumbnail placeholder in the app. vc189 Note 18:
+                // icon and label sizes come from the shared TypeLabelSizing
+                // rule keyed on this row's slot size, so the label scales
+                // with the Small/Medium/Big thumbnail switcher like every
+                // other layout (was a fixed 8 sp — the too-small tag in the
+                // field report).
                 FileTypePlaceholder(
                     name = node.name,
                     mimeType = MimeTypes.fromFileName(node.name),
                     category = FileCategory.fromMimeType(MimeTypes.fromFileName(node.name)),
-                    iconSize = 16.dp,
-                    labelSize = 8.sp
+                    iconSize = typePlaceholderIconSizeDp(thumbnailSize.slotDp.toFloat()).dp,
+                    labelSize = (typeLabelFontSizeSp(thumbnailSize.slotDp.toFloat()) ?: 12f).sp,
+                    showLabel = typeLabelFontSizeSp(thumbnailSize.slotDp.toFloat()) != null
                 )
             }
         }
