@@ -11,6 +11,8 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.SavedStateHandle
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Held in saved state: some devices destroy the activity behind the player, which would reset the
@@ -33,28 +35,82 @@ class ListPosition(private val state: SavedStateHandle) {
 }
 
 /**
- * Each new page is another chance to reach a deep position, and scrolling to the end asks Paging
- * for the next one.
+ * How long the restore waits for the layout to visibly read the restored
+ * pair before write-back goes live anyway (vc189 Note 22). The scroll call
+ * itself positions the layout, so the pair normally reads back immediately;
+ * the timeout only covers a pair the layout cannot reproduce exactly (e.g.
+ * an offset past the end of a shorter item), where the position the user
+ * actually occupies is still the right thing to write back — write-back
+ * must never stay dead for a whole visit.
+ */
+private const val RESTORE_SETTLE_TIMEOUT_MS = 1_000L
+
+/**
+ * The shared vc189 Note 22 restore: [listRestoreDecision] picks the step,
+ * the scroll is performed actively for EVERY stored value — (0, 0)
+ * included — and [onRemember] write-back stays silent until the restore
+ * has visibly settled (the layout reads the restored pair back, or the
+ * settle wait expires after a completed scroll). A foreign starting
+ * position (e.g. one a lazy state's own saver restored under a different
+ * folder's key) can therefore never be cemented into the store.
  */
 @Composable
-fun LazyGridState.rememberPosition(position: ListPosition, itemCount: Int) {
+private fun RestorePositionEffect(
+    stateKey: Any,
+    itemCount: Int,
+    endOfPagination: Boolean,
+    target: () -> Pair<Int, Int>,
+    currentPosition: () -> Pair<Int, Int>,
+    scrollToItem: suspend (index: Int, offset: Int) -> Unit,
+    onRemember: (index: Int, offset: Int) -> Unit
+) {
     var restored by remember { mutableStateOf(false) }
+    val rememberCallback = rememberUpdatedState(onRemember)
 
-    LaunchedEffect(this, itemCount, restored) {
+    LaunchedEffect(stateKey, itemCount, endOfPagination, restored) {
         if (restored || itemCount == 0) return@LaunchedEffect
-        val target = position.index
-        if (target == 0 && position.offset == 0) {
-            restored = true
-            return@LaunchedEffect
+        val (targetIndex, targetOffset) = target()
+        when (val decision = listRestoreDecision(targetIndex, targetOffset, itemCount, endOfPagination)) {
+            ListRestoreDecision.Wait -> Unit
+            is ListRestoreDecision.ScrollTo -> {
+                scrollToItem(decision.index, decision.offset)
+                if (decision.completesRestore) {
+                    val expected = decision.index to decision.offset
+                    withTimeoutOrNull(RESTORE_SETTLE_TIMEOUT_MS) {
+                        snapshotFlow { currentPosition() }.first { it == expected }
+                    }
+                    restored = true
+                }
+            }
         }
-        scrollToItem(minOf(target, itemCount - 1), position.offset)
-        if (itemCount > target) restored = true
     }
 
-    LaunchedEffect(this) {
-        snapshotFlow { firstVisibleItemIndex to firstVisibleItemScrollOffset }
-            .collect { (index, offset) -> if (restored) position.remember(index, offset) }
+    LaunchedEffect(stateKey) {
+        snapshotFlow { currentPosition() }
+            .collect { (index, offset) -> if (restored) rememberCallback.value(index, offset) }
     }
+}
+
+/**
+ * Each new page is another chance to reach a deep position, and scrolling to the end asks Paging
+ * for the next one. [endOfPagination] tells the restore that no more pages are coming, so a
+ * position saved in a since-shrunken list clamps to the last item and still completes.
+ */
+@Composable
+fun LazyGridState.rememberPosition(
+    position: ListPosition,
+    itemCount: Int,
+    endOfPagination: Boolean = false
+) {
+    RestorePositionEffect(
+        stateKey = this,
+        itemCount = itemCount,
+        endOfPagination = endOfPagination,
+        target = { position.index to position.offset },
+        currentPosition = { firstVisibleItemIndex to firstVisibleItemScrollOffset },
+        scrollToItem = { index, offset -> scrollToItem(index, offset) },
+        onRemember = { index, offset -> position.remember(index, offset) }
+    )
 }
 
 /**
@@ -68,45 +124,33 @@ fun LazyGridState.rememberPosition(position: ListPosition, itemCount: Int) {
 fun LazyGridState.rememberPosition(
     initial: Pair<Int, Int>,
     itemCount: Int,
-    onRemember: (index: Int, offset: Int) -> Unit
+    onRemember: (index: Int, offset: Int) -> Unit,
+    endOfPagination: Boolean = false
 ) {
-    var restored by remember { mutableStateOf(false) }
-    val rememberCallback = rememberUpdatedState(onRemember)
-
-    LaunchedEffect(this, itemCount, restored) {
-        if (restored || itemCount == 0) return@LaunchedEffect
-        val (target, offset) = initial
-        if (target == 0 && offset == 0) {
-            restored = true
-            return@LaunchedEffect
-        }
-        scrollToItem(minOf(target, itemCount - 1), offset)
-        if (itemCount > target) restored = true
-    }
-
-    LaunchedEffect(this) {
-        snapshotFlow { firstVisibleItemIndex to firstVisibleItemScrollOffset }
-            .collect { (index, offset) -> if (restored) rememberCallback.value(index, offset) }
-    }
+    RestorePositionEffect(
+        stateKey = this,
+        itemCount = itemCount,
+        endOfPagination = endOfPagination,
+        target = { initial },
+        currentPosition = { firstVisibleItemIndex to firstVisibleItemScrollOffset },
+        scrollToItem = { index, offset -> scrollToItem(index, offset) },
+        onRemember = onRemember
+    )
 }
 
 @Composable
-fun LazyListState.rememberPosition(position: ListPosition, itemCount: Int) {
-    var restored by remember { mutableStateOf(false) }
-
-    LaunchedEffect(this, itemCount, restored) {
-        if (restored || itemCount == 0) return@LaunchedEffect
-        val target = position.index
-        if (target == 0 && position.offset == 0) {
-            restored = true
-            return@LaunchedEffect
-        }
-        scrollToItem(minOf(target, itemCount - 1), position.offset)
-        if (itemCount > target) restored = true
-    }
-
-    LaunchedEffect(this) {
-        snapshotFlow { firstVisibleItemIndex to firstVisibleItemScrollOffset }
-            .collect { (index, offset) -> if (restored) position.remember(index, offset) }
-    }
+fun LazyListState.rememberPosition(
+    position: ListPosition,
+    itemCount: Int,
+    endOfPagination: Boolean = false
+) {
+    RestorePositionEffect(
+        stateKey = this,
+        itemCount = itemCount,
+        endOfPagination = endOfPagination,
+        target = { position.index to position.offset },
+        currentPosition = { firstVisibleItemIndex to firstVisibleItemScrollOffset },
+        scrollToItem = { index, offset -> scrollToItem(index, offset) },
+        onRemember = { index, offset -> position.remember(index, offset) }
+    )
 }

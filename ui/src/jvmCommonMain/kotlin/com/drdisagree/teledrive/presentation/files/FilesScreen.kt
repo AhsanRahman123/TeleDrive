@@ -588,8 +588,9 @@ fun FilesScreen(
     // folder's destination is destroyed when it is popped (for example by a tab
     // switch) and the store is what puts the recreated screen back at the place the
     // user left. The restore itself is the patient one: it steps down page by page
-    // as paging loads more, never scrolls when the saved place is the top, and the
-    // position is written back continuously once restored.
+    // as paging loads more, actively scrolls to the top when the saved place is
+    // (0, 0) (vc189 Note 22 — a stored top must be enforced, not assumed), and the
+    // position is written back continuously once the restore has visibly settled.
     val storedPosition = remember(selectedTabId, state.folderId) {
         workspaceViewModel.fileListPosition(selectedTabId, state.folderId) ?: (0 to 0)
     }
@@ -603,7 +604,8 @@ fun FilesScreen(
                 index,
                 offset
             )
-        }
+        },
+        endOfPagination = files.loadState.append.endOfPaginationReached
     )
     var fabVisible by remember { mutableStateOf(true) }
     val listScrolls by remember {

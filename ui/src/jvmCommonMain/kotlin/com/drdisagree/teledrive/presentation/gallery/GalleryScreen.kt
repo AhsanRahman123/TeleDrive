@@ -632,9 +632,17 @@ fun GalleryScreen(
     }
     val scrolled = if (state.viewMode == ViewMode.LIST) mediaListState else mediaGridState
     if (state.viewMode == ViewMode.LIST) {
-        mediaListState.rememberPosition(viewModel.listPosition, media.itemCount)
+        mediaListState.rememberPosition(
+            viewModel.listPosition,
+            media.itemCount,
+            endOfPagination = media.loadState.append.endOfPaginationReached
+        )
     } else {
-        mediaGridState.rememberPosition(viewModel.listPosition, media.itemCount)
+        mediaGridState.rememberPosition(
+            viewModel.listPosition,
+            media.itemCount,
+            endOfPagination = media.loadState.append.endOfPaginationReached
+        )
     }
     // Same publish-outbox coordination as Files (F1): while either media
     // list is scrolling, the drainer waits instead of invalidating the
