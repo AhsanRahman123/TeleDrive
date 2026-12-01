@@ -1,12 +1,16 @@
 package com.drdisagree.teledrive.presentation.preview
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BrokenImage
@@ -31,7 +35,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import coil3.request.ImageRequest
 import com.drdisagree.teledrive.presentation.components.EmptyState
@@ -44,9 +54,13 @@ import com.drdisagree.teledrive.resources.preview_rotate_counter_clockwise
 import com.drdisagree.teledrive.resources.preview_zoom_in
 import com.drdisagree.teledrive.resources.preview_zoom_out
 import me.saket.telephoto.zoomable.ZoomSpec
+import me.saket.telephoto.zoomable.ZoomableState
 import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableImageState
 import me.saket.telephoto.zoomable.rememberZoomableState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
@@ -63,6 +77,10 @@ import org.jetbrains.compose.resources.stringResource
  * never modified: in the in-zip viewer the transforms are for viewing only
  * and the ZIP stays untouched. Pinch zoom is NOT re-added — telephoto's
  * configuration is unchanged.
+ *
+ * vc189 Note 10 (the single amendment to this frozen viewer): the zoom
+ * in/out buttons also zoom continuously while pressed-and-held, for
+ * one-hand use; taps and everything else are behaviour-identical.
  */
 @Composable
 fun ZoomableImage(
@@ -164,18 +182,23 @@ fun ZoomableImage(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { zoomScope.launch { zoomableState.zoomBy(zoomFactor = 1.2f) } }) {
-                    Icon(
-                        imageVector = Icons.Filled.ZoomIn,
-                        contentDescription = stringResource(Res.string.preview_zoom_in)
-                    )
-                }
-                IconButton(onClick = { zoomScope.launch { zoomableState.zoomBy(zoomFactor = 1f / 1.2f) } }) {
-                    Icon(
-                        imageVector = Icons.Filled.ZoomOut,
-                        contentDescription = stringResource(Res.string.preview_zoom_out)
-                    )
-                }
+                // vc189 Note 10: the two zoom buttons additionally
+                // zoom continuously while held (see ZoomHoldButton);
+                // a tap still applies exactly the old 1.2x step.
+                ZoomHoldButton(
+                    direction = 1,
+                    icon = Icons.Filled.ZoomIn,
+                    label = stringResource(Res.string.preview_zoom_in),
+                    zoomableState = zoomableState,
+                    scope = zoomScope
+                )
+                ZoomHoldButton(
+                    direction = -1,
+                    icon = Icons.Filled.ZoomOut,
+                    label = stringResource(Res.string.preview_zoom_out),
+                    zoomableState = zoomableState,
+                    scope = zoomScope
+                )
                 IconButton(onClick = { rotationDegrees = (rotationDegrees + 270) % 360 }) {
                     Icon(
                         imageVector = Icons.Filled.Rotate90DegreesCcw,
@@ -212,6 +235,70 @@ fun ZoomableImage(
                 }
             }
         }
+    }
+}
+
+/**
+ * vc189 Note 10 — a zoom button that keeps the old tap behaviour and
+ * adds press-and-hold continuous zoom (the single amendment to this
+ * otherwise frozen viewer; the pinch engine is not touched — the hold
+ * loop only calls the same [ZoomableState.zoomBy] the tap path uses).
+ *
+ * A press released before [HOLD_ZOOM_START_DELAY_MS] is a tap and
+ * applies exactly one [HOLD_ZOOM_TAP_FACTOR] step, as the old
+ * IconButton onClick did. A press still down after that delay becomes
+ * a hold: one [holdZoomTickFactor] tick per [HOLD_ZOOM_TICK_MS] until
+ * the finger lifts or [holdZoomAtBound] reports the pinch engine's
+ * min/max scale. The visuals match the IconButtons it replaces
+ * (40 dp circle hit area, 24 dp icon, same row, same order).
+ */
+@Composable
+private fun ZoomHoldButton(
+    direction: Int,
+    icon: ImageVector,
+    label: String,
+    zoomableState: ZoomableState,
+    scope: CoroutineScope
+) {
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .semantics {
+                role = Role.Button
+                contentDescription = label
+            }
+            .pointerInput(direction) {
+                awaitEachGesture {
+                    awaitFirstDown()
+                    var held = false
+                    val holdJob = scope.launch {
+                        delay(HOLD_ZOOM_START_DELAY_MS)
+                        held = true
+                        while (isActive) {
+                            if (holdZoomAtBound(zoomableState.zoomFraction, direction)) break
+                            zoomableState.zoomBy(zoomFactor = holdZoomTickFactor(direction))
+                            delay(HOLD_ZOOM_TICK_MS)
+                        }
+                    }
+                    val up = waitForUpOrCancellation()
+                    holdJob.cancel()
+                    if (up != null && !held) {
+                        scope.launch {
+                            zoomableState.zoomBy(
+                                zoomFactor = if (direction > 0) {
+                                    HOLD_ZOOM_TAP_FACTOR
+                                } else {
+                                    1f / HOLD_ZOOM_TAP_FACTOR
+                                }
+                            )
+                        }
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(imageVector = icon, contentDescription = null)
     }
 }
 
