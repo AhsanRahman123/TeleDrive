@@ -92,7 +92,7 @@ enum class TopLevelDestination(
         Icons.Filled.Delete
     ),
     GALLERY(
-        Route.Gallery,
+        Route.Gallery(),
         Res.string.nav_gallery,
         Icons.Outlined.Photo,
         Icons.Filled.Photo,

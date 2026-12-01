@@ -111,6 +111,7 @@ import com.drdisagree.teledrive.presentation.components.keyboardCollection
 import com.drdisagree.teledrive.presentation.components.keyboardCollectionItem
 import com.drdisagree.teledrive.presentation.components.label
 import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollection
+import com.drdisagree.teledrive.presentation.gallery.GalleryTab
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
 import com.drdisagree.teledrive.presentation.platform.LocalPermissionRequester
 import com.drdisagree.teledrive.presentation.platform.LocalPlatformCapabilities
@@ -192,7 +193,7 @@ fun HomeScreen(
     onOpenBackupSettings: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenSearchCategory: (FileCategory) -> Unit,
-    onOpenGallery: () -> Unit,
+    onOpenGallery: (GalleryTab) -> Unit,
     viewModel: HomeViewModel = koinViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -339,8 +340,11 @@ fun HomeScreen(
                         onOpenDownloads = onOpenTransfers,
                         onOpenCategory = { category ->
                             when (category) {
-                                // Photos/Videos keep their Gallery route, as before.
-                                FileCategory.IMAGE, FileCategory.VIDEO -> onOpenGallery()
+                                // vc190 Note 2: Photos/Videos open Gallery
+                                // on their own tab (previously both landed
+                                // on All because the tab was never carried).
+                                FileCategory.IMAGE -> onOpenGallery(GalleryTab.PHOTOS)
+                                FileCategory.VIDEO -> onOpenGallery(GalleryTab.VIDEOS)
                                 // Every other tile opens Search with that
                                 // category's filter pre-applied, so the tile
                                 // lands on the populated category section.

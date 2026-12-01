@@ -109,7 +109,16 @@ fun AppNavHost(
                     onOpenSearchCategory = { category ->
                         navController.navigateOnce(Route.Search(category.name))
                     },
-                    onOpenGallery = { navController.navigateOnce(Route.Gallery) }
+                    onOpenGallery = { tab ->
+                        // vc190 Note 2: carry the tile's tab in the route.
+                        // navigateOnce sets no launchSingleTop, so this
+                        // always pushes a fresh Gallery entry whose
+                        // ViewModel seeds its tab from this route — even if
+                        // a Gallery entry (e.g. bottom-bar All) is already
+                        // on the back stack below, the entry the user lands
+                        // on is the new one showing the tapped tab.
+                        navController.navigateOnce(Route.Gallery(tab.name))
+                    }
                 )
             }
         }
