@@ -112,17 +112,26 @@ private data class GalleryBrowseState(
  * [GalleryMediaType.ALL] this is exactly the tab behaviour that predates the
  * filter, so the root Gallery is unchanged; inside an album (tab stuck at
  * [GalleryTab.ALL]) PHOTOS narrows to images and VIDEOS to videos.
+ *
+ * Note 37: the AUDIO tab is a first-class media section beside PHOTOS/VIDEOS,
+ * populated with [FileCategory.AUDIO] only. The ALL/ALBUMS base set stays
+ * images+videos, so the root All listing is byte-identical to before; the
+ * album media-type filter has no AUDIO value, so inside an album the audio
+ * tab's set is unreachable (the tab selector is not shown in album view).
  */
 fun mediaCategories(tab: GalleryTab, mediaType: GalleryMediaType): List<FileCategory> {
     val tabCategories = when (tab) {
         GalleryTab.PHOTOS -> listOf(FileCategory.IMAGE)
         GalleryTab.VIDEOS -> listOf(FileCategory.VIDEO)
+        GalleryTab.AUDIO -> listOf(FileCategory.AUDIO)
         else -> listOf(FileCategory.IMAGE, FileCategory.VIDEO)
     }
     val mediaTypeCategories = when (mediaType) {
         GalleryMediaType.PHOTOS -> listOf(FileCategory.IMAGE)
         GalleryMediaType.VIDEOS -> listOf(FileCategory.VIDEO)
-        GalleryMediaType.ALL -> listOf(FileCategory.IMAGE, FileCategory.VIDEO)
+        // ALL must contain every category any tab can show, AUDIO included,
+        // or the intersection below would empty that tab's listing.
+        GalleryMediaType.ALL -> listOf(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO)
     }
     return tabCategories.filter { it in mediaTypeCategories }
 }
