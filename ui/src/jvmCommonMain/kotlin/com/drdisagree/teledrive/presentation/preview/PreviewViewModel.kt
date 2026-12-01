@@ -43,6 +43,7 @@ import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.LinkMetadata
+import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
 import com.drdisagree.teledrive.domain.model.SortDirection
@@ -252,6 +253,20 @@ class PreviewViewModel(
             viewModelScope,
             SharingStarted.WhileSubscribed(5_000),
             PlayerTheme.DARK
+        )
+
+    /** vc189 Note 31: persisted transport-pill on/off for the unified player. */
+    val playerPillEnabled: StateFlow<Boolean> = settingsRepository.preferences
+        .map { it.playerPillEnabled }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    /** vc189 Note 32: persisted player icon-colour choice. */
+    val playerIconColor: StateFlow<PlayerIconColor> = settingsRepository.preferences
+        .map { it.playerIconColor }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            PlayerIconColor.THEME_DEFAULT
         )
 
     /** vc189 Note 24: persisted double-tap seek interval (seconds, >=1). */

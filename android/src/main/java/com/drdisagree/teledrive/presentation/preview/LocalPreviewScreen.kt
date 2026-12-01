@@ -180,6 +180,8 @@ fun LocalPreviewScreen(
                     controlsVisible = controlsVisible,
                     onControlsVisibilityChanged = { controlsVisible = it },
                     playerTheme = localPrefs.playerTheme,
+                    playerPillEnabled = localPrefs.playerPillEnabled,
+                    playerIconColor = localPrefs.playerIconColor,
                     doubleTapSeekSeconds = localPrefs.doubleTapSeekSeconds,
                     onDoubleTapSeekSecondsChange = { seconds ->
                         localScope.launch {

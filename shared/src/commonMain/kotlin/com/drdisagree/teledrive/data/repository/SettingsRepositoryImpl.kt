@@ -148,6 +148,12 @@ class SettingsRepositoryImpl(
                 this[PreferenceKeys.PLAYER_THEME],
                 defaults.playerTheme
             ),
+            playerPillEnabled = this[PreferenceKeys.PLAYER_PILL_ENABLED]
+                ?: defaults.playerPillEnabled,
+            playerIconColor = enumOrDefault(
+                this[PreferenceKeys.PLAYER_ICON_COLOR],
+                defaults.playerIconColor
+            ),
             doubleTapSeekSeconds = (this[PreferenceKeys.DOUBLE_TAP_SEEK_SECONDS]
                 ?: defaults.doubleTapSeekSeconds).coerceAtLeast(1),
             sortField = enumOrDefault(this[PreferenceKeys.SORT_FIELD], defaults.sortField),
@@ -247,6 +253,8 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.TEXT_PREVIEW_SCALE] = prefs.textPreviewScale
         this[PreferenceKeys.PREVIEW_BACKGROUND_MODE] = prefs.previewBackgroundMode.name
         this[PreferenceKeys.PLAYER_THEME] = prefs.playerTheme.name
+        this[PreferenceKeys.PLAYER_PILL_ENABLED] = prefs.playerPillEnabled
+        this[PreferenceKeys.PLAYER_ICON_COLOR] = prefs.playerIconColor.name
         this[PreferenceKeys.DOUBLE_TAP_SEEK_SECONDS] = prefs.doubleTapSeekSeconds.coerceAtLeast(1)
         this[PreferenceKeys.SORT_FIELD] = prefs.sortField.name
         this[PreferenceKeys.SORT_DIRECTION] = prefs.sortDirection.name

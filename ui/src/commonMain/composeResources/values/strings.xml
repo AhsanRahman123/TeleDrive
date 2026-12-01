@@ -1105,6 +1105,12 @@
     <string name="settings_player_theme_dark">Dark</string>
     <string name="settings_player_theme_light">Light</string>
     <string name="settings_player_theme_transparent">Transparent</string>
+    <string name="settings_player_pill">Player control pill</string>
+    <string name="settings_player_pill_subtitle">Show the play controls on a pill background</string>
+    <string name="settings_player_icon_color">Player icon colour</string>
+    <string name="settings_player_icon_color_theme">Theme default</string>
+    <string name="settings_player_icon_color_black">Black</string>
+    <string name="settings_player_icon_color_white">White</string>
     <string name="settings_double_tap_seek">Double-tap seek interval</string>
     <string name="settings_double_tap_seek_seconds">%1$d seconds</string>
     <string name="settings_double_tap_seek_custom">Custom</string>

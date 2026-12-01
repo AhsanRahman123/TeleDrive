@@ -125,6 +125,7 @@ import com.drdisagree.teledrive.resources.player_unmute
 import com.drdisagree.teledrive.resources.preview_back_10_seconds
 import com.drdisagree.teledrive.resources.preview_forward_10_seconds
 import com.drdisagree.teledrive.resources.preview_playback_speed
+import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.presentation.common.Formatters
 import kotlinx.coroutines.delay
@@ -159,6 +160,7 @@ fun PlayerControls(
     onPreferredSubtitleLanguage: (String) -> Unit = {},
     onSheetOpenChanged: (Boolean) -> Unit = {},
     playerTheme: PlayerTheme = PlayerTheme.DARK,
+    pillEnabled: Boolean = true,
     onSeekStepSecondsChange: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -472,6 +474,7 @@ fun PlayerControls(
                 TransportRow(
                     tokens = tokens,
                     playerTheme = playerTheme,
+                    pillEnabled = pillEnabled,
                     player = player,
                     playing = playing,
                     ended = ended,
@@ -1265,6 +1268,7 @@ private fun AudioActionButton(
 private fun TransportRow(
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
+    pillEnabled: Boolean,
     player: Player,
     playing: Boolean,
     ended: Boolean,
@@ -1278,12 +1282,21 @@ private fun TransportRow(
 ) {
     // Arc-feel (Slice 10b): the five transport controls sit in ONE grouped,
     // rounded, tinted cluster surface; buttons, order and callbacks unchanged.
-    Surface(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.extraLarge,
-        color = tokens.surface,
-        contentColor = playerContentColor(tokens, playerTheme)
-    ) {
+    // vc189 Note 31: the pill is a user option. Pill ON = the cluster sits on
+    // the Surface slab; pill OFF = the identical Row floating over the
+    // bottom scrim. Only the backdrop changes — positions, sizes, spacing
+    // and callbacks are the same either way. On the pill, the buttons' discs
+    // take the pill's own surface colour with NO alpha override: the old
+    // .copy(alpha = TRANSPORT_ALPHA) REPLACED the token's alpha with 0.7,
+    // so on a translucent pill the buttons rendered as near-opaque black
+    // discs fighting the glass (Note 31's original observation). Floating,
+    // the discs are fully transparent — glyphs only over the scrim.
+    val buttonContainer = if (pillEnabled) {
+        playerSurfaceColor(tokens, playerTheme)
+    } else {
+        Color.Transparent
+    }
+    val cluster: @Composable () -> Unit = {
     Row(
         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1293,7 +1306,7 @@ private fun TransportRow(
             enabled = hasPreviousFile,
             onClick = { onInteraction(); onPreviousFile() },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = playerSurfaceColor(tokens, playerTheme).copy(alpha = TRANSPORT_ALPHA),
+                containerColor = buttonContainer,
                 contentColor = playerContentColor(tokens, playerTheme)
             )
         ) {
@@ -1305,7 +1318,7 @@ private fun TransportRow(
                 player.seekTo((player.currentPosition - SEEK_STEP_MS).coerceAtLeast(0))
             },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = playerSurfaceColor(tokens, playerTheme).copy(alpha = TRANSPORT_ALPHA),
+                containerColor = buttonContainer,
                 contentColor = playerContentColor(tokens, playerTheme)
             )
         ) {
@@ -1328,7 +1341,7 @@ private fun TransportRow(
                 }
             },
             colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = playerSurfaceColor(tokens, playerTheme).copy(alpha = TRANSPORT_ALPHA),
+                containerColor = buttonContainer,
                 contentColor = playerContentColor(tokens, playerTheme)
             ),
             modifier = Modifier.size(PLAY_BUTTON_SIZE)
@@ -1361,7 +1374,7 @@ private fun TransportRow(
                 player.seekTo((player.currentPosition + SEEK_STEP_MS).coerceAtMost(limit))
             },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = playerSurfaceColor(tokens, playerTheme).copy(alpha = TRANSPORT_ALPHA),
+                containerColor = buttonContainer,
                 contentColor = playerContentColor(tokens, playerTheme)
             )
         ) {
@@ -1374,13 +1387,23 @@ private fun TransportRow(
             enabled = hasNextFile,
             onClick = { onInteraction(); onNextFile() },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = playerSurfaceColor(tokens, playerTheme).copy(alpha = TRANSPORT_ALPHA),
+                containerColor = buttonContainer,
                 contentColor = playerContentColor(tokens, playerTheme)
             )
         ) {
             Icon(Icons.Filled.SkipNext, contentDescription = "Next file")
         }
     }
+    }
+    if (pillEnabled) {
+        Surface(
+            modifier = modifier,
+            shape = MaterialTheme.shapes.extraLarge,
+            color = tokens.surface,
+            contentColor = playerContentColor(tokens, playerTheme)
+        ) { cluster() }
+    } else {
+        Box(modifier = modifier) { cluster() }
     }
 }
 
@@ -1554,10 +1577,10 @@ private const val SEEK_STEP_MS = 10_000L
 private const val PROGRESS_INTERVAL_MS = 250L
 private const val SEEK_TOLERANCE_MS = 500L
 // Scrim/secondary alphas now live in PlayerTokens (Slice 10a); SURFACE_ALPHA
-// and TRANSPORT_ALPHA remain as the call-site alphas applied over the token
-// surface, exactly as before.
+// remains as the call-site alpha applied over the token surface, exactly as
+// before. (vc189 Note 31 removed TRANSPORT_ALPHA: the transport discs now
+// take the pill surface colour directly, or transparent when floating.)
 private const val SURFACE_ALPHA = 0.35f
-private const val TRANSPORT_ALPHA = 0.7f
 private val THUMB_WIDTH = 5.dp
 private val THUMB_HEIGHT = 26.dp
 private val PLAY_BUTTON_SIZE = 64.dp

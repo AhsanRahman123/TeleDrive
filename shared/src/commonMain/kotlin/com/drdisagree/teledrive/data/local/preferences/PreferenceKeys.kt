@@ -59,6 +59,8 @@ object PreferenceKeys {
     val TEXT_PREVIEW_SCALE = floatPreferencesKey("text_preview_scale")
     val PREVIEW_BACKGROUND_MODE = stringPreferencesKey("preview_background_mode")
     val PLAYER_THEME = stringPreferencesKey("player_theme")
+    val PLAYER_PILL_ENABLED = booleanPreferencesKey("player_pill_enabled")
+    val PLAYER_ICON_COLOR = stringPreferencesKey("player_icon_color")
     val DOUBLE_TAP_SEEK_SECONDS = intPreferencesKey("double_tap_seek_seconds")
 
     val SORT_FIELD = stringPreferencesKey("sort_field")

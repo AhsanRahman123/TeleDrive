@@ -135,6 +135,7 @@ import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.SortDirection
 import com.drdisagree.teledrive.domain.model.LinkMetadata
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
+import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.ThumbnailSize
 import com.drdisagree.teledrive.presentation.common.CollectSnackbarMessages
@@ -257,6 +258,8 @@ fun PreviewScreen(
     val archiveSort by viewModel.archiveSort.collectAsStateWithLifecycle()
     val previewBackgroundMode by viewModel.previewBackgroundMode.collectAsStateWithLifecycle()
     val playerTheme by viewModel.playerTheme.collectAsStateWithLifecycle()
+    val playerPillEnabled by viewModel.playerPillEnabled.collectAsStateWithLifecycle()
+    val playerIconColor by viewModel.playerIconColor.collectAsStateWithLifecycle()
     val doubleTapSeekSeconds by viewModel.doubleTapSeekSeconds.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -475,6 +478,8 @@ fun PreviewScreen(
                     isActivePage = pagerState.currentPage == page,
                     previewBackgroundMode = previewBackgroundMode,
                     playerTheme = playerTheme,
+                    playerPillEnabled = playerPillEnabled,
+                    playerIconColor = playerIconColor,
                     doubleTapSeekSeconds = doubleTapSeekSeconds,
                     onDoubleTapSeekSecondsChange = viewModel::setDoubleTapSeekSeconds,
                     dataSourceFactory = dataSourceFactory,
@@ -797,6 +802,8 @@ fun PreviewScreen(
                     // Download queues behind a running extraction in the
                     // ViewModel instead of being disabled/dropped.
                     playerTheme = playerTheme,
+                    playerPillEnabled = playerPillEnabled,
+                    playerIconColor = playerIconColor,
                     doubleTapSeekSeconds = doubleTapSeekSeconds,
                     onDoubleTapSeekSecondsChange = viewModel::setDoubleTapSeekSeconds,
                     dataSourceFactory = dataSourceFactory,
@@ -875,6 +882,8 @@ private fun PreviewPage(
     isActivePage: Boolean,
     previewBackgroundMode: PreviewBackgroundMode,
     playerTheme: PlayerTheme = PlayerTheme.DARK,
+    playerPillEnabled: Boolean = true,
+    playerIconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
     doubleTapSeekSeconds: Int = 10,
     onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     dataSourceFactory: TelegramDataSourceFactory,
@@ -1022,6 +1031,8 @@ private fun PreviewPage(
                 allowBackgroundPlayback = allowBackgroundPlayback,
                 previewBackgroundMode = previewBackgroundMode,
                 playerTheme = playerTheme,
+                playerPillEnabled = playerPillEnabled,
+                playerIconColor = playerIconColor,
                 preferredAudioLanguage = preferredAudioLanguage,
                 preferredSubtitleLanguage = preferredSubtitleLanguage,
                 onPreferredAudioLanguage = onPreferredAudioLanguage,
@@ -1237,6 +1248,8 @@ private fun ArchiveEntryPreviewOverlay(
     onTextScaleChange: (Float) -> Unit = {},
     downloadBusy: Boolean = false,
     playerTheme: PlayerTheme = PlayerTheme.DARK,
+    playerPillEnabled: Boolean = true,
+    playerIconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
     doubleTapSeekSeconds: Int = 10,
     onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     dataSourceFactory: TelegramDataSourceFactory,
@@ -1328,6 +1341,8 @@ private fun ArchiveEntryPreviewOverlay(
                         controlsVisible = overlayControlsVisible,
                         onControlsVisibilityChanged = { overlayControlsVisible = it },
                         playerTheme = playerTheme,
+                        playerPillEnabled = playerPillEnabled,
+                        playerIconColor = playerIconColor,
                         doubleTapSeekSeconds = doubleTapSeekSeconds,
                         onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
                         onDownload = onDownload,
@@ -1364,6 +1379,8 @@ private fun ArchiveEntryPreviewOverlay(
                         controlsVisible = overlayControlsVisible,
                         onControlsVisibilityChanged = { overlayControlsVisible = it },
                         playerTheme = playerTheme,
+                        playerPillEnabled = playerPillEnabled,
+                        playerIconColor = playerIconColor,
                         doubleTapSeekSeconds = doubleTapSeekSeconds,
                         onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
                         onDownload = onDownload,

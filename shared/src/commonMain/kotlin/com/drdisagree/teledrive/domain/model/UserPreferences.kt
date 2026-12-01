@@ -44,6 +44,10 @@ data class UserPreferences(
     val textPreviewScale: Float = 1f,
     val previewBackgroundMode: PreviewBackgroundMode = PreviewBackgroundMode.THEME,
     val playerTheme: PlayerTheme = PlayerTheme.DARK,
+    /** vc189 Note 31: transport buttons sit on the pill surface (true) or float over the scrim (false). */
+    val playerPillEnabled: Boolean = true,
+    /** vc189 Note 32: explicit player control glyph colour; THEME_DEFAULT keeps the theme's colour. */
+    val playerIconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
     /** vc189 Note 24: double-tap seek interval in seconds (>=1, no ceiling). */
     val doubleTapSeekSeconds: Int = 10,
 

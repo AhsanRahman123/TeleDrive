@@ -33,6 +33,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
+import com.drdisagree.teledrive.resources.settings_player_pill
+import com.drdisagree.teledrive.resources.settings_player_pill_subtitle
 import com.drdisagree.teledrive.resources.settings_player_theme_transparent
 import com.drdisagree.teledrive.resources.settings_double_tap_seek
 import com.drdisagree.teledrive.resources.settings_double_tap_seek_seconds
@@ -1423,6 +1425,16 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                     PlayerTheme.TRANSPARENT -> stringResource(Res.string.settings_player_theme_transparent)
                 },
                 onClick = { showPlayerThemeDialog = true }
+            )
+        }
+        add(visible = isAndroid) {
+            SettingsSwitchRow(
+                title = stringResource(Res.string.settings_player_pill),
+                subtitle = stringResource(Res.string.settings_player_pill_subtitle),
+                checked = prefs.playerPillEnabled,
+                onChange = { value ->
+                    viewModel.update { it.copy(playerPillEnabled = value) }
+                }
             )
         }
         add(visible = isAndroid) {

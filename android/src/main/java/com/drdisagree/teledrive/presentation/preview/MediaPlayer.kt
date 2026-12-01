@@ -82,6 +82,7 @@ import coil3.compose.AsyncImage
 import com.drdisagree.teledrive.core.media.PipController
 import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
+import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import androidx.compose.ui.graphics.Brush
 import android.graphics.Bitmap
@@ -123,6 +124,8 @@ fun MediaPlayer(
     allowBackgroundPlayback: Boolean = false,
     previewBackgroundMode: PreviewBackgroundMode = PreviewBackgroundMode.THEME,
     playerTheme: PlayerTheme = PlayerTheme.DARK,
+    playerPillEnabled: Boolean = true,
+    playerIconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
     preferredAudioLanguage: String = "",
     preferredSubtitleLanguage: String = "",
     onPreferredAudioLanguage: (String) -> Unit = {},
@@ -841,6 +844,7 @@ fun MediaPlayer(
                 onPreferredAudioLanguage = onPreferredAudioLanguage,
                 onPreferredSubtitleLanguage = onPreferredSubtitleLanguage,
                 playerTheme = playerTheme,
+                pillEnabled = playerPillEnabled,
                 onSeekStepSecondsChange = onDoubleTapSeekSecondsChange
             )
         }
