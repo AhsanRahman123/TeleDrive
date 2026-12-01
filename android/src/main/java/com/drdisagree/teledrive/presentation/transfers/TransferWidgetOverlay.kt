@@ -1071,14 +1071,16 @@ private fun StripShell(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 14.dp),
+                    // vc189 Note 9: tighter horizontal rhythm to match the
+                    // compact 36 dp bar height — same children, same order.
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
                     Icons.Filled.ArrowUpward,
                     contentDescription = null,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(14.dp),
                     tint = accentCol
                 )
                 Text(
@@ -1090,7 +1092,7 @@ private fun StripShell(
                 Icon(
                     Icons.Filled.ArrowDownward,
                     contentDescription = null,
-                    modifier = Modifier.size(15.dp),
+                    modifier = Modifier.size(14.dp),
                     tint = MaterialTheme.colorScheme.secondary
                 )
                 Text(
@@ -1110,7 +1112,7 @@ private fun StripShell(
                 )
                 LinearProgressIndicator(
                     progress = { summary.overallProgress },
-                    modifier = Modifier.weight(1f).height(6.dp),
+                    modifier = Modifier.weight(1f).height(4.dp),
                     color = accentCol,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
@@ -1131,7 +1133,7 @@ private fun StripShell(
                 Icon(
                     if (panelOpen) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
                     contentDescription = stringResource(Res.string.bubble_show_transfers),
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(16.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
