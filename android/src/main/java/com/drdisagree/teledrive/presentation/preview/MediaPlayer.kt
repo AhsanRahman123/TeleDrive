@@ -564,6 +564,11 @@ fun MediaPlayer(
                     PlayerView(viewContext).apply {
                         useController = false
                         this.player = player
+                        // vc189 Note 29: the aspect mode is set at CREATION,
+                        // not only in AndroidView's update lambda — a freshly
+                        // created view must never render a frame before the
+                        // session's mode (FIT by default) has been applied.
+                        applyResizeMode(session.resizeMode)
                         setBackgroundColor(Color.TRANSPARENT)
                         setShutterBackgroundColor(Color.TRANSPARENT)
                         addOnLayoutChangeListener { changed, _, _, _, _, _, _, _, _ ->
@@ -584,13 +589,7 @@ fun MediaPlayer(
                             (subtitleAppearance.verticalPosition - DEFAULT_SUBTITLE_VERTICAL_POSITION) * view.height
                         applySubtitleAppearance(subtitleView, view.context, subtitleAppearance)
                     }
-                    val targetResizeMode = when (resizeMode) {
-                        PlayerResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        PlayerResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                        PlayerResizeMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                    }
-                    if (view.resizeMode != targetResizeMode) {
-                        view.resizeMode = targetResizeMode
+                    if (view.applyResizeMode(resizeMode)) {
                         view.requestLayout()
                     }
                 },
@@ -1023,6 +1022,25 @@ private fun averageColor(bitmap: Bitmap): ComposeColor {
 
 private const val TINT_ALPHA_DARK = 0.32f
 private const val TINT_ALPHA_LIGHT = 0.16f
+
+/**
+ * vc189 Note 29: the ONE mapping from the session's aspect mode to the
+ * Media3 surface resize mode, used at PlayerView creation AND on every
+ * update, so the two can never disagree. FIT is the session default
+ * (PlayerSession.resizeMode) — the surface letterboxes, never stretches.
+ * Returns true when the view's mode actually changed.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun PlayerView.applyResizeMode(mode: PlayerResizeMode): Boolean {
+    val target = when (mode) {
+        PlayerResizeMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        PlayerResizeMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        PlayerResizeMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+    }
+    if (resizeMode == target) return false
+    resizeMode = target
+    return true
+}
 
 private fun VideoSize.toRational(): Rational? =
     if (width > 0 && height > 0) Rational(width, height) else null

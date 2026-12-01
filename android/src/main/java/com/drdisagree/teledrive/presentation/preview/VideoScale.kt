@@ -73,12 +73,14 @@ internal fun videoScaleFactors(
     val videoW = videoWidth.toFloat()
     val videoH = videoHeight.toFloat()
 
-    val fitScale = min(stageW / videoW, stageH / videoH)
     val coverScale = max(stageW / videoW, stageH / videoH)
 
     // The picture the aspect mode renders today, before any preset scaling.
+    // vc189 Note 29: the FIT base comes from the pure fittedRect() so the
+    // rendered fit and the tested fit are the same math.
+    val fitRect = fittedRect(videoWidth, videoHeight, stageWidth, stageHeight)
     val (baseW, baseH) = when (resizeMode) {
-        PlayerResizeMode.FIT -> (videoW * fitScale) to (videoH * fitScale)
+        PlayerResizeMode.FIT -> fitRect.width to fitRect.height
         PlayerResizeMode.ZOOM -> (videoW * coverScale) to (videoH * coverScale)
         PlayerResizeMode.FILL -> stageW to stageH
     }
