@@ -65,7 +65,7 @@ class PublishOutboxWorker(
             // silent FAILURE (no backoff retry). Log it under the publish tag
             // and return retry() so the queue is rescheduled instead.
             SafeLog.e(TAG, "Publish worker run failed; scheduling a retry", e)
-            Result.retry()
+            return Result.retry()
         } finally {
             // The banner this worker posts has no other owner and no other removal
             // path: whatever made this run end — drained, retrying, failed, or an
