@@ -179,6 +179,33 @@ class TransferExecutor(
         }
     } catch (_: KeyUnavailableException) {
         TransferOutcome.Failed(messages.keyMissing)
+    } catch (cancelled: CancellationException) {
+        // vc189 Note 17 (L2): cancellation is control flow, never a failure —
+        // Pause/Cancel/pause-all depend on it propagating untouched.
+        throw cancelled
+    } catch (control: TransferControlException) {
+        // A control signal that escaped a path without its own conversion
+        // keeps its exact semantics instead of becoming a spurious failure.
+        if (control.paused) TransferOutcome.Paused else TransferOutcome.Canceled
+    } catch (error: TelegramException) {
+        // vc189 Note 17 §5.1.1: preparation (chat resolution, hashing,
+        // thumbnail, icon, manifest, staging) used to run outside every
+        // TelegramException conversion, so one throw escaped execute()
+        // entirely, killed the whole drain and left the row QUEUED forever
+        // with no error anywhere. It is now one per-transfer failure.
+        SafeLog.e(
+            TAG,
+            "Transfer execution failed: id=${transfer.id} name=${transfer.displayName}",
+            error
+        )
+        TransferOutcome.Failed(error.message, error.retryAfterSeconds)
+    } catch (error: Exception) {
+        SafeLog.e(
+            TAG,
+            "Transfer execution failed: id=${transfer.id} name=${transfer.displayName}",
+            error
+        )
+        TransferOutcome.Failed(error.message ?: error::class.simpleName ?: "Transfer failed")
     }
 
     private suspend fun cacheOrQueueUploadedThumbnail(

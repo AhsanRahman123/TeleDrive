@@ -44,8 +44,27 @@ object ApkIconExtractor {
                 }
             }
             bestEntry?.let { entry ->
-                zip.getInputStream(entry).use { stream -> stream.readBytes() }
+                // vc189 Note 17 §5.1.4: cap the read — the old unbounded
+                // readBytes() let a huge/corrupt image entry OOM the upload
+                // preparation. An icon larger than this is not an icon.
+                if (entry.size > MAX_ICON_BYTES) return@let null
+                zip.getInputStream(entry).use { stream ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0
+                    while (true) {
+                        val read = stream.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_ICON_BYTES) return@let null
+                        out.write(buffer, 0, read)
+                    }
+                    out.toByteArray()
+                }
             }
         }
     }.getOrNull()
+
+    /** Sane upper bound for a launcher icon read out of an APK (vc189 Note 17). */
+    private const val MAX_ICON_BYTES = 4 * 1024 * 1024
 }

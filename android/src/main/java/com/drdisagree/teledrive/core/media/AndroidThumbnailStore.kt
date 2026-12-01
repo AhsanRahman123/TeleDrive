@@ -345,8 +345,23 @@ class AndroidThumbnailStore(
 
     override suspend fun uploadThumbnailFile(fileId: String): File? {
         if (!settingsRepository.preferences.first().linkPreviews && isNote(fileId)) return null
+        // vc189 Note 17 §5.1.4: thumbnail generation is decoration — a throw
+        // from generate() (e.g. APK icon decoding) must degrade to "no
+        // thumbnail", never escape into the executor's preparation zone and
+        // kill the upload. Cancellation still propagates.
         val bytes = readCachedThumbnail(fileId)
-            ?: generationSemaphore.withPermit { generate(fileId, cacheResult = false) }
+            ?: try {
+                generationSemaphore.withPermit { generate(fileId, cacheResult = false) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                com.drdisagree.teledrive.core.common.SafeLog.w(
+                    "AndroidThumbnailStore",
+                    "Upload thumbnail generation failed for $fileId; uploading without one.",
+                    error
+                )
+                null
+            }
             ?: return null
         val dir = File(context.cacheDir, "upload-thumbs").apply { mkdirs() }
         val target = File(dir, "$fileId.jpg")
