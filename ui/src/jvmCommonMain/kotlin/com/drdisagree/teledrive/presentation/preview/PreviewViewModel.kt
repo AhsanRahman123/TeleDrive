@@ -432,23 +432,25 @@ class PreviewViewModel(
     }
 
     /**
-     * Abandons a request's queued record(s) (vc189 Note 28) once their ids
-     * are known: the abandon write is launched behind the acceptance
-     * mutex, so it can never land before the insert it terminates. Safe to
-     * call from non-suspending teardown paths.
+     * Abandons a request's queued record(s) (vc189 Note 28). The ids are
+     * awaited through the request's deferred, which the acceptance
+     * coroutine completes only AFTER the insert has landed — so the
+     * abandon write can never precede the insert it terminates, without
+     * holding any lock while waiting (holding the acceptance mutex here
+     * would deadlock against the acceptance coroutine that needs it to
+     * complete the deferred). Safe to call from non-suspending teardown
+     * paths.
      */
     private fun abandonRequestRecords(request: ArchiveDownloadRequest) {
         archiveAcceptanceScope.launch {
-            archiveEnqueueMutex.withLock {
-                when (request) {
-                    is ArchiveDownloadRequest.Single ->
-                        archiveDownloadReporter.abandonQueued(
-                            runCatching { request.recordId.await() }.getOrNull()
-                        )
-                    is ArchiveDownloadRequest.Batch ->
-                        runCatching { request.recordIds.await() }.getOrNull()
-                            ?.forEach { archiveDownloadReporter.abandonQueued(it) }
-                }
+            when (request) {
+                is ArchiveDownloadRequest.Single ->
+                    archiveDownloadReporter.abandonQueued(
+                        runCatching { request.recordId.await() }.getOrNull()
+                    )
+                is ArchiveDownloadRequest.Batch ->
+                    runCatching { request.recordIds.await() }.getOrNull()
+                        ?.forEach { archiveDownloadReporter.abandonQueued(it) }
             }
         }
     }
@@ -540,8 +542,7 @@ class PreviewViewModel(
      * suspending Room insert, so it runs as its own coroutine; this mutex
      * keeps concurrent taps in tap order — records created, deferreds
      * completed, message emitted — instead of interleaving at the insert's
-     * suspension points. The abandonment path takes the same mutex, so an
-     * abandon write can never land before the insert it terminates.
+     * suspension points.
      */
     private val archiveEnqueueMutex = Mutex()
 
@@ -587,22 +588,30 @@ class PreviewViewModel(
         publishArchiveQueueDepth()
         archiveAcceptanceScope.launch {
             archiveEnqueueMutex.withLock {
+                // A reporter whose beginQueued throws must not strand the
+                // request: completing with nulls degrades it to the old
+                // begin-at-start path instead of parking the run path on
+                // a deferred that would never complete.
                 when (request) {
                     is ArchiveDownloadRequest.Single -> {
                         request.recordId.complete(
-                            archiveDownloadReporter.beginQueued(
-                                request.displayName, request.sizeBytes
-                            )
+                            runCatching {
+                                archiveDownloadReporter.beginQueued(
+                                    request.displayName, request.sizeBytes
+                                )
+                            }.getOrNull()
                         )
                     }
                     is ArchiveDownloadRequest.Batch -> {
                         request.recordIds.complete(
                             request.plan.map { step ->
                                 val stepEntry = request.listing[step.entryIndex]
-                                archiveDownloadReporter.beginQueued(
-                                    archiveEntryDisplayName(stepEntry),
-                                    stepEntry.sizeBytes
-                                )
+                                runCatching {
+                                    archiveDownloadReporter.beginQueued(
+                                        archiveEntryDisplayName(stepEntry),
+                                        stepEntry.sizeBytes
+                                    )
+                                }.getOrNull()
                             }
                         )
                     }
@@ -778,7 +787,15 @@ class PreviewViewModel(
             // does not run — the finally below still releases the busy
             // mark, and no message is emitted, exactly like a per-record
             // stop of a running download.
-            recordId = request.recordId.await()
+            recordId = try {
+                request.recordId.await()
+            } catch (failure: CancellationException) {
+                // Cancelled while waiting for the acceptance record: the
+                // finally below only knows a null id, so abandon through
+                // the deferred here before propagating.
+                abandonRequestRecords(request)
+                throw failure
+            }
             if (recordId != null) {
                 if (!archiveDownloadReporter.start(recordId)) return
             } else {
@@ -1578,7 +1595,15 @@ class PreviewViewModel(
         val plan = request.plan
         var saved = 0
         // vc189 Note 28: the acceptance-time queued records for all steps.
-        val queuedIds = request.recordIds.await()
+        val queuedIds = try {
+            request.recordIds.await()
+        } catch (failure: CancellationException) {
+            // Cancelled while waiting for the acceptance records: abandon
+            // them through the deferred before propagating (the batch
+            // try/finally below was never entered).
+            abandonRequestRecords(request)
+            throw failure
+        }
         _uiState.update { it.copy(archiveBatchProgress = ArchiveBatchProgress(0, plan.size)) }
         try {
             for ((stepIndex, step) in plan.withIndex()) {
@@ -1714,7 +1739,9 @@ class PreviewViewModel(
             // QUEUED — the steps that never started (bulk abort, teardown,
             // a failed start write). Started steps' rows are RUNNING or
             // terminal here, so the conditional writes leave them alone.
-            queuedIds.forEach { archiveDownloadReporter.abandonQueued(it) }
+            // Routed through abandonRequestRecords so it also covers a
+            // batch cancelled before its ids were awaited above.
+            abandonRequestRecords(request)
             clearArchiveBusy(owner)
             _uiState.update { it.copy(archiveBatchProgress = null) }
         }
