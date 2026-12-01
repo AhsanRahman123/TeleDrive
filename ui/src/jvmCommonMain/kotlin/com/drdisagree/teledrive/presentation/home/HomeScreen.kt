@@ -34,10 +34,12 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -69,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.Role
@@ -84,6 +87,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.drdisagree.teledrive.core.telegram.TelegramConnectionState
 import com.drdisagree.teledrive.domain.model.BackupHold
 import com.drdisagree.teledrive.domain.model.BackupSessionStatus
+import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.SortDirection
 import com.drdisagree.teledrive.domain.model.StorageSlice
@@ -102,6 +106,7 @@ import com.drdisagree.teledrive.presentation.components.GroupedList
 import com.drdisagree.teledrive.presentation.components.LoadingState
 import com.drdisagree.teledrive.presentation.components.PermissionWarningCard
 import com.drdisagree.teledrive.presentation.components.chartColor
+import com.drdisagree.teledrive.presentation.components.iconFor
 import com.drdisagree.teledrive.presentation.components.keyboardCollection
 import com.drdisagree.teledrive.presentation.components.keyboardCollectionItem
 import com.drdisagree.teledrive.presentation.components.label
@@ -110,9 +115,11 @@ import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
 import com.drdisagree.teledrive.presentation.platform.LocalPermissionRequester
 import com.drdisagree.teledrive.presentation.platform.LocalPlatformCapabilities
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.app_backed_up
 import com.drdisagree.teledrive.resources.app_name
+import com.drdisagree.teledrive.resources.app_search_drive
 import com.drdisagree.teledrive.resources.backup_age_days
 import com.drdisagree.teledrive.resources.backup_age_hours
 import com.drdisagree.teledrive.resources.backup_age_minutes
@@ -135,6 +142,7 @@ import com.drdisagree.teledrive.resources.home_backup_waiting_charger
 import com.drdisagree.teledrive.resources.home_backup_waiting_wifi
 import com.drdisagree.teledrive.resources.home_cancel_backup_action
 import com.drdisagree.teledrive.resources.home_cancel_backup_title
+import com.drdisagree.teledrive.resources.home_category_downloads
 import com.drdisagree.teledrive.resources.home_choose_folders
 import com.drdisagree.teledrive.resources.home_deleted_files_kept_removal
 import com.drdisagree.teledrive.resources.home_failed_count
@@ -180,6 +188,8 @@ fun HomeScreen(
     onOpenChannels: () -> Unit,
     onOpenCollection: (CollectionType) -> Unit,
     onOpenBackupSettings: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onOpenGallery: () -> Unit,
     viewModel: HomeViewModel = koinViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -309,6 +319,37 @@ fun HomeScreen(
                     }
                 }
             }
+            item(key = "search") {
+                Column(Modifier.animateItem()) {
+                    SearchEntryPill(onClick = onOpenSearch)
+                }
+            }
+            item(key = "categories") {
+                Column(Modifier.animateItem()) {
+                    CategoryTiles(
+                        counts = remember(state.storage) {
+                            state.storage.associate { it.category to it.fileCount }
+                        },
+                        offlineBytes = state.offlineBytes,
+                        onOpenDownloads = {
+                            onOpenCollection(CollectionType.AVAILABLE_OFFLINE)
+                        },
+                        onOpenCategory = { category ->
+                            when (category) {
+                                FileCategory.IMAGE, FileCategory.VIDEO -> onOpenGallery()
+                                else -> onOpenSearch()
+                            }
+                        }
+                    )
+                }
+            }
+            if (pendingSync.visible) {
+                item(key = "pending-sync") {
+                    Column(Modifier.animateItem()) {
+                        PendingSyncCard(pending = shownSync, onSyncNow = viewModel::syncNow)
+                    }
+                }
+            }
             if (capabilities.supportsAutoBackup) {
                 item(key = "backup") {
                     Column(Modifier.animateItem()) {
@@ -322,13 +363,6 @@ fun HomeScreen(
                             onResume = viewModel::resumeBackup,
                             onCancel = { confirmCancelBackup = it }
                         )
-                    }
-                }
-            }
-            if (pendingSync.visible) {
-                item(key = "pending-sync") {
-                    Column(Modifier.animateItem()) {
-                        PendingSyncCard(pending = shownSync, onSyncNow = viewModel::syncNow)
                     }
                 }
             }
@@ -439,11 +473,17 @@ fun HomeScreen(
                     CollectionLinks(
                         showArchived = state.showArchivedSection,
                         showHidden = state.showHiddenSection,
-                        activeTransferCount = state.activeTransferCount,
                         offlineBytes = state.offlineBytes,
                         onOpenCollection = onOpenCollection,
-                        onOpenTransfers = onOpenTransfers,
                         onOpenTrash = onOpenTrash
+                    )
+                }
+            }
+            item(key = "transfers") {
+                Column(Modifier.animateItem()) {
+                    TransfersSection(
+                        activeTransferCount = state.activeTransferCount,
+                        onOpenTransfers = onOpenTransfers
                     )
                 }
             }
@@ -460,14 +500,173 @@ fun HomeScreen(
     }
 }
 
+/** Contained pill that opens the existing Search route; it is an entry, not a text field. */
+@Composable
+private fun SearchEntryPill(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = space.lg, vertical = space.md),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.Search,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.width(space.sm))
+        Text(
+            text = stringResource(Res.string.app_search_drive),
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/**
+ * Demo-2 category tiles, in the demo's order. Counts come only from the existing
+ * storage state already on this screen (per-category file counts); a category with
+ * no slice in that state shows no count rather than an invented number. Downloads
+ * has no [FileCategory]: it is the on-device files view, so it opens the existing
+ * Available Offline collection and shows the existing offline byte total.
+ */
+@Composable
+private fun CategoryTiles(
+    counts: Map<FileCategory, Int>,
+    offlineBytes: Long,
+    onOpenDownloads: () -> Unit,
+    onOpenCategory: (FileCategory) -> Unit
+) {
+    val categories = listOf(
+        FileCategory.DOCUMENT,
+        FileCategory.IMAGE,
+        FileCategory.VIDEO,
+        FileCategory.AUDIO,
+        FileCategory.ARCHIVE
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(space.sm)) {
+            CategoryTile(
+                icon = Icons.Filled.Download,
+                tint = FileCategory.OTHER.chartColor(),
+                label = stringResource(Res.string.home_category_downloads),
+                detail = if (offlineBytes > 0) Formatters.bytes(offlineBytes) else null,
+                onClick = onOpenDownloads,
+                modifier = Modifier.weight(1f)
+            )
+            CategoryTile(
+                category = categories[0],
+                count = counts[categories[0]],
+                onClick = { onOpenCategory(categories[0]) },
+                modifier = Modifier.weight(1f)
+            )
+            CategoryTile(
+                category = categories[1],
+                count = counts[categories[1]],
+                onClick = { onOpenCategory(categories[1]) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(space.sm)) {
+            categories.drop(2).forEach { category ->
+                CategoryTile(
+                    category = category,
+                    count = counts[category],
+                    onClick = { onOpenCategory(category) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryTile(
+    category: FileCategory,
+    count: Int?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    CategoryTile(
+        icon = iconFor(category),
+        tint = category.chartColor(),
+        label = category.label(),
+        detail = count?.let {
+            pluralStringResource(Res.plurals.file_count, it, it)
+        },
+        onClick = onClick,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun CategoryTile(
+    icon: ImageVector,
+    tint: Color,
+    label: String,
+    detail: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(MaterialTheme.shapes.large)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(space.md)
+    ) {
+        Icon(imageVector = icon, contentDescription = null, tint = tint)
+        Spacer(Modifier.height(space.sm))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (detail != null) {
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/**
+ * The transfers summary at the bottom of Home (Demo-2 order). Fed only by the
+ * existing active-transfer count: above zero it reports that count, at zero it
+ * shows the settled uploads/downloads line. Either way it opens Transfers.
+ */
+@Composable
+private fun TransfersSection(activeTransferCount: Int, onOpenTransfers: () -> Unit) {
+    GroupedList(horizontalPadding = 0.dp) {
+        add {
+            CollectionRow(
+                icon = Icons.Filled.SwapVert,
+                title = stringResource(Res.string.home_transfer_history),
+                subtitle = if (activeTransferCount > 0) {
+                    stringResource(Res.string.home_active_transfers, activeTransferCount)
+                } else {
+                    stringResource(Res.string.home_transfer_history_subtitle)
+                },
+                onClick = onOpenTransfers
+            )
+        }
+    }
+}
+
 @Composable
 private fun CollectionLinks(
     showArchived: Boolean,
     showHidden: Boolean,
-    activeTransferCount: Int,
     offlineBytes: Long,
     onOpenCollection: (CollectionType) -> Unit,
-    onOpenTransfers: () -> Unit,
     onOpenTrash: () -> Unit
 ) {
     GroupedList(horizontalPadding = 0.dp) {
@@ -494,18 +693,6 @@ private fun CollectionLinks(
                     onClick = { onOpenCollection(collection) }
                 )
             }
-        }
-        add {
-            CollectionRow(
-                icon = Icons.Filled.SwapVert,
-                title = stringResource(Res.string.home_transfer_history),
-                subtitle = if (activeTransferCount > 0) {
-                    stringResource(Res.string.home_active_transfers, activeTransferCount)
-                } else {
-                    stringResource(Res.string.home_transfer_history_subtitle)
-                },
-                onClick = onOpenTransfers
-            )
         }
         add {
             CollectionRow(

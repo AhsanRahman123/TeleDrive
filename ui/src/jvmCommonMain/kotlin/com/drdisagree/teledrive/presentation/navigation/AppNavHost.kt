@@ -103,7 +103,9 @@ fun AppNavHost(
                         navController.navigateOnce(
                             Route.SettingsSection(SettingsSectionType.BACKUP.name)
                         )
-                    }
+                    },
+                    onOpenSearch = { navController.navigateOnce(Route.Search) },
+                    onOpenGallery = { navController.navigateOnce(Route.Gallery) }
                 )
             }
         }

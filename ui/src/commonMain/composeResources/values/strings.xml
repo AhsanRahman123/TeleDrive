@@ -304,6 +304,7 @@
     <string name="home_queued_uploads_discarded_files">Queued uploads are discarded. Files already uploaded stay in Telegram, and you can start the backup again later.</string>
     <string name="home_saving_changes">Saving changes to Telegram</string>
     <string name="home_saving_folder_changes">Folder changes waiting</string>
+    <string name="home_category_downloads">Downloads</string>
     <string name="home_scan_now">Scan now</string>
     <string name="home_scanning">Scanning…</string>
     <string name="home_sync_now">Sync now</string>
