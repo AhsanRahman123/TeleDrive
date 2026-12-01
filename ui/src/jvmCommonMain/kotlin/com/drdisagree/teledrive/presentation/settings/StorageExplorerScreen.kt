@@ -175,7 +175,14 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                         entry.rootId == currentRootId && entry.parentPath == currentPath
                     }
                 } else if (showAllFiles) {
-                    snapshot.entries.asSequence()
+                    // vc189 Note 13 (H5): the flat "all" view lists FILES
+                    // only. Directory rows carry subtree aggregates; mixing
+                    // them with their own children made the visible rows
+                    // count the same bytes up to 5x even though the headline
+                    // total counts each file once. Directory aggregates
+                    // remain only in folder-navigation mode above, where a
+                    // row's children are not also listed.
+                    snapshot.entries.asSequence().filter { entry -> !entry.isDirectory }
                 } else {
                     emptySequence()
                 }
@@ -286,7 +293,8 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    "Overlapping locations are counted once; folder sizes include their contents.",
+                    "Overlapping locations are counted once; sizes are the space files " +
+                        "really take on this device. Folder sizes include their contents.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
