@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.data.repository
 
+import com.drdisagree.teledrive.core.archive.ArchiveDownloadQueueControl
 import com.drdisagree.teledrive.core.archive.ArchiveExtractionJobs
 import com.drdisagree.teledrive.core.common.AppError
 import com.drdisagree.teledrive.core.common.AppResult
@@ -44,7 +45,12 @@ class TransferRepositoryImpl(
     private val validateUpload: ValidateUploadUseCase,
     private val storageInspector: StorageInspector,
     private val backupSessionTracker: BackupSessionTracker,
-    private val archiveExtractionJobs: ArchiveExtractionJobs
+    private val archiveExtractionJobs: ArchiveExtractionJobs,
+    // vc188 Note 4: bulk pause/cancel signal for the archive viewer's queue.
+    // Defaulted so existing direct constructions (tests) keep compiling; in
+    // production Koin injects the transferEngineModule singleton, the same
+    // instance PreviewViewModel reads.
+    private val archiveQueueControl: ArchiveDownloadQueueControl = ArchiveDownloadQueueControl()
 ) : TransferRepository {
 
     private val enqueueLock = Mutex()
@@ -573,6 +579,12 @@ class TransferRepositoryImpl(
     }
 
     override suspend fun pauseAll() = workerControlLock.withLock {
+        // vc188 Note 4: latch the archive viewer's queue FIRST, so when the
+        // archive tail below cancels the currently-running step, the
+        // viewer's drain/batch loops already see the latch at their next
+        // between-steps check and do not start the next queued file. The
+        // per-record pause(id) never touches this control.
+        archiveQueueControl.pauseAll()
         // Capture active native downloads before changing the app rows to PAUSED.
         // The desktop scheduler cancels its drain job, so every native TDLib download must be
         // explicitly paused before that cancellation can detach the app's observer.
@@ -599,6 +611,12 @@ class TransferRepositoryImpl(
     }
 
     override suspend fun resumeAll() = workerControlLock.withLock {
+        // vc188 Note 4: release the archive queue latch unconditionally —
+        // it governs not-yet-started in-ZIP downloads, which have no rows
+        // for dao.resumeAll to change, so it must clear even when that
+        // sweep changes 0 rows. (Already-PAUSED archive rows keep their
+        // existing cannot-resume outcome; the latch is not about them.)
+        archiveQueueControl.resumeAll()
         transferDao.resumeAll(System.currentTimeMillis())
         val prefs = settingsRepository.preferences.first()
         // Wake the worker pool immediately after the rows become QUEUED.
@@ -611,6 +629,12 @@ class TransferRepositoryImpl(
         // previously cancelAll ran outside workerControlLock, so a concurrent
         // resume could re-queue a row after the sweep and leave it running
         // under a completed Cancel all.
+        // vc188 Note 4: bump the archive cancel generation FIRST, so when
+        // the registry cancels below land on the running step, the archive
+        // viewer's loops see the new generation at their next
+        // between-steps check and drop queued requests / abort the batch's
+        // remaining steps. The per-record cancel(id) never touches this.
+        archiveQueueControl.cancelAll()
         // Snapshot the live incoming rows BEFORE the sweep: after it they are
         // CANCELLED and indistinguishable from history, but each one can still
         // own an entry in TDLib's persistent download list (queued rows

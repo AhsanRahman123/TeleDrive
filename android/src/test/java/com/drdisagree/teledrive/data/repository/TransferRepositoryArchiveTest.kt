@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.data.repository
 
+import com.drdisagree.teledrive.core.archive.ArchiveDownloadQueueControl
 import com.drdisagree.teledrive.core.archive.ArchiveDownloadTracker
 import com.drdisagree.teledrive.core.archive.ArchiveExtractionJobs
 import com.drdisagree.teledrive.core.files.AppStoragePaths
@@ -28,6 +29,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -111,6 +113,7 @@ class TransferRepositoryArchiveTest {
     private val scheduler = RecordingScheduler()
     private val sessionTracker = CountingSessionTracker()
     private val jobs = ArchiveExtractionJobs()
+    private val queueControl = ArchiveDownloadQueueControl()
     private val repository = TransferRepositoryImpl(
         transferDao = dao,
         fileDao = fileDao,
@@ -120,7 +123,8 @@ class TransferRepositoryArchiveTest {
         validateUpload = ValidateUploadUseCase(),
         storageInspector = StorageInspector(unused<AppStoragePaths>()),
         backupSessionTracker = sessionTracker,
-        archiveExtractionJobs = jobs
+        archiveExtractionJobs = jobs,
+        archiveQueueControl = queueControl
     )
 
     private suspend fun insert(
@@ -250,6 +254,10 @@ class TransferRepositoryArchiveTest {
 
         assertEquals(TransferState.PAUSED, dao.byId("arc")!!.state)
         assertTrue(job.isCancelled)
+        // vc188 Note 4 (writer side): Pause all must also latch the archive
+        // viewer's queue, or its queued requests start the moment this
+        // step's cancellation lands.
+        assertTrue(queueControl.paused.value)
     }
 
     @Test
@@ -257,11 +265,42 @@ class TransferRepositoryArchiveTest {
         insert("arc", TransferType.ARCHIVE_DOWNLOAD, TransferState.RUNNING)
         val job = extractionJob()
         jobs.register("arc", job)
+        val generationBefore = queueControl.currentGeneration()
 
         repository.cancelAll()
 
         assertEquals(TransferState.CANCELLED, dao.byId("arc")!!.state)
         assertTrue(job.isCancelled)
+        // vc188 Note 4 (writer side): Cancel all must also bump the archive
+        // queue's cancel generation, or queued requests / remaining batch
+        // steps — invisible here, they have no rows yet — march on.
+        assertTrue(queueControl.isCancelledSince(generationBefore))
+    }
+
+    @Test
+    fun `resumeAll clears the archive queue latch set by pauseAll`() = runBlocking {
+        repository.pauseAll()
+        assertTrue(queueControl.paused.value)
+
+        repository.resumeAll()
+
+        assertFalse(queueControl.paused.value)
+    }
+
+    @Test
+    fun `per-record pause and cancel never touch the archive queue control`() = runBlocking {
+        // vc188 Note 4 guard (diagnosis §5.1): a single-row stop must leave
+        // the queue control alone, or stopping one in-ZIP file would park
+        // or drop every file queued behind it.
+        insert("arc-pause", TransferType.ARCHIVE_DOWNLOAD, TransferState.RUNNING)
+        insert("arc-cancel", TransferType.ARCHIVE_DOWNLOAD, TransferState.RUNNING)
+        val generationBefore = queueControl.currentGeneration()
+
+        repository.pause("arc-pause")
+        repository.cancel("arc-cancel")
+
+        assertFalse(queueControl.paused.value)
+        assertEquals(generationBefore, queueControl.currentGeneration())
     }
 
     @Test

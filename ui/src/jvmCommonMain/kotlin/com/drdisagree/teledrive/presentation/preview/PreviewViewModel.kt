@@ -29,6 +29,7 @@ import com.drdisagree.teledrive.resources.preview_removed_favorites
 import com.drdisagree.teledrive.resources.preview_unarchived
 import com.drdisagree.teledrive.resources.preview_unhidden
 import com.drdisagree.teledrive.core.files.DeleteConsentRequest
+import com.drdisagree.teledrive.core.archive.ArchiveDownloadQueueControl
 import com.drdisagree.teledrive.core.archive.ArchiveDownloadReporter
 import com.drdisagree.teledrive.core.archive.ArchiveErrorKind
 import com.drdisagree.teledrive.core.archive.ArchiveException
@@ -84,7 +85,13 @@ class PreviewViewModel(
     private val contentResolver: PreviewContentResolver,
     private val remoteArchiveService: RemoteArchiveService,
     private val localArchiveService: LocalArchiveService,
-    private val archiveDownloadReporter: ArchiveDownloadReporter
+    private val archiveDownloadReporter: ArchiveDownloadReporter,
+    // vc188 Note 4: bulk pause/cancel control for the download queue below,
+    // written by TransferRepositoryImpl's Pause all / Cancel all / Resume
+    // all. Defaulted so existing direct constructions (tests) keep
+    // compiling; in production Koin injects the transferEngineModule
+    // singleton, the same instance the repository writes.
+    private val archiveQueueControl: ArchiveDownloadQueueControl = ArchiveDownloadQueueControl()
 ) : ViewModel() {
 
     private val route: Route.Preview = savedStateHandle.toRoute()
@@ -324,19 +331,30 @@ class PreviewViewModel(
     private sealed interface ArchiveDownloadRequest {
         val file: DriveFile
 
+        /**
+         * The archive queue control's cancel generation captured when this
+         * request was enqueued (vc188 Note 4). A bulk Cancel all that lands
+         * after this moment makes the request stale — the drain loop drops
+         * it and a batch aborts its remaining steps — while a request
+         * enqueued after the cancel carries the new generation and runs.
+         */
+        val enqueuedGeneration: Long
+
         /** A single entry, saved flat like a tap-download. */
         data class Single(
             override val file: DriveFile,
             val step: ArchiveDownloadStep,
             val displayName: String,
-            val sizeBytes: Long
+            val sizeBytes: Long,
+            override val enqueuedGeneration: Long
         ) : ArchiveDownloadRequest
 
         /** A Download-selected batch: [plan] steps over the listing snapshot [listing]. */
         data class Batch(
             override val file: DriveFile,
             val listing: List<ArchiveEntry>,
-            val plan: List<ArchiveDownloadStep>
+            val plan: List<ArchiveDownloadStep>,
+            override val enqueuedGeneration: Long
         ) : ArchiveDownloadRequest
     }
 
@@ -454,6 +472,31 @@ class PreviewViewModel(
     /** Runs queued requests one at a time until the queue is empty. */
     private suspend fun drainArchiveDownloadQueue() {
         while (true) {
+            // Bulk gate (vc188 Note 4), consulted between requests, never
+            // mid-extraction — the running request is stopped through the
+            // extraction registry exactly as before. The HEAD request's
+            // enqueue-time generation decides: a bulk Cancel all that
+            // landed after it was enqueued makes awaitProceed return false
+            // and the request is dropped (it has no Transfers record yet,
+            // so dropping writes nothing — the records-at-start design is
+            // untouched); Pause all parks the processor here with the
+            // request still queued, in order, until Resume all releases
+            // the latch. Only this loop removes from the deque and
+            // enqueues only append, so the head seen here is the head the
+            // drop below removes. A per-record stop touches neither the
+            // latch nor the generation, so it never reaches this gate.
+            val headGeneration = synchronized(archiveDownloadQueue) {
+                archiveDownloadQueue.firstOrNull()?.enqueuedGeneration
+            }
+            if (headGeneration != null &&
+                !archiveQueueControl.awaitProceed(headGeneration)
+            ) {
+                synchronized(archiveDownloadQueue) {
+                    archiveDownloadQueue.removeFirstOrNull()
+                }
+                publishArchiveQueueDepth()
+                continue
+            }
             val request = synchronized(archiveDownloadQueue) {
                 val next = archiveDownloadQueue.removeFirstOrNull()
                 if (next == null) archiveDownloadProcessor = null
@@ -472,9 +515,17 @@ class PreviewViewModel(
                 // (it waits here until the preview finishes).
                 archiveExtractionMutex.lock(owner)
                 try {
-                    when (request) {
-                        is ArchiveDownloadRequest.Single -> runArchiveSingleDownload(request, owner)
-                        is ArchiveDownloadRequest.Batch -> runArchiveBatchDownload(request, owner)
+                    // Re-check after the gate wait above: waiting on this
+                    // mutex behind a preview extraction is an unbounded
+                    // suspension, and a bulk Cancel all that landed during
+                    // it must still drop this request instead of starting
+                    // it. (A batch re-checks per step as well; a single has
+                    // no later check point.)
+                    if (!archiveQueueControl.isCancelledSince(request.enqueuedGeneration)) {
+                        when (request) {
+                            is ArchiveDownloadRequest.Single -> runArchiveSingleDownload(request, owner)
+                            is ArchiveDownloadRequest.Batch -> runArchiveBatchDownload(request, owner)
+                        }
                     }
                 } finally {
                     archiveExtractionMutex.unlock(owner)
@@ -514,7 +565,8 @@ class PreviewViewModel(
                 file = file,
                 step = ArchiveDownloadStep(entryIndex, entry.name, occurrence),
                 displayName = displayName,
-                sizeBytes = entry.sizeBytes
+                sizeBytes = entry.sizeBytes,
+                enqueuedGeneration = archiveQueueControl.currentGeneration()
             ),
             startedMessage = UiText.Resource(
                 Res.string.preview_archive_entry_saving, displayName
@@ -1290,7 +1342,10 @@ class PreviewViewModel(
         // now, at acceptance (note 5). A 1-entry batch uses the single-entry
         // message, matching its completion-message behaviour.
         enqueueArchiveDownload(
-            request = ArchiveDownloadRequest.Batch(file, listing, plan),
+            request = ArchiveDownloadRequest.Batch(
+                file, listing, plan,
+                enqueuedGeneration = archiveQueueControl.currentGeneration()
+            ),
             startedMessage = if (plan.size == 1) {
                 UiText.Resource(
                     Res.string.preview_archive_entry_saving,
@@ -1314,6 +1369,16 @@ class PreviewViewModel(
         _uiState.update { it.copy(archiveBatchProgress = ArchiveBatchProgress(0, plan.size)) }
         try {
             for (step in plan) {
+                // Bulk gate (vc188 Note 4), consulted between steps, never
+                // mid-extraction: Pause all parks the batch here until
+                // Resume all; a bulk Cancel all that landed after this
+                // batch was enqueued aborts the remaining steps — they
+                // never begin, create no record, and the completion
+                // message below reports only what was actually saved. A
+                // per-record stop of one step touches neither the latch
+                // nor the generation, so the batch continues past it
+                // exactly as before (see the step catch below).
+                if (!archiveQueueControl.awaitProceed(request.enqueuedGeneration)) break
                 markArchiveBusy(owner, step.entryIndex)
                 val stepEntry = listing[step.entryIndex]
                 // MF-2: begin() inside the per-step try, like the single path —

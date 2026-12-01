@@ -4,6 +4,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.lifecycle.SavedStateHandle
+import com.drdisagree.teledrive.core.archive.ArchiveDownloadQueueControl
 import com.drdisagree.teledrive.core.archive.ArchiveDownloadReporter
 import com.drdisagree.teledrive.core.archive.ArchiveDownloadTracker
 import com.drdisagree.teledrive.core.archive.ArchiveExtractionJobs
@@ -56,6 +57,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -514,7 +516,8 @@ class AndroidArchiveQueueTest {
         downloadWriter: DownloadWriter,
         reporter: ArchiveDownloadReporter,
         telegram: com.drdisagree.teledrive.core.telegram.TelegramClient =
-            archiveFakeTelegram(zipBytes)
+            archiveFakeTelegram(zipBytes),
+        queueControl: ArchiveDownloadQueueControl = ArchiveDownloadQueueControl()
     ): Pair<PreviewViewModel, DriveFile> {
         val file = zipFile(zipBytes)
         val settings = FakeSettingsRepository()
@@ -582,7 +585,8 @@ class AndroidArchiveQueueTest {
             contentResolver = resolver,
             remoteArchiveService = remoteArchiveService,
             localArchiveService = LocalArchiveService(downloadWriter, folderPathResolver),
-            archiveDownloadReporter = reporter
+            archiveDownloadReporter = reporter,
+            archiveQueueControl = queueControl
         )
         return viewModel to file
     }
@@ -773,5 +777,259 @@ class AndroidArchiveQueueTest {
         }
         Thread.sleep(300)
         assertEquals(null, viewModel.uiState.value.archivePreview)
+    }
+
+    // ---------------------------------------------------------------------
+    // vc188 Note 4: bulk Pause all / Cancel all for the in-ZIP queue.
+    //
+    // The writer side (TransferRepositoryImpl.pauseAll/cancelAll/resumeAll
+    // setting the control) is pinned in TransferRepositoryArchiveTest, and
+    // the gate itself in ArchiveDownloadQueueControlTest; these tests drive
+    // the shared control directly and pin the reader side — what the
+    // ViewModel's drain loop and batch loop do with it. The bulk actions'
+    // effect on the RUNNING step is reproduced faithfully: the repository
+    // writes the step's row (PAUSED / CANCELLED) and cancels its job
+    // through the registry, which is what the setState + jobs.cancel pairs
+    // below model against this harness's fake DAO.
+    // ---------------------------------------------------------------------
+
+    /** The Transfers row id of the step currently reporting [displayName]. */
+    private fun recordIdOf(transferDao: FakeTransferDao, displayName: String): String =
+        transferDao.rows.values.first { it.displayName == displayName }.id
+
+    @Test
+    fun `batch pause all parks the remaining steps until resume all`() {
+        val zipBytes = archiveZipBytes(entryData)
+        val downloadWriter = GatingDownloadWriter()
+        val transferDao = FakeTransferDao()
+        val jobs = ArchiveExtractionJobs()
+        val tracker = ArchiveDownloadTracker(transferDao.dao, jobs)
+        val control = ArchiveDownloadQueueControl()
+        val (viewModel, file) = buildViewModel(
+            zipBytes, downloadWriter, tracker, queueControl = control
+        )
+        rule.setContent { MaterialTheme { } }
+        awaitListing(viewModel, file)
+
+        // A 3-step batch; step 1 runs, held inside the writer.
+        viewModel.downloadArchiveSelection(file, setOf(0, 1, 2), emptySet())
+        assertTrue(
+            "first batch step never reached the writer",
+            downloadWriter.firstWriteEntered.await(15, TimeUnit.SECONDS)
+        )
+        waitUntil("step 1 record begun") {
+            transferDao.rows.values.any { it.displayName == "one.bin" }
+        }
+
+        // Pause all, exactly as the repository performs it for the running
+        // step: latch first, row PAUSED, then the registry cancels the job.
+        control.pauseAll()
+        val step1Id = recordIdOf(transferDao, "one.bin")
+        runBlocking { transferDao.dao.setState(step1Id, TransferState.PAUSED, 1L) }
+        jobs.cancel(step1Id)
+        downloadWriter.releaseFirstWrite.countDown()
+
+        // Step 1 ends PAUSED (the tracker's guarded writes never overwrite
+        // it) and the batch PARKS: steps 2 and 3 never begin — no extract,
+        // no Transfers record — while the latch is set.
+        Thread.sleep(1_000)
+        assertEquals(listOf("one.bin"), downloadWriter.writtenNames.toList())
+        assertEquals(TransferState.PAUSED, transferDao.rows.getValue(step1Id).state)
+        assertTrue(
+            "parked steps must not create records: ${transferDao.rows.values}",
+            transferDao.rows.values.none {
+                it.displayName == "two.bin" || it.displayName == "three.bin"
+            }
+        )
+        assertEquals(
+            "batch progress stays published, frozen after step 1",
+            1,
+            viewModel.uiState.value.archiveBatchProgress?.done
+        )
+        assertEquals(3, viewModel.uiState.value.archiveBatchProgress?.total)
+
+        // Resume all releases the latch: the remaining steps run, in order.
+        control.resumeAll()
+        waitUntil("remaining steps complete after resume") {
+            downloadWriter.writtenNames == listOf("one.bin", "two.bin", "three.bin")
+        }
+        waitUntil("batch finished and progress cleared") {
+            viewModel.uiState.value.archiveBatchProgress == null &&
+                viewModel.uiState.value.archiveEntryBusyIndex == null &&
+                viewModel.uiState.value.archiveQueuedDownloads == 0
+        }
+        val completed = transferDao.rows.values
+            .filter { it.state == TransferState.COMPLETED }
+            .map { it.displayName }
+            .sorted()
+        assertEquals(listOf("three.bin", "two.bin"), completed)
+        assertEquals(TransferState.PAUSED, transferDao.rows.getValue(step1Id).state)
+    }
+
+    @Test
+    fun `batch cancel all aborts the remaining steps`() {
+        val zipBytes = archiveZipBytes(entryData)
+        val downloadWriter = GatingDownloadWriter()
+        val transferDao = FakeTransferDao()
+        val jobs = ArchiveExtractionJobs()
+        val tracker = ArchiveDownloadTracker(transferDao.dao, jobs)
+        val control = ArchiveDownloadQueueControl()
+        val (viewModel, file) = buildViewModel(
+            zipBytes, downloadWriter, tracker, queueControl = control
+        )
+        rule.setContent { MaterialTheme { } }
+        awaitListing(viewModel, file)
+
+        viewModel.downloadArchiveSelection(file, setOf(0, 1, 2), emptySet())
+        assertTrue(
+            "first batch step never reached the writer",
+            downloadWriter.firstWriteEntered.await(15, TimeUnit.SECONDS)
+        )
+        waitUntil("step 1 record begun") {
+            transferDao.rows.values.any { it.displayName == "one.bin" }
+        }
+
+        // Cancel all, as the repository performs it: generation bump, row
+        // CANCELLED, registry cancels the running step's job.
+        control.cancelAll()
+        val step1Id = recordIdOf(transferDao, "one.bin")
+        runBlocking { transferDao.dao.setState(step1Id, TransferState.CANCELLED, 1L) }
+        jobs.cancel(step1Id)
+        downloadWriter.releaseFirstWrite.countDown()
+
+        // The batch aborts: steps 2 and 3 never extract and never create
+        // records; the finally still clears the batch progress.
+        waitUntil("batch torn down after cancel all") {
+            viewModel.uiState.value.archiveBatchProgress == null &&
+                viewModel.uiState.value.archiveEntryBusyIndex == null &&
+                viewModel.uiState.value.archiveQueuedDownloads == 0
+        }
+        Thread.sleep(750)
+        assertEquals(listOf("one.bin"), downloadWriter.writtenNames.toList())
+        assertEquals(TransferState.CANCELLED, transferDao.rows.getValue(step1Id).state)
+        assertTrue(
+            "aborted steps must not create records: ${transferDao.rows.values}",
+            transferDao.rows.values.none {
+                it.displayName == "two.bin" || it.displayName == "three.bin"
+            }
+        )
+    }
+
+    @Test
+    fun `queued singles cancel all drops the queued request`() {
+        val zipBytes = archiveZipBytes(entryData.take(2))
+        val downloadWriter = GatingDownloadWriter()
+        val transferDao = FakeTransferDao()
+        val jobs = ArchiveExtractionJobs()
+        val tracker = ArchiveDownloadTracker(transferDao.dao, jobs)
+        val control = ArchiveDownloadQueueControl()
+        val (viewModel, file) = buildViewModel(
+            zipBytes, downloadWriter, tracker, queueControl = control
+        )
+        rule.setContent { MaterialTheme { } }
+        awaitListing(viewModel, file)
+
+        // First single runs (held in the writer); the second queues behind.
+        viewModel.downloadArchiveEntry(file, 0)
+        assertTrue(
+            "first extraction never reached the writer",
+            downloadWriter.firstWriteEntered.await(15, TimeUnit.SECONDS)
+        )
+        viewModel.downloadArchiveEntry(file, 1)
+        waitUntil("second download queued") {
+            viewModel.uiState.value.archiveQueuedDownloads == 1
+        }
+
+        // Cancel all while the second request exists only in the deque.
+        control.cancelAll()
+        val step1Id = recordIdOf(transferDao, "one.bin")
+        runBlocking { transferDao.dao.setState(step1Id, TransferState.CANCELLED, 1L) }
+        jobs.cancel(step1Id)
+        downloadWriter.releaseFirstWrite.countDown()
+
+        // The queued request is dropped: it never begins, so the reporter
+        // never creates its record and the writer never sees its file.
+        waitUntil("queue drained after cancel all") {
+            viewModel.uiState.value.archiveQueuedDownloads == 0 &&
+                viewModel.uiState.value.archiveEntryBusyIndex == null
+        }
+        Thread.sleep(750)
+        assertEquals(listOf("one.bin"), downloadWriter.writtenNames.toList())
+        assertTrue(
+            "dropped request must not create a record: ${transferDao.rows.values}",
+            transferDao.rows.values.none { it.displayName == "two.bin" }
+        )
+    }
+
+    @Test
+    fun `per-record cancel of the running batch step lets the next step run`() {
+        // Guard (diagnosis §5.1): the bulk gate must not leak into
+        // per-record stops. Cancelling ONLY step 1's record — control
+        // untouched — keeps the pre-fix behaviour: the batch continues.
+        val zipBytes = archiveZipBytes(entryData.take(2))
+        val downloadWriter = GatingDownloadWriter()
+        val transferDao = FakeTransferDao()
+        val jobs = ArchiveExtractionJobs()
+        val tracker = ArchiveDownloadTracker(transferDao.dao, jobs)
+        val control = ArchiveDownloadQueueControl()
+        val (viewModel, file) = buildViewModel(
+            zipBytes, downloadWriter, tracker, queueControl = control
+        )
+        rule.setContent { MaterialTheme { } }
+        awaitListing(viewModel, file)
+
+        viewModel.downloadArchiveSelection(file, setOf(0, 1), emptySet())
+        assertTrue(
+            "first batch step never reached the writer",
+            downloadWriter.firstWriteEntered.await(15, TimeUnit.SECONDS)
+        )
+        waitUntil("step 1 record begun") {
+            transferDao.rows.values.any { it.displayName == "one.bin" }
+        }
+
+        // Per-record cancel of step 1 only, as repository.cancel(id) does.
+        val step1Id = recordIdOf(transferDao, "one.bin")
+        runBlocking { transferDao.dao.setState(step1Id, TransferState.CANCELLED, 1L) }
+        jobs.cancel(step1Id)
+        downloadWriter.releaseFirstWrite.countDown()
+
+        waitUntil("step 2 runs after the per-record stop of step 1") {
+            downloadWriter.writtenNames == listOf("one.bin", "two.bin")
+        }
+        waitUntil("batch finished") {
+            viewModel.uiState.value.archiveBatchProgress == null &&
+                viewModel.uiState.value.archiveEntryBusyIndex == null
+        }
+        assertEquals(TransferState.CANCELLED, transferDao.rows.getValue(step1Id).state)
+        assertEquals(
+            TransferState.COMPLETED,
+            transferDao.rows.values.first { it.displayName == "two.bin" }.state
+        )
+    }
+
+    @Test
+    fun `a download enqueued after cancel all still runs`() {
+        // Generation capture (diagnosis §5.4): the bump kills work enqueued
+        // BEFORE it, never work enqueued after it.
+        val zipBytes = archiveZipBytes(entryData.take(1))
+        val writer = RecordingDownloadWriter()
+        val transferDao = FakeTransferDao()
+        val tracker = ArchiveDownloadTracker(transferDao.dao, ArchiveExtractionJobs())
+        val control = ArchiveDownloadQueueControl()
+        control.cancelAll()
+        val (viewModel, file) = buildViewModel(
+            zipBytes, writer, tracker, queueControl = control
+        )
+        rule.setContent { MaterialTheme { } }
+        awaitListing(viewModel, file)
+
+        viewModel.downloadArchiveEntry(file, 0)
+
+        waitUntil("post-cancel download completes") {
+            writer.writtenNames == listOf("one.bin") &&
+                transferDao.rows.values.any {
+                    it.displayName == "one.bin" && it.state == TransferState.COMPLETED
+                }
+        }
     }
 }
