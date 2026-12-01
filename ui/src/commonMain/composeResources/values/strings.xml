@@ -1104,4 +1104,9 @@
     <string name="settings_player_theme">Player theme</string>
     <string name="settings_player_theme_dark">Dark</string>
     <string name="settings_player_theme_light">Light</string>
+    <string name="settings_player_theme_transparent">Transparent</string>
+    <string name="settings_double_tap_seek">Double-tap seek interval</string>
+    <string name="settings_double_tap_seek_seconds">%1$d seconds</string>
+    <string name="settings_double_tap_seek_custom">Custom</string>
+    <string name="player_main10_unsupported_details">This device could not decode this video's 10-bit HEVC (Main 10), even with software decoding. Download it and play it in another app.</string>
 </resources>

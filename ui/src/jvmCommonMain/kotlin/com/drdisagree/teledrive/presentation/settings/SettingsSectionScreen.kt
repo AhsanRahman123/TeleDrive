@@ -32,6 +32,11 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
+import com.drdisagree.teledrive.resources.settings_player_theme_transparent
+import com.drdisagree.teledrive.resources.settings_double_tap_seek
+import com.drdisagree.teledrive.resources.settings_double_tap_seek_seconds
+import com.drdisagree.teledrive.resources.settings_double_tap_seek_custom
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -1369,10 +1374,22 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
             onDismiss = { showPreviewBackgroundDialog = false }
         )
     }
+    var showDoubleTapSeekDialog by remember { mutableStateOf(false) }
+    if (showDoubleTapSeekDialog) {
+        DoubleTapSeekDialog(
+            current = prefs.doubleTapSeekSeconds,
+            onSelect = { seconds ->
+                showDoubleTapSeekDialog = false
+                viewModel.update { it.copy(doubleTapSeekSeconds = seconds.coerceAtLeast(1)) }
+            },
+            onDismiss = { showDoubleTapSeekDialog = false }
+        )
+    }
     var showPlayerThemeDialog by remember { mutableStateOf(false) }
     val playerThemeOptions = listOf(
         PlayerTheme.DARK to stringResource(Res.string.settings_player_theme_dark),
-        PlayerTheme.LIGHT to stringResource(Res.string.settings_player_theme_light)
+        PlayerTheme.LIGHT to stringResource(Res.string.settings_player_theme_light),
+        PlayerTheme.TRANSPARENT to stringResource(Res.string.settings_player_theme_transparent)
     )
     if (showPlayerThemeDialog) {
         ChoiceDialog(
@@ -1403,8 +1420,16 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                 subtitle = when (prefs.playerTheme) {
                     PlayerTheme.DARK -> stringResource(Res.string.settings_player_theme_dark)
                     PlayerTheme.LIGHT -> stringResource(Res.string.settings_player_theme_light)
+                    PlayerTheme.TRANSPARENT -> stringResource(Res.string.settings_player_theme_transparent)
                 },
                 onClick = { showPlayerThemeDialog = true }
+            )
+        }
+        add(visible = isAndroid) {
+            SettingsClickRow(
+                title = stringResource(Res.string.settings_double_tap_seek),
+                subtitle = stringResource(Res.string.settings_double_tap_seek_seconds, prefs.doubleTapSeekSeconds),
+                onClick = { showDoubleTapSeekDialog = true }
             )
         }
         add {
@@ -1564,5 +1589,67 @@ private fun ChannelCriteria() {
         text = stringResource(Res.string.settings_shown_channels_private_owned),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+/**
+ * vc189 Note 24: double-tap seek interval picker — 5s and 10s presets plus a
+ * Custom free entry (any whole seconds value from 1 up, no ceiling). The
+ * chosen value persists as UserPreferences.doubleTapSeekSeconds and is the
+ * value the player's double-tap gesture reads.
+ */
+@Composable
+private fun DoubleTapSeekDialog(
+    current: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var customText by remember { mutableStateOf("") }
+    var customError by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(Res.string.settings_double_tap_seek)) },
+        text = {
+            Column {
+                listOf(5, 10).forEach { option ->
+                    TextButton(onClick = { onSelect(option) }) {
+                        Text(
+                            text = stringResource(Res.string.settings_double_tap_seek_seconds, option) +
+                                if (current == option) " ✓" else ""
+                        )
+                    }
+                }
+                if (current !in listOf(5, 10)) {
+                    Text(
+                        text = stringResource(Res.string.settings_double_tap_seek_seconds, current),
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                }
+                OutlinedTextField(
+                    value = customText,
+                    onValueChange = { customText = it; customError = false },
+                    label = { Text(stringResource(Res.string.settings_double_tap_seek_custom)) },
+                    isError = customError,
+                    singleLine = true
+                )
+                if (customError) {
+                    Text(
+                        text = "Enter a whole number of seconds, 1 or more",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val parsed = customText.trim().toIntOrNull()?.takeIf { it >= 1 }
+                if (parsed == null) customError = true else onSelect(parsed)
+            }) { Text(stringResource(Res.string.settings_double_tap_seek_custom)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
     )
 }

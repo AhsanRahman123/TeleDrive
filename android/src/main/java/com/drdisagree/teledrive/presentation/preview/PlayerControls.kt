@@ -157,6 +157,7 @@ fun PlayerControls(
     onPreferredSubtitleLanguage: (String) -> Unit = {},
     onSheetOpenChanged: (Boolean) -> Unit = {},
     playerTheme: PlayerTheme = PlayerTheme.DARK,
+    onSeekStepSecondsChange: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = playerTokens(playerTheme)
@@ -1003,7 +1004,7 @@ fun PlayerControls(
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp)
                 )
-                listOf(5, 10).forEach { option ->
+                DOUBLE_TAP_SEEK_PRESETS.forEach { option ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1012,6 +1013,7 @@ fun PlayerControls(
                                 role = Role.RadioButton,
                                 onClick = {
                                     seekStepSeconds = option
+                                    onSeekStepSecondsChange(option)
                                     showSeekSteps = false
                                     onInteraction()
                                 }
@@ -1026,6 +1028,52 @@ fun PlayerControls(
                             modifier = Modifier.padding(start = 16.dp)
                         )
                     }
+                }
+                // vc189 Note 24: Custom free entry — any value from 1s up, no ceiling.
+                var customSeekText by remember { mutableStateOf("") }
+                var customSeekError by remember { mutableStateOf(false) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = customSeekText,
+                        onValueChange = { customSeekText = it; customSeekError = false },
+                        label = { Text("Custom seconds (1 or more)") },
+                        isError = customSeekError,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            val parsed = parseDoubleTapSeekSeconds(customSeekText)
+                            if (parsed == null) {
+                                customSeekError = true
+                            } else {
+                                seekStepSeconds = parsed
+                                onSeekStepSecondsChange(parsed)
+                                showSeekSteps = false
+                                onInteraction()
+                            }
+                        },
+                        modifier = Modifier.padding(start = 8.dp)
+                    ) { Text("Apply") }
+                }
+                if (customSeekError) {
+                    Text(
+                        text = "Enter a whole number of seconds, 1 or more",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    )
+                }
+                if (seekStepSeconds !in DOUBLE_TAP_SEEK_PRESETS) {
+                    Text(
+                        text = "Current: $seekStepSeconds seconds (custom)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+                    )
                 }
                 Spacer(Modifier.navigationBarsPadding().height(8.dp))
             }

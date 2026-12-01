@@ -257,6 +257,7 @@ fun PreviewScreen(
     val archiveSort by viewModel.archiveSort.collectAsStateWithLifecycle()
     val previewBackgroundMode by viewModel.previewBackgroundMode.collectAsStateWithLifecycle()
     val playerTheme by viewModel.playerTheme.collectAsStateWithLifecycle()
+    val doubleTapSeekSeconds by viewModel.doubleTapSeekSeconds.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val shareChooserTitle = stringResource(Res.string.preview_share_chooser_title)
@@ -474,6 +475,8 @@ fun PreviewScreen(
                     isActivePage = pagerState.currentPage == page,
                     previewBackgroundMode = previewBackgroundMode,
                     playerTheme = playerTheme,
+                    doubleTapSeekSeconds = doubleTapSeekSeconds,
+                    onDoubleTapSeekSecondsChange = viewModel::setDoubleTapSeekSeconds,
                     dataSourceFactory = dataSourceFactory,
                     onDownload = { viewModel.download(file) },
                     onPreviousFile = {
@@ -794,6 +797,8 @@ fun PreviewScreen(
                     // Download queues behind a running extraction in the
                     // ViewModel instead of being disabled/dropped.
                     playerTheme = playerTheme,
+                    doubleTapSeekSeconds = doubleTapSeekSeconds,
+                    onDoubleTapSeekSecondsChange = viewModel::setDoubleTapSeekSeconds,
                     dataSourceFactory = dataSourceFactory,
                     onDismiss = stepBack
                 )
@@ -870,6 +875,8 @@ private fun PreviewPage(
     isActivePage: Boolean,
     previewBackgroundMode: PreviewBackgroundMode,
     playerTheme: PlayerTheme = PlayerTheme.DARK,
+    doubleTapSeekSeconds: Int = 10,
+    onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     dataSourceFactory: TelegramDataSourceFactory,
     onDownload: () -> Unit,
     onPreviousFile: () -> Unit,
@@ -1020,6 +1027,8 @@ private fun PreviewPage(
                 onPreferredAudioLanguage = onPreferredAudioLanguage,
                 onPreferredSubtitleLanguage = onPreferredSubtitleLanguage,
                 onControlsVisibilityChanged = onChromeRequested,
+                doubleTapSeekSeconds = doubleTapSeekSeconds,
+                onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
                 session = playerSession
             )
 
@@ -1227,6 +1236,8 @@ private fun ArchiveEntryPreviewOverlay(
     onTextScaleChange: (Float) -> Unit = {},
     downloadBusy: Boolean = false,
     playerTheme: PlayerTheme = PlayerTheme.DARK,
+    doubleTapSeekSeconds: Int = 10,
+    onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     dataSourceFactory: TelegramDataSourceFactory,
     onDismiss: () -> Unit
 ) {
@@ -1316,6 +1327,8 @@ private fun ArchiveEntryPreviewOverlay(
                         controlsVisible = overlayControlsVisible,
                         onControlsVisibilityChanged = { overlayControlsVisible = it },
                         playerTheme = playerTheme,
+                        doubleTapSeekSeconds = doubleTapSeekSeconds,
+                        onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
                         session = overlaySession
                     )
 
@@ -1349,6 +1362,8 @@ private fun ArchiveEntryPreviewOverlay(
                         controlsVisible = overlayControlsVisible,
                         onControlsVisibilityChanged = { overlayControlsVisible = it },
                         playerTheme = playerTheme,
+                        doubleTapSeekSeconds = doubleTapSeekSeconds,
+                        onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
                         session = overlaySession
                     )
 

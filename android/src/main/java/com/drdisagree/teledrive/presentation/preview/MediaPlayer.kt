@@ -124,6 +124,8 @@ fun MediaPlayer(
     onPreferredAudioLanguage: (String) -> Unit = {},
     onPreferredSubtitleLanguage: (String) -> Unit = {},
     onControlsVisibilityChanged: (Boolean) -> Unit = {},
+    doubleTapSeekSeconds: Int = DEFAULT_DOUBLE_TAP_SEEK_SECONDS,
+    onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     session: PlayerSession = remember { PlayerSession() },
     modifier: Modifier = Modifier
 ) {
@@ -270,6 +272,12 @@ fun MediaPlayer(
     val visibleControls by rememberUpdatedState(controlsVisible)
     var resizeMode by session::resizeMode
     LaunchedEffect(player) { player?.setPlaybackSpeed(session.speed) }
+    // vc189 Note 24: the persisted Settings value is the session's interval —
+    // the double-tap gesture below reads ONLY session.seekStepSeconds, so
+    // syncing here is what makes the chosen value apply everywhere.
+    LaunchedEffect(doubleTapSeekSeconds) {
+        session.seekStepSeconds = sanitizeDoubleTapSeekSeconds(doubleTapSeekSeconds)
+    }
     var playing by remember(player) { mutableStateOf(player?.isPlaying == true) }
     var sized by remember(player) { mutableStateOf((player?.videoSize?.width ?: 0) > 0) }
     var videoRatio by remember(player) {
@@ -607,19 +615,31 @@ fun MediaPlayer(
                         interactionTick++
                     }
                 },
-                onDoubleTap = { forward ->
+                onDoubleTap = { zone ->
                     val activePlayer = player
                     if (!locked && activePlayer != null) {
-                        val stepMs = session.seekStepSeconds.coerceIn(5, 10).toLong() * 1_000L
-                        val limit = activePlayer.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
-                        val target = if (forward) {
-                            (activePlayer.currentPosition + stepMs).coerceAtMost(limit)
-                        } else {
-                            (activePlayer.currentPosition - stepMs).coerceAtLeast(0L)
+                        // vc189 Note 25: centre = pause/play toggle; sides = seek
+                        // by the Note 24 interval (sanitised >=1, NO 5..10 clamp —
+                        // the old coerceIn(5,10) silently ignored custom values).
+                        when (zone) {
+                            DoubleTapZone.CENTRE -> {
+                                if (activePlayer.isPlaying) activePlayer.pause() else activePlayer.play()
+                                interactionTick++
+                            }
+                            DoubleTapZone.LEFT, DoubleTapZone.RIGHT -> {
+                                val forward = zone == DoubleTapZone.RIGHT
+                                val stepMs = sanitizeDoubleTapSeekSeconds(session.seekStepSeconds).toLong() * 1_000L
+                                val limit = activePlayer.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+                                val target = if (forward) {
+                                    (activePlayer.currentPosition + stepMs).coerceAtMost(limit)
+                                } else {
+                                    (activePlayer.currentPosition - stepMs).coerceAtLeast(0L)
+                                }
+                                activePlayer.seekTo(target)
+                                interactionTick++
+                                seekFeedback = (if (forward) "+" else "−") + "${stepMs / 1_000L}s"
+                            }
                         }
-                        activePlayer.seekTo(target)
-                        interactionTick++
-                        seekFeedback = (if (forward) "+" else "−") + "${stepMs / 1_000L}s"
                     }
                 },
                 onAdjustStart = { if (visibleControls) notifyControls(false) },
@@ -704,7 +724,8 @@ fun MediaPlayer(
                 },
                 onPreferredAudioLanguage = onPreferredAudioLanguage,
                 onPreferredSubtitleLanguage = onPreferredSubtitleLanguage,
-                playerTheme = playerTheme
+                playerTheme = playerTheme,
+                onSeekStepSecondsChange = onDoubleTapSeekSecondsChange
             )
         }
         if (locked) {

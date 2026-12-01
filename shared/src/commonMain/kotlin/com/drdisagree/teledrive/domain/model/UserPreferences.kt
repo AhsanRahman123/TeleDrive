@@ -44,6 +44,8 @@ data class UserPreferences(
     val textPreviewScale: Float = 1f,
     val previewBackgroundMode: PreviewBackgroundMode = PreviewBackgroundMode.THEME,
     val playerTheme: PlayerTheme = PlayerTheme.DARK,
+    /** vc189 Note 24: double-tap seek interval in seconds (>=1, no ceiling). */
+    val doubleTapSeekSeconds: Int = 10,
 
     val sortField: FileSortField = FileSortField.NAME,
     val sortDirection: SortDirection = SortDirection.ASCENDING,

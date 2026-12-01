@@ -254,6 +254,17 @@ class PreviewViewModel(
             PlayerTheme.DARK
         )
 
+    /** vc189 Note 24: persisted double-tap seek interval (seconds, >=1). */
+    val doubleTapSeekSeconds: StateFlow<Int> = settingsRepository.preferences
+        .map { it.doubleTapSeekSeconds.coerceAtLeast(1) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 10)
+
+    fun setDoubleTapSeekSeconds(seconds: Int) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(doubleTapSeekSeconds = seconds.coerceAtLeast(1)) }
+        }
+    }
+
     val preferredAudioLanguage: StateFlow<String> = settingsRepository.preferences
         .map { it.preferredAudioLanguage }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
