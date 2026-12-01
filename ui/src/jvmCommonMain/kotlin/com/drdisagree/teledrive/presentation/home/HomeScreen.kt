@@ -164,8 +164,13 @@ import com.drdisagree.teledrive.resources.home_status_connecting
 import com.drdisagree.teledrive.resources.home_status_offline
 import com.drdisagree.teledrive.resources.home_status_rebuilding
 import com.drdisagree.teledrive.resources.home_status_syncing
+import com.drdisagree.teledrive.resources.home_storage_explainer
+import com.drdisagree.teledrive.resources.home_storage_other_detail
 import com.drdisagree.teledrive.resources.home_storage_percent
 import com.drdisagree.teledrive.resources.home_storage_percent_min
+import com.drdisagree.teledrive.resources.home_storage_share
+import com.drdisagree.teledrive.resources.home_storage_title
+import com.drdisagree.teledrive.resources.home_storage_total
 import com.drdisagree.teledrive.resources.home_retry_failed
 import com.drdisagree.teledrive.resources.home_saving_changes_failed
 import com.drdisagree.teledrive.resources.home_sync_now
@@ -1108,20 +1113,38 @@ private fun StorageCard(slices: List<StorageSlice>, modifier: Modifier = Modifie
         shape = MaterialTheme.shapes.extraLarge
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
+            // Note 10: the old card was a bare number over a coloured bar, and
+            // nothing said what the number measured. It is the size of the
+            // whole Telegram-backed library (the observeUsageByCategory sum),
+            // not space used on this phone and not free space — so the card
+            // now says exactly that in words first, and the bar is only a
+            // small decoration under the full text explanation.
             Text(
-                text = Formatters.bytes(totalBytes),
+                text = stringResource(Res.string.home_storage_title),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() }
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = stringResource(
+                    Res.string.home_storage_total,
+                    Formatters.bytes(totalBytes),
+                    pluralStringResource(Res.plurals.file_count, totalFiles, totalFiles)
+                ),
                 style = MaterialTheme.typography.headlineSmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
+            Spacer(Modifier.height(8.dp))
             Text(
-                text = pluralStringResource(Res.plurals.file_count, totalFiles, totalFiles),
+                text = stringResource(Res.string.home_storage_explainer),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(16.dp))
-            StorageBar(slices = slices, totalBytes = totalBytes)
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(20.dp))
             StorageLegend(slices = slices, totalBytes = totalBytes)
+            Spacer(Modifier.height(20.dp))
+            StorageBar(slices = slices, totalBytes = totalBytes)
         }
     }
 }
@@ -1153,13 +1176,21 @@ private val LegendTextStyle: TextStyle
 
 @Composable
 private fun StorageLegend(slices: List<StorageSlice>, totalBytes: Long) {
-    Row(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.weight(1f)) {
-            slices.forEach { slice ->
-                Row(
-                    modifier = Modifier.padding(vertical = LEGEND_ROW_GAP),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+    // One roomy block per category (the Free-up-space page's spacing is the
+    // model): the name and its size on one line, then its share of the
+    // library in words underneath. No meaning is carried by the colour dot
+    // alone — a reader who ignores colour loses nothing. "Other" is the
+    // leftover bucket, so its block also says what lands in it.
+    Column(modifier = Modifier.fillMaxWidth()) {
+        slices.forEach { slice ->
+            val percent = slice.totalBytes * 100f / totalBytes
+            val percentText = if (percent < 1f) {
+                stringResource(Res.string.home_storage_percent_min)
+            } else {
+                stringResource(Res.string.home_storage_percent, percent.roundToInt())
+            }
+            Column(modifier = Modifier.padding(vertical = LEGEND_ROW_GAP)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
                             .size(LEGEND_DOT)
@@ -1172,37 +1203,27 @@ private fun StorageLegend(slices: List<StorageSlice>, totalBytes: Long) {
                         style = LegendTextStyle,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = Formatters.bytes(slice.totalBytes),
+                        style = LegendTextStyle,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
                     )
                 }
-            }
-        }
-        Spacer(Modifier.width(16.dp))
-        Column(horizontalAlignment = Alignment.End) {
-            slices.forEach { slice ->
-                val percent = slice.totalBytes * 100f / totalBytes
                 Text(
-                    text = if (percent < 1f) {
-                        stringResource(Res.string.home_storage_percent_min)
+                    text = if (slice.category == FileCategory.OTHER) {
+                        stringResource(Res.string.home_storage_other_detail) + " — " +
+                            stringResource(Res.string.home_storage_share, percentText)
                     } else {
-                        stringResource(Res.string.home_storage_percent, percent.roundToInt())
+                        stringResource(Res.string.home_storage_share, percentText)
                     },
-                    style = LegendTextStyle,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    modifier = Modifier.padding(vertical = LEGEND_ROW_GAP)
-                )
-            }
-        }
-        Spacer(Modifier.width(16.dp))
-        Column(horizontalAlignment = Alignment.End) {
-            slices.forEach { slice ->
-                Text(
-                    text = Formatters.bytes(slice.totalBytes),
-                    style = LegendTextStyle,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    modifier = Modifier.padding(vertical = LEGEND_ROW_GAP)
+                    modifier = Modifier.padding(start = LEGEND_DOT + 12.dp, top = 4.dp)
                 )
             }
         }
@@ -1252,8 +1273,8 @@ private fun backupFreshnessLabel(
 
 private val AVATAR_SIZE = 32.dp
 private const val RECOVERED_VISIBLE_MS = 2_000L
-private val BAR_HEIGHT = 14.dp
+private val BAR_HEIGHT = 8.dp
 private val BAR_GAP = 3.dp
 private val LEGEND_DOT = 12.dp
 private const val MIN_SLICE = 0.02f
-private val LEGEND_ROW_GAP = 6.dp
+private val LEGEND_ROW_GAP = 8.dp
