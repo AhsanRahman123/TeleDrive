@@ -274,6 +274,10 @@ fun PreviewScreen(
     val context = LocalContext.current
     val shareChooserTitle = stringResource(Res.string.preview_share_chooser_title)
     val dataSourceFactory = koinInject<TelegramDataSourceFactory>()
+    // vc189 Note 37 glue (S17): the same Koin-singleton archive store the
+    // archive list uses for entry thumbnails — here it also resolves the
+    // in-zip `.lrc` companion entry for the lyrics of a playing entry.
+    val archiveThumbnailStore = koinInject<ArchiveEntryThumbnailStore>()
 
     var renameTarget by remember { mutableStateOf<DriveFile?>(null) }
     var deleteTarget by remember { mutableStateOf<DriveFile?>(null) }
@@ -818,7 +822,43 @@ fun PreviewScreen(
                     doubleTapSeekSeconds = doubleTapSeekSeconds,
                     onDoubleTapSeekSecondsChange = viewModel::setDoubleTapSeekSeconds,
                     dataSourceFactory = dataSourceFactory,
-                    onDismiss = stepBack
+                    onDismiss = stepBack,
+                    lyricsState = lyricsState,
+                    // vc189 Note 37 glue (S17): the in-zip `.lrc` companion
+                    // leg. The playing entry's identity — archive file from
+                    // archivePreviewFileId, listing entry at its index —
+                    // is resolved here, where both are in state; the store
+                    // reads only the companion entry (sidecar-cached), and
+                    // a null result leaves the temp-file lyrics flow
+                    // untouched. Without a resolvable archive/listing the
+                    // plain temp-file load runs exactly as before.
+                    onLoadArchiveLyrics = { audioPreview ->
+                        val lyricsKey = "archive-${audioPreview.entryIndex}"
+                        val archiveFile = state.archivePreviewFileId?.let { fileId ->
+                            state.files.firstOrNull { it.id == fileId }
+                        }
+                        val listingEntry = archiveFile?.let { file ->
+                            state.archiveListings[file.id]
+                                ?.getOrNull(audioPreview.entryIndex)
+                        }
+                        if (archiveFile != null && listingEntry != null) {
+                            viewModel.loadLyricsForPath(
+                                lyricsKey,
+                                audioPreview.path
+                            ) {
+                                archiveThumbnailStore.syncedLyricsText(
+                                    archiveFile = archiveFile,
+                                    entryIndex = audioPreview.entryIndex,
+                                    entryName = listingEntry.name,
+                                    sizeBytes = listingEntry.sizeBytes,
+                                    compressedBytes = listingEntry.compressedBytes,
+                                    modifiedAtMillis = listingEntry.modifiedAtMillis
+                                )
+                            }
+                        } else {
+                            viewModel.loadLyricsForPath(lyricsKey, audioPreview.path)
+                        }
+                    }
                 )
             }
         }
@@ -1278,7 +1318,16 @@ private fun ArchiveEntryPreviewOverlay(
     doubleTapSeekSeconds: Int = 10,
     onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     dataSourceFactory: TelegramDataSourceFactory,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    /** Note 37: lyrics state for the in-zip audio branch (null hides the chip). */
+    lyricsState: LyricsState? = null,
+    /**
+     * Note 37 glue (S17): loads lyrics for a playing in-zip audio entry —
+     * the caller composes the temp-file read with the archive's `.lrc`
+     * companion lookup. Suspends because the companion lookup is a store
+     * read; invoked from the audio branch's LaunchedEffect.
+     */
+    onLoadArchiveLyrics: suspend (ArchiveEntryPreview.Audio) -> Unit = {}
 ) {
     val overlaySession = remember(preview) { PlayerSession() }
     // vc186 A3: the in-zip surfaces own a real controls-visibility state.
@@ -1361,11 +1410,13 @@ private fun ArchiveEntryPreviewOverlay(
                         // Note 37: in-zip lyrics — the entry already plays
                         // from an extracted temp file, so its tag block is
                         // read from that file's head, never a re-download.
+                        // Note 37 glue (S17): the load is composed by the
+                        // caller with the same-name `.lrc` companion entry
+                        // inside the archive (synced source when present,
+                        // embedded synced lyrics still win — the priority
+                        // the ViewModel's reader already implements).
                         LaunchedEffect(preview.entryIndex, preview.path) {
-                            viewModel.loadLyricsForPath(
-                                "archive-${preview.entryIndex}",
-                                preview.path
-                            )
+                            onLoadArchiveLyrics(preview)
                         }
                         MediaPlayer(
                             content = PreviewContent.LocalMedia(preview.path, isAudio = true),
