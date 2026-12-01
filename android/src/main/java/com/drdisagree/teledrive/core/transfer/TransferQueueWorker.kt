@@ -80,7 +80,7 @@ class TransferQueueWorker(
             // killing the queue until the next manual kick. Log it and ask
             // WorkManager for a bounded, backed-off retry instead.
             SafeLog.e(TAG, "Transfer queue worker failed; scheduling retry", error)
-            Result.retry()
+            return Result.retry()
         } finally {
             SafeLog.d(TAG, "Transfer queue worker ending (stopped=$isStopped)")
             clearBannerIfQueueEmpty()
