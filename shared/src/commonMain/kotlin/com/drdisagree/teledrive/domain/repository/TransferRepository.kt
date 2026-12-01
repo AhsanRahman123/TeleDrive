@@ -4,7 +4,9 @@ import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.domain.model.FailedRetryOutcome
 import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.domain.model.TransferSection
+import com.drdisagree.teledrive.domain.model.TransferTotals
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 
 interface TransferRepository {
 
@@ -14,6 +16,13 @@ interface TransferRepository {
     fun observeSectionCount(section: TransferSection): Flow<Int>
 
     fun observeActiveCount(): Flow<Int>
+
+    /**
+     * DB-aggregated byte totals over all unfinished transfers (vc189 Note 17
+     * §5.4.2) — exact at any queue size, unlike sums over the UI's capped
+     * section lists. Default keeps lightweight test repositories compiling.
+     */
+    fun observeUnfinishedTotals(): Flow<TransferTotals> = flowOf(TransferTotals.ZERO)
 
     fun observeActiveForFile(fileId: String): Flow<TransferTask?>
 

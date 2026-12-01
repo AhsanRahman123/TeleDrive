@@ -1112,7 +1112,14 @@ private fun StripShell(
                         " / ${Formatters.bytes(summary.uploadingTotalBytes + summary.downloadingTotalBytes)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    // vc189 Note 17 §5.4.1: ellipsize cleanly instead of the
+                    // default Clip, which cut the text mid-glyph at the bar's
+                    // right edge (the garbled totals in the field recording).
+                    // weight(fill=false) lets this text shrink/ellipsize
+                    // before the progress bar is starved to zero width.
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 Icon(
                     if (panelOpen) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,

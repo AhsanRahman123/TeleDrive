@@ -66,7 +66,9 @@ class TransfersViewModel(
         transferRepository.observeSectionCount(TransferSection.COMPLETED)
     ) { counts -> counts.toList() }
 
-    val uiState: StateFlow<TransfersUiState> = combine(rows, totals) { sections, counts ->
+    val uiState: StateFlow<TransfersUiState> = combine(
+        rows, totals, transferRepository.observeUnfinishedTotals()
+    ) { sections, counts, unfinishedTotals ->
         TransfersUiState(
             active = sections[0],
             paused = sections[1],
@@ -76,7 +78,8 @@ class TransfersViewModel(
             pausedTotal = counts[1],
             failedTotal = counts[2],
             completedTotal = counts[3],
-            loading = false
+            loading = false,
+            unfinishedTotals = unfinishedTotals
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransfersUiState())
 

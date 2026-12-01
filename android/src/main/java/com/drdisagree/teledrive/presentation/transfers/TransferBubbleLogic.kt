@@ -326,24 +326,33 @@ fun summarizeTransfers(state: TransfersUiState, nowMillis: Long): TransferBubble
 
     fun List<TransferTask>.speed(): Long = sumOf { effectiveSpeedBytesPerSecond(it, nowMillis) }
 
-    val totalBytes = unfinished.sumOf { it.sizeBytes }
-    val transferredBytes = unfinished.sumOf { it.transferredBytes }
+    // vc189 Note 17 §5.4.2 (L10): byte totals come from the DB aggregate
+    // when it has arrived — the section lists above are capped at 200 rows
+    // by the view model, so their sums silently under-report a large queue.
+    // Counts and speeds still derive from the visible rows (they are state
+    // counts, exact for what is shown); only byte totals switch source.
+    val totals = state.unfinishedTotals
+    val totalBytes = totals?.totalBytes ?: unfinished.sumOf { it.sizeBytes }
+    val transferredBytes = totals?.transferredBytes ?: unfinished.sumOf { it.transferredBytes }
 
     return TransferBubbleSummary(
-        hasUnfinishedWork = unfinished.isNotEmpty(),
+        hasUnfinishedWork = unfinished.isNotEmpty() || (totals != null && totals.totalBytes > 0),
         overallProgress = when {
-            unfinished.isEmpty() -> 1f
+            unfinished.isEmpty() && totals == null -> 1f
             totalBytes > 0L -> (transferredBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
+            unfinished.isEmpty() -> 1f
             else -> 0f
         },
         uploadingActive = uploading.running().size,
         uploadingSpeedBytesPerSecond = uploading.speed(),
-        uploadingTransferredBytes = uploading.sumOf { it.transferredBytes },
-        uploadingTotalBytes = uploading.sumOf { it.sizeBytes },
+        uploadingTransferredBytes = totals?.uploadingTransferredBytes
+            ?: uploading.sumOf { it.transferredBytes },
+        uploadingTotalBytes = totals?.uploadingTotalBytes ?: uploading.sumOf { it.sizeBytes },
         downloadingActive = downloading.running().size,
         downloadingSpeedBytesPerSecond = downloading.speed(),
-        downloadingTransferredBytes = downloading.sumOf { it.transferredBytes },
-        downloadingTotalBytes = downloading.sumOf { it.sizeBytes },
+        downloadingTransferredBytes = totals?.downloadingTransferredBytes
+            ?: downloading.sumOf { it.transferredBytes },
+        downloadingTotalBytes = totals?.downloadingTotalBytes ?: downloading.sumOf { it.sizeBytes },
         queuedCount = state.active.count { it.state == TransferState.QUEUED },
         pausedCount = state.paused.size,
         uploadedTotalBytes = state.completed

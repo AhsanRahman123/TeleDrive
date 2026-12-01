@@ -274,4 +274,29 @@ interface TransferDao {
 
     @Query("SELECT * FROM transfers WHERE backupSessionId = :sessionId")
     suspend fun bySession(sessionId: String): List<TransferEntity>
+
+    /**
+     * vc189 Note 17 §5.4.2: unfinished-work byte totals aggregated in SQL —
+     * the transfer strip's totals must equal the database, not the sum of
+     * the UI's 200-row-capped section lists. Direction follows the widget
+     * convention: UPLOAD/BACKUP are outgoing; DOWNLOAD/RESTORE plus the
+     * report-only ARCHIVE_DOWNLOAD are incoming.
+     */
+    @Query(
+        """SELECT
+           COALESCE(SUM(CASE WHEN type IN ('UPLOAD', 'BACKUP') THEN transferredBytes ELSE 0 END), 0) AS uploadingTransferredBytes,
+           COALESCE(SUM(CASE WHEN type IN ('UPLOAD', 'BACKUP') THEN sizeBytes ELSE 0 END), 0) AS uploadingTotalBytes,
+           COALESCE(SUM(CASE WHEN type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN transferredBytes ELSE 0 END), 0) AS downloadingTransferredBytes,
+           COALESCE(SUM(CASE WHEN type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN sizeBytes ELSE 0 END), 0) AS downloadingTotalBytes
+           FROM transfers WHERE state IN ('QUEUED', 'RUNNING', 'PAUSED')"""
+    )
+    fun observeUnfinishedTotals(): Flow<UnfinishedTransferTotals>
 }
+
+/** Room row for [TransferDao.observeUnfinishedTotals]; column aliases match the field names. */
+data class UnfinishedTransferTotals(
+    val uploadingTransferredBytes: Long,
+    val uploadingTotalBytes: Long,
+    val downloadingTransferredBytes: Long,
+    val downloadingTotalBytes: Long
+)

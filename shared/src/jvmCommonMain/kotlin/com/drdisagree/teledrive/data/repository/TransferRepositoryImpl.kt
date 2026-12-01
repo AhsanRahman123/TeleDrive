@@ -134,6 +134,18 @@ class TransferRepositoryImpl(
     override fun observeActiveCount(): Flow<Int> =
         transferDao.observeActiveCount().distinctUntilChanged()
 
+    override fun observeUnfinishedTotals(): Flow<com.drdisagree.teledrive.domain.model.TransferTotals> =
+        transferDao.observeUnfinishedTotals()
+            .map {
+                com.drdisagree.teledrive.domain.model.TransferTotals(
+                    uploadingTransferredBytes = it.uploadingTransferredBytes,
+                    uploadingTotalBytes = it.uploadingTotalBytes,
+                    downloadingTransferredBytes = it.downloadingTransferredBytes,
+                    downloadingTotalBytes = it.downloadingTotalBytes
+                )
+            }
+            .distinctUntilChanged()
+
     override fun observeActiveForFile(fileId: String): Flow<TransferTask?> =
         transferDao.observeActiveForFile(fileId)
             .map { it?.toDomain() }
