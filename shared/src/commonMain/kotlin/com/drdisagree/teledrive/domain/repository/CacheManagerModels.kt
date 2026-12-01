@@ -33,6 +33,12 @@ data class CacheManagerSummary(
     val tempBytes: Long = 0L,
     val thumbnailBytes: Long = 0L,
     val thumbnailEntries: Int = 0,
+    // vc189 Note 47: per-pile entry counts, projected from the same measured
+    // snapshot as the byte figures beside them (see CacheSnapshot.bucketCount).
+    val previewEntries: Int = 0,
+    val streamEntries: Int = 0,
+    val tempEntries: Int = 0,
+    val untrackedEntries: Int = 0,
     val untrackedBytes: Long = 0L,
     /** vc188: index rows whose file is gone from disk; they contribute 0 bytes to every figure. */
     val staleIndexRows: Int = 0

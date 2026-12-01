@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.data.repository
 
+import com.drdisagree.teledrive.domain.repository.CacheManagerSummary
 import com.drdisagree.teledrive.domain.repository.CacheStats
 import com.drdisagree.teledrive.testing.assumeStatMeasureAvailable
 import com.drdisagree.teledrive.testing.statAllocatedBytes
@@ -294,6 +295,110 @@ class CacheSnapshotTest {
         assertEquals(oracleAllocated(original), snap.totalBytes)
         assertEquals(1, snap.files.size)
         assertEquals(0, snap.staleIndexRows)
+    }
+
+    // ---- vc189 Note 47 (per-pile entry counts from the same snapshot) ----
+
+    @Test
+    fun `T-N47-1 every pile count is the number of measured files behind its bytes`() {
+        val preview = write(previews, "p.bin", 100)
+        val stream = write(tdlibFiles, "s.bin", 50)
+        val temp = write(previews, "t.bin", 20)
+        val thumb = write(thumbnails, "c.thumb", 10)
+        write(staging, "work.bin", 30) // untracked working
+        write(tdlibFiles, "loose.bin", 40) // untracked tdlib
+
+        val snap = snapshot(
+            listOf(
+                IndexedCacheFile(preview.absolutePath, CacheBucket.PREVIEW, "f1", null),
+                IndexedCacheFile(stream.absolutePath, CacheBucket.STREAM, "f2", null),
+                IndexedCacheFile(temp.absolutePath, CacheBucket.TEMP, "f3", null),
+                IndexedCacheFile(thumb.absolutePath, CacheBucket.THUMBNAIL, "f4", null)
+            )
+        )
+
+        // Each count equals the number of measured files in that bucket —
+        // the same list bucketBytes sums over, so count and size pair up.
+        assertEquals(1, snap.previewEntries)
+        assertEquals(1, snap.streamEntries)
+        assertEquals(1, snap.tempEntries)
+        assertEquals(1, snap.thumbnailEntries)
+        assertEquals(1, snap.untrackedWorkingEntries)
+        assertEquals(1, snap.untrackedTdlibEntries)
+        assertEquals(2, snap.untrackedEntries)
+        assertEquals(4, snap.entryCount) // tracked buckets only, as before
+        // Σ per-bucket counts == every measured file, exactly once.
+        assertEquals(snap.files.size, CacheBucket.entries.sumOf { snap.bucketCount(it) })
+        assertEquals(6, snap.files.size)
+        // The exact projection CacheRepositoryImpl.cacheManagerSummary uses.
+        val summary = CacheManagerSummary(
+            totalBytes = snap.totalBytes,
+            entryCount = snap.entryCount,
+            previewBytes = snap.previewBytes,
+            streamBytes = snap.streamBytes,
+            tempBytes = snap.tempBytes,
+            thumbnailBytes = snap.thumbnailBytes,
+            thumbnailEntries = snap.thumbnailEntries,
+            previewEntries = snap.previewEntries,
+            streamEntries = snap.streamEntries,
+            tempEntries = snap.tempEntries,
+            untrackedEntries = snap.untrackedEntries,
+            untrackedBytes = snap.untrackedBytes,
+            staleIndexRows = snap.staleIndexRows
+        )
+        assertEquals(250L, summary.totalBytes)
+        assertEquals(1, summary.previewEntries)
+        assertEquals(1, summary.streamEntries)
+        assertEquals(1, summary.tempEntries)
+        assertEquals(2, summary.untrackedEntries)
+    }
+
+    @Test
+    fun `T-N47-2 hardlinked names count as one entry, matching the one-time size`() {
+        assumeStatMeasureAvailable()
+        val original = write(tdlibFiles, "original.bin", 4 * 1024 * 1024)
+        val link = File(tdlibFiles, "link.bin")
+        Files.createLink(link.toPath(), original.toPath())
+
+        val snap = snapshotAllocated(
+            listOf(
+                IndexedCacheFile(original.absolutePath, CacheBucket.STREAM, "f1", null),
+                IndexedCacheFile(link.absolutePath, CacheBucket.STREAM, "f2", null)
+            )
+        )
+        // Same dedupe as the bytes (T-N13-4): one inode, one entry.
+        assertEquals(1, snap.streamEntries)
+        assertEquals(1, snap.entryCount)
+        assertEquals(1, snap.files.size)
+    }
+
+    @Test
+    fun `T-N47-3 sparse holes do not change the entry count`() {
+        assumeStatMeasureAvailable()
+        val tempDir = File(tdlibFiles, "temp/1606").apply { mkdirs() }
+        val sparse = writeSparsePartial(tempDir, "movie.bin")
+        write(tdlibFiles, "full.bin", 3 * 1024 * 1024)
+        assertTrue("fixture must be sparse", sparse.length() > 900L * 1024 * 1024)
+
+        val snap = snapshotAllocated(emptyList())
+
+        // Two real files on disk: two entries, however much of the sparse
+        // file is holes (its allocated size stays far below its length).
+        assertEquals(2, snap.untrackedTdlibEntries)
+        assertEquals(2, snap.files.size)
+        assertTrue(snap.totalBytes < 20L * 1024 * 1024)
+    }
+
+    @Test
+    fun `T-N47-4 empty snapshot reports zero entries for every pile`() {
+        val snap = snapshot(emptyList())
+        assertEquals(0, snap.previewEntries)
+        assertEquals(0, snap.streamEntries)
+        assertEquals(0, snap.tempEntries)
+        assertEquals(0, snap.thumbnailEntries)
+        assertEquals(0, snap.untrackedEntries)
+        assertEquals(0, snap.entryCount)
+        assertEquals(0L, snap.totalBytes)
     }
 
     @Test

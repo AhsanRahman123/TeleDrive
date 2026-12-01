@@ -81,6 +81,21 @@ class CacheSnapshot(
     fun bucketBytes(bucket: CacheBucket): Long =
         files.filter { it.bucket == bucket }.sumOf { it.sizeBytes }
 
+    /**
+     * vc189 Note 47: the ENTRY COUNT paired with [bucketBytes] for the same
+     * bucket. This is a count over the very same [files] list the bytes are
+     * summed from — the files the single walk/measure pass measured, after
+     * the same canonical-path and hardlink-inode dedupe — so a pile's count
+     * can never disagree with its size: a hardlinked second name contributes
+     * neither bytes nor an entry, a sparse file contributes one entry
+     * however large its holes are, and a stale DB index row (no file on
+     * disk) contributes neither. There is no second traversal and no
+     * DB-derived count anywhere: every bucket here is walk-measured, so
+     * every count is a walk count of measured files.
+     */
+    fun bucketCount(bucket: CacheBucket): Int =
+        files.count { it.bucket == bucket }
+
     val thumbnailBytes: Long get() = bucketBytes(CacheBucket.THUMBNAIL)
     val previewBytes: Long get() = bucketBytes(CacheBucket.PREVIEW)
     val streamBytes: Long get() = bucketBytes(CacheBucket.STREAM)
@@ -91,7 +106,14 @@ class CacheSnapshot(
 
     /** Distinct measured files in the tracked buckets (cache entries + thumbnails). */
     val entryCount: Int get() = files.count { it.bucket.isTracked }
-    val thumbnailEntries: Int get() = files.count { it.bucket == CacheBucket.THUMBNAIL }
+    val thumbnailEntries: Int get() = bucketCount(CacheBucket.THUMBNAIL)
+    val previewEntries: Int get() = bucketCount(CacheBucket.PREVIEW)
+    val streamEntries: Int get() = bucketCount(CacheBucket.STREAM)
+    val tempEntries: Int get() = bucketCount(CacheBucket.TEMP)
+    val untrackedWorkingEntries: Int get() = bucketCount(CacheBucket.UNTRACKED_WORKING)
+    val untrackedTdlibEntries: Int get() = bucketCount(CacheBucket.UNTRACKED_TDLIB)
+    /** Files behind the Free up space "Downloaded & streamed files" pile. */
+    val untrackedEntries: Int get() = untrackedWorkingEntries + untrackedTdlibEntries
 
     /** Measured tracked bytes whose file has no folder (or an unknown one). */
     val unfiledTrackedBytes: Long

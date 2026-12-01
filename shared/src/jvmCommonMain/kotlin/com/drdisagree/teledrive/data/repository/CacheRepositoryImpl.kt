@@ -201,6 +201,10 @@ class CacheRepositoryImpl(
             tempBytes = snapshot.tempBytes,
             thumbnailBytes = snapshot.thumbnailBytes,
             thumbnailEntries = snapshot.thumbnailEntries,
+            previewEntries = snapshot.previewEntries,
+            streamEntries = snapshot.streamEntries,
+            tempEntries = snapshot.tempEntries,
+            untrackedEntries = snapshot.untrackedEntries,
             untrackedBytes = snapshot.untrackedBytes,
             staleIndexRows = snapshot.staleIndexRows
         )
