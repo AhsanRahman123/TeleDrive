@@ -18,6 +18,7 @@ data class MediaAlbum(
      * latest modification).
      */
     val latestAddedAt: Long = 0,
+    /**
      * vc189 Note 48: the cover item itself (the album's first item, the same
      * row [coverFileId] points at), resolved by the Gallery view model so the
      * album tile can render the cover through the shared FileThumbnail path
