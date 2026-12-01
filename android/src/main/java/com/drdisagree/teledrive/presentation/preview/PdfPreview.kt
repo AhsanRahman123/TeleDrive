@@ -220,10 +220,15 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                                 scale = scale,
                                 offsetX = offset.x,
                                 offsetY = offset.y,
-                                itemLeft = item.offset.x,
-                                itemTop = item.offset.y,
-                                itemWidth = item.size.width,
-                                itemHeight = item.size.height
+                                // LazyListItemInfo exposes only main-axis
+                                // values: offset/size are single Ints (the
+                                // item's top / height in this LazyColumn).
+                                // Pages are fillMaxWidth, so the item's left
+                                // is 0 and its width is the viewport width.
+                                itemLeft = 0,
+                                itemTop = item.offset,
+                                itemWidth = info.viewportSize.width,
+                                itemHeight = item.size
                             )
                         } else {
                             null

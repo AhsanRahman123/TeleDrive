@@ -147,6 +147,10 @@ fun MediaPlayer(
     val holder = remember(content) { mutableStateOf<ExoPlayer?>(null) }
     val player = holder.value
     val failedDecoders = remember(content) { mutableSetOf<String>() }
+    // vc189 Note 3: Main-10 rebuild state — declared BEFORE the creation
+    // effect below that reads both (watchdog trip sets them further down).
+    var useSoftwareSelector by remember(content) { mutableStateOf(false) }
+    var rebuildTick by remember(content) { mutableIntStateOf(0) }
     val subtitleAppearance = session.subtitleAppearance
     var resumeReady by remember(player) { mutableStateOf(player?.playbackState == Player.STATE_READY) }
     val resumeReadyForListener by rememberUpdatedState(resumeReady)
@@ -169,7 +173,10 @@ fun MediaPlayer(
                             DecoderCandidate(
                                 name = info.name,
                                 isSoftware = if (android.os.Build.VERSION.SDK_INT >= 29) {
-                                    info.isSoftwareOnly
+                                    // Media3's MediaCodecInfo exposes this as the
+                                    // `softwareOnly` field (isSoftwareOnly() is the
+                                    // android.media.MediaCodecInfo method).
+                                    info.softwareOnly
                                 } else {
                                     isSoftwareDecoderName(info.name)
                                 }
@@ -329,8 +336,8 @@ fun MediaPlayer(
     // vc189 Note 3: Main-10 session state (watchdog in Main10Hevc.kt).
     var main10Detected by remember(content) { mutableStateOf(false) }
     var main10Failed by remember(content) { mutableStateOf(false) }
-    var useSoftwareSelector by remember(content) { mutableStateOf(false) }
-    var rebuildTick by remember(content) { mutableIntStateOf(0) }
+    // useSoftwareSelector / rebuildTick are declared above, before the
+    // creation effect that reads them.
     val firstFrameWatchdog = remember(content) { FirstFrameWatchdog() }
     var currentVideoDecoder by remember(content) { mutableStateOf<String?>(null) }
     var playbackFailed by remember(player) { mutableStateOf(false) }
