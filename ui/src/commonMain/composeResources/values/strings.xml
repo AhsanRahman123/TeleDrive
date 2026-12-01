@@ -308,6 +308,8 @@
     <string name="home_scan_now">Scan now</string>
     <string name="home_scanning">Scanning…</string>
     <string name="home_sync_now">Sync now</string>
+    <string name="home_saving_changes_failed">%1$d changes could not be saved</string>
+    <string name="home_retry_failed">Retry failed</string>
     <string name="home_section_favorites">Favorites</string>
     <string name="home_section_recent">Recent</string>
     <string name="home_section_storage">Storage</string>

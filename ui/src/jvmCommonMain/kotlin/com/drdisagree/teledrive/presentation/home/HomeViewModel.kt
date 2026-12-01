@@ -221,11 +221,20 @@ class HomeViewModel(
 
     val pendingSync: StateFlow<PendingSync> = combine(
         fileDao.observePendingPublishCount(),
-        folderDao.observePendingPublishCount()
-    ) { files, folders -> PendingSync(files, folders > 0) }
+        folderDao.observePendingPublishCount(),
+        fileDao.observeFailedPublishCount()
+    ) { files, folders, failed -> PendingSync(files, folders > 0, failed) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PendingSync())
 
     fun syncNow() = publishScheduler.kick()
+
+    /** Manual retry for dead-lettered rows: reset their counters and re-kick. */
+    fun retryFailedSync() {
+        viewModelScope.launch {
+            fileDao.resetFailedPublishAttempts()
+            publishScheduler.kick()
+        }
+    }
 
     fun scanNow() {
         if (_scanning.value) return

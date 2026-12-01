@@ -166,6 +166,8 @@ import com.drdisagree.teledrive.resources.home_status_rebuilding
 import com.drdisagree.teledrive.resources.home_status_syncing
 import com.drdisagree.teledrive.resources.home_storage_percent
 import com.drdisagree.teledrive.resources.home_storage_percent_min
+import com.drdisagree.teledrive.resources.home_retry_failed
+import com.drdisagree.teledrive.resources.home_saving_changes_failed
 import com.drdisagree.teledrive.resources.home_sync_now
 import com.drdisagree.teledrive.resources.home_transfer_history
 import com.drdisagree.teledrive.resources.home_transfer_history_subtitle
@@ -346,7 +348,11 @@ fun HomeScreen(
             if (pendingSync.visible) {
                 item(key = "pending-sync") {
                     Column(Modifier.animateItem()) {
-                        PendingSyncCard(pending = shownSync, onSyncNow = viewModel::syncNow)
+                        PendingSyncCard(
+                            pending = shownSync,
+                            onSyncNow = viewModel::syncNow,
+                            onRetryFailed = viewModel::retryFailedSync
+                        )
                     }
                 }
             }
@@ -706,7 +712,11 @@ private fun CollectionLinks(
 }
 
 @Composable
-private fun PendingSyncCard(pending: PendingSync, onSyncNow: () -> Unit) {
+private fun PendingSyncCard(
+    pending: PendingSync,
+    onSyncNow: () -> Unit,
+    onRetryFailed: () -> Unit = {}
+) {
     GroupedList(horizontalPadding = 0.dp) {
         add {
             Row(
@@ -742,6 +752,29 @@ private fun PendingSyncCard(pending: PendingSync, onSyncNow: () -> Unit) {
                 }
                 TextButton(onClick = onSyncNow, shapes = ButtonDefaults.shapes()) {
                     Text(stringResource(Res.string.home_sync_now))
+                }
+            }
+            // vc189 Note 1: dead-lettered rows get a distinct line + manual
+            // retry in this same card — never hidden, never a new screen.
+            if (pending.failedFiles > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(
+                            Res.string.home_saving_changes_failed,
+                            pending.failedFiles
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = onRetryFailed, shapes = ButtonDefaults.shapes()) {
+                        Text(stringResource(Res.string.home_retry_failed))
+                    }
                 }
             }
         }
