@@ -13,10 +13,5 @@ class StorageInspector(
     fun cacheSizeBytes(): Long = directorySize(storagePaths.cacheDir) +
             (storagePaths.externalCacheDir?.let(::directorySize) ?: 0L)
 
-    fun directorySize(directory: File): Long {
-        if (!directory.exists()) return 0L
-        return directory.walkTopDown()
-            .filter { it.isFile }
-            .sumOf { allocatedBytes(it) }
-    }
+    fun directorySize(directory: File): Long = folderSizeBytes(directory)
 }

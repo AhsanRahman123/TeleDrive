@@ -97,6 +97,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.drdisagree.teledrive.core.files.folderSizeBytes
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.picker_folder_mode_title
@@ -669,6 +670,46 @@ private fun ApplyPreferredRefreshRateToDialogWindow(refreshRate: Float?) {
     }
 }
 
+/**
+ * vc189 Note 16: a folder row's calculated size, computed off the UI thread
+ * and cached. The cache key carries the folder's own last-modified stamp —
+ * adding or removing a direct child bumps it, so a changed folder recomputes
+ * while an untouched one is served instantly on revisit. The walk itself is
+ * the app's shared [folderSizeBytes] (allocated bytes, the Note 13 ruler).
+ */
+@Composable
+private fun rememberUploadPickerFolderSize(entry: UploadPickerEntry): Long? {
+    if (!entry.isDirectory) return null
+    val cached = UploadPickerFolderSizeCache.get(entry.file)
+    val size by produceState<Long?>(
+        initialValue = cached,
+        key1 = entry.file.absolutePath,
+        key2 = entry.modified
+    ) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                runCatching { folderSizeBytes(entry.file) }.getOrNull()
+            }
+            value?.let { UploadPickerFolderSizeCache.put(entry.file, it) }
+        }
+    }
+    return size
+}
+
+private object UploadPickerFolderSizeCache {
+    private const val MAX_ENTRIES = 256
+
+    private val cache = object : LruCache<String, Long>(MAX_ENTRIES) {}
+
+    private fun key(file: File): String = "${file.absolutePath}|${file.lastModified()}"
+
+    fun get(file: File): Long? = cache.get(key(file))
+
+    fun put(file: File, sizeBytes: Long) {
+        cache.put(key(file), sizeBytes)
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun UploadPickerListItem(
@@ -679,6 +720,9 @@ private fun UploadPickerListItem(
     onOpen: () -> Unit,
     onToggle: () -> Unit
 ) {
+    // vc189 Note 16: folder rows show their calculated size once it is ready,
+    // in the same metadata line and style as a file's size.
+    val folderSize = rememberUploadPickerFolderSize(entry)
     // In file mode the row is combinedClickable with a no-op long-click: the container's
     // drag-select gesture owns long-presses, and combinedClickable keeps a long-press
     // release from also firing the row click (the same arrangement as Files rows).
@@ -710,8 +754,12 @@ private fun UploadPickerListItem(
             )
             Text(
                 buildString {
-                    if (entry.isDirectory) append("Folder")
-                    else append(formatUploadBytes(entry.size))
+                    if (entry.isDirectory) {
+                        append("Folder")
+                        folderSize?.let { append(" · ").append(formatUploadBytes(it)) }
+                    } else {
+                        append(formatUploadBytes(entry.size))
+                    }
                     if (entry.modified > 0L) append(" · ").append(formatUploadDate(entry.modified))
                     if (!entry.isDirectory) append(" · ").append(entry.file.extension.ifBlank { "file" }.uppercase())
                 },
@@ -745,6 +793,8 @@ private fun UploadPickerGridItem(
     } else {
         Modifier.clickable(onClick = onClick)
     }
+    // vc189 Note 16: same calculated folder size as the list rows.
+    val folderSize = rememberUploadPickerFolderSize(entry)
     Card(
         modifier = Modifier.fillMaxWidth().then(cardClick)
     ) {
@@ -771,7 +821,11 @@ private fun UploadPickerGridItem(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                if (entry.isDirectory) "Folder" else formatUploadBytes(entry.size),
+                if (entry.isDirectory) {
+                    if (folderSize != null) "Folder · ${formatUploadBytes(folderSize)}" else "Folder"
+                } else {
+                    formatUploadBytes(entry.size)
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
