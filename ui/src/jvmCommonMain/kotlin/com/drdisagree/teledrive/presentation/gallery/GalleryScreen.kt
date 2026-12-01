@@ -91,11 +91,9 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
-import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import com.drdisagree.teledrive.presentation.components.TooltipIconButton
 import androidx.compose.material3.FilterChip
@@ -104,7 +102,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -203,6 +203,7 @@ import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollecti
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.presentation.common.rememberPosition
 
 @Composable
@@ -218,43 +219,42 @@ private fun DayHeaderRow(dayStartMillis: Long, modifier: Modifier = Modifier) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = modifier
             .semantics { heading() }
-            .padding(start = 4.dp, top = 12.dp, bottom = 4.dp)
+            .padding(start = space.xs, top = space.md, bottom = space.xs)
     )
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun GalleryTabSelector(
     selected: GalleryTab,
     onSelect: (GalleryTab) -> Unit
 ) {
-    Row(
+    // Demo-3 segmented form (spec §5.4): the same SingleChoiceSegmentedButtonRow
+    // the Files view control uses (Slice 3). Tab semantics are unchanged —
+    // every segment calls the same onSelect(tab) -> GalleryViewModel.setTab,
+    // with the same GalleryTab.entries order and label resources.
+    SingleChoiceSegmentedButtonRow(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)
+            .padding(horizontal = space.lg, vertical = space.sm)
     ) {
         GalleryTab.entries.forEachIndexed { index, tab ->
-            ToggleButton(
-                checked = tab == selected,
-                onCheckedChange = { onSelect(tab) },
-                shapes = when (index) {
-                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                    GalleryTab.entries.lastIndex ->
-                        ButtonGroupDefaults.connectedTrailingButtonShapes()
-
-                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                },
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(
-                    text = stringResource(tab.labelRes),
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            SegmentedButton(
+                selected = tab == selected,
+                onClick = { onSelect(tab) },
+                shape = SegmentedButtonDefaults.itemShape(
+                    index = index,
+                    count = GalleryTab.entries.size
+                ),
+                label = {
+                    Text(
+                        text = stringResource(tab.labelRes),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            )
         }
     }
 }
@@ -707,6 +707,31 @@ fun GalleryScreen(
                                 }
                             )
                         }
+                        // Note 12 (spec §5.4, Slice 6 mini-ledger): Download is a
+                        // direct selection-toolbar action beside Select all, not
+                        // buried in the overflow's Storage submenu. It calls the
+                        // same GalleryViewModel.downloadSelected() the overflow
+                        // item used to call — takeSelection() snapshots and
+                        // clears the selection, album (folder) ids are expanded
+                        // via fileRepository.fileIdsInTree, and each file is
+                        // enqueued through transferRepository.enqueueDownload.
+                        // The visibility gate is the overflow item's gate,
+                        // unchanged: a file selection with a remote copy, or
+                        // any album selection. Rendering the bar never mutates
+                        // the selection set.
+                        if (state.selectionCount > 0 &&
+                            (state.capabilities.canDownload || state.albumSelection.isNotEmpty())
+                        ) {
+                            TooltipIconButton(
+                                tooltip = stringResource(Res.string.common_download),
+                                onClick = viewModel::downloadSelected
+                            ) {
+                                Icon(
+                                    Icons.Filled.Download,
+                                    contentDescription = stringResource(Res.string.common_download)
+                                )
+                            }
+                        }
                         if (state.selectionCount > 0) {
                             TooltipIconButton(
                                 tooltip = stringResource(Res.string.common_move_trash),
@@ -725,14 +750,9 @@ fun GalleryScreen(
                                 )
                             }
                             val storage = buildList {
-                                if (state.capabilities.canDownload || state.albumSelection.isNotEmpty()) {
-                                    add(
-                                        MenuAction(
-                                            label = stringResource(Res.string.common_download),
-                                            icon = Icons.Filled.Download
-                                        ) { viewModel.downloadSelected() }
-                                    )
-                                }
+                                // Download is no longer duplicated here: it is
+                                // the direct toolbar action beside Select all
+                                // above (Note 12, spec §5.4).
                                 if (state.capabilities.canUpload) {
                                     add(
                                         MenuAction(
@@ -1012,7 +1032,7 @@ fun GalleryScreen(
                 onValueChange = viewModel::setSearchQuery,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(horizontal = space.lg, vertical = space.xs),
                 singleLine = true,
                 placeholder = { Text(stringResource(Res.string.gallery_search_hint)) },
                 leadingIcon = {
@@ -1036,9 +1056,9 @@ fun GalleryScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(galleryFiltersScrollState)
-                    .padding(bottom = 8.dp)
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(bottom = space.sm)
+                        .padding(horizontal = space.lg, vertical = space.xs),
+                    horizontalArrangement = Arrangement.spacedBy(space.sm)
                 ) {
                     if (state.isAlbumView) {
                         FilterChip(
@@ -1109,10 +1129,10 @@ fun GalleryScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = space.lg, vertical = space.xs),
+                    verticalArrangement = Arrangement.spacedBy(space.sm)
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(space.sm)) {
                         OutlinedTextField(
                             value = state.filters.extensionQuery,
                             onValueChange = { viewModel.setAdvancedFilters(extension = it) },
@@ -1136,7 +1156,7 @@ fun GalleryScreen(
                             label = { Text("Max size (MB)") }
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(space.sm)) {
                         OutlinedTextField(
                             value = state.filters.modifiedAfterDate,
                             onValueChange = { viewModel.setAdvancedFilters(modifiedAfterDate = it) },

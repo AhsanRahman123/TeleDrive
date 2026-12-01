@@ -10,10 +10,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.SortDirection
 import com.drdisagree.teledrive.presentation.components.sortFieldLabelRes
+import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.files_sort
 import com.drdisagree.teledrive.resources.files_sort_ascending
@@ -61,7 +61,7 @@ fun GallerySortControls(
 ) {
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(space.sm)
     ) {
         Text(
             text = stringResource(Res.string.files_sort),
@@ -69,7 +69,7 @@ fun GallerySortControls(
         )
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(space.sm)
         ) {
             GALLERY_PANEL_SORT_FIELDS.forEach { field ->
                 FilterChip(
@@ -83,7 +83,7 @@ fun GallerySortControls(
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(space.sm)) {
             FilterChip(
                 selected = sortDirection == SortDirection.ASCENDING,
                 onClick = {
