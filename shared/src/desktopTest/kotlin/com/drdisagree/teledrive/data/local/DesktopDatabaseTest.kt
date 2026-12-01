@@ -373,6 +373,176 @@ class DesktopDatabaseTest {
     }
 
     @Test
+    fun `gallery albums cover is the first item per section`() = runBlocking {
+        val file = File.createTempFile("teledrive", ".db")
+        val database = openDatabase(file)
+        try {
+            fun folder(id: String, name: String, modifiedAt: Long) = FolderEntity(
+                id = id,
+                chatId = 7L,
+                parentId = null,
+                name = name,
+                createdAt = 10L,
+                modifiedAt = modifiedAt
+            )
+
+            fun media(
+                id: String,
+                folderId: String,
+                category: FileCategory,
+                mimeType: String,
+                modifiedAt: Long
+            ) = FileEntity(
+                id = id,
+                folderId = folderId,
+                name = id,
+                sizeBytes = 100L,
+                mimeType = mimeType,
+                category = category,
+                localPath = null,
+                contentHash = null,
+                chatId = 7L,
+                messageId = null,
+                remoteFileId = null,
+                remoteUniqueId = null,
+                backupState = BackupState.NONE,
+                createdAt = 10L,
+                modifiedAt = modifiedAt,
+                addedAt = modifiedAt
+            )
+
+            // Note 48: FIRST is the album view's default ordering
+            // (modifiedAt DESC, id ASC — the first tile on opening the
+            // album). In "firsts-album" the first item overall is a video;
+            // per section the first photo / first audio are later items.
+            database.folderDao().upsert(folder("firsts-album", "Firsts album", 90L))
+            database.folderDao().upsert(folder("clips-album", "Clips album", 90L))
+            database.folderDao().upsert(folder("tunes-album", "Tunes album", 90L))
+            database.fileDao().upsert(
+                media("firsts-song", "firsts-album", FileCategory.AUDIO, "audio/mpeg", 70L)
+            )
+            database.fileDao().upsert(
+                media("firsts-photo", "firsts-album", FileCategory.IMAGE, "image/jpeg", 80L)
+            )
+            database.fileDao().upsert(
+                media("firsts-clip", "firsts-album", FileCategory.VIDEO, "video/mp4", 90L)
+            )
+            database.fileDao().upsert(
+                media("clips-old", "clips-album", FileCategory.VIDEO, "video/mp4", 50L)
+            )
+            database.fileDao().upsert(
+                media("clips-first", "clips-album", FileCategory.VIDEO, "video/mp4", 90L)
+            )
+            database.fileDao().upsert(
+                media("tunes-old", "tunes-album", FileCategory.AUDIO, "audio/mpeg", 50L)
+            )
+            database.fileDao().upsert(
+                media("tunes-first", "tunes-album", FileCategory.AUDIO, "audio/mpeg", 90L)
+            )
+
+            suspend fun albumsFor(vararg categories: FileCategory) = database.fileDao()
+                .observeAlbumsScoped(
+                    showHidden = false,
+                    showArchived = false,
+                    chatId = 7L,
+                    categories = categories.map { it.name }
+                )
+                .first()
+                .associateBy { it.folderId }
+
+            // All/root: the first item overall is the video, so the tile
+            // wears the video's poster — not the later photo or song.
+            val all = albumsFor(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO)
+            assertEquals("firsts-clip", all.getValue("firsts-album").coverFileId)
+            assertEquals("clips-first", all.getValue("clips-album").coverFileId)
+            assertEquals("tunes-first", all.getValue("tunes-album").coverFileId)
+
+            // Photos: the same album's cover is its first photo, even
+            // though a video precedes it in the All ordering.
+            val photos = albumsFor(FileCategory.IMAGE)
+            assertEquals("firsts-photo", photos.getValue("firsts-album").coverFileId)
+
+            // Videos: the cover is the first video, not a later one.
+            val videos = albumsFor(FileCategory.VIDEO)
+            assertEquals("firsts-clip", videos.getValue("firsts-album").coverFileId)
+            assertEquals("clips-first", videos.getValue("clips-album").coverFileId)
+
+            // Audio: the cover is the first audio (its cover art).
+            val audio = albumsFor(FileCategory.AUDIO)
+            assertEquals("firsts-song", audio.getValue("firsts-album").coverFileId)
+            assertEquals("tunes-first", audio.getValue("tunes-album").coverFileId)
+        } finally {
+            database.close()
+            file.delete()
+        }
+    }
+
+    @Test
+    fun `gallery albums cover breaks modifiedAt ties like the album view`() = runBlocking {
+        val file = File.createTempFile("teledrive", ".db")
+        val database = openDatabase(file)
+        try {
+            fun media(id: String, modifiedAt: Long) = FileEntity(
+                id = id,
+                folderId = "videos-album",
+                name = id,
+                sizeBytes = 100L,
+                mimeType = "video/mp4",
+                category = FileCategory.VIDEO,
+                localPath = null,
+                contentHash = null,
+                chatId = 7L,
+                messageId = null,
+                remoteFileId = null,
+                remoteUniqueId = null,
+                backupState = BackupState.NONE,
+                createdAt = 10L,
+                modifiedAt = modifiedAt,
+                addedAt = modifiedAt
+            )
+
+            database.folderDao().upsert(
+                FolderEntity(
+                    id = "videos-album",
+                    chatId = 7L,
+                    parentId = null,
+                    name = "Videos",
+                    createdAt = 10L,
+                    modifiedAt = 100L
+                )
+            )
+            // Regression (Note 48): two ordinary videos sharing one
+            // modifiedAt, inserted in reverse id order. The album view's
+            // default ordering (modifiedAt DESC, id ASC) shows clip-a
+            // first; the pre-Note-48 cover subquery had no tie-break, so
+            // its pick among the ties was scan order (clip-b) and the tile
+            // was not the first item's thumbnail.
+            database.fileDao().upsert(media("clip-b", 100L))
+            database.fileDao().upsert(media("clip-a", 100L))
+
+            val albums = database.fileDao()
+                .observeAlbumsScoped(
+                    showHidden = false,
+                    showArchived = false,
+                    chatId = 7L,
+                    categories = listOf(
+                        FileCategory.IMAGE.name,
+                        FileCategory.VIDEO.name,
+                        FileCategory.AUDIO.name
+                    )
+                )
+                .first()
+
+            assertEquals(1, albums.size)
+            assertEquals(2, albums.single().itemCount)
+            assertEquals("clip-a", albums.single().coverFileId)
+        } finally {
+            database.close()
+            file.delete()
+        }
+    }
+
+    @Test
     fun `thumbnail policy chooses the nearest folder rule and then file override`() = runBlocking {
         val file = File.createTempFile("teledrive", ".db")
         val database = openDatabase(file)

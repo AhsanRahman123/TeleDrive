@@ -226,6 +226,26 @@ class GalleryViewModel(
         }
     }
 
+    /**
+     * vc189 Note 48: resolve each album's cover item (its first item, chosen
+     * by the albums query) to its full file row, so AlbumCard can render the
+     * cover through the shared FileThumbnail path — the same eligibility,
+     * on-demand generation and change-notifier recovery an item tile gets —
+     * instead of a cover-only loader that can sit on a placeholder where the
+     * item itself would render. Albums whose cover row cannot be resolved
+     * keep a null coverFile and the tile falls back to the id-based loader.
+     */
+    private suspend fun attachCoverFiles(albums: List<MediaAlbum>): List<MediaAlbum> {
+        val coverIds = albums.mapNotNull { it.coverFileId }.distinct()
+        if (coverIds.isEmpty()) return albums
+        val coversById = fileRepository.getFiles(coverIds).associateBy { it.id }
+        if (coversById.isEmpty()) return albums
+        return albums.map { album ->
+            val cover = album.coverFileId?.let { coversById[it] }
+            if (cover == null) album else album.copy(coverFile = cover)
+        }
+    }
+
     private fun duplicateAlbumKey(name: String?): String =
         name?.trim()?.lowercase().orEmpty()
 
@@ -361,7 +381,7 @@ class GalleryViewModel(
                 val filtered = rows.filter { album ->
                     query.isBlank() || album.name?.contains(query, ignoreCase = true) == true
                 }
-                labelDuplicateAlbums(sortAlbums(filtered, sortValue.first, sortValue.second))
+                attachCoverFiles(labelDuplicateAlbums(sortAlbums(filtered, sortValue.first, sortValue.second)))
             }
         }
     }

@@ -18,6 +18,14 @@ data class MediaAlbum(
      * latest modification).
      */
     val latestAddedAt: Long = 0,
+     * vc189 Note 48: the cover item itself (the album's first item, the same
+     * row [coverFileId] points at), resolved by the Gallery view model so the
+     * album tile can render the cover through the shared FileThumbnail path
+     * exactly like an item tile. Null when not resolved (previews/tests that
+     * construct albums by hand); the tile then falls back to loading by
+     * [coverFileId].
+     */
+    val coverFile: DriveFile? = null,
     /**
      * Parent-folder path, set only when another album in the same list carries
      * the same display name, so same-named folders in different places can be

@@ -74,17 +74,7 @@ fun AlbumCard(
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center
         ) {
-            val coverFileId = album.coverFileId
-            if (coverFileId != null) {
-                AlbumCoverImage(coverFileId = coverFileId, albumName = albumName)
-            } else {
-                Icon(
-                    imageVector = Icons.Outlined.PhotoLibrary,
-                    contentDescription = null,
-                    modifier = Modifier.size(28.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            AlbumCover(album = album, albumName = albumName)
             if (selectionMode && album.folderId != null && onSelectionChange != null) {
                 Checkbox(
                     checked = selected,
@@ -154,17 +144,7 @@ fun AlbumListItem(
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center
         ) {
-            val coverFileId = album.coverFileId
-            if (coverFileId != null) {
-                AlbumCoverImage(coverFileId = coverFileId, albumName = albumName)
-            } else {
-                Icon(
-                    imageVector = Icons.Outlined.PhotoLibrary,
-                    contentDescription = null,
-                    modifier = Modifier.size(28.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            AlbumCover(album = album, albumName = albumName)
         }
         Column(
             modifier = Modifier
@@ -192,6 +172,37 @@ fun AlbumListItem(
                 )
             }
         }
+    }
+}
+
+/**
+ * vc189 Note 48: the album cover is the album's first item, rendered through
+ * the SAME FileThumbnail path as an item tile (same eligibility gates, same
+ * on-demand generation via the thumbnail fetcher, same change-notifier
+ * recovery), so a video cover shows its poster and an audio cover its
+ * embedded art exactly as the item itself does. The cover-only
+ * [AlbumCoverImage] loader remains only as the fallback for albums whose
+ * cover row was not resolved (coverFile == null); a listed album always
+ * has a cover item (Note 45), so the plain placeholder below is reached
+ * only when there is no cover id at all.
+ */
+@Composable
+private fun AlbumCover(album: MediaAlbum, albumName: String) {
+    val coverFile = album.coverFile
+    val coverFileId = album.coverFileId
+    when {
+        coverFile != null -> com.drdisagree.teledrive.presentation.components.FileThumbnail(
+            file = coverFile,
+            modifier = Modifier.fillMaxSize(),
+            contentDescription = albumName
+        )
+        coverFileId != null -> AlbumCoverImage(coverFileId = coverFileId, albumName = albumName)
+        else -> Icon(
+            imageVector = Icons.Outlined.PhotoLibrary,
+            contentDescription = null,
+            modifier = Modifier.size(28.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

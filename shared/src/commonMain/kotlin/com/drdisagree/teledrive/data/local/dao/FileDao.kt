@@ -702,6 +702,20 @@ interface FileDao {
      * FileRepository.observeAlbums); the Files folder listing uses
      * FolderDao's children queries, which are untouched, so empty folders
      * stay fully visible and usable in Files.
+     *
+     * vc189 Note 48: the cover is the album's FIRST item — literally the
+     * first tile the user sees when opening the album without changing
+     * sorts. The album view's default ordering is the gallery sort default
+     * (UserPreferences.gallerySortField/gallerySortDirection =
+     * DATE_MODIFIED/DESCENDING), which FileQueryBuilder renders as
+     * `ORDER BY modifiedAt DESC, id ASC`, so the cover subquery orders by
+     * exactly that key over the same [categories] set. The `id ASC`
+     * tie-break is load-bearing: items that arrive together routinely
+     * share a modifiedAt, and without it SQLite's pick among ties is
+     * unspecified (scan order), so the cover could be a later tile rather
+     * than the first one. Per section: Photos cover = first photo,
+     * Videos = first video (its poster frame), Audio = first audio (its
+     * embedded cover art), All/root = first item overall.
      */
     @Query(
 """SELECT f.folderId AS folderId,
@@ -714,7 +728,7 @@ interface FileDao {
                        AND c.category IN (:categories)
                        AND (:showHidden = 1 OR c.isHidden = 0)
                        AND (:showArchived = 1 OR c.isArchived = 0)
-                     ORDER BY c.modifiedAt DESC LIMIT 1) AS coverFileId,
+                     ORDER BY c.modifiedAt DESC, c.id ASC LIMIT 1) AS coverFileId,
                   MAX(f.modifiedAt) AS latestAt,
                   SUM(f.sizeBytes) AS totalBytes,
                   MAX(f.addedAt) AS latestAddedAt
