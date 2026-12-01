@@ -4,6 +4,7 @@ import com.drdisagree.teledrive.core.telegram.MessageChange
 import com.drdisagree.teledrive.core.telegram.RemoteDocument
 import com.drdisagree.teledrive.core.telegram.RemoteDocumentPage
 import com.drdisagree.teledrive.core.telegram.TelegramClient
+import com.drdisagree.teledrive.core.telegram.TelegramException
 import com.drdisagree.teledrive.core.telegram.TelegramDownloadEvent
 import com.drdisagree.teledrive.core.telegram.TelegramUploadEvent
 import com.drdisagree.teledrive.core.telegram.TelegramFileInfo
@@ -134,7 +135,11 @@ internal class FakeTelegram : TelegramClient by unused() {
         return flowOf(TelegramUploadEvent.Completed(uploaded))
     }
 
+    /** vc189 Note 1 test seam: when set, delete replays fail with this error. */
+    var failDeletesWith: TelegramException? = null
+
     override suspend fun deleteMessages(chatId: Long, messageIds: List<Long>) {
+        failDeletesWith?.let { throw it }
         deletedMessages += messageIds
         storedFiles.keys.removeAll { it.messageId in messageIds }
     }

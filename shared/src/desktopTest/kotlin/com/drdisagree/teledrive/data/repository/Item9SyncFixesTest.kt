@@ -46,6 +46,14 @@ class Item9SyncFixesTest {
         assertTrue(files.byId("f3")!!.folderId in listOf("c", "d"))
     }
 
+    // vc189 Note 1 POLICY CHANGE (deliberate): this test used to lock in the
+    // old abort policy — one permanent rejection froze the whole drain. The
+    // row-level assertions are unchanged and now stronger (pending + baseline
+    // intact + the failure recorded on the row), but `drained` semantics for
+    // the batch around it changed: other work proceeds (see
+    // PublishOutboxNote1Test's poison-pill test, which asserts the other 361
+    // files publish in the same run). Here, with the poisoned row the only
+    // work, the drain still reports not-drained.
     @Test
     fun `a permanently rejected caption edit keeps the file pending and its baseline`() =
         runBlocking {
@@ -61,6 +69,8 @@ class Item9SyncFixesTest {
             assertFalse(drained)
             assertTrue(files.byId("f1")!!.pendingPublish)
             assertEquals(baselineBefore, files.byId("f1")!!.remoteBase)
+            assertEquals(1, files.byId("f1")!!.publishAttempts)
+            assertTrue(files.byId("f1")!!.lastPublishError!!.contains("MESSAGE_ID_INVALID"))
         }
 
     @Test
