@@ -41,7 +41,6 @@ val sharedUiModule = module {
     // no definitions of their own.
     single<OnlineLyricsCache> { FileOnlineLyricsCache(get<AppStoragePaths>()) }
     single<OnlineLyricsSource> { LrcLibSource() }
-    single<List<OnlineLyricsSource>> { listOf(get<OnlineLyricsSource>()) }
     // vc194 Item 1: OnlineLyricsLookup's constructor takes
     // List<OnlineLyricsSource>; Koin does NOT synthesise a List definition
     // from the single OnlineLyricsSource binding, so without this line the
@@ -50,6 +49,7 @@ val sharedUiModule = module {
     // (vc193 field crash on any file press). Koin verify() does not model
     // List constructor parameters, which is why CI stayed green vc191–193;
     // KoinGraphConstructionTest now constructs the graph at runtime.
+    single<List<OnlineLyricsSource>> { listOf(get<OnlineLyricsSource>()) }
     singleOf(::OnlineLyricsLookup)
     singleOf(::FileClipboard)
     viewModelOf(::AppViewModel)
