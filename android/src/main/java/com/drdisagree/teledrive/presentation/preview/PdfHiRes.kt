@@ -25,8 +25,18 @@ internal const val PDF_SETTLE_DELAY_MS = 300L
 /** The base render width every bucket is a multiple of (PdfPreview's TARGET_WIDTH). */
 internal const val PDF_BASE_RENDER_WIDTH = 1080
 
-/** Hard memory cap for one full-page hi-res render: ~24 megapixels. */
-internal const val PDF_HIRES_MAX_PIXELS = 24_000_000L
+/**
+ * Hard memory cap for one settled render: ~12 megapixels (48 MB of
+ * bitmap). vc189 set this at 24 MP, which permits a single ~92 MB
+ * bitmap — a root cause of the vc190 Note 9 crash on the itel S23
+ * (see D-pdf.md). vc191 lowers the FULL-PAGE threshold to 12 MP:
+ * above it the visible region is rendered instead, at the SAME
+ * pixels-per-point, so on-screen quality is unchanged; the region
+ * render size cap in [pdfRegionRenderSizePx] follows the same
+ * constant. Settled renders are additionally tiled (PdfTiles.kt), so
+ * no single bitmap exceeds 2048 px per side whatever this cap is.
+ */
+internal const val PDF_HIRES_MAX_PIXELS = 12_000_000L
 
 /** Hard memory cap for one full-page hi-res render's width. */
 internal const val PDF_HIRES_MAX_WIDTH = 4320

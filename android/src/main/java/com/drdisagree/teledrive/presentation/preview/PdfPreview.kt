@@ -93,6 +93,17 @@ import org.jetbrains.compose.resources.stringResource
  * recomposition; the base bitmap is never blanked while waiting. Above
  * the full-page pixel cap the visible region is rendered at native
  * resolution instead, so on-screen pixels are always full quality.
+ *
+ * vc191 Note 9 (S9, diagnosis D-pdf.md): at deep zoom those settled
+ * renders were single bitmaps of up to ~92 MB, stale renders ran to
+ * completion behind the mutex, and cache eviction recycled bitmaps
+ * still on screen — ghost layers, lag, then an OOM crash on the itel
+ * S23. The settled render is now TILED (PdfTiles.kt): same target
+ * area, same pixels-per-point as vc189, but no bitmap over 2048 px
+ * per side; the full-page threshold is 12 MP; a queued render whose
+ * bucket/region a newer settle superseded is skipped inside the
+ * mutex before allocating; and eviction skips the entries pages are
+ * currently displaying, so a displayed bitmap is never recycled.
  */
 @Composable
 fun PdfPreview(path: String, modifier: Modifier = Modifier) {
@@ -115,12 +126,19 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     // vc189 Note 11: keyed by PdfPageKey (page, bucket) and retuned to
     // 48 MB — the hi-res cache below owns the other 64 MB of the split
     // budget, so hi-res renders can never evict these base pages.
+    // vc191 Note 9: the cache keys whose bitmaps are on screen right
+    // now (registered by PdfPage). Both caches skip these on eviction:
+    // a displayed bitmap must never be recycled under its Image.
+    val displayedKeys = remember(path) {
+        java.util.Collections.synchronizedSet(mutableSetOf<PdfPageKey>())
+    }
     val pageCache = remember(path) {
         BoundedLruCache<PdfPageKey, RenderedPage>(
             maxBytes = PDF_PAGE_CACHE_MAX_BYTES,
             maxPages = PDF_PAGE_CACHE_MAX_PAGES,
             sizeOf = { it.bitmap.byteCount.toLong() },
-            onEvict = { it.bitmap.recycle() }
+            onEvict = { it.bitmap.recycle() },
+            isPinnedKey = { it in displayedKeys }
         )
     }
     DisposableEffect(pageCache) {
@@ -128,12 +146,15 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     }
     // vc189 Note 11: the hi-res cache for settled-zoom re-renders,
     // split from the base cache above (3 entries / 64 MB).
+    // vc191 Note 9: an entry is now a tile set (PdfTiles.kt); its size
+    // is the tiles' total and eviction recycles every tile.
     val hiResCache = remember(path) {
         BoundedLruCache<PdfPageKey, PdfHiResEntry>(
             maxBytes = PDF_HIRES_CACHE_MAX_BYTES,
             maxPages = PDF_HIRES_CACHE_MAX_ENTRIES,
-            sizeOf = { it.bitmap.byteCount.toLong() },
-            onEvict = { it.bitmap.recycle() }
+            sizeOf = { entry -> entry.tiles.sumOf { it.bitmap.byteCount.toLong() } },
+            onEvict = { entry -> entry.tiles.forEach { it.bitmap.recycle() } },
+            isPinnedKey = { it in displayedKeys }
         )
     }
     DisposableEffect(hiResCache) {
@@ -365,6 +386,7 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                     renderMutex = renderMutex,
                     pageCache = pageCache,
                     hiResCache = hiResCache,
+                    displayedKeys = displayedKeys,
                     knownSize = pageSizes?.getOrNull(pageIndex),
                     pageIndex = pageIndex,
                     settledBucketTenths = if (pageIndex in settled.regions) {
@@ -388,6 +410,7 @@ private fun PdfPage(
     renderMutex: Mutex,
     pageCache: BoundedLruCache<PdfPageKey, RenderedPage>,
     hiResCache: BoundedLruCache<PdfPageKey, PdfHiResEntry>,
+    displayedKeys: MutableSet<PdfPageKey>,
     knownSize: IntSize?,
     pageIndex: Int,
     settledBucketTenths: Int,
@@ -400,6 +423,13 @@ private fun PdfPage(
     // makes scroll-back warm. A miss renders as before and is then cached.
     // vc189 Note 11: the base render lives under the bucket-0 key.
     val baseKey = PdfPageKey(pageIndex, bucketTenths = 0)
+    // vc191 Note 9: while this page is composed its base render is on
+    // screen (or one recomposition away), so its key stays pinned —
+    // the base cache can never recycle it from under the Image below.
+    DisposableEffect(baseKey) {
+        displayedKeys += baseKey
+        onDispose { displayedKeys -= baseKey }
+    }
     val rendered by produceState<RenderedPage?>(
         initialValue = pageCache.get(baseKey),
         renderer,
@@ -442,9 +472,18 @@ private fun PdfPage(
     // Keyed on the renderer too: a new PDF must not inherit a hi-res
     // entry whose bitmap the old PDF's cache clear() just recycled.
     var hiRes by remember(pageIndex, renderer) { mutableStateOf<PdfHiResEntry?>(null) }
+    // vc191 Note 9: the cache key of the entry currently displayed, so
+    // it can be pinned (below) for exactly as long as it is on screen.
+    var hiResKey by remember(pageIndex, renderer) { mutableStateOf<PdfPageKey?>(null) }
+    DisposableEffect(hiResKey) {
+        val key = hiResKey
+        if (key != null) displayedKeys += key
+        onDispose { if (key != null) displayedKeys -= key }
+    }
     LaunchedEffect(settledBucketTenths, settledRegion, rendered) {
         if (settledBucketTenths <= 0 || rendered == null) {
             hiRes = null
+            hiResKey = null
             return@LaunchedEffect
         }
         val key = PdfPageKey(
@@ -454,25 +493,41 @@ private fun PdfPage(
         )
         hiResCache.get(key)?.let {
             hiRes = it
+            hiResKey = key
             return@LaunchedEffect
         }
         val entry = withContext(Dispatchers.IO) {
             renderMutex.withLock {
-                runCatching {
-                    renderer.openPage(pageIndex).use { page ->
-                        renderSettledBitmap(page, settledBucketTenths, settledRegion)
-                    }
-                }.getOrNull()
+                // vc191 Note 9: the staleness gate runs INSIDE the
+                // mutex, before any allocation. A render queued behind
+                // another page's render that a newer settle has since
+                // superseded returns here without rendering — vc189
+                // rendered it in full (up to ~92 MB) and discarded it
+                // afterwards, which is the pile-up behind the lag and
+                // the OOM crash. Renders stay serialized on this one
+                // mutex, so at most one render is ever in flight.
+                if (!pdfRenderIsCurrent(key, currentBucket.value, currentRegion.value)) {
+                    null
+                } else {
+                    runCatching {
+                        renderer.openPage(pageIndex).use { page ->
+                            renderSettledTiles(page, settledBucketTenths, settledRegion)
+                        }
+                    }.getOrNull()
+                }
             }
         }
         if (entry != null &&
-            currentBucket.value == settledBucketTenths &&
-            currentRegion.value == settledRegion
+            pdfRenderIsCurrent(key, currentBucket.value, currentRegion.value)
         ) {
-            hiResCache.put(key, entry)
+            // Publish BEFORE the cache put: the put may evict, and
+            // what composition shows must already be the new entry
+            // (its key is pinned above as soon as hiResKey lands).
             hiRes = entry
+            hiResKey = key
+            hiResCache.put(key, entry)
         } else {
-            entry?.bitmap?.recycle()
+            entry?.tiles?.forEach { it.bitmap.recycle() }
         }
     }
 
@@ -496,34 +551,50 @@ private fun PdfPage(
     ) {
         // vc189 Note 11: the displayed bitmap is the settled hi-res
         // render when one is ready, the base render otherwise — one
-        // Image slot, one recomposition swap, never a blank. A region
-        // render covers only its part of the page, so the base render
-        // stays underneath it and the region is laid over its fraction
-        // of the page box.
+        // recomposition swap, never a blank. A region render covers
+        // only its part of the page, so the base render stays
+        // underneath it and the region is laid over its fraction of
+        // the page box.
+        // vc191 Note 9: the hi-res render is a TILE SET (PdfTiles.kt).
+        // Exactly one settled entry is composited at a time — [hiRes]
+        // is a single state value swapped atomically — and each tile
+        // is laid over its own page-fraction rect (PdfTileBitmap.bounds),
+        // the tiles partitioning the page (full-page entry) or the
+        // region (region entry, base underneath) with no overlap.
         val hi = hiRes
-        val hiRegion = hi?.region
-        if (hi != null && hiRegion != null) {
+        if (hi != null && hi.region != null) {
             Image(
                 bitmap = page.bitmap.asImageBitmap(),
                 contentDescription = stringResource(Res.string.preview_page_number, pageIndex + 1),
                 modifier = Modifier.fillMaxSize()
             )
+        }
+        if (hi == null) {
             Image(
-                bitmap = hi.bitmap.asImageBitmap(),
-                contentDescription = null,
-                modifier = Modifier
-                    .offset(x = maxWidth * hiRegion.left, y = maxHeight * hiRegion.top)
-                    .size(
-                        width = maxWidth * (hiRegion.right - hiRegion.left),
-                        height = maxHeight * (hiRegion.bottom - hiRegion.top)
-                    )
-            )
-        } else {
-            Image(
-                bitmap = (hi?.bitmap ?: page.bitmap).asImageBitmap(),
+                bitmap = page.bitmap.asImageBitmap(),
                 contentDescription = stringResource(Res.string.preview_page_number, pageIndex + 1),
                 modifier = Modifier.fillMaxSize()
             )
+        } else {
+            hi.tiles.forEachIndexed { index, tile ->
+                Image(
+                    bitmap = tile.bitmap.asImageBitmap(),
+                    contentDescription = if (index == 0 && hi.region == null) {
+                        stringResource(Res.string.preview_page_number, pageIndex + 1)
+                    } else {
+                        null
+                    },
+                    modifier = Modifier
+                        .offset(
+                            x = maxWidth * tile.bounds.left,
+                            y = maxHeight * tile.bounds.top
+                        )
+                        .size(
+                            width = maxWidth * (tile.bounds.right - tile.bounds.left),
+                            height = maxHeight * (tile.bounds.bottom - tile.bounds.top)
+                        )
+                )
+            }
         }
         page.links.forEach { link ->
             val linkLabel = link.uri
@@ -582,14 +653,21 @@ private fun RectF.toLink(
     targetPage = targetPage
 )
 
+/** One tile of a settled render: its bitmap plus the page-fraction
+ * rect it covers ([PdfRegionSpec] reused as a plain fraction rect). */
+internal data class PdfTileBitmap(val bitmap: Bitmap, val bounds: PdfRegionSpec)
+
 /**
- * vc189 Note 11 — one settled-zoom hi-res render: the bitmap plus the
- * visible region it covers (null = the whole page). Kept as a small
+ * vc189 Note 11 — one settled-zoom hi-res render, covering the whole
+ * page ([region] = null) or only the visible region. Kept as a small
  * holder beside PdfPreview instead of widening RenderedPage: links stay
  * with the base render, whose fractional rects overlay identically at
  * any render resolution.
+ *
+ * vc191 Note 9 — the render is a set of tiles ([tiles], partitioning
+ * the covered area), never one giant bitmap.
  */
-internal data class PdfHiResEntry(val bitmap: Bitmap, val region: PdfRegionSpec?)
+internal data class PdfHiResEntry(val tiles: List<PdfTileBitmap>, val region: PdfRegionSpec?)
 
 /**
  * vc189 Note 11 — render one page at a settled bucket, beside the base
@@ -599,37 +677,74 @@ internal data class PdfHiResEntry(val bitmap: Bitmap, val region: PdfRegionSpec?
  * matrix that maps page points into the region bitmap — the on-screen
  * region is native-resolution even though the full page would exceed
  * the pixel cap.
+ *
+ * vc191 Note 9 — the SAME target area at the SAME pixels-per-point is
+ * now rendered as a grid of tiles (pdfTileGrid, each ≤ 2048 px per
+ * side) instead of one bitmap. The per-tile matrix is the vc189
+ * matrix composed with the tile's offset inside the target area, so
+ * the settled pixels are identical in scale and content to vc189's;
+ * only the bitmap granularity changed. For region renders the scale
+ * is derived from the (possibly cap-shrunk) target size itself, so
+ * the matrix and the bitmap size can never disagree.
  */
-private fun renderSettledBitmap(
+private fun renderSettledTiles(
     page: PdfRenderer.Page,
     bucketTenths: Int,
     region: PdfRegionSpec?
 ): PdfHiResEntry {
-    if (region == null) {
-        val plan = pdfHiResPlan(page.width, page.height, bucketTenths)
-        val bitmap = createBitmap(plan.renderWidth, plan.renderHeight)
-        bitmap.eraseColor(Color.WHITE)
-        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-        return PdfHiResEntry(bitmap, region = null)
+    val area: PdfRegionSpec
+    val targetWidth: Int
+    val targetHeight: Int
+    val plan = pdfHiResPlan(page.width, page.height, bucketTenths)
+    if (region == null && plan.kind == PdfRenderKind.FULL_PAGE) {
+        targetWidth = plan.renderWidth
+        targetHeight = plan.renderHeight
+        area = PdfRegionSpec(0f, 0f, 1f, 1f)
+    } else {
+        // Region render — also the fallback when the plan is a region
+        // plan but no region was published (a settle that fired before
+        // the page-size pre-pass landed): the whole page is rendered
+        // as the "region" at the capped size instead of attempting
+        // the uncapped virtual full-page size (vc189 tried exactly
+        // that as one bitmap). The next settle re-renders properly.
+        area = region ?: PdfRegionSpec(0f, 0f, 1f, 1f)
+        val size = pdfRegionRenderSizePx(page.width, page.height, bucketTenths, area)
+        targetWidth = size.first
+        targetHeight = size.second
     }
-    val (width, height) = pdfRegionRenderSizePx(page.width, page.height, bucketTenths, region)
-    val bitmap = createBitmap(width, height)
-    bitmap.eraseColor(Color.WHITE)
-    val fullScale = pdfRenderWidthPx(bucketTenths).toFloat() / page.width
-    val matrix = Matrix().apply {
-        postScale(fullScale, fullScale)
-        postTranslate(
-            -region.left * page.width * fullScale,
-            -region.top * page.height * fullScale
-        )
+    // Points -> target pixels. For a full-page render this is exactly
+    // vc189's pdfRenderWidthPx(bucket) / page.width; for a region it is
+    // the same value whenever the region size was not cap-shrunk.
+    val scaleX = targetWidth / ((area.right - area.left) * page.width)
+    val scaleY = targetHeight / ((area.bottom - area.top) * page.height)
+    val areaLeftPx = area.left * page.width * scaleX
+    val areaTopPx = area.top * page.height * scaleY
+    val tiles = mutableListOf<PdfTileBitmap>()
+    try {
+        for (tile in pdfTileGrid(targetWidth, targetHeight)) {
+            val bitmap = createBitmap(tile.widthPx, tile.heightPx)
+            bitmap.eraseColor(Color.WHITE)
+            val matrix = Matrix().apply {
+                postScale(scaleX, scaleY)
+                postTranslate(-areaLeftPx - tile.leftPx, -areaTopPx - tile.topPx)
+            }
+            page.render(
+                bitmap,
+                Rect(0, 0, tile.widthPx, tile.heightPx),
+                matrix,
+                PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
+            )
+            tiles += PdfTileBitmap(
+                bitmap = bitmap,
+                bounds = pdfTileBounds(area, targetWidth, targetHeight, tile)
+            )
+        }
+    } catch (t: Throwable) {
+        // A failed tile must not leak the ones already rendered.
+        tiles.forEach { it.bitmap.recycle() }
+        throw t
     }
-    page.render(
-        bitmap,
-        Rect(0, 0, width, height),
-        matrix,
-        PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
-    )
-    return PdfHiResEntry(bitmap, region = region)
+    return PdfHiResEntry(tiles = tiles, region = region)
 }
 
 private const val TARGET_WIDTH = PDF_BASE_RENDER_WIDTH
