@@ -120,7 +120,7 @@ class ForeignChatRepairSyncTest {
 
         assertEquals(0, second.inserted)
         assertEquals(0, second.updated)
-        assertEquals(0, second.detached)
+        assertEquals(0, second.detachedFromRemote)
         assertEquals(before, files.byId("f3"))
     }
 
