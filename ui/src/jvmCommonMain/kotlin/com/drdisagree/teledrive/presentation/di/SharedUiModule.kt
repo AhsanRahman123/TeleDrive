@@ -2,6 +2,7 @@ package com.drdisagree.teledrive.presentation.di
 
 import com.drdisagree.teledrive.core.archive.LocalArchiveService
 import com.drdisagree.teledrive.core.archive.RemoteArchiveService
+import com.drdisagree.teledrive.core.media.OnlineLyricsLookup
 import com.drdisagree.teledrive.presentation.AppViewModel
 import com.drdisagree.teledrive.presentation.channels.ChannelsViewModel
 import com.drdisagree.teledrive.presentation.collection.CollectionViewModel
@@ -28,6 +29,9 @@ val sharedUiModule = module {
     singleOf(::RemoteArchiveService)
     singleOf(::LocalArchiveService)
     singleOf(::PreviewContentResolver)
+    // vc191 S8: production online-lyrics lookup (LRCLIB + cache-dir cache),
+    // injected into PreviewViewModel's defaulted lookup parameter.
+    single { OnlineLyricsLookup.production(get()) }
     singleOf(::FileClipboard)
     viewModelOf(::AppViewModel)
     viewModelOf(::PreviewViewModel)

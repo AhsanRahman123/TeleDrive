@@ -1750,7 +1750,8 @@ private fun LyricsSheetContent(
                 content = state.content,
                 positionMs = positionMs,
                 tokens = tokens,
-                playerTheme = playerTheme
+                playerTheme = playerTheme,
+                sourceLabel = state.sourceLabel
             )
         }
     }
@@ -1761,8 +1762,19 @@ private fun LyricsLines(
     content: LyricsContent,
     positionMs: Long,
     tokens: PlayerTokens,
-    playerTheme: PlayerTheme
+    playerTheme: PlayerTheme,
+    sourceLabel: String? = null
 ) {
+    // vc191 S8: fetched lyrics carry their honest source marker (e.g.
+    // "Lyrics from LRCLIB"); embedded lyrics pass null and show none.
+    if (sourceLabel != null) {
+        Text(
+            text = sourceLabel,
+            style = MaterialTheme.typography.labelMedium,
+            color = playerSecondaryColor(tokens, playerTheme),
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+        )
+    }
     if (!content.synced) {
         Text(
             text = stringResource(Res.string.player_lyrics_unsynced),

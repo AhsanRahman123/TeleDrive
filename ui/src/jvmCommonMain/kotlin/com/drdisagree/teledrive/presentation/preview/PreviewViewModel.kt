@@ -40,6 +40,9 @@ import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.core.media.EmbeddedLyrics
 import com.drdisagree.teledrive.core.media.LocalFileByteSource
 import com.drdisagree.teledrive.core.media.LyricsContent
+import com.drdisagree.teledrive.core.media.LyricsQuery
+import com.drdisagree.teledrive.core.media.OnlineLyricsLookup
+import com.drdisagree.teledrive.core.media.OnlineLyricsOutcome
 import com.drdisagree.teledrive.core.media.MediaByteSource
 import java.io.File
 import kotlinx.coroutines.withContext
@@ -105,7 +108,13 @@ class PreviewViewModel(
     // all. Defaulted so existing direct constructions (tests) keep
     // compiling; in production Koin injects the transferEngineModule
     // singleton, the same instance the repository writes.
-    private val archiveQueueControl: ArchiveDownloadQueueControl = ArchiveDownloadQueueControl()
+    private val archiveQueueControl: ArchiveDownloadQueueControl = ArchiveDownloadQueueControl(),
+    // vc191 S8: online lyrics lookup (LRCLIB + cache-dir cache), consulted
+    // ONLY when the embedded/sidecar read found nothing. Defaulted to the
+    // disabled (no-network) lookup so direct constructions in tests keep
+    // their exact pre-S8 behaviour; in production Koin injects the
+    // production singleton registered in SharedUiModule.
+    private val onlineLyricsLookup: OnlineLyricsLookup = OnlineLyricsLookup.disabled()
 ) : ViewModel() {
 
     private val route: Route.Preview = savedStateHandle.toRoute()
@@ -282,16 +291,26 @@ class PreviewViewModel(
         startLyricsLoad(file.id) {
             val source = contentResolver.lyricsByteSource(file)
                 ?: return@startLyricsLoad LyricsState.Unavailable
-            readLyrics(source, file.localPath?.let { sidecarLyricsText(it) })
+            readLyrics(
+                source,
+                file.localPath?.let { sidecarLyricsText(it) },
+                LyricsQuery.fromFileName(file.name, file.durationMs)
+            )
         }
     }
 
     /** Lyrics for an extracted archive entry played from its temp file. */
-    fun loadLyricsForPath(key: String, path: String) {
+    fun loadLyricsForPath(key: String, path: String, displayName: String? = null) {
         startLyricsLoad(key) {
             val source = runCatching { LocalFileByteSource(File(path)) }.getOrNull()
                 ?: return@startLyricsLoad LyricsState.Unavailable
-            readLyrics(source, sidecarLyricsText(path))
+            // vc191 S8: an archive entry plays from a temp file whose name
+            // is not the song's — the lookup identity is the ENTRY name.
+            readLyrics(
+                source,
+                sidecarLyricsText(path),
+                LyricsQuery.fromFileName(displayName ?: File(path).name)
+            )
         }
     }
 
@@ -313,12 +332,17 @@ class PreviewViewModel(
     fun loadLyricsForPath(
         key: String,
         path: String,
+        displayName: String? = null,
         companionLyricsText: suspend () -> String?
     ) {
         startLyricsLoad(key) {
             val source = runCatching { LocalFileByteSource(File(path)) }.getOrNull()
                 ?: return@startLyricsLoad LyricsState.Unavailable
-            readLyrics(source, companionLyricsText() ?: sidecarLyricsText(path))
+            readLyrics(
+                source,
+                companionLyricsText() ?: sidecarLyricsText(path),
+                LyricsQuery.fromFileName(displayName ?: File(path).name)
+            )
         }
     }
 
@@ -333,6 +357,21 @@ class PreviewViewModel(
         _lyricsState.value = text?.let { LyricsContent.fromText(it) }
             ?.let { LyricsState.Found(it) }
             ?: LyricsState.None
+    }
+
+    /**
+     * vc191 S8: the in-zip tag-read seam WITH a lookup identity — when the
+     * in-zip tag read finds no embedded lyrics ([text] null/unparseable),
+     * the same online fallthrough as the local paths runs instead of
+     * settling straight into None.
+     */
+    fun loadLyricsFromText(key: String, text: String?, query: LyricsQuery) {
+        val parsed = text?.let { LyricsContent.fromText(it) }
+        if (parsed != null) {
+            loadLyricsFromText(key, text)
+            return
+        }
+        startLyricsLoad(key) { onlineLyricsOrNone(query) }
     }
 
     fun clearLyrics() {
@@ -352,7 +391,11 @@ class PreviewViewModel(
         }
     }
 
-    private suspend fun readLyrics(source: MediaByteSource, sidecarText: String?): LyricsState {
+    private suspend fun readLyrics(
+        source: MediaByteSource,
+        sidecarText: String?,
+        query: LyricsQuery? = null
+    ): LyricsState {
         val embedded = withContext(Dispatchers.IO) {
             source.use { src ->
                 var head = src.read(0, LYRICS_HEAD_BYTES)
@@ -381,8 +424,27 @@ class PreviewViewModel(
             sidecar != null -> sidecar
             else -> embedded
         }
-        return best?.let { LyricsState.Found(it) } ?: LyricsState.None
+        // Embedded (or sidecar/companion) lyrics always win: the online
+        // lookup below is reachable only when this file yielded nothing.
+        if (best != null) return LyricsState.Found(best)
+        return query?.let { onlineLyricsOrNone(it) } ?: LyricsState.None
     }
+
+    /**
+     * vc191 S8: the online fallthrough. A found fetch is labelled with its
+     * source and marked [LyricsOrigin.ONLINE]; no match, offline, or a
+     * source error all settle into the same honest [LyricsState.None] the
+     * embedded-only build showed — never a substitute.
+     */
+    private suspend fun onlineLyricsOrNone(query: LyricsQuery): LyricsState =
+        when (val outcome = onlineLyricsLookup.lookup(query)) {
+            is OnlineLyricsOutcome.Found -> LyricsState.Found(
+                content = outcome.content,
+                origin = LyricsOrigin.ONLINE,
+                sourceLabel = "Lyrics from ${outcome.sourceLabel}"
+            )
+            OnlineLyricsOutcome.NoMatch, OnlineLyricsOutcome.Failed -> LyricsState.None
+        }
 
     /** The declared end of an ID3v2 tag in [head], or null when there is none. */
     private fun id3TagEnd(head: ByteArray): Int? {

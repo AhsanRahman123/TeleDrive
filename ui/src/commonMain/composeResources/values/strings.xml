@@ -478,7 +478,7 @@
     <string name="gallery_shuffle_all">Shuffle all</string>
     <string name="player_lyrics">Lyrics</string>
     <string name="player_lyrics_loading">Loading lyrics…</string>
-    <string name="player_lyrics_none">No embedded lyrics in this file</string>
+    <string name="player_lyrics_none">No lyrics found for this file</string>
     <string name="player_lyrics_unavailable">Lyrics can\'t be read for this copy</string>
     <string name="player_lyrics_unsynced">Unsynced lyrics</string>
     <string name="gallery_title">Gallery</string>

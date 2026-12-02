@@ -227,7 +227,9 @@ internal fun buildPreviewViewModel(
     rootDir: File,
     prefs: UserPreferences = UserPreferences(),
     transferRepository: PreviewFakeTransferRepository = PreviewFakeTransferRepository(),
-    telegramBytes: ByteArray = ByteArray(0)
+    telegramBytes: ByteArray = ByteArray(0),
+    onlineLyricsLookup: com.drdisagree.teledrive.core.media.OnlineLyricsLookup =
+        com.drdisagree.teledrive.core.media.OnlineLyricsLookup.disabled()
 ): PreviewViewModel {
     val paths = object : AppStoragePaths {
         override val filesDir: File = rootDir
@@ -273,7 +275,8 @@ internal fun buildPreviewViewModel(
         contentResolver = resolver,
         remoteArchiveService = remoteArchiveService,
         localArchiveService = LocalArchiveService(downloadWriter, folderPathResolver),
-        archiveDownloadReporter = NoOpArchiveDownloadReporter
+        archiveDownloadReporter = NoOpArchiveDownloadReporter,
+        onlineLyricsLookup = onlineLyricsLookup
     )
 }
 
