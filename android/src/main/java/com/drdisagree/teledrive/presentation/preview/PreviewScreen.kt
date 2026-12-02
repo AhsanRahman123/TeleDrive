@@ -1761,6 +1761,17 @@ private fun ArchiveEntryPreviewOverlay(
 }
 
 /**
+ * How the archive kind reads in prose (vc191 S10 rider): the format labels
+ * are upper-case codes ("7Z"), but the footer sentence names the kind the
+ * way the user writes it ("This 7z is stored online…"). Kinds without a
+ * special prose form keep their label.
+ */
+internal fun archiveKindDisplayName(format: String): String = when (format) {
+    "7Z" -> "7z"
+    else -> format
+}
+
+/**
  * Previews draw edge to edge under the toolbar and system bars, so scrollable ones pad themselves.
  */
 @Composable
@@ -2393,13 +2404,16 @@ private fun ArchiveList(
             }
             item {
                 Text(
-                    text = stringResource(
-                        if (archive.remote) {
-                            Res.string.preview_archive_remote_hint
-                        } else {
-                            Res.string.preview_extraction_supported_yet_download
-                        }
-                    ),
+                    text = if (archive.remote) {
+                        // vc191 S10 rider: the footer names the archive kind
+                        // actually being browsed (a 7z no longer says ZIP).
+                        stringResource(
+                            Res.string.preview_archive_remote_hint,
+                            archiveKindDisplayName(archive.format)
+                        )
+                    } else {
+                        stringResource(Res.string.preview_extraction_supported_yet_download)
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = space.lg, bottom = 96.dp)

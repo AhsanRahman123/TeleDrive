@@ -507,7 +507,7 @@
     <string name="preview_confirm_trash_file_message">\"%1$s\" will move to trash. You can restore it later.</string>
     <string name="preview_download_view">Download to view</string>
     <string name="preview_extraction_supported_yet_download">Extraction is not supported yet. Download the archive to open it.</string>
-    <string name="preview_archive_remote_hint">This ZIP is stored online. Tap an image or audio file to open it here, or any other file to download just that file — downloads are saved to Downloads like a normal download. Long-press and drag to select several files to download at once.</string>
+    <string name="preview_archive_remote_hint">This %1$s is stored online. Tap an image or audio file to open it here, or any other file to download just that file — downloads are saved to Downloads like a normal download. Long-press and drag to select several files to download at once.</string>
     <string name="preview_archive_entry_saved">Saved %1$s to Downloads</string>
     <string name="settings_show_transfer_bubble">Show transfer widget</string>
     <string name="settings_show_transfer_bubble_subtitle">Floating widget with live transfer progress and pause, resume and cancel controls</string>

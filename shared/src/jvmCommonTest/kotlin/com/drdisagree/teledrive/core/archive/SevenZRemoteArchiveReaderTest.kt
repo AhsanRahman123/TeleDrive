@@ -244,6 +244,164 @@ class SevenZRemoteArchiveReaderTest {
         }
     }
 
+    // ---- vc191 (S10): solid archives + imperfect ranged sources ----
+    //
+    // The vc189 fixtures above are all NON-solid: SevenZOutputFile writes one
+    // folder per entry (verified with the 7-Zip CLI: 3 entries -> Solid = -,
+    // Blocks = 3), so the layout every real `7z a` produces — ONE solid
+    // LZMA2 block shared by all entries — was never exercised, and the fake
+    // sources never misbehave the way the Telegram source can (TDLib's
+    // ReadFilePart errors when the requested bytes are not available yet;
+    // the byte source can then answer a read empty, or let the transport
+    // failure escape after its own single retry). The fixtures below are
+    // real 7-Zip-CLI archives embedded as Base64 (the thumbnail test's
+    // precedent), and the flaky sources model those two imperfections.
+
+    /** A byte source with Telegram-like imperfections, keyed by position. */
+    private class FlakySource(
+        private val bytes: ByteArray,
+        private val mode: Mode
+    ) : MediaByteSource {
+        enum class Mode { EMPTY_FIRST, THROW_FIRST, SHORT, ALWAYS_EMPTY }
+
+        private val attempts = mutableMapOf<Long, Int>()
+
+        override suspend fun size(): Long = bytes.size.toLong()
+
+        override suspend fun read(position: Long, count: Int): ByteArray {
+            val attempt = attempts.merge(position, 1, Int::plus)!!
+            when (mode) {
+                Mode.ALWAYS_EMPTY -> return ByteArray(0)
+                Mode.EMPTY_FIRST -> if (attempt == 1) return ByteArray(0)
+                Mode.THROW_FIRST -> if (attempt == 1) {
+                    throw RuntimeException(
+                        "TelegramException 400: File is not inside the cache"
+                    )
+                }
+                Mode.SHORT -> {
+                    if (position >= bytes.size) return ByteArray(0)
+                    val capped = minOf(count, SHORT_READ_CAP)
+                    return bytes.copyOfRange(
+                        position.toInt(),
+                        minOf(position + capped, bytes.size.toLong()).toInt()
+                    )
+                }
+            }
+            if (position >= bytes.size) return ByteArray(0)
+            return bytes.copyOfRange(
+                position.toInt(),
+                minOf(position + count, bytes.size.toLong()).toInt()
+            )
+        }
+
+        override fun close() = Unit
+
+        private companion object {
+            const val SHORT_READ_CAP: Int = 997
+        }
+    }
+
+    /**
+     * A real SOLID archive from the 7-Zip CLI (`7zz a -m0=LZMA2`, one block):
+     * dir/, a.txt ("first file content"), c.txt ("third"),
+     * dir/b.bin (6,000 bytes, (i*7)%251), dup.txt ("one").
+     */
+    private fun solidFixture(): ByteArray =
+        java.util.Base64.getDecoder().decode(SOLID_LZMA2_BASE64)
+
+    /** The same entries as [solidFixture], compressed with PPMd instead. */
+    private fun ppmdFixture(): ByteArray =
+        java.util.Base64.getDecoder().decode(PPMD_BASE64)
+
+    private fun solidMiddle(): ByteArray = ByteArray(6_000) { (it * 7 % 251).toByte() }
+
+    @Test
+    fun `solid lzma2 archive lists and extracts first middle and last byte-identically`() =
+        runBlocking {
+            val reader = SevenZRemoteArchiveReader(CountingSource(solidFixture()))
+            val listing = reader.entries()
+            assertEquals(
+                listOf("dir", "a.txt", "c.txt", "dir/b.bin", "dup.txt"),
+                listing.map { it.name }
+            )
+            assertTrue(listing[0].isDirectory)
+            assertArrayEquals("first file content".toByteArray(), extract(reader, 1))
+            assertArrayEquals("third".toByteArray(), extract(reader, 2))
+            assertArrayEquals(solidMiddle(), extract(reader, 3))
+            assertArrayEquals("one".toByteArray(), extract(reader, 4))
+        }
+
+    @Test
+    fun `solid archive extracts through a source whose first read at each position is empty`() =
+        runBlocking {
+            // Pre-fix this fails: the channel mapped the empty answer to EOF
+            // and the decoder died with the generic "could not be extracted".
+            val reader = SevenZRemoteArchiveReader(
+                FlakySource(solidFixture(), FlakySource.Mode.EMPTY_FIRST)
+            )
+            assertEquals(5, reader.entries().size)
+            assertArrayEquals("first file content".toByteArray(), extract(reader, 1))
+            assertArrayEquals(solidMiddle(), extract(reader, 3))
+            assertArrayEquals("one".toByteArray(), extract(reader, 4))
+        }
+
+    @Test
+    fun `solid archive extracts through a source whose first read at each position throws`() =
+        runBlocking {
+            val reader = SevenZRemoteArchiveReader(
+                FlakySource(solidFixture(), FlakySource.Mode.THROW_FIRST)
+            )
+            assertEquals(5, reader.entries().size)
+            assertArrayEquals(solidMiddle(), extract(reader, 3))
+            assertArrayEquals("one".toByteArray(), extract(reader, 4))
+        }
+
+    @Test
+    fun `solid archive extracts through a short-read source`() = runBlocking {
+        val reader = SevenZRemoteArchiveReader(
+            FlakySource(solidFixture(), FlakySource.Mode.SHORT)
+        )
+        assertArrayEquals(solidMiddle(), extract(reader, 3))
+    }
+
+    /** Runs [block] expecting an [ArchiveException] and returns it for message assertions. */
+    private suspend fun captureArchiveException(block: suspend () -> Unit): ArchiveException {
+        try {
+            block()
+        } catch (failure: ArchiveException) {
+            return failure
+        }
+        fail("Expected ArchiveException")
+        throw AssertionError("unreachable")
+    }
+
+    @Test
+    fun `a source that never answers fails as an online read problem, not a format guess`() =
+        runBlocking {
+            val failure = captureArchiveException {
+                SevenZRemoteArchiveReader(
+                    FlakySource(solidFixture(), FlakySource.Mode.ALWAYS_EMPTY)
+                ).entries()
+            }
+            assertEquals(ArchiveErrorKind.CORRUPT, failure.kind)
+            assertTrue(failure.message!!.contains("online copy"))
+            assertFalse(failure.message!!.contains("may be encrypted"))
+        }
+
+    @Test
+    fun `ppmd entry fails with the unsupported method reason, not the generic guess`() =
+        runBlocking {
+            val reader = SevenZRemoteArchiveReader(CountingSource(ppmdFixture()))
+            assertEquals(5, reader.entries().size)
+            val failure = captureArchiveException { extract(reader, 1) }
+            assertEquals(ArchiveErrorKind.CORRUPT, failure.kind)
+            assertTrue(
+                "message was: ${failure.message}",
+                failure.message!!.contains("compression method this app cannot read")
+            )
+            assertFalse(failure.message!!.contains("may be encrypted"))
+        }
+
     @Test
     fun `thumbnail session over 7z parses the header once and closes idempotently`() =
         runBlocking {
@@ -277,4 +435,15 @@ class SevenZRemoteArchiveReaderTest {
                 session.close() // close is idempotent, like the ZIP session
             }
         }
+
+    private companion object {
+        // `7zz a -m0=LZMA2` over a.txt/dir/dup.txt/c.txt — Solid = +, Blocks = 1.
+        const val SOLID_LZMA2_BASE64: String =
+            "N3q8ryccAATYrNGKvAEAAAAAAAAjAAAAAAAAAAELJGHgF4kBJV0AMxpKrAxywc9JGeUFv8oZbYE7e61ecBHbs+rUTaDpIeYVhEGC8BmG9mSkibIkWDKukJFrt41dhlE99b/DlQPTIgWk7SGcunrvv+w+8hoGm6GhUr5iy9u7AOHKGziooEJiJEOCApQWEWGtR52Ilt06ScZlF/igyg4NegEbQ8GAmXagQyAG0yG5J/l0gnPbLyiNgVlNhGKmQK2Jts7JrBpCu+ON5EzKZw/X8YL27rVCbjj9YURv6XEbiv4YJDVm9SKKZSfFRSVbKABgT/GjHas3DpHL5FI28Ynr5DtaqrVTuEx11IdmU+2Nmpii6AdIwbfs79ak4NFQKnP/8egf9Cna79ioB3z5PONx9QdspI3YC+g6Bn/LJnujHXT62hp2JJYDomEkFv8AAACBMweuD9U40RhXJNP+s3AiCMv8CUERn2PanhsyE6s64n4cYOoJYrTahTa+wpE4Jbr20IZhmTU74jBrreg3loqQFY6KeisVGZ5PpoaQZISwVzYYCSruW1G1PEsEbGYrR28Ml69/7KctUvQYjLNHpXwryadiz9ABBWqZS6yf6E7A9NNGLpvAcAPzbqgAAAAXBoEtAQmAjwAHCwEAASMDAQEFXQAQAAAMgMoKAWkVm/oAAA=="
+
+        // The same file set with `7zz a -m0=PPMd` — a method Commons Compress
+        // cannot decode, for the true-reason error test.
+        const val PPMD_BASE64: String =
+            "N3q8ryccAAQeSdZy/gEAAAAAAAAjAAAAAAAAALv1tvgAZgVYJBVmpTF6TnvOqXVY0IYn2YptN8xNpLeHNo3loj7To4wGWnl3b13s1b9zKPRVO4EaIy0kJGNDJKK/l8PL06X4Uc7Y93a3ctH/E/xxbsvVShUAokVPRtIv3QtuYhi3Hs94p/XoebNsFeP+kRyiG/t2yD0pePLObVzfWOY65Uu1ioYI0tELDmj4sz6F/QO60aS5+ive5lnWvhP8m0pnmWRVgYfm46gF7WO8GgcGmGxyhCgQFI3hr4KrDdLKU1EMXJn6Hh57G4Z4psOhY1TzZ/9KQdkNJiNZzypPmHpuN+D6mLmm5DL5Q1/ohwtjkrNsOhz0mDs3+gaTsgIYOgZKqgaT4ZVlCJvbqshYxnDCSTaIo6PgtX3oRFcJiMiFWbM6Xm1hdhDh5eUFAkCf8oIDnP+P8vU0eS3nplNnWNBxIPL4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGNPiJbvRAAAACBMweuD9U6R4DXJNP+s34vmDJ4J7KCqQ/BqXcAsKMITjKEL8kpSHcsOPtALbYad3/2cqP77arpzruzNrUCy1FbYTsYC+PV+Fegi/MhGwFpLc3gLrDx1wZ1YdjEX6fF8Y+JGG/5kKxiZtbYmf/b7bK1npSEYPTheFvWUx5EmASkRFUwGowO9+DVqroAAAAXBoFvAQmAjwAHCwEAASMDAQEFXQAQAAAMgMoKAd4cWAMAAA=="
+    }
 }
