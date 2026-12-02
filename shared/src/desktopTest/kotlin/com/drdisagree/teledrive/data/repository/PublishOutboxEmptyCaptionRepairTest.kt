@@ -1,7 +1,9 @@
 package com.drdisagree.teledrive.data.repository
 
+import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.core.files.Hashing
 import com.drdisagree.teledrive.core.publish.ManifestChatHealer
+import com.drdisagree.teledrive.core.publish.ManifestPostReplacer
 import com.drdisagree.teledrive.core.publish.ManifestPostReplacer
 import com.drdisagree.teledrive.core.publish.PublishOutboxDrainer
 import com.drdisagree.teledrive.core.telegram.RemoteDocument
@@ -304,6 +306,271 @@ class PublishOutboxEmptyCaptionRepairTest {
                 parts.map { it.messageId }
             )
         }
+
+    // ------------------------------------------------------------------
+    // vc195: hash-less rows (the field log's 56: the row carries NO
+    // SHA-256, so vc194's verification stopped before any download).
+    // Verification is by the triple — own address + probed size == row
+    // size + probed file name == row name — then the SHA-256 computed
+    // from the downloaded bytes heals the row (sealed manifest + row).
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `X1 hash-less row, post at own address matching size and name - replaced, computed hash sealed and persisted`() =
+        runBlocking {
+            seedChannels()
+            // Real census pair (channel-census-20261203.md row 4): the NAME
+            // is the census name verbatim; the census size (139845719) is
+            // NOT used — sizes must match the synthetic content in this
+            // harness, so the row/post carry the content's small size.
+            val censusName = "Take_My_Brother_Away_480P_S01_EP15 (1).mp4"
+            val content = "hashless-bytes"
+            val computedHash = sha256(content)
+            seedHashlessRow(
+                sizeBytes = content.length.toLong(),
+                rowName = censusName,
+                documentFileName = censusName
+            )
+            telegram.downloadableFiles["remote-$CHAT_B-5"] = tempFileWith(content)
+            rejectAllEdits()
+
+            val outcome = drainer().drainOutcome(isStopped = { false })
+
+            assertTrue(outcome.drained)
+            assertEquals(1, outcome.published)
+            assertEquals(0, outcome.deadLettered)
+            assertEquals(0, outcome.permanentFailures)
+            assertEquals(
+                "a healed row records no verification stop",
+                emptyMap<String, Int>(), outcome.stopReasons
+            )
+            val row = files.byId(FILE_ID)!!
+            assertEquals(CHAT_B, row.chatId)
+            assertEquals(
+                "row must be re-pointed at the fresh manifested post",
+                FIRST_UPLOAD_MESSAGE_ID, row.messageId
+            )
+            assertEquals("uploaded-$FIRST_UPLOAD_MESSAGE_ID", row.remoteFileId)
+            assertFalse(row.pendingPublish)
+            assertEquals(0, row.publishAttempts)
+            assertEquals(
+                "the computed SHA-256 is persisted on the row after the repair",
+                computedHash, row.contentHash
+            )
+            assertEquals(
+                "the replacement carries the verified downloaded bytes",
+                listOf(censusName to content),
+                telegram.uploads
+            )
+            assertEquals(
+                "the old empty-caption post is deleted exactly once, after verification",
+                listOf(5L),
+                telegram.deletedMessages
+            )
+            assertEquals(
+                "the probe went to the row's OWN address only",
+                listOf(CHAT_B to 5L),
+                telegram.probeCalls
+            )
+            val stored = telegram.getDocument(CHAT_B, FIRST_UPLOAD_MESSAGE_ID)!!
+            val sealedManifest = harness.codec.decode(stored.caption)
+            assertNotNull(sealedManifest)
+            assertEquals(FILE_ID, sealedManifest!!.fileId)
+            assertEquals(
+                "the sealed manifest carries the COMPUTED SHA-256 of the downloaded bytes",
+                computedHash, sealedManifest.contentHash
+            )
+        }
+
+    @Test
+    fun `X2 hash-less row, post name mismatch - row and post untouched, nothing uploaded or deleted`() =
+        runBlocking {
+            seedChannels()
+            val content = "hashless-bytes"
+            seedHashlessRow(
+                sizeBytes = content.length.toLong(),
+                rowName = "f.jpg",
+                documentFileName = "some-other-file.mp4"
+            )
+            // Even downloadable bytes are planted: a name mismatch must
+            // stop before any download is used for a replacement.
+            telegram.downloadableFiles["remote-$CHAT_B-5"] = tempFileWith(content)
+            rejectAllEdits()
+
+            val outcome = drainer().drainOutcome(isStopped = { false })
+
+            assertFalse(outcome.drained)
+            assertEquals(0, outcome.published)
+            assertEquals("a name mismatch is a failed repair, NOT a dead-letter", 0, outcome.deadLettered)
+            assertEquals(
+                mapOf(ManifestPostReplacer.REASON_NAME_MISMATCH to 1),
+                outcome.stopReasons
+            )
+            val row = files.byId(FILE_ID)!!
+            assertEquals(CHAT_B, row.chatId)
+            assertEquals("a mismatched post never moves the row", 5L, row.messageId)
+            assertEquals("remote-5", row.remoteFileId)
+            assertTrue(row.pendingPublish)
+            assertEquals(null, row.contentHash)
+            assertEquals(
+                "the failure is recorded exactly like an unhealed rejection",
+                1, row.publishAttempts
+            )
+            assertTrue("unverified bytes are never re-uploaded", telegram.uploads.isEmpty())
+            assertTrue(
+                "the post at the address is never deleted on a failed verification",
+                telegram.deletedMessages.isEmpty()
+            )
+            assertEquals(listOf(CHAT_B to 5L), telegram.probeCalls)
+        }
+
+    @Test
+    fun `X3 hash-less row, post size mismatch - row and post untouched`() =
+        runBlocking {
+            seedChannels()
+            val content = "hashless-bytes"
+            seedHashlessRow(
+                sizeBytes = content.length.toLong(),
+                rowName = "f.jpg",
+                documentFileName = "f.jpg",
+                documentSizeBytes = content.length.toLong() + 5
+            )
+            telegram.downloadableFiles["remote-$CHAT_B-5"] = tempFileWith(content)
+            rejectAllEdits()
+
+            val outcome = drainer().drainOutcome(isStopped = { false })
+
+            assertFalse(outcome.drained)
+            assertEquals(0, outcome.published)
+            assertEquals(0, outcome.deadLettered)
+            assertEquals(
+                mapOf(ManifestPostReplacer.REASON_SIZE_MISMATCH to 1),
+                outcome.stopReasons
+            )
+            val row = files.byId(FILE_ID)!!
+            assertEquals(CHAT_B, row.chatId)
+            assertEquals(5L, row.messageId)
+            assertEquals("remote-5", row.remoteFileId)
+            assertTrue(row.pendingPublish)
+            assertEquals(null, row.contentHash)
+            assertEquals(1, row.publishAttempts)
+            assertTrue(telegram.uploads.isEmpty())
+            assertTrue(telegram.deletedMessages.isEmpty())
+            assertEquals(listOf(CHAT_B to 5L), telegram.probeCalls)
+        }
+
+    @Test
+    fun `X4 hash-less row, name and size match but downloaded length differs - abort before any upload`() =
+        runBlocking {
+            seedChannels()
+            val rowSize = "hashless-bytes".length.toLong()
+            seedHashlessRow(
+                sizeBytes = rowSize,
+                rowName = "f.jpg",
+                documentFileName = "f.jpg"
+            )
+            // The probed post CLAIMS the row's size and name, but the bytes
+            // actually served for it are shorter — the length leg of the
+            // triple must abort before any upload.
+            telegram.downloadableFiles["remote-$CHAT_B-5"] = tempFileWith("short")
+            rejectAllEdits()
+
+            val outcome = drainer().drainOutcome(isStopped = { false })
+
+            assertFalse(outcome.drained)
+            assertEquals(0, outcome.published)
+            assertEquals(0, outcome.deadLettered)
+            assertEquals(
+                mapOf(ManifestPostReplacer.REASON_DOWNLOADED_LENGTH_MISMATCH to 1),
+                outcome.stopReasons
+            )
+            val row = files.byId(FILE_ID)!!
+            assertEquals(CHAT_B, row.chatId)
+            assertEquals(5L, row.messageId)
+            assertEquals("remote-5", row.remoteFileId)
+            assertTrue(row.pendingPublish)
+            assertEquals("no hash is healed from unverified bytes", null, row.contentHash)
+            assertEquals(1, row.publishAttempts)
+            assertTrue("the abort happens before any upload", telegram.uploads.isEmpty())
+            assertTrue(telegram.deletedMessages.isEmpty())
+            assertEquals(listOf(CHAT_B to 5L), telegram.probeCalls)
+        }
+
+    @Test
+    fun `X5 drain summary names the true stop reason and never lumps it under the dead-letter text`() =
+        runBlocking {
+            seedChannels()
+            val content = "hashless-bytes"
+            seedHashlessRow(
+                sizeBytes = content.length.toLong(),
+                rowName = "f.jpg",
+                documentFileName = "some-other-file.mp4"
+            )
+            telegram.downloadableFiles["remote-$CHAT_B-5"] = tempFileWith(content)
+            rejectAllEdits()
+
+            // Capture the "Drain finished" line through SafeLog's sink seam.
+            val finishedLines = mutableListOf<String>()
+            val previousVerbose = SafeLog.verbose
+            val previousSink = SafeLog.sink
+            SafeLog.verbose = true
+            SafeLog.sink = com.drdisagree.teledrive.core.common.LogSink { _, _, message, _ ->
+                if (message.startsWith("Drain finished")) finishedLines += message
+            }
+            val outcome = try {
+                drainer().drainOutcome(isStopped = { false })
+            } finally {
+                SafeLog.verbose = previousVerbose
+                SafeLog.sink = previousSink
+            }
+
+            assertEquals(
+                mapOf(ManifestPostReplacer.REASON_NAME_MISMATCH to 1),
+                outcome.stopReasons
+            )
+            assertEquals("exactly one Drain finished line per drain", 1, finishedLines.size)
+            val line = finishedLines.single()
+            assertTrue(
+                "the summary names the true stop reason with its count: $line",
+                line.contains("${ManifestPostReplacer.REASON_NAME_MISMATCH}: 1")
+            )
+            assertTrue(
+                "the summary reports the permanent publish failure count: $line",
+                line.contains("permanent publish failures: 1")
+            )
+            assertFalse(
+                "the old lump text must not explain a non-dead-letter stop: $line",
+                line.contains("no post at the row's address")
+            )
+            assertFalse(
+                "nothing was dead-lettered in this drain, so no dead-letter claim: $line",
+                line.contains("dead-lettered")
+            )
+        }
+
+    /**
+     * vc195 hash-less shape: like [seedEmptyCaptionRow], but the row
+     * carries NO content hash, and the document at the row's address
+     * carries [documentFileName] as its file-name attribute (the triple's
+     * name leg reads the probed document's name, not the caption).
+     */
+    private suspend fun seedHashlessRow(
+        sizeBytes: Long,
+        rowName: String,
+        documentFileName: String,
+        documentSizeBytes: Long = sizeBytes
+    ) {
+        folders.upsert(folder("fld"))
+        files.upsert(
+            file(sizeBytes = sizeBytes, contentHash = null, localPath = null)
+                .copy(name = rowName)
+        )
+        telegram.documents = listOf(
+            documentIn(CHAT_B, 5, caption = "", sizeBytes = documentSizeBytes)
+                .copy(fileName = documentFileName),
+            documentIn(CHAT_A, 5, harness.caption(manifest("someone-else", "x.jpg")))
+        )
+    }
 
     /**
      * The proven empty-caption shape: the row points at (CHAT_B, 5), a post
