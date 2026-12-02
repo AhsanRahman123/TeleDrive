@@ -147,6 +147,83 @@ class TransferBubbleLogicTest {
     }
 
     @Test
+    fun `panel open hides the bubble - exactly one overall surface`() {
+        // vc191 S11 (Note 13): with the panel open the visibility decision is
+        // PANEL (panel only) — never BUBBLE, which previously composed panel AND
+        // bubble together, the bubble drawn over the panel's controls.
+        assertEquals(
+            BubbleVisibility.PANEL,
+            bubbleVisibility(enabled = true, fullscreen = false, userHidden = false, panelOpen = true)
+        )
+        // The higher priorities still win over an open panel.
+        assertEquals(
+            BubbleVisibility.GONE,
+            bubbleVisibility(enabled = false, fullscreen = false, userHidden = false, panelOpen = true)
+        )
+        assertEquals(
+            BubbleVisibility.GONE,
+            bubbleVisibility(enabled = true, fullscreen = true, userHidden = false, panelOpen = true)
+        )
+        assertEquals(
+            BubbleVisibility.TAB,
+            bubbleVisibility(enabled = true, fullscreen = false, userHidden = true, panelOpen = true)
+        )
+        // Panel closed: unchanged pre-vc191 behaviour.
+        assertEquals(
+            BubbleVisibility.BUBBLE,
+            bubbleVisibility(enabled = true, fullscreen = false, userHidden = false, panelOpen = false)
+        )
+    }
+
+    @Test
+    fun `queue totals line renders the field values as one clean string`() {
+        // vc191 S11 garble regression (Note 13): the values from his recording —
+        // 331.5 MB uploaded, 46.8 MB downloaded — previously reached the panel as
+        // an ad-hoc concatenation that soft-wrapped into fragments
+        // ("ij 331.5 MB ʹ 46.8 MB"). The single formatting path must produce the
+        // whole line, both values intact, in one string.
+        val uploaded = 347_634_176L // exactly 331.5 MiB
+        val downloaded = 49_073_357L // 46.8 MiB to one decimal
+        assertEquals("↑ 331.5 MB   ↓ 46.8 MB", queueTotalsLine(uploaded, downloaded))
+        // Zero and GB-scale values go through the same path cleanly.
+        assertEquals("↑ 0 B   ↓ 0 B", queueTotalsLine(0L, 0L))
+        assertEquals(
+            "↑ 1.0 GB   ↓ 512.0 MB",
+            queueTotalsLine(1_073_741_824L, 536_870_912L)
+        )
+    }
+
+    @Test
+    fun `panel row order is stable while progress changes`() {
+        // vc191 S11: the shared state arrives progress-descending (the Transfers
+        // screen's order), so as progress ticks the panel's rows reshuffled.
+        // panelListedTasks must keep (createdAt, id) order regardless of the
+        // progress values in the incoming lists.
+        fun stateWith(upTransferred: Long, downTransferred: Long) = TransfersUiState(
+            active = listOf(
+                task("down", TransferType.DOWNLOAD, TransferState.RUNNING, 300, downTransferred)
+                    .copy(createdAt = 2),
+                task("up", TransferType.UPLOAD, TransferState.RUNNING, 200, upTransferred)
+                    .copy(createdAt = 1)
+            ),
+            paused = listOf(
+                task("paused", TransferType.DOWNLOAD, TransferState.PAUSED, 100, 40)
+                    .copy(createdAt = 3)
+            ),
+            activeTotal = 2,
+            pausedTotal = 1,
+            completedTotal = 0,
+            loading = false
+        )
+        val early = panelListedTasks(stateWith(upTransferred = 10, downTransferred = 290))
+        val late = panelListedTasks(stateWith(upTransferred = 190, downTransferred = 20))
+        assertEquals(listOf("up", "down", "paused"), early.map { it.id })
+        assertEquals(early.map { it.id }, late.map { it.id })
+        // Content is complete: nothing dropped, nothing added.
+        assertEquals(3, early.size)
+    }
+
+    @Test
     fun `viewer presence is a token refcount - one release cannot clear another claim`() {
         // vc188 Note 8: the widget hides while ANY viewer screen holds a claim.
         val counter = ViewerPresenceCounter()
