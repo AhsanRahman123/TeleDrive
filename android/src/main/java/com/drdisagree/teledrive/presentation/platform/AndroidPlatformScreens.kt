@@ -7,8 +7,16 @@ import com.drdisagree.teledrive.presentation.preview.PreviewScreen
 object AndroidPlatformScreens : PlatformScreens {
 
     @Composable
-    override fun Preview(onBack: () -> Unit, onEditNote: (String, String) -> Unit) {
-        PreviewScreen(onBack = onBack, onEditNote = onEditNote)
+    override fun Preview(
+        onBack: () -> Unit,
+        onEditNote: (String, String) -> Unit,
+        onOpenContainingFolder: (String?, String) -> Unit
+    ) {
+        PreviewScreen(
+            onBack = onBack,
+            onEditNote = onEditNote,
+            onOpenContainingFolder = onOpenContainingFolder
+        )
     }
 
     @Composable

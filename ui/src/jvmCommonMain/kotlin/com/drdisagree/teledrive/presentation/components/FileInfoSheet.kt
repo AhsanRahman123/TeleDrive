@@ -30,6 +30,7 @@ import com.drdisagree.teledrive.resources.info_duration
 import com.drdisagree.teledrive.resources.info_encrypted
 import com.drdisagree.teledrive.resources.info_extension
 import com.drdisagree.teledrive.resources.info_folder_path
+import com.drdisagree.teledrive.resources.info_full_path
 import com.drdisagree.teledrive.resources.info_local_copy
 import com.drdisagree.teledrive.resources.info_modified
 import com.drdisagree.teledrive.resources.info_no
@@ -41,6 +42,7 @@ import com.drdisagree.teledrive.resources.info_type
 import com.drdisagree.teledrive.resources.info_yes
 import com.drdisagree.teledrive.domain.model.BackupState
 import com.drdisagree.teledrive.domain.model.DriveFile
+import com.drdisagree.teledrive.domain.model.DriveFilePath
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.platform.LocalFileRevealer
 import java.util.Locale
@@ -85,8 +87,15 @@ fun FileInfoSheet(
             InfoRow(stringResource(Res.string.info_created), Formatters.dateTime(file.createdAt))
             InfoRow(stringResource(Res.string.info_modified), Formatters.dateTime(file.modifiedAt))
             InfoRow(stringResource(Res.string.info_added), Formatters.dateTime(file.addedAt))
+            // vc191 S2 (Note 1): the file's folder path in the Drive and its
+            // full file path (folder path + name). InfoRow's value text wraps,
+            // so a long path wraps instead of being truncated.
             folderPath?.takeIf { it.isNotBlank() }?.let {
                 InfoRow(stringResource(Res.string.info_folder_path), it)
+                InfoRow(
+                    stringResource(Res.string.info_full_path),
+                    DriveFilePath.fullPath(it, file.name)
+                )
             }
 
             HorizontalDivider(Modifier.padding(vertical = 12.dp))

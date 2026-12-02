@@ -162,6 +162,7 @@ import com.drdisagree.teledrive.resources.files_hide
 import com.drdisagree.teledrive.resources.files_show_in_file_manager
 import com.drdisagree.teledrive.resources.files_unhide
 import com.drdisagree.teledrive.resources.preview_add_favorites
+import com.drdisagree.teledrive.resources.search_open_folder
 import com.drdisagree.teledrive.resources.preview_archive
 import com.drdisagree.teledrive.resources.preview_confirm_trash_file_message
 import com.drdisagree.teledrive.resources.preview_download_view
@@ -199,6 +200,8 @@ import com.drdisagree.teledrive.desktop.resources.Res as DesktopRes
 @Composable
 fun DesktopPreviewScreen(
     onBack: () -> Unit,
+    // vc191 S2 (Note 7): same "Open containing folder" seam as Android.
+    onOpenContainingFolder: (String?, String) -> Unit,
     viewModel: PreviewViewModel = koinViewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -360,6 +363,7 @@ fun DesktopPreviewScreen(
     }
 
     val infoTarget by viewModel.infoTarget.collectAsState()
+    val infoFolderPath by viewModel.infoFolderPath.collectAsState()
     var showOverflow by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<DriveFile?>(null) }
     var trashTarget by remember { mutableStateOf<DriveFile?>(null) }
@@ -565,6 +569,7 @@ fun DesktopPreviewScreen(
                                 file = currentFile,
                                 viewModel = viewModel,
                                 onDismiss = { showOverflow = false },
+                                onOpenContainingFolder = onOpenContainingFolder,
                                 onRename = { renameTarget = it },
                                 onTrash = { trashTarget = it },
                                 onCopy = { copyTarget = it },
@@ -752,7 +757,11 @@ fun DesktopPreviewScreen(
         )
     }
     infoTarget?.let { target ->
-        FileInfoSheet(file = target, onDismiss = viewModel::dismissInfo)
+        FileInfoSheet(
+            file = target,
+            onDismiss = viewModel::dismissInfo,
+            folderPath = infoFolderPath
+        )
     }
 }
 
@@ -765,7 +774,8 @@ private fun PreviewOverflowMenu(
     onRename: (DriveFile) -> Unit,
     onTrash: (DriveFile) -> Unit,
     onCopy: (DriveFile) -> Unit,
-    onMove: (DriveFile) -> Unit
+    onMove: (DriveFile) -> Unit,
+    onOpenContainingFolder: (String?, String) -> Unit
 ) {
     val fileRevealer = LocalFileRevealer.current
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
@@ -781,6 +791,17 @@ private fun PreviewOverflowMenu(
                 viewModel.setFavorite(file, !file.isFavorite)
             }
         )
+        // vc191 S2 (Note 7): "Open containing folder" — same action, name
+        // and Route.Files(folderId, fileId) navigation as Search's.
+        if (!file.isArchived) {
+            DropdownMenuItem(
+                text = { Text(stringResource(Res.string.search_open_folder)) },
+                onClick = {
+                    onDismiss()
+                    onOpenContainingFolder(file.folderId, file.id)
+                }
+            )
+        }
         val localPath = file.localPath
         if (fileRevealer != null && localPath != null) {
             DropdownMenuItem(

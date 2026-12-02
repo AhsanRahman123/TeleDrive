@@ -206,6 +206,12 @@ fun AppNavHost(
                     navController.navigateOnce(
                         Route.NoteEditor(fileId = fileId, title = title)
                     )
+                },
+                // vc191 S2 (Note 7): same navigation Search's existing
+                // "Open containing folder" action performs — the file's
+                // folder, with the file itself as the focus target.
+                onOpenContainingFolder = { folderId, fileId ->
+                    navController.navigateOnce(Route.Files(folderId, fileId))
                 }
             )
         }

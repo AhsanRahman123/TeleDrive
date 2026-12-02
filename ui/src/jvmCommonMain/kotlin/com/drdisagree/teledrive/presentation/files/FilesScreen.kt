@@ -312,6 +312,7 @@ fun FilesScreen(
     val renameTarget by viewModel.renameTarget.collectAsStateWithLifecycle()
     val files = viewModel.pagedFiles.collectAsLazyPagingItems()
     val infoTarget by viewModel.infoTarget.collectAsStateWithLifecycle()
+    val infoFolderPath by viewModel.infoFolderPath.collectAsStateWithLifecycle()
     val storageAudit by viewModel.storageAudit.collectAsStateWithLifecycle()
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     val allSelected = selectionSnapshot.allSelected
@@ -1569,7 +1570,11 @@ fun FilesScreen(
     }
 
     infoTarget?.let { file ->
-        FileInfoSheet(file = file, onDismiss = viewModel::dismissInfo)
+        FileInfoSheet(
+            file = file,
+            onDismiss = viewModel::dismissInfo,
+            folderPath = infoFolderPath
+        )
     }
 }
 

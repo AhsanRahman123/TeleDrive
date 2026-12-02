@@ -15,6 +15,7 @@ import com.drdisagree.teledrive.core.files.ImportSource
 import com.drdisagree.teledrive.core.files.MimeTypes
 import com.drdisagree.teledrive.core.files.PendingShare
 import com.drdisagree.teledrive.domain.model.DriveFile
+import com.drdisagree.teledrive.domain.model.DriveFilePath
 import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
 import com.drdisagree.teledrive.domain.model.FileSortField
@@ -187,6 +188,11 @@ class FilesViewModel(
 
     private val _infoTarget = MutableStateFlow<DriveFile?>(null)
     val infoTarget: StateFlow<DriveFile?> = _infoTarget.asStateFlow()
+
+    // vc191 S2 (Note 1): the info target's Drive folder path, derived from
+    // the folder ancestry (DriveFilePath) when the sheet is opened.
+    private val _infoFolderPath = MutableStateFlow<String?>(null)
+    val infoFolderPath: StateFlow<String?> = _infoFolderPath.asStateFlow()
 
     private val _storageAudit = MutableStateFlow<StorageAuditSnapshot?>(null)
     val storageAudit: StateFlow<StorageAuditSnapshot?> = _storageAudit.asStateFlow()
@@ -1364,7 +1370,19 @@ class FilesViewModel(
         }
     }
 
-    fun showInfo(file: DriveFile) = _infoTarget.update { file }
+    /** vc191 S2 (Note 1): the Drive folder path of [file], from the real folder ancestry. */
+    private suspend fun infoFolderPathFor(file: DriveFile): String? =
+        DriveFilePath.folderPath(
+            file.folderId,
+            fileRepository.observeAllFolders().first().associateBy { it.id }
+        )
+
+    fun showInfo(file: DriveFile) {
+        viewModelScope.launch {
+            _infoFolderPath.update { infoFolderPathFor(file) }
+            _infoTarget.update { file }
+        }
+    }
 
     fun showInfoForSelection() {
         val fileId = selection.value.singleOrNull()
@@ -1373,6 +1391,7 @@ class FilesViewModel(
             when {
                 fileId != null ->
                     fileRepository.getFiles(listOf(fileId)).firstOrNull()?.let { file ->
+                        _infoFolderPath.update { infoFolderPathFor(file) }
                         _infoTarget.update { file }
                     }
 
@@ -1387,7 +1406,10 @@ class FilesViewModel(
 
     fun dismissFolderInfo() = _folderInfoTarget.update { null }
 
-    fun dismissInfo() = _infoTarget.update { null }
+    fun dismissInfo() {
+        _infoTarget.update { null }
+        _infoFolderPath.update { null }
+    }
 
     private fun updatePrefs(transform: (UserPreferences) -> UserPreferences) {
         viewModelScope.launch { settingsRepository.update(transform) }
