@@ -271,6 +271,23 @@ interface TelegramClient {
         emptyList()
 
     /**
+     * Existence probe for ANY media/document post at an exact address,
+     * regardless of its caption (vc194 widened replace-post): the vc192 heal
+     * rejects a post whose caption does not decode to the row's manifest,
+     * which cannot tell an empty-caption content post (the manifest caption
+     * never landed, but the file's bytes are still there) from no post at
+     * all. This probe makes exactly that distinction — a non-null result
+     * proves a post carrying bytes sits at (chatId, messageId); its caption
+     * is meaningless here and must not be trusted either way. The default
+     * delegates to [getDocument], whose TDLib mapping already returns every
+     * media kind (document, audio, video, photo, …) whatever its caption,
+     * so the platform clients need no new code; test clients may override
+     * it to observe probes separately from heal reads.
+     */
+    suspend fun probeDocumentPost(chatId: Long, messageId: Long): RemoteDocument? =
+        getDocument(chatId, messageId)
+
+    /**
      * True when the message has finished sending — its sending state has cleared, the
      * same mark [messageChanges] uses to tell a settled message from one still going
      * out. A message that is still sending refuses caption edits, so work that must

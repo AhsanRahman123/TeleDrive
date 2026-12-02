@@ -82,6 +82,23 @@ interface FileDao {
     suspend fun resetPublishFailure(id: String)
 
     /**
+     * vc194: immediate dead-letter for a row proven unrecoverable — the
+     * empty-caption repair found no document post at the row's address and
+     * no usable local copy, so the file's bytes exist nowhere the app can
+     * reach. Attempts jump straight to the cap (3, kept in sync with
+     * PublishOutboxDrainer.MAX_PUBLISH_ATTEMPTS) instead of burning three
+     * drains re-proving the same absence: the row stays pending and
+     * visible in the Home failed-items surface like any dead-lettered row
+     * (never silently dropped) and is no longer fetched for automatic
+     * publishing.
+     */
+    @Query(
+        "UPDATE files SET publishAttempts = 3, lastPublishError = :error " +
+            "WHERE id = :id"
+    )
+    suspend fun markPublishDeadLetter(id: String, error: String)
+
+    /**
      * Rows at the attempt cap (3, kept in sync with
      * PublishOutboxDrainer.MAX_PUBLISH_ATTEMPTS) are dead-lettered: still
      * pending and counted, but no longer fetched for automatic publishing.
