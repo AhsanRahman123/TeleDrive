@@ -15,6 +15,13 @@ package com.drdisagree.teledrive.presentation.preview
  * T606 is borderline-viable (possible judder on high-bitrate/60fps);
  * this is NOT a promise for 1080p/4K Main 10 — those should reach the
  * codec-unsupported surface with the Download action.
+ *
+ * vc191 S14 supersedes the vc189 ordering/watchdog design above: selection
+ * is now profile-aware and decided before prepare() (local probe) or at
+ * track selection (streamed) — see [decideHevcRoute] — the watchdog remains
+ * only as a safety net for a decoder that advertises Main 10 yet renders
+ * no frame, and all player diagnostics go through SafeLog under
+ * [PlayerPlaybackLog.TAG]. Full diagnosis: D-hevc.md in the vc191 round dir.
  */
 
 /** Media3 C.ColorTransfer values mirrored as ints to stay dependency-free here. */
@@ -26,7 +33,12 @@ const val COLOR_TRANSFER_HLG = 7 // C.COLOR_TRANSFER_HLG
  * e.g. "hvc1.2.4.L120…" / "hev1.2.…", or when the mime is HEVC and the
  * colour transfer is a 10-bit HDR transfer (PQ/HLG).
  */
-fun isMain10Hevc(codecs: String?, mimeType: String? = null, colorTransfer: Int? = null): Boolean {
+fun isMain10Hevc(
+    codecs: String?,
+    mimeType: String? = null,
+    colorTransfer: Int? = null,
+    profileIsMain10: Boolean = false
+): Boolean {
     val c = codecs?.trim()?.lowercase().orEmpty()
     if (c.startsWith("hvc1.") || c.startsWith("hev1.")) {
         val parts = c.split('.')
@@ -34,15 +46,31 @@ fun isMain10Hevc(codecs: String?, mimeType: String? = null, colorTransfer: Int? 
         if (parts.getOrNull(1)?.toIntOrNull() == 2) return true
     }
     val isHevc = mimeType?.lowercase()?.contains("hevc") == true ||
+        mimeType?.lowercase() == "video/dolby-vision" ||
         c.startsWith("hvc1") || c.startsWith("hev1")
-    if (isHevc && (colorTransfer == COLOR_TRANSFER_ST2084 || colorTransfer == COLOR_TRANSFER_HLG)) {
+    if (!isHevc) return false
+    // vc191 S14: a platform-reported Main 10 profile (e.g. a MediaExtractor
+    // probe of a local file) is a direct 10-bit signal — vc189 missed SDR
+    // Main 10 whenever the codecs string was absent, because its only other
+    // branch required an HDR transfer and SDR Dexter rips have none.
+    if (profileIsMain10) return true
+    if (colorTransfer == COLOR_TRANSFER_ST2084 || colorTransfer == COLOR_TRANSFER_HLG) {
         return true
     }
     return false
 }
 
-/** Minimal decoder descriptor for pure ordering (name + software flag). */
-data class DecoderCandidate(val name: String, val isSoftware: Boolean)
+/**
+ * Minimal decoder descriptor for pure ordering/selection.
+ * [supportsMain10] is the VERIFIED capability (the decoder's advertised
+ * profile levels include an HEVC Main 10 profile) — vc189 carried only
+ * name + software flag and therefore ordered blind.
+ */
+data class DecoderCandidate(
+    val name: String,
+    val isSoftware: Boolean,
+    val supportsMain10: Boolean = false
+)
 
 /** Name heuristic for API < 29 where isSoftwareOnly is unavailable. */
 fun isSoftwareDecoderName(name: String): Boolean =
@@ -81,3 +109,134 @@ class FirstFrameWatchdog {
 }
 
 const val FIRST_FRAME_WATCHDOG_MS = 8_000L
+
+// ---------------------------------------------------------------------------
+// vc191 S14: profile-aware HEVC route decision (pure, host-tested).
+//
+// The decision is computed from the device's decoder inventory BEFORE
+// prepare() when the format is already known (local-file probe) and
+// immediately at track selection for streamed media — never first after a
+// failure. Rules for a Main 10 stream:
+//   1. a hardware decoder that VERIFIES Main 10 wins (full speed);
+//   2. otherwise a software decoder that VERIFIES Main 10 (the only way to
+//      get picture on 8-bit-only hardware, e.g. itel S23 / Unisoc T606);
+//   3. otherwise NO_MAIN10_DECODER — the honest error path, logged, instead
+//      of a silent black screen.
+// [forceSoftware] is the watchdog's second chance: a hardware decoder that
+// advertised Main 10 but rendered no frame is not trusted again.
+// ---------------------------------------------------------------------------
+
+enum class HevcPlaybackRoute { DEFAULT, HARDWARE_MAIN10, SOFTWARE_MAIN10, NO_MAIN10_DECODER }
+
+fun decideHevcRoute(
+    isMain10: Boolean,
+    candidates: List<DecoderCandidate>,
+    forceSoftware: Boolean = false
+): HevcPlaybackRoute {
+    if (!isMain10) return HevcPlaybackRoute.DEFAULT
+    val softwareMain10 = candidates.firstOrNull { it.isSoftware && it.supportsMain10 }
+    if (!forceSoftware) {
+        if (candidates.any { !it.isSoftware && it.supportsMain10 }) {
+            return HevcPlaybackRoute.HARDWARE_MAIN10
+        }
+    }
+    if (softwareMain10 != null) return HevcPlaybackRoute.SOFTWARE_MAIN10
+    if (forceSoftware && candidates.any { !it.isSoftware && it.supportsMain10 }) {
+        // Forced-software was requested but no software Main-10 decoder
+        // exists; hardware is exhausted by definition of the force, so this
+        // is the honest end of the line.
+        return HevcPlaybackRoute.NO_MAIN10_DECODER
+    }
+    return HevcPlaybackRoute.NO_MAIN10_DECODER
+}
+
+/** The one decoder a non-DEFAULT [route] selects, or null for DEFAULT/NO_*. */
+fun selectedDecoderForRoute(
+    route: HevcPlaybackRoute,
+    candidates: List<DecoderCandidate>
+): DecoderCandidate? = when (route) {
+    HevcPlaybackRoute.HARDWARE_MAIN10 ->
+        candidates.firstOrNull { !it.isSoftware && it.supportsMain10 }
+    HevcPlaybackRoute.SOFTWARE_MAIN10 ->
+        candidates.firstOrNull { it.isSoftware && it.supportsMain10 }
+    else -> null
+}
+
+/**
+ * Ordering fed to the MediaCodecSelector for a Main-10 route: the selected
+ * decoder first, then the other VERIFIED Main-10 decoders (ExoPlayer's own
+ * fallback stays possible among decoders that can actually decode the
+ * format). Non-Main-10 decoders are dropped for this content: the renderer
+ * would skip them on format support anyway, and keeping them only invites
+ * a repeat of the stage-1 black frame. DEFAULT returns the list unchanged.
+ */
+fun orderDecodersForRoute(
+    candidates: List<DecoderCandidate>,
+    route: HevcPlaybackRoute
+): List<DecoderCandidate> {
+    if (route == HevcPlaybackRoute.DEFAULT || route == HevcPlaybackRoute.NO_MAIN10_DECODER) {
+        return candidates
+    }
+    val selected = selectedDecoderForRoute(route, candidates) ?: return candidates
+    val otherMain10 = candidates.filter { it.supportsMain10 && it.name != selected.name }
+    return listOf(selected) + otherMain10
+}
+
+// ---------------------------------------------------------------------------
+// vc191 S14: PlayerPlayback log lines (pure formatting, host-tested).
+// MediaPlayer writes these through SafeLog (tag [PlayerPlaybackLog.TAG]) at
+// W/E level so they reach the exported app log in release builds — vc189
+// wrote player diagnostics to logcat only, so his exports had zero lines.
+// ---------------------------------------------------------------------------
+
+object PlayerPlaybackLog {
+    const val TAG = "PlayerPlayback"
+
+    fun inventoryLine(candidates: List<DecoderCandidate>): String =
+        candidates.joinToString(prefix = "hevcDecoders=[", postfix = "]") { c ->
+            "${c.name}(${if (c.isSoftware) "software" else "hardware"}" +
+                ",main10=${if (c.supportsMain10) "yes" else "no"})"
+        }
+
+    fun attemptLine(sourceKind: String, route: HevcPlaybackRoute, candidates: List<DecoderCandidate>): String =
+        "attempt source=$sourceKind route=$route ${inventoryLine(candidates)}"
+
+    fun trackLine(
+        codecs: String?,
+        mimeType: String?,
+        colorTransfer: Int?,
+        width: Int,
+        height: Int,
+        isMain10: Boolean
+    ): String =
+        "track format mime=${mimeType ?: "?"} codecs=${codecs ?: "?"} " +
+            "profile=${profileLabel(codecs, isMain10)} transfer=${colorTransfer ?: -1} " +
+            "bitDepth=${if (isMain10) 10 else 8} size=${width}x$height main10=$isMain10"
+
+    fun profileLabel(codecs: String?, isMain10: Boolean): String {
+        val c = codecs?.trim()?.lowercase().orEmpty()
+        if (c.startsWith("hvc1.") || c.startsWith("hev1.")) {
+            return when (c.split('.').getOrNull(1)?.toIntOrNull()) {
+                1 -> "Main"
+                2 -> "Main10"
+                else -> "hevc-unknown"
+            }
+        }
+        return if (isMain10) "Main10(inferred)" else "unknown"
+    }
+
+    fun decoderLine(decoderName: String, candidate: DecoderCandidate?): String =
+        "decoder initialized name=$decoderName " +
+            "kind=${when {
+                candidate == null -> "unknown"
+                candidate.isSoftware -> "software"
+                else -> "hardware"
+            }} main10Capable=${candidate?.supportsMain10 ?: false}"
+
+    fun errorLine(errorCode: Int, errorName: String, throwable: Throwable): String {
+        val chain = generateSequence<Throwable>(throwable) { it.cause }
+            .take(6)
+            .joinToString(" -> ") { "${it.javaClass.simpleName}: ${it.message ?: "no details"}" }
+        return "playback failed code=$errorCode ($errorName) chain=$chain"
+    }
+}
