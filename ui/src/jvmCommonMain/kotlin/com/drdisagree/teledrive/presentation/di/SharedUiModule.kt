@@ -2,6 +2,7 @@ package com.drdisagree.teledrive.presentation.di
 
 import com.drdisagree.teledrive.core.archive.LocalArchiveService
 import com.drdisagree.teledrive.core.archive.RemoteArchiveService
+import com.drdisagree.teledrive.core.files.AppStoragePaths
 import com.drdisagree.teledrive.core.media.FileOnlineLyricsCache
 import com.drdisagree.teledrive.core.media.LrcLibSource
 import com.drdisagree.teledrive.core.media.OnlineLyricsCache
@@ -38,7 +39,7 @@ val sharedUiModule = module {
     // constructor parts (FIX-CI1): the factory-lambda form failed Koin
     // verify (AppModulesTest) because the Lookup's constructor fields had
     // no definitions of their own.
-    single<OnlineLyricsCache> { FileOnlineLyricsCache(get()) }
+    single<OnlineLyricsCache> { FileOnlineLyricsCache(get<AppStoragePaths>()) }
     single<OnlineLyricsSource> { LrcLibSource() }
     singleOf(::OnlineLyricsLookup)
     singleOf(::FileClipboard)
