@@ -49,7 +49,6 @@ val sharedUiModule = module {
     // (vc193 field crash on any file press). Koin verify() does not model
     // List constructor parameters, which is why CI stayed green vc191–193;
     // KoinGraphConstructionTest now constructs the graph at runtime.
-    single<List<OnlineLyricsSource>> { listOf(get<OnlineLyricsSource>()) }
     singleOf(::OnlineLyricsLookup)
     singleOf(::FileClipboard)
     viewModelOf(::AppViewModel)
