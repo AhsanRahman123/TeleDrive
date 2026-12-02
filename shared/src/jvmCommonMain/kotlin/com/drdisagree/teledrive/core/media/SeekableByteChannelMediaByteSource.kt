@@ -1,9 +1,20 @@
 package com.drdisagree.teledrive.core.media
 
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.NonWritableChannelException
 import java.nio.channels.SeekableByteChannel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
+
+/**
+ * A ranged read over the online copy failed even after the channel's bounded
+ * retries (vc191 S10). Thrown by [SeekableByteChannelMediaByteSource] instead
+ * of a bare EOF or a raw transport exception, so archive readers can tell an
+ * online-read failure apart from archive damage and say so.
+ */
+class OnlineReadException(message: String, cause: Throwable? = null) :
+    IOException(message, cause)
 
 /**
  * Adapts a ranged [MediaByteSource] to the [SeekableByteChannel] that Apache
@@ -67,18 +78,62 @@ class SeekableByteChannelMediaByteSource(
         return this
     }
 
+    /**
+     * FileChannel-like read semantics (vc191 S10): fill [dst] as far as the
+     * source allows, and report -1 ONLY at the true end of the file
+     * (position at or past [size]). The pre-fix implementation mapped any
+     * single empty source answer to -1, so one transient Telegram answer
+     * (TDLib's ReadFilePart errors when the requested bytes are not
+     * available yet, and the byte source can then answer empty or throw
+     * after its own single retry) became a false EOF inside the 7z
+     * decoder and killed every entry of a solid archive with the generic
+     * "could not be extracted" message — the ZIP reader never hits this
+     * because its own read loop retries/awaits per chunk, and the local
+     * 7z reader never hits it because a FileChannel read is exact.
+     *
+     * Here an empty answer or a source failure while data remains is
+     * retried (each retry re-enters the byte source, which re-awaits
+     * TDLib coverage for the range), bounded by [MAX_READ_FAILURES]
+     * consecutive failures; past the bound the read throws
+     * [OnlineReadException] carrying the last failure as its cause, so
+     * the true reason survives instead of surfacing as archive damage.
+     * Cancellation is never retried or wrapped (vc183 rule).
+     */
     override fun read(dst: ByteBuffer): Int {
         checkOpen()
         if (!dst.hasRemaining()) return 0
-        val remaining = size() - position
-        if (remaining <= 0) return -1
-        val want = minOf(dst.remaining().toLong(), remaining).toInt()
-        val bytes = runBlocking { source.read(position, want) }
-        if (bytes.isEmpty()) return -1
-        val count = minOf(bytes.size, dst.remaining())
-        dst.put(bytes, 0, count)
-        position += count
-        return count
+        if (position >= size()) return -1
+        var filled = 0
+        var consecutiveFailures = 0
+        var lastFailure: Exception? = null
+        while (dst.hasRemaining() && position < size()) {
+            val want = minOf(dst.remaining().toLong(), size() - position).toInt()
+            val bytes = try {
+                runBlocking { source.read(position, want) }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                lastFailure = failure
+                null
+            }
+            if (bytes == null || bytes.isEmpty()) {
+                consecutiveFailures++
+                if (consecutiveFailures > MAX_READ_FAILURES) {
+                    throw OnlineReadException(
+                        "The online copy could not be read at offset $position.",
+                        lastFailure
+                    )
+                }
+                continue
+            }
+            consecutiveFailures = 0
+            lastFailure = null
+            val count = minOf(bytes.size, dst.remaining())
+            dst.put(bytes, 0, count)
+            position += count
+            filled += count
+        }
+        return if (filled > 0) filled else -1
     }
 
     override fun write(src: ByteBuffer): Int = throw NonWritableChannelException()
@@ -88,5 +143,15 @@ class SeekableByteChannelMediaByteSource(
 
     private fun checkOpen() {
         check(open) { "Seekable byte channel is closed." }
+    }
+
+    private companion object {
+        /**
+         * Consecutive empty/failed source answers tolerated per read before
+         * the read gives up as an [OnlineReadException]. Each retry re-enters
+         * the byte source's own await-and-retry discipline, so a handful of
+         * retries spans several coverage waits without ever spinning hot.
+         */
+        const val MAX_READ_FAILURES: Int = 5
     }
 }

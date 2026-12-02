@@ -1,11 +1,13 @@
 package com.drdisagree.teledrive.core.archive
 
 import com.drdisagree.teledrive.core.media.MediaByteSource
+import com.drdisagree.teledrive.core.media.OnlineReadException
 import com.drdisagree.teledrive.core.media.SeekableByteChannelMediaByteSource
 import java.io.OutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import org.apache.commons.compress.MemoryLimitException
 import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import org.apache.commons.compress.archivers.sevenz.SevenZMethod
@@ -48,6 +50,14 @@ import org.apache.commons.compress.archivers.sevenz.SevenZMethod
  * cancellation between chunks, so a stop or a supersede lands within one
  * chunk instead of hanging.
  *
+ * vc191 (S10): extraction over the live Telegram source is hardened to the
+ * ZIP path's discipline — the channel adapter retries transient empty/failed
+ * ranged reads instead of reporting a false EOF, the copy loop tolerates
+ * momentary zero-length reads like the local reader's copyTo, and failures
+ * are classified by [sevenZFailureMessage] so the user sees the true reason
+ * (unsupported method, encryption, memory limit, integrity, online read)
+ * instead of one generic guess.
+ *
  * All calls must happen on a background IO thread (the channel adapter's
  * documented precondition).
  */
@@ -79,7 +89,11 @@ class SevenZRemoteArchiveReader(
             // vc183 rule: cancellation is not corruption.
             throw failure
         } catch (failure: Exception) {
-            throw ArchiveException(ArchiveErrorKind.CORRUPT, OPEN_FAILED_MESSAGE, failure)
+            throw ArchiveException(
+                ArchiveErrorKind.CORRUPT,
+                sevenZFailureMessage(failure, opening = true),
+                failure
+            )
         }
     }
 
@@ -107,9 +121,10 @@ class SevenZRemoteArchiveReader(
                 val stream = archive.getInputStream(entry)
                     ?: throw ArchiveException(
                         ArchiveErrorKind.CORRUPT,
-                        EXTRACT_FAILED_MESSAGE
+                        "This 7z entry has no readable data stream in the archive."
                     )
                 var produced = 0L
+                var consecutiveZeroReads = 0
                 stream.use { input ->
                     val buffer = ByteArray(CHUNK_BYTES)
                     while (true) {
@@ -117,11 +132,26 @@ class SevenZRemoteArchiveReader(
                         val count = input.read(buffer)
                         when {
                             count < 0 -> break
-                            count == 0 -> throw ArchiveException(
-                                ArchiveErrorKind.CORRUPT,
-                                EXTRACT_FAILED_MESSAGE
-                            )
+                            // Local-path parity (vc191 S10): the local 7z
+                            // reader copies with copyTo, which tolerates a
+                            // stream that momentarily produces nothing; the
+                            // old remote loop failed the whole entry on the
+                            // FIRST zero read with the generic message. Only
+                            // a stream that stays silent is a failure, and
+                            // it says so.
+                            count == 0 -> {
+                                consecutiveZeroReads++
+                                if (consecutiveZeroReads > MAX_ZERO_READS) {
+                                    throw ArchiveException(
+                                        ArchiveErrorKind.CORRUPT,
+                                        "The 7z decoder stopped producing data for " +
+                                            "\"${entry.name}\". The online copy may be " +
+                                            "incomplete — try again."
+                                    )
+                                }
+                            }
                             else -> {
+                                consecutiveZeroReads = 0
                                 out.write(buffer, 0, count)
                                 produced += count
                             }
@@ -143,7 +173,11 @@ class SevenZRemoteArchiveReader(
             // vc183 rule: cancellation is not corruption.
             throw failure
         } catch (failure: Exception) {
-            throw ArchiveException(ArchiveErrorKind.CORRUPT, EXTRACT_FAILED_MESSAGE, failure)
+            throw ArchiveException(
+                ArchiveErrorKind.CORRUPT,
+                sevenZFailureMessage(failure, opening = false),
+                failure
+            )
         }
     }
 
@@ -193,16 +227,72 @@ class SevenZRemoteArchiveReader(
 
         private const val CHUNK_BYTES: Int = 512 * 1024
 
+        /** Consecutive zero-length entry-stream reads tolerated before giving up. */
+        private const val MAX_ZERO_READS: Int = 10
+
         /** The thumbnail policy's "extractable" sentinel (its METHOD_STORED). */
         private const val METHOD_STORED_SENTINEL: Int = 0
-
-        // Wording mirrors the local 7z reader's failures, so a remote 7z and
-        // the same archive downloaded read identically to the user.
-        private const val OPEN_FAILED_MESSAGE: String =
-            "This 7z archive could not be opened. It may be encrypted, or use a " +
-                "compression method this app cannot read."
-        private const val EXTRACT_FAILED_MESSAGE: String =
-            "This 7z entry could not be extracted. The archive may be " +
-                "encrypted, or use a compression method this app cannot read."
     }
+}
+
+/**
+ * The TRUE reason a remote 7z open/extract failed (vc191 S10), classified
+ * from the failure's cause chain. The pre-fix code reported one generic
+ * guess ("may be encrypted, or use a compression method this app cannot
+ * read") for every failure — including plain online-read failures, which
+ * have nothing to do with encryption or compression. Each branch below
+ * names the actual cause the library/transport reported; the fallback
+ * appends the deepest reported detail instead of guessing.
+ */
+internal fun sevenZFailureMessage(failure: Throwable, opening: Boolean): String {
+    val chain = generateSequence(failure) { it.cause }.toList()
+    val messages = chain.mapNotNull { it.message?.takeIf { m -> m.isNotBlank() } }
+    if (chain.any { it is MemoryLimitException }) {
+        return "This 7z archive was compressed with settings that need more memory " +
+            "than this app can use to open it. Download the whole file and open it " +
+            "with a full archiver instead."
+    }
+    val unsupported = messages.firstOrNull {
+        it.contains("Unsupported compression method", ignoreCase = true)
+    }
+    if (unsupported != null) {
+        return if (opening) {
+            "This 7z archive uses a compression method this app cannot read ($unsupported)."
+        } else {
+            "This 7z entry uses a compression method this app cannot read ($unsupported)."
+        }
+    }
+    if (messages.any {
+            it.contains("password", ignoreCase = true) ||
+                it.contains("encrypted", ignoreCase = true)
+        }
+    ) {
+        return "This 7z archive is encrypted and needs a password, which this app " +
+            "cannot enter. Download the whole file and open it with a full " +
+            "archiver instead."
+    }
+    if (chain.any { it is OnlineReadException }) {
+        return "The online copy of this 7z could not be read completely. " +
+            "Check the connection and try again."
+    }
+    if (messages.any {
+            it.contains("CRC", ignoreCase = true) ||
+                it.contains("checksum", ignoreCase = true)
+        }
+    ) {
+        return if (opening) {
+            "This 7z archive failed its integrity check, so the online copy may " +
+                "be damaged or incomplete."
+        } else {
+            "This 7z entry failed its integrity check in the archive, so the " +
+                "online copy may be damaged or incomplete."
+        }
+    }
+    val detail = messages.lastOrNull()
+    val base = if (opening) {
+        "This 7z archive could not be opened."
+    } else {
+        "This 7z entry could not be extracted."
+    }
+    return if (detail != null) "$base $detail" else base
 }
