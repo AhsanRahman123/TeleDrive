@@ -1351,6 +1351,16 @@ private fun PlayerControlsBar(
                                 modifier = Modifier.heightIn(max = 420.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                // vc191 S8: honest online-source marker.
+                                state.sourceLabel?.let { label ->
+                                    item {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                                 itemsIndexed(content.lines) { index, line ->
                                     Text(
                                         text = line.text,
@@ -1373,6 +1383,16 @@ private fun PlayerControlsBar(
                                 modifier = Modifier.heightIn(max = 420.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                // vc191 S8: honest online-source marker.
+                                state.sourceLabel?.let { label ->
+                                    item {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                                 item {
                                     Text(
                                         text = stringResource(Res.string.player_lyrics_unsynced),

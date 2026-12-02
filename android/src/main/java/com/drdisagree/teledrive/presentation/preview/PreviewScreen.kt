@@ -844,7 +844,8 @@ fun PreviewScreen(
                         if (archiveFile != null && listingEntry != null) {
                             viewModel.loadLyricsForPath(
                                 lyricsKey,
-                                audioPreview.path
+                                audioPreview.path,
+                                displayName = listingEntry.name
                             ) {
                                 archiveThumbnailStore.syncedLyricsText(
                                     archiveFile = archiveFile,
