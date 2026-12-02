@@ -1,9 +1,9 @@
 package com.drdisagree.teledrive.core.files
 
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
 
 class TextPreviewsTest {
 
@@ -12,8 +12,8 @@ class TextPreviewsTest {
     @Test
     fun jsonMinifiedIsPrettyPrinted() {
         val out = prettyPrintJson("""{"a":1,"b":[1,2],"c":{"d":true}}""")
-        assertTrue(out.contains("\n  \"a\": 1"), out)
-        assertTrue(out.contains("\"b\": [\n    1,\n    2\n  ]"), out)
+        assertTrue(out, out.contains("\n  \"a\": 1"))
+        assertTrue(out, out.contains("\"b\": [\n    1,\n    2\n  ]"))
     }
 
     @Test
@@ -47,9 +47,9 @@ class TextPreviewsTest {
         )
         val lines = out.lines()
         assertEquals("""<?xml version="1.0"?>""", lines[0])
-        assertTrue(lines.any { it.trim() == "<!-- note -->" }, out)
-        assertTrue(lines.any { it.trim() == "<empty/>" }, out)
-        assertTrue(lines.any { it.trim() == "<![CDATA[<raw>]]>" }, out)
+        assertTrue(out, lines.any { it.trim() == "<!-- note -->" })
+        assertTrue(out, lines.any { it.trim() == "<empty/>" })
+        assertTrue(out, lines.any { it.trim() == "<![CDATA[<raw>]]>" })
     }
 
     @Test
@@ -193,7 +193,7 @@ class TextPreviewsTest {
         assertTrue(steps.indexOf(HtmlReleaseStep.SWAP_CLIENT) < steps.indexOf(HtmlReleaseStep.DESTROY))
         assertTrue(steps.indexOf(HtmlReleaseStep.CLEAR_DOWNLOAD_LISTENER) < steps.indexOf(HtmlReleaseStep.DESTROY))
         assertEquals(HtmlReleaseStep.DESTROY, steps.last())
-        assertEquals(1, steps.count { it == HtmlReleaseStep.DESTROY }, "destroy must run exactly once")
+        assertEquals("destroy must run exactly once", 1, steps.count { it == HtmlReleaseStep.DESTROY })
         assertEquals(steps.size, steps.toSet().size, "no step may repeat")
     }
 

@@ -20,6 +20,7 @@ import com.drdisagree.teledrive.domain.model.BackupTrigger
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.repository.ChannelRepository
 import com.drdisagree.teledrive.domain.repository.ExclusionRepository
+import com.drdisagree.teledrive.domain.model.Exclusion
 import com.drdisagree.teledrive.domain.usecase.DecideBackupActionUseCase
 import com.drdisagree.teledrive.domain.usecase.EvaluateExclusionsUseCase
 import com.drdisagree.teledrive.domain.usecase.ValidateUploadUseCase
@@ -170,7 +171,7 @@ class AudioVideoIngestClassificationTest {
             database.backupDao()
         ),
         exclusionRepository = object : ExclusionRepository by unused() {
-            override suspend fun getEnabled() = emptyList()
+            override suspend fun getEnabled() = emptyList<Exclusion>()
         },
         settingsRepository = harness.settings,
         decideBackupAction = DecideBackupActionUseCase(EvaluateExclusionsUseCase()),

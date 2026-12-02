@@ -212,6 +212,13 @@ class BackupHoldDrainTest {
             telegramClient = unused(),
             transferDao = transfers,
             fileDao = database.fileDao(),
+            fileRepository = object :
+                com.drdisagree.teledrive.domain.repository.FileRepository by unused() {
+                override suspend fun deleteLocalCopy(ids: List<String>) =
+                    com.drdisagree.teledrive.core.common.AppResult.Success(
+                        com.drdisagree.teledrive.core.files.LocalCleanup(deletedCount = 0)
+                    )
+            },
             backupDao = database.backupDao(),
             manifestCodec = codec,
             folderPathResolver = FolderPathResolver(

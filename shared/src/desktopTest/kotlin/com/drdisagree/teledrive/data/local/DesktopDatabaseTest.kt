@@ -831,8 +831,18 @@ class DesktopDatabaseTest {
                 )
             )
 
+            val allCategories = listOf(
+                FileCategory.IMAGE.name,
+                FileCategory.VIDEO.name,
+                FileCategory.AUDIO.name
+            )
             val albums = database.fileDao()
-                .observeAlbumsScoped(showHidden = false, showArchived = false, chatId = 7L)
+                .observeAlbumsScoped(
+                    showHidden = false,
+                    showArchived = false,
+                    chatId = 7L,
+                    categories = allCategories
+                )
                 .first()
             val media = albums.single { it.folderId == "media-album" }
             val empty = albums.single { it.folderId == "empty-album" }
