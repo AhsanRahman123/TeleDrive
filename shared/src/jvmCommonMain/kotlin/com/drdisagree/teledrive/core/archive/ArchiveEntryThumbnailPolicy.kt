@@ -66,9 +66,13 @@ object ArchiveEntryThumbnailPolicy {
      * file) plus the first seconds of sample data the frame grab touches —
      * while at his ~3 MB/s it bounds one poster's worst case to ~11 s of
      * transfer, comparable to the per-range patience the byte source
-     * already uses. It counts bytes the reader requests from the archive
-     * source; the buffered source's 512 KiB chunk rounding can pull a
-     * little more from Telegram than the counter shows.
+     * already uses. vc191 (S12): the budget now binds WIRE bytes — it is
+     * charged, via [com.drdisagree.teledrive.core.media.PosterWireBudget],
+     * with bytes actually pulled from Telegram across ALL ranges and ALL
+     * attempts of one poster (512 KiB chunk rounding and seek re-fetches
+     * included), and exhausting it cancels the underlying TDLib download.
+     * The vc189 logical counter alone did not bind the wire: a 1.3 GB MKV
+     * poster burned ~190 MB in a minute without tripping it (Note 14).
      */
     const val PARTIAL_POSTER_FETCH_BUDGET_BYTES: Long = 32L * 1024 * 1024
 

@@ -55,7 +55,17 @@ class ZipEntryRangeReader internal constructor(
     private val method: Int,
     private val dataStart: Long,
     private val fetchBudgetBytes: Long,
-    private val rangeRead: suspend (position: Long, count: Int) -> ByteArray
+    private val rangeRead: suspend (position: Long, count: Int) -> ByteArray,
+    /**
+     * The shared WIRE budget this reader's reads are charged against
+     * (vc191, S12), when the session bound one: the session's rangeRead
+     * charges it with bytes actually pulled from Telegram and throws
+     * [PartialFetchFailure.BUDGET] once it is exhausted. Exposed so the
+     * caller can settle it (cancel the underlying download) when the grab
+     * ends. Null for direct/test construction, where [fetchBudgetBytes]
+     * alone guards the reads.
+     */
+    val wireBudget: com.drdisagree.teledrive.core.media.PosterWireBudget? = null
 ) {
 
     /** Archive bytes pulled so far for this poster, counted as [rangeRead] returns them. */

@@ -171,10 +171,23 @@ class TelegramMediaByteSource(
         runCatching { telegramClient.deleteLocalCopy(remoteFileId) }
     }
 
-    override fun close() {
+    /**
+     * Cancels the file's active TDLib download WITHOUT closing this source
+     * (vc191, S12): a ranged read's [awaitAvailable] starts a DownloadFile
+     * with limit 0 — to end of file — and only a cancel stops it once the
+     * reader has what it needs. The partial-poster wire budget calls this
+     * when the budget is exhausted and when the poster attempt settles, so
+     * a download-to-EOF never outlives the grab that started it. The source
+     * stays usable: the next read re-requests the range it needs.
+     */
+    fun cancelActiveDownload() {
         if (fileId != 0) {
             runCatching { runBlocking { telegramClient.cancelFileDownload(fileId) } }
         }
+    }
+
+    override fun close() {
+        cancelActiveDownload()
     }
 
     private companion object {
