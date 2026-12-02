@@ -1,11 +1,13 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import androidx.compose.animation.core.SnapSpec
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -25,7 +27,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,17 +71,31 @@ import org.jetbrains.compose.resources.stringResource
  *
  * Rotate / flip (vc183 N3, ported from PC 1.6.24): view-only transforms held
  * per image (reset when the model changes, like the PC viewer's per-file
- * state) and applied through a graphicsLayer — rotation in degrees plus two
- * mirror flags, with the same quarter-turn fit-scale compensation the PC
- * viewer computes from the image's intrinsic aspect, so a rotated photo
- * still fits the viewport instead of spilling out of it. The file itself is
- * never modified: in the in-zip viewer the transforms are for viewing only
- * and the ZIP stays untouched. Pinch zoom is NOT re-added — telephoto's
- * configuration is unchanged.
+ * state). The file itself is never modified: in the in-zip viewer the
+ * transforms are for viewing only and the ZIP stays untouched. Pinch zoom
+ * is NOT re-added — telephoto's configuration is unchanged.
+ *
+ * vc191 Note 11: the rotation now lives in the coordinate layer AROUND
+ * the engine, not as a layer over its output. At a quarter turn the
+ * engine is laid out in the transposed viewport (see
+ * [engineViewportSize]) and that box carries the graphicsLayer rotation
+ * and mirror flags, so the engine's fit, pan bounds and focal math are
+ * computed in the rotated frame itself. Before, the engine planned for
+ * the unrotated footprint inside the full viewport and a fit-scale
+ * graphicsLayer rotated its output — in a non-square viewport the pan
+ * travel and focal geometry of the two frames disagreed by (H - W) and
+ * a rotated image fought the finger. The displayed fit at quarter
+ * turns is unchanged: the engine's native fit in the transposed
+ * viewport is min(W / imageH, H / imageW), exactly what the old
+ * fit-scale compensation produced. At 0/180 degrees the layout, layer
+ * values and engine configuration are exactly as before.
  *
  * vc189 Note 10 (the single amendment to this frozen viewer): the zoom
  * in/out buttons also zoom continuously while pressed-and-held, for
  * one-hand use; taps and everything else are behaviour-identical.
+ * vc191 Note 3: the hold now follows the PC viewer's scroll zoom —
+ * linear in zoomFraction at 0.5 of the full range per second, applied
+ * as SnapSpec zoomTo targets (see ZoomHold.kt for the PC numbers).
  */
 @Composable
 fun ZoomableImage(
@@ -106,71 +121,55 @@ fun ZoomableImage(
     var rotationDegrees by remember(model) { mutableIntStateOf(0) }
     var mirrorHorizontally by remember(model) { mutableStateOf(false) }
     var mirrorVertically by remember(model) { mutableStateOf(false) }
-    // The decoded image's intrinsic aspect (width / height), for the
-    // quarter-turn fit scale; null until the image lands.
-    var intrinsicAspect by remember(model) { mutableFloatStateOf(0f) }
     val request = remember(model) {
         ImageRequest.Builder(context)
             .data(model)
             .listener(
-                onError = { _, _ -> undecodable = true },
-                onSuccess = { _, result ->
-                    val image = result.image
-                    if (image.width > 0 && image.height > 0) {
-                        intrinsicAspect = image.width.toFloat() / image.height.toFloat()
-                    }
-                }
+                onError = { _, _ -> undecodable = true }
             )
             .build()
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        ZoomableAsyncImage(
-            model = request,
-            contentDescription = contentDescription,
-            state = rememberZoomableImageState(zoomableState),
-            onClick = { onTap() },
-            onDoubleClick = { state, centroid ->
-                zoomScope.launch {
-                    if ((state.zoomFraction ?: 0f) > 0f) {
-                        state.resetZoom()
-                    } else {
-                        state.zoomBy(zoomFactor = 2f, centroid = centroid)
-                    }
-                }
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    // The PC viewer's transform, verbatim in shape: at a
-                    // quarter turn the fitted footprint swaps axes, so the
-                    // layer is scaled by however much makes the rotated
-                    // footprint fit the viewport again.
-                    val isQuarterTurn = rotationDegrees % 180 != 0
-                    val fitScale = if (isQuarterTurn) {
-                        val viewportAspect = size.width / size.height.coerceAtLeast(1f)
-                        val sourceAspect = intrinsicAspect.takeIf { it > 0f } ?: viewportAspect
-                        val fittedWidth: Float
-                        val fittedHeight: Float
-                        if (sourceAspect > viewportAspect) {
-                            fittedWidth = size.width
-                            fittedHeight = size.width / sourceAspect
-                        } else {
-                            fittedHeight = size.height
-                            fittedWidth = size.height * sourceAspect
-                        }
-                        minOf(
-                            size.width / fittedHeight.coerceAtLeast(1f),
-                            size.height / fittedWidth.coerceAtLeast(1f)
-                        )
-                    } else {
-                        1f
-                    }
-                    rotationZ = rotationDegrees.toFloat()
-                    scaleX = fitScale * if (mirrorHorizontally) -1f else 1f
-                    scaleY = fitScale * if (mirrorVertically) -1f else 1f
-                }
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        // vc191 Note 11: the engine's layout box is the rotated frame.
+        // At a quarter turn it is sized as the transposed viewport and
+        // the graphicsLayer rotation on THIS box turns it back into
+        // exactly the screen viewport, so Telephoto's fit, pan bounds
+        // and centroid math are all computed where the finger is. At
+        // 0/180 the box is the viewport itself, sized and layered
+        // exactly as the pre-vc191 viewer layered the image directly.
+        val (engineWidth, engineHeight) = engineViewportSize(
+            rotationDegrees = rotationDegrees,
+            viewportWidth = maxWidth.value,
+            viewportHeight = maxHeight.value
         )
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(engineWidth.dp, engineHeight.dp)
+                .graphicsLayer {
+                    rotationZ = rotationDegrees.toFloat()
+                    scaleX = if (mirrorHorizontally) -1f else 1f
+                    scaleY = if (mirrorVertically) -1f else 1f
+                }
+        ) {
+            ZoomableAsyncImage(
+                model = request,
+                contentDescription = contentDescription,
+                state = rememberZoomableImageState(zoomableState),
+                onClick = { onTap() },
+                onDoubleClick = { state, centroid ->
+                    zoomScope.launch {
+                        if ((state.zoomFraction ?: 0f) > 0f) {
+                            state.resetZoom()
+                        } else {
+                            state.zoomBy(zoomFactor = 2f, centroid = centroid)
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         if (controlsVisible) {
             Row(
                 modifier = Modifier
@@ -242,15 +241,19 @@ fun ZoomableImage(
  * vc189 Note 10 — a zoom button that keeps the old tap behaviour and
  * adds press-and-hold continuous zoom (the single amendment to this
  * otherwise frozen viewer; the pinch engine is not touched — the hold
- * loop only calls the same [ZoomableState.zoomBy] the tap path uses).
+ * loop only drives the same [ZoomableState] the tap path uses).
  *
  * A press released before [HOLD_ZOOM_START_DELAY_MS] is a tap and
  * applies exactly one [HOLD_ZOOM_TAP_FACTOR] step, as the old
  * IconButton onClick did. A press still down after that delay becomes
- * a hold: one [holdZoomTickFactor] tick per [HOLD_ZOOM_TICK_MS] until
+ * a hold: vc191 Note 3 — one tick per [HOLD_ZOOM_TICK_MS] advances
+ * zoomFraction toward [holdZoomTargetFraction] and applies it as an
+ * absolute zoomTo with SnapSpec(), the PC viewer's own scroll-zoom
+ * mechanism (linear in fraction space, steps land instantly), until
  * the finger lifts or [holdZoomAtBound] reports the pinch engine's
- * min/max scale. The visuals match the IconButtons it replaces
- * (40 dp circle hit area, 24 dp icon, same row, same order).
+ * min/max scale; reaching fraction 0 resets to the exact fit state,
+ * as the PC slider does. The visuals match the IconButtons it
+ * replaces (40 dp circle hit area, 24 dp icon, same row, same order).
  */
 @Composable
 private fun ZoomHoldButton(
@@ -277,7 +280,24 @@ private fun ZoomHoldButton(
                         held = true
                         while (isActive) {
                             if (holdZoomAtBound(zoomableState.zoomFraction, direction)) break
-                            zoomableState.zoomBy(zoomFactor = holdZoomTickFactor(direction))
+                            val currentFraction = zoomableState.zoomFraction
+                                ?: if (direction > 0) 0f else 1f
+                            val targetFraction = holdZoomTargetFraction(
+                                currentFraction = currentFraction,
+                                direction = direction
+                            )
+                            if (targetFraction <= 0f) {
+                                zoomableState.resetZoom(animationSpec = SnapSpec())
+                                break
+                            }
+                            zoomableState.zoomTo(
+                                zoomFactor = holdZoomScaleForFraction(
+                                    zoomFraction = targetFraction,
+                                    maxZoomFactor = MAX_ZOOM
+                                ),
+                                animationSpec = SnapSpec()
+                            )
+                            if (targetFraction == currentFraction) break
                             delay(HOLD_ZOOM_TICK_MS)
                         }
                     }
