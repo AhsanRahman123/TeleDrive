@@ -349,6 +349,10 @@ class InMemoryOnlineLyricsCache : OnlineLyricsCache {
  */
 class FileOnlineLyricsCache(private val dir: File) : OnlineLyricsCache {
 
+    /** Koin-visible wiring (the NoteStore pattern): paths arrive as the
+     *  defined [AppStoragePaths] type, the directory is derived inside. */
+    constructor(storagePaths: AppStoragePaths) : this(File(storagePaths.cacheDir, DIR_NAME))
+
     private val json = Json { ignoreUnknownKeys = true }
     private val mutex = Mutex()
 

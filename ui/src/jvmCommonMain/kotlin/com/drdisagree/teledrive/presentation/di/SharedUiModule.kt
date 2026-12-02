@@ -2,7 +2,11 @@ package com.drdisagree.teledrive.presentation.di
 
 import com.drdisagree.teledrive.core.archive.LocalArchiveService
 import com.drdisagree.teledrive.core.archive.RemoteArchiveService
+import com.drdisagree.teledrive.core.media.FileOnlineLyricsCache
+import com.drdisagree.teledrive.core.media.LrcLibSource
+import com.drdisagree.teledrive.core.media.OnlineLyricsCache
 import com.drdisagree.teledrive.core.media.OnlineLyricsLookup
+import com.drdisagree.teledrive.core.media.OnlineLyricsSource
 import com.drdisagree.teledrive.presentation.AppViewModel
 import com.drdisagree.teledrive.presentation.channels.ChannelsViewModel
 import com.drdisagree.teledrive.presentation.collection.CollectionViewModel
@@ -30,8 +34,13 @@ val sharedUiModule = module {
     singleOf(::LocalArchiveService)
     singleOf(::PreviewContentResolver)
     // vc191 S8: production online-lyrics lookup (LRCLIB + cache-dir cache),
-    // injected into PreviewViewModel's defaulted lookup parameter.
-    single { OnlineLyricsLookup.production(get()) }
+    // injected into PreviewViewModel's defaulted lookup parameter. Wired as
+    // constructor parts (FIX-CI1): the factory-lambda form failed Koin
+    // verify (AppModulesTest) because the Lookup's constructor fields had
+    // no definitions of their own.
+    single<OnlineLyricsCache> { FileOnlineLyricsCache(get()) }
+    single<OnlineLyricsSource> { LrcLibSource() }
+    singleOf(::OnlineLyricsLookup)
     singleOf(::FileClipboard)
     viewModelOf(::AppViewModel)
     viewModelOf(::PreviewViewModel)
