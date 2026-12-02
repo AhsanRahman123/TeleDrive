@@ -52,7 +52,7 @@ class TypeLabelSizingTest {
         for (slot in listOf(40f, 44f, 56f, 80f, 112f, 160f)) {
             val label = typeLabelFontSizeSp(slot)!!
             val total = typePlaceholderIconSizeDp(slot) + label * 1.64f
-            assertTrue(total <= slot, "slot $slot: placeholder $total overflows")
+            assertTrue("slot $slot: placeholder $total overflows", total <= slot)
         }
     }
 }

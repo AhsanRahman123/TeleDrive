@@ -20,18 +20,18 @@ class FileRowSpecTest {
     @Test
     fun `list thumbnail is smaller than details thumbnail`() {
         assertTrue(
-            FileRowSpecs.List.thumbnailDp < FileRowSpecs.Details.thumbnailDp,
             "List ${FileRowSpecs.List.thumbnailDp} must stay below " +
-                "Details ${FileRowSpecs.Details.thumbnailDp}"
+                "Details ${FileRowSpecs.Details.thumbnailDp}",
+            FileRowSpecs.List.thumbnailDp < FileRowSpecs.Details.thumbnailDp
         )
     }
 
     @Test
     fun `list rows are tighter than details rows`() {
         assertTrue(
-            FileRowSpecs.List.verticalPaddingDp < FileRowSpecs.Details.verticalPaddingDp,
             "List vertical padding ${FileRowSpecs.List.verticalPaddingDp} must stay below " +
-                "Details ${FileRowSpecs.Details.verticalPaddingDp}"
+                "Details ${FileRowSpecs.Details.verticalPaddingDp}",
+            FileRowSpecs.List.verticalPaddingDp < FileRowSpecs.Details.verticalPaddingDp
         )
         assertTrue(
             FileRowSpecs.List.thumbnailSpacerDp < FileRowSpecs.Details.thumbnailSpacerDp
