@@ -74,7 +74,17 @@ data class CacheFolderNode(
 class CacheSnapshot(
     val files: List<MeasuredCacheFile>,
     /** Index rows whose file was not found on disk; they contribute 0 bytes. */
-    val staleIndexRows: Int
+    val staleIndexRows: Int,
+    /**
+     * vc191 Note 18: the part of the THUMBNAIL bucket that lives in the
+     * in-zip (archive) thumbnail store, measured in the same walk. The
+     * library store is the rest of the bucket ([libraryThumbnailBytes] /
+     * [libraryThumbnailEntries]). Both thumbnail surfaces must report the
+     * WHOLE bucket; this split exists only so the page can say in words
+     * that in-zip thumbnails are included.
+     */
+    val archiveThumbnailBytes: Long = 0L,
+    val archiveThumbnailEntries: Int = 0
 ) {
     val totalBytes: Long = files.sumOf { it.sizeBytes }
 
@@ -107,6 +117,9 @@ class CacheSnapshot(
     /** Distinct measured files in the tracked buckets (cache entries + thumbnails). */
     val entryCount: Int get() = files.count { it.bucket.isTracked }
     val thumbnailEntries: Int get() = bucketCount(CacheBucket.THUMBNAIL)
+    /** Measured thumbnails in the library store only (bucket minus the in-zip store). */
+    val libraryThumbnailBytes: Long get() = thumbnailBytes - archiveThumbnailBytes
+    val libraryThumbnailEntries: Int get() = thumbnailEntries - archiveThumbnailEntries
     val previewEntries: Int get() = bucketCount(CacheBucket.PREVIEW)
     val streamEntries: Int get() = bucketCount(CacheBucket.STREAM)
     val tempEntries: Int get() = bucketCount(CacheBucket.TEMP)
@@ -236,6 +249,8 @@ fun buildCacheSnapshot(
     fun isUnder(path: String, root: String): Boolean =
         path == root || path.startsWith(root + File.separator)
 
+    var archiveThumbBytes = 0L
+    var archiveThumbEntries = 0
     val measured = LinkedHashMap<String, MeasuredCacheFile>()
     // Every path found on disk (including hardlink duplicates of an already
     // counted inode) is "present", so its index row is not stale — it is
@@ -267,9 +282,16 @@ fun buildCacheSnapshot(
                     isUnder(path, thumbnailRoot) -> CacheBucket.THUMBNAIL
                     else -> CacheBucket.PREVIEW
                 }
+                val sizeBytes = measure(file)
+                if (bucket == CacheBucket.THUMBNAIL && archiveThumbnailRoot != null &&
+                    isUnder(path, archiveThumbnailRoot)
+                ) {
+                    archiveThumbBytes += sizeBytes
+                    archiveThumbEntries++
+                }
                 measured[path] = MeasuredCacheFile(
                     path = path,
-                    sizeBytes = measure(file),
+                    sizeBytes = sizeBytes,
                     lastModified = file.lastModified(),
                     bucket = bucket,
                     fileId = indexEntry?.fileId,
@@ -279,5 +301,10 @@ fun buildCacheSnapshot(
     }
 
     val stale = indexedByPath.keys.count { it !in presentPaths }
-    return CacheSnapshot(files = measured.values.toList(), staleIndexRows = stale)
+    return CacheSnapshot(
+        files = measured.values.toList(),
+        staleIndexRows = stale,
+        archiveThumbnailBytes = archiveThumbBytes,
+        archiveThumbnailEntries = archiveThumbEntries
+    )
 }

@@ -785,7 +785,15 @@ fun ThumbnailManagerScreen(
                 SummaryTile(
                     title = "Thumbnail cache",
                     value = Formatters.bytes(summary.totalBytes),
-                    subtitle = "${summary.cachedFiles} cached files",
+                    // vc191 Note 18: same whole-system total as Free up
+                    // space's Thumbnail pile (library + in-zip stores,
+                    // measured on disk) — the subtitle says in-zip files
+                    // are included so the two pages read the same.
+                    subtitle = if (summary.archiveCachedFiles > 0) {
+                        "${summary.cachedFiles} cached files · incl. ${summary.archiveCachedFiles} inside zips"
+                    } else {
+                        "${summary.cachedFiles} cached files"
+                    },
                     modifier = Modifier.weight(1f)
                 )
                 SummaryTile(

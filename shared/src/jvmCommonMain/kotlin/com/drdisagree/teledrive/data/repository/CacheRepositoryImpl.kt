@@ -193,6 +193,18 @@ class CacheRepositoryImpl(
 
     override suspend fun cacheManagerSummary(): CacheManagerSummary {
         val snapshot = measuredSnapshot()
+        // vc191 Note 18: the remainder is measured against THIS snapshot —
+        // its measured paths are excluded from the remainder walk, so the
+        // page total (piles + remainder) counts every file exactly once
+        // and can reconcile with Android App info.
+        val remainder = withContext(Dispatchers.IO) {
+            measureStorageRemainder(
+                remainderRoots = listOf(storagePaths.dataDir) + storagePaths.externalCacheDirs,
+                appCodeFiles = storagePaths.appCodeFiles,
+                alreadyMeasuredPaths = snapshot.files.map { it.path }.toSet()
+            )
+        }
+        val reconciliation = reconcileStorage(snapshot, remainder)
         return CacheManagerSummary(
             totalBytes = snapshot.totalBytes,
             entryCount = snapshot.entryCount,
@@ -206,7 +218,12 @@ class CacheRepositoryImpl(
             tempEntries = snapshot.tempEntries,
             untrackedEntries = snapshot.untrackedEntries,
             untrackedBytes = snapshot.untrackedBytes,
-            staleIndexRows = snapshot.staleIndexRows
+            staleIndexRows = snapshot.staleIndexRows,
+            appItselfBytes = remainder.appItselfBytes,
+            appDataBytes = remainder.appDataBytes,
+            totalOnPhoneBytes = reconciliation.totalOnPhoneBytes,
+            archiveThumbnailBytes = snapshot.archiveThumbnailBytes,
+            archiveThumbnailEntries = snapshot.archiveThumbnailEntries
         )
     }
 
@@ -389,12 +406,25 @@ class CacheRepositoryImpl(
     }
 
     override suspend fun thumbnailManagerSummary(): ThumbnailManagerSummary {
-        refreshThumbnailStats()
+        // vc191 Note 18: the headline total/count come from the SAME
+        // measured snapshot as Free up space's Thumbnail pile — the whole
+        // unified thumbnail system (library store + in-zip store), measured
+        // on disk. Before this, this summary summed DB-recorded sizeBytes
+        // over the thumbnails table only: the in-zip store has no Room rows
+        // (ArchiveEntryThumbnailStore is file-only by design) and recorded
+        // sizes are not measured sizes, so the two pages silently disagreed
+        // (Cache tab 33.2 MB / 2033 vs this tab 25.7 MB / 1721 on his phone).
+        // Unfiled/orphaned stay DB library-row figures: they describe the
+        // library files this manager acts on.
+        val snapshot = measuredSnapshot()
+        stats.value = stats.value.copy(thumbnailBytes = snapshot.thumbnailBytes)
         val unfiled = thumbnailDao.unfiledAggregate()
         val orphaned = thumbnailDao.orphanedAggregate()
         return ThumbnailManagerSummary(
-            totalBytes = thumbnailDao.totalSizeBytes(),
-            cachedFiles = thumbnailDao.count(),
+            totalBytes = snapshot.thumbnailBytes,
+            cachedFiles = snapshot.thumbnailEntries,
+            archiveThumbnailBytes = snapshot.archiveThumbnailBytes,
+            archiveCachedFiles = snapshot.archiveThumbnailEntries,
             pendingJobs = thumbnailJobDao.count(),
             unfiledBytes = unfiled.totalBytes,
             unfiledCachedFiles = unfiled.cachedFiles,
