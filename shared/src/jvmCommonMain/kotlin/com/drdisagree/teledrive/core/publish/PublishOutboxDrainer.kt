@@ -15,6 +15,7 @@ import com.drdisagree.teledrive.data.local.entity.FileEntity
 import com.drdisagree.teledrive.data.repository.FileBase
 import com.drdisagree.teledrive.data.repository.FileManifestPublisher
 import com.drdisagree.teledrive.data.repository.FolderStateSynchronizer
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
@@ -60,7 +61,14 @@ class PublishOutboxDrainer(
          * bytes exist nowhere the app can reach, and each one is named in
          * the log at the moment it is dead-lettered.
          */
-        val deadLettered: Int = 0
+        val deadLettered: Int = 0,
+        /**
+         * vc195: per-reason stop counts for this drain (the
+         * [ManifestPostReplacer] REASON_* buckets), aggregated thread-safely
+         * while publishes run in parallel. Defaulted so existing
+         * constructions keep compiling with their current semantics.
+         */
+        val stopReasons: Map<String, Int> = emptyMap()
     ) {
         val madeProgress: Boolean get() = published > 0
     }
@@ -101,26 +109,43 @@ class PublishOutboxDrainer(
             },
             onWaiting = onWaiting
         )
-        SafeLog.d(
-            TAG,
-            "Drain finished: drained=${result.drained}, published $lastPublished of " +
-                "$lastTotal, dead-lettered ${result.deadLettered} (empty-caption " +
-                "repair: no post at the row's address and no usable local copy; " +
-                "each named in the log above)"
+        // vc195: report the TRUE stop reasons with counts. Dead-lettered
+        // rows carry their one true reason (no post at the row's address
+        // and no usable local copy); every other stop is named by its own
+        // bucket — never lumped under the dead-letter explanation.
+        val summaryParts = mutableListOf(
+            "Drain finished: drained=${result.drained}",
+            "published $lastPublished of $lastTotal"
         )
+        if (result.deadLettered > 0) {
+            summaryParts += "dead-lettered ${result.deadLettered} (no post at the " +
+                "row's address and no usable local copy)"
+        }
+        if (result.permanentFailures > 0) {
+            summaryParts += "permanent publish failures: ${result.permanentFailures}"
+        }
+        if (result.stopReasons.isNotEmpty()) {
+            summaryParts += "stop reasons: " + result.stopReasons.entries
+                .sortedBy { it.key }
+                .joinToString(", ") { "${it.key}: ${it.value}" }
+        }
+        SafeLog.d(TAG, summaryParts.joinToString(", "))
         return DrainOutcome(
             drained = result.drained,
             published = lastPublished,
             total = lastTotal,
             permanentFailures = result.permanentFailures,
-            deadLettered = result.deadLettered
+            deadLettered = result.deadLettered,
+            stopReasons = result.stopReasons
         )
     }
 
     private data class DrainResult(
         val drained: Boolean,
         val permanentFailures: Int = 0,
-        val deadLettered: Int = 0
+        val deadLettered: Int = 0,
+        /** vc195: snapshot of the per-reason stop counts at drain end. */
+        val stopReasons: Map<String, Int> = emptyMap()
     )
 
     private suspend fun drainOutbox(
@@ -128,10 +153,23 @@ class PublishOutboxDrainer(
         onProgress: suspend (published: Int, total: Int) -> Unit,
         onWaiting: suspend (secondsLeft: Int) -> Unit
     ): DrainResult {
+        // vc195: per-drain stop-reason counts. Publishes run in parallel,
+        // so the recorder is backed by a ConcurrentHashMap of atomic
+        // counters, threaded through the batch like healProbes.
+        val stopReasonCounts = ConcurrentHashMap<String, AtomicInteger>()
+        val stopReasonRecorder: (String) -> Unit = { reason ->
+            stopReasonCounts.computeIfAbsent(reason) { AtomicInteger(0) }.incrementAndGet()
+        }
+        fun stopReasonSnapshot(): Map<String, Int> =
+            stopReasonCounts.entries
+                .map { it.key to it.value.get() }
+                .filter { it.second > 0 }
+                .sortedBy { it.first }
+                .toMap()
         // vc189 Note 1 fix 6: a failing delete group no longer blocks the file
         // phase. Deletes are idempotent and stay queued for the next drain.
         replayDeletes(isStopped)
-        if (isStopped()) return DrainResult(drained = false)
+        if (isStopped()) return DrainResult(drained = false, stopReasons = stopReasonSnapshot())
 
         val published = AtomicInteger(0)
         var permanentFailures = 0
@@ -163,7 +201,7 @@ class PublishOutboxDrainer(
         var revivedDeadLetter = false
         while (true) {
             if (isStopped() || deadlineExceeded()) {
-                return DrainResult(false, permanentFailures, deadLetteredTotal)
+                return DrainResult(false, permanentFailures, deadLetteredTotal, stopReasonSnapshot())
             }
             val fetched = fileDao.pendingPublish(BATCH_SIZE)
             val batch = fetched.filter { it.id !in attempted }
@@ -198,13 +236,13 @@ class PublishOutboxDrainer(
             onProgress(published.get(), published.get() + fileDao.pendingPublishCount())
             val batchResult = publishBatch(
                 batch, published, isStopped, onProgress, onWaiting, deadlineExceeded,
-                healProbes
+                healProbes, stopReasonRecorder
             )
             permanentFailures += batchResult.permanentFailures
             deadLetteredTotal += batchResult.deadLettered
             deferredTotal += batchResult.deferred
             if (batchResult.stopDrain) {
-                return DrainResult(false, permanentFailures, deadLetteredTotal)
+                return DrainResult(false, permanentFailures, deadLetteredTotal, stopReasonSnapshot())
             }
         }
 
@@ -218,14 +256,15 @@ class PublishOutboxDrainer(
                     drained = permanentFailures == 0 && deferredTotal == 0 &&
                         deadLetteredTotal == 0,
                     permanentFailures = permanentFailures,
-                    deadLettered = deadLetteredTotal
+                    deadLettered = deadLetteredTotal,
+                    stopReasons = stopReasonSnapshot()
                 )
             }
             val before = folderSnapshot()
             val pushed = runCatching { folderStateSynchronizer.push() }
                 .onFailure { SafeLog.w(TAG, "Folder state push failed", it) }
                 .isSuccess
-            if (!pushed) return DrainResult(false, permanentFailures, deadLetteredTotal)
+            if (!pushed) return DrainResult(false, permanentFailures, deadLetteredTotal, stopReasonSnapshot())
             database.inImmediateTransaction {
                 if (folderSnapshot() == before) folderDao.clearPendingPublish()
             }
@@ -234,7 +273,8 @@ class PublishOutboxDrainer(
             drained = folderDao.pendingPublishCount() == 0 &&
                 permanentFailures == 0 && deferredTotal == 0 && deadLetteredTotal == 0,
             permanentFailures = permanentFailures,
-            deadLettered = deadLetteredTotal
+            deadLettered = deadLetteredTotal,
+            stopReasons = stopReasonSnapshot()
         )
     }
 
@@ -266,7 +306,8 @@ class PublishOutboxDrainer(
         onProgress: suspend (published: Int, total: Int) -> Unit,
         onWaiting: suspend (secondsLeft: Int) -> Unit,
         deadlineExceeded: () -> Boolean = { false },
-        healProbes: MutableSet<Pair<String, Long>> = mutableSetOf()
+        healProbes: MutableSet<Pair<String, Long>> = mutableSetOf(),
+        stopReasonRecorder: (String) -> Unit = {}
     ): BatchResult = coroutineScope {
         val slots = Semaphore(MAX_PARALLEL_PUBLISHES)
         // Only drain-wide conditions (transient failure, over-long rate limit,
@@ -392,7 +433,7 @@ class PublishOutboxDrainer(
                                             error.code, error.message
                                         )
                                     ) {
-                                        when (healAndRepublish(entity, healProbes)) {
+                                        when (healAndRepublish(entity, healProbes, stopReasonRecorder)) {
                                             HealAttemptOutcome.Published -> {
                                                 reportProgress()
                                                 return@withPermit
@@ -528,7 +569,8 @@ class PublishOutboxDrainer(
      */
     private suspend fun healAndRepublish(
         entity: FileEntity,
-        healProbes: MutableSet<Pair<String, Long>>
+        healProbes: MutableSet<Pair<String, Long>>,
+        stopReasonRecorder: (String) -> Unit = {}
     ): HealAttemptOutcome {
         val healer = chatHealer ?: return HealAttemptOutcome.Failed
         val healed = when (
@@ -544,7 +586,7 @@ class PublishOutboxDrainer(
             is HealResult.VerifiedInPlace -> outcome.entity
             is HealResult.Repointed -> outcome.entity
             is HealResult.RepointedBySearch -> outcome.entity
-            HealResult.NotFound -> return repairNotFoundRow(entity)
+            HealResult.NotFound -> return repairNotFoundRow(entity, stopReasonRecorder)
         }
         val retry = try {
             manifestPublisher.publish(healed)
@@ -588,7 +630,7 @@ class PublishOutboxDrainer(
                 val retryError = retry.error
                 if (retryError is AppError.TelegramError &&
                     ChatHealDecision.isHealableFailure(retryError.code, retryError.message) &&
-                    replacePost(healed)
+                    replacePost(healed, stopReasonRecorder)
                 ) {
                     HealAttemptOutcome.Published
                 } else {
@@ -606,18 +648,25 @@ class PublishOutboxDrainer(
      * row's single drain attempt — no extra parallelism, flood pacing
      * untouched, and NO further caption-edit attempt: the replacer's
      * [ManifestPostReplacer.repairEmptyCaption] owns the ordered safety
-     * contract (probe own address → download-verify size + SHA-256 →
-     * vc193 replace-post tail; else local-copy upload; else dead-letter).
+     * contract (probe own address → download-verify: size + SHA-256 for
+     * hashed rows, the vc195 address+size+name triple with a computed-hash
+     * heal for hash-less rows → vc193 replace-post tail; else local-copy
+     * upload; else dead-letter). vc195: the replacer reports each stop
+     * through [stopReasonRecorder] (REASON_* buckets), aggregated for the
+     * "Drain finished" summary.
      * A [ReplacePostResult.DeadLettered] outcome is written to the row
      * HERE (the drainer owns failure-state writes, as with
      * `recordPublishFailure`) and reported as
      * [HealAttemptOutcome.DeadLettered] so the caller counts it in the
      * drain summary separately from permanent publish failures.
      */
-    private suspend fun repairNotFoundRow(entity: FileEntity): HealAttemptOutcome {
+    private suspend fun repairNotFoundRow(
+        entity: FileEntity,
+        stopReasonRecorder: (String) -> Unit = {}
+    ): HealAttemptOutcome {
         val replacer = postReplacer ?: return HealAttemptOutcome.Failed
         val outcome = try {
-            replacer.repairEmptyCaption(entity) { replaced ->
+            replacer.repairEmptyCaption(entity, onStopReason = stopReasonRecorder) { replaced ->
                 clearIfUnchanged(replaced, accepted = true)
             }
         } catch (e: CancellationException) {
@@ -670,10 +719,13 @@ class PublishOutboxDrainer(
      * returns false and the caller records the original permanent failure
      * exactly as before; the row and the old post stay as they were.
      */
-    private suspend fun replacePost(healed: FileEntity): Boolean {
+    private suspend fun replacePost(
+        healed: FileEntity,
+        stopReasonRecorder: (String) -> Unit = {}
+    ): Boolean {
         val replacer = postReplacer ?: return false
         val outcome = try {
-            replacer.replace(healed) { replaced ->
+            replacer.replace(healed, onStopReason = stopReasonRecorder) { replaced ->
                 clearIfUnchanged(replaced, accepted = true)
             }
         } catch (e: CancellationException) {
