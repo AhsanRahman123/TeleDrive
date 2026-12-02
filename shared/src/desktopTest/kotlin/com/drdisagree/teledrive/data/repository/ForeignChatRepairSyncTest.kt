@@ -29,7 +29,7 @@ class ForeignChatRepairSyncTest {
     fun tearDown() = harness.close()
 
     @Test
-    fun `foreign chat row with a local copy is detached not preserved`() = runBlocking {
+    fun `foreign chat row with a local copy is detached not preserved`() = runBlocking<Unit> {
         val localCopy = File.createTempFile("foreign-row", ".db").apply { writeText("local") }
         files.upsert(
             file(
