@@ -3,6 +3,8 @@ package com.drdisagree.teledrive.presentation.di
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import com.drdisagree.teledrive.core.archive.ArchiveDownloadQueueControl
+import com.drdisagree.teledrive.core.common.AppError
+import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.core.archive.ArchiveDownloadReporter
 import com.drdisagree.teledrive.core.archive.LocalArchiveService
 import com.drdisagree.teledrive.core.archive.RemoteArchiveService
@@ -254,12 +256,31 @@ class KoinGraphConstructionTest {
         ) }
         single<AppStoragePaths> { lenient() }
         single<SettingsRepository> { FakeSettingsRepository() }
-        single<FileRepository> { lenient() }
+        // Hand fake for the one method a ViewModel init calls with an
+        // exhaustive when over AppResult (NoteEditorViewModel.load): a
+        // lenient proxy returns null there, which throws
+        // NoWhenBranchMatchedException inside viewModelScope and leaks as
+        // an uncaught exception into other test classes.
+        single<FileRepository> {
+            val delegate = lenient<FileRepository>()
+            object : FileRepository by delegate {
+                override suspend fun readNote(fileId: String): AppResult<String> =
+                    AppResult.Failure(AppError.NetworkUnavailable)
+            }
+        }
         single<TrashRepository> { lenient() }
         single<TransferRepository> { lenient() }
         single<CacheRepository> { lenient() }
         single<SyncRepository> { lenient() }
-        single<TelegramAuthRepository> { lenient() }
+        // Same exhaustive-when trap as FileRepository.readNote:
+        // SettingsViewModel's init calls getCurrentUser().
+        single<TelegramAuthRepository> {
+            val delegate = lenient<TelegramAuthRepository>()
+            object : TelegramAuthRepository by delegate {
+                override suspend fun getCurrentUser(): AppResult<com.drdisagree.teledrive.core.telegram.TelegramUser> =
+                    AppResult.Failure(AppError.NetworkUnavailable)
+            }
+        }
         single<BackupRepository> { lenient() }
         single<ChannelRepository> { lenient() }
         single<ExclusionRepository> { lenient() }
