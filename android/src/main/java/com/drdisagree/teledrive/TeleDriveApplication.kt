@@ -6,7 +6,9 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import com.drdisagree.teledrive.core.common.AppNotifications
 import com.drdisagree.teledrive.core.common.SafeLog
+import com.drdisagree.teledrive.core.logging.AppCrashHandler
 import com.drdisagree.teledrive.core.logging.DebugLogController
+import com.drdisagree.teledrive.core.logging.DebugLogRecorder
 import com.drdisagree.teledrive.core.proxy.ProxyFailover
 import com.drdisagree.teledrive.core.publish.PublishScheduler
 import com.drdisagree.teledrive.core.telegram.TelegramClient
@@ -62,6 +64,8 @@ class TeleDriveApplication : Application(), SingletonImageLoader.Factory {
 
     private val debugLogController: DebugLogController by inject()
 
+    private val debugLogRecorder: DebugLogRecorder by inject()
+
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override fun newImageLoader(context: PlatformContext): ImageLoader = imageLoader
@@ -73,6 +77,23 @@ class TeleDriveApplication : Application(), SingletonImageLoader.Factory {
             androidContext(this@TeleDriveApplication)
             workManagerFactory()
             modules(appModules)
+        }
+        // vc193 crash capture: write the crash stack straight into the
+        // DebugLogRecorder — the file DebugLogRecorder.export() reads —
+        // instead of routing through SafeLog, whose sink is attached
+        // later (asynchronously, by DebugLogController) and only while
+        // debug logging is enabled. Recorder.write appends synchronously
+        // under its lock, throwable included (stackTraceToString, so the
+        // full cause chain lands in the log), before AppCrashHandler
+        // delegates to the previous default handler and the process dies
+        // as before.
+        AppCrashHandler.install { threadName, throwable ->
+            debugLogRecorder.write(
+                'E',
+                AppCrashHandler.TAG,
+                "Uncaught exception on thread '$threadName'",
+                throwable
+            )
         }
         appNotifications.createChannels()
         mediaStoreWatcher.start()
