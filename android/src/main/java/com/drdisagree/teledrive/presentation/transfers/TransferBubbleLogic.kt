@@ -3,6 +3,7 @@ package com.drdisagree.teledrive.presentation.transfers
 import androidx.compose.ui.graphics.Color
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTask
+import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetColor
 
 /**
@@ -16,23 +17,57 @@ import com.drdisagree.teledrive.presentation.platform.TransferWidgetColor
 data class BubbleOffset(val x: Float, val y: Float)
 
 /** What the transfer-bubble overlay shows, if anything. */
-enum class BubbleVisibility { GONE, TAB, BUBBLE }
+enum class BubbleVisibility { GONE, TAB, BUBBLE, PANEL }
 
 /**
  * The overlay's visibility decision, in priority order: the Settings master switch wins
  * over everything, fullscreen video hides the widget completely, the user's hide collapses
  * it to the edge pull-tab, otherwise the bubble shows.
+ *
+ * vc191 S11 (Note 13): while the panel is open the bubble is HIDDEN — the panel is the
+ * one overall-% surface on screen. Before this, the panel-open branch composed the
+ * panel AND the bubble (bubble last, so drawn over the panel and its pause/close
+ * controls), which read as two "overall" bubbles at once. [panelOpen] therefore maps
+ * to [BubbleVisibility.PANEL]: panel only, no bubble. Priority stays below the
+ * master switch, fullscreen and user-hide: hiding the widget while its panel is open
+ * still collapses to the tab (the shell closes the panel on hide anyway).
  */
 fun bubbleVisibility(
     enabled: Boolean,
     fullscreen: Boolean,
-    userHidden: Boolean
+    userHidden: Boolean,
+    panelOpen: Boolean = false
 ): BubbleVisibility = when {
     !enabled -> BubbleVisibility.GONE
     fullscreen -> BubbleVisibility.GONE
     userHidden -> BubbleVisibility.TAB
+    panelOpen -> BubbleVisibility.PANEL
     else -> BubbleVisibility.BUBBLE
 }
+
+/**
+ * The panel's row list in a STABLE order (vc191 S11): every active and paused task,
+ * ordered by creation time, then id as a tie-break. The shared [TransfersUiState]
+ * lists arrive in the Transfers screen's progress-descending order, which reshuffles
+ * rows on every progress tick; the panel re-sorts its own copy so rows keep their
+ * places while their values update in place. Content is unchanged — same tasks,
+ * same fields — only the panel's presentation order is stable.
+ */
+fun panelListedTasks(state: TransfersUiState): List<TransferTask> =
+    (state.active + state.paused).sortedWith(
+        compareBy<TransferTask> { it.createdAt }.thenBy { it.id }
+    )
+
+/**
+ * The panel queue row's session-totals text — the ONE formatting path for this line
+ * (vc191 S11). Before this, the panel assembled it by ad-hoc string concatenation at
+ * the call site with no single-line discipline, and at panel width it soft-wrapped
+ * mid-token into garbled fragments (vc190 Note 13, the vc188 Note 17 garble family).
+ * Byte values go through [Formatters.bytes], the same formatter every other surface
+ * uses; the composable additionally pins the result to one ellipsized line.
+ */
+fun queueTotalsLine(uploadedTotalBytes: Long, downloadedTotalBytes: Long): String =
+    "↑ ${Formatters.bytes(uploadedTotalBytes)}   ↓ ${Formatters.bytes(downloadedTotalBytes)}"
 
 /** Pure layout math for the transfer bubble, in dp (ported from the Windows layout). */
 object TransferBubbleLayout {

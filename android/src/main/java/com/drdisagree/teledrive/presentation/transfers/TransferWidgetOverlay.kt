@@ -200,6 +200,10 @@ private fun BubbleShell(
 ) {
     var userHidden by remember { mutableStateOf(false) }
     var panelOpen by remember { mutableStateOf(false) }
+    // vc191 S11: the panel's measured size is remembered at shell level, NOT inside
+    // the panel-open conditional — inside, it reset to Zero on every open and the
+    // panel re-anchored from its estimate on the first measured frame of every open.
+    var panelSize by remember { mutableStateOf(IntSize.Zero) }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val windowWidth = maxWidth.value
@@ -223,23 +227,31 @@ private fun BubbleShell(
                 positionApplied = true
             }
         }
+        // vc191 S11: the clamped offset is the DISPLAY (and drag-start) value only.
+        // The old code snapped bubbleOffset itself to the clamped value during
+        // composition, which permanently destroyed the real position whenever the
+        // constraints transiently shrank (keyboard, rotation, split-screen): a
+        // transient windowHeight <= bubble size coerced y to 0 and the bubble ended
+        // up pinned to the top corner over the status bar, with nothing restoring
+        // it (the stored position applies only once). Raw state now survives a
+        // transient shrink; the drag handlers already clamp from live state, so a
+        // drag still never starts from a phantom offset.
         val effectiveOffset = TransferBubbleLayout.clampOffset(
             bubbleOffset.x, bubbleOffset.y, windowWidth, windowHeight
         )
-        // State ≡ visible position: whenever the clamp disagrees with the stored state,
-        // the state snaps to the clamped value, so a later drag can never start from a
-        // phantom offset.
-        if (bubbleOffset != effectiveOffset) {
-            bubbleOffset = effectiveOffset
-        }
         val bubbleDrag = remember { BubbleDragSession() }
 
         // vc188 Note 8: the fullscreen seam is the viewer-presence signal — a
         // viewer being open hides the bubble, its edge tab AND its panel (the
-        // panel renders only inside the BUBBLE branch). The gate lives here,
+        // panel renders only inside the PANEL branch). The gate lives here,
         // inside the shell and below every remember above, so userHidden /
         // panelOpen / position survive a viewer visit untouched.
-        when (bubbleVisibility(enabled = true, fullscreen = mediaViewerOpen, userHidden = userHidden)) {
+        // vc191 S11: panelOpen is part of the visibility decision — while the panel
+        // is open the bubble is hidden (PANEL branch: panel only), so exactly one
+        // overall-% surface exists and nothing floats over the panel or its
+        // pause/close controls. Before, the BUBBLE branch composed panel AND bubble,
+        // the bubble drawn last (on top).
+        when (bubbleVisibility(enabled = true, fullscreen = mediaViewerOpen, userHidden = userHidden, panelOpen = panelOpen)) {
             BubbleVisibility.GONE -> Unit
             BubbleVisibility.TAB -> {
                 val onLeft = TransferBubbleLayout.tabOnLeftEdge(effectiveOffset, windowWidth)
@@ -250,44 +262,43 @@ private fun BubbleShell(
                     onClick = { userHidden = false }
                 )
             }
-            BubbleVisibility.BUBBLE -> {
-                if (panelOpen) {
-                    var panelSize by remember { mutableStateOf(IntSize.Zero) }
-                    val listedCount = (state.active + state.paused).size
-                    val panelHeightDp = if (panelSize == IntSize.Zero) {
-                        estimatePanelHeightDp(listedCount)
-                    } else {
-                        panelSize.height / density.density
-                    }
-                    val panelWidthDp = if (panelSize == IntSize.Zero) {
-                        PANEL_WIDTH_DP
-                    } else {
-                        panelSize.width / density.density
-                    }
-                    TransferBubblePanel(
-                        state = state,
-                        summary = summary,
-                        nowMillis = nowMillis,
-                        offset = TransferBubbleLayout.panelOffset(
-                            bubble = effectiveOffset,
-                            panelWidth = panelWidthDp,
-                            panelHeight = panelHeightDp,
-                            windowWidth = windowWidth,
-                            windowHeight = windowHeight
-                        ),
-                        onSizeChanged = { panelSize = it },
-                        actions = actions,
-                        accent = accent,
-                        onHide = {
-                            panelOpen = false
-                            userHidden = true
-                        },
-                        onOpenTransfers = {
-                            panelOpen = false
-                            onOpenTransfers()
-                        }
-                    )
+            BubbleVisibility.PANEL -> {
+                val listedCount = (state.active + state.paused).size
+                val panelHeightDp = if (panelSize == IntSize.Zero) {
+                    estimatePanelHeightDp(listedCount)
+                } else {
+                    panelSize.height / density.density
                 }
+                val panelWidthDp = if (panelSize == IntSize.Zero) {
+                    PANEL_WIDTH_DP
+                } else {
+                    panelSize.width / density.density
+                }
+                TransferBubblePanel(
+                    state = state,
+                    summary = summary,
+                    nowMillis = nowMillis,
+                    offset = TransferBubbleLayout.panelOffset(
+                        bubble = effectiveOffset,
+                        panelWidth = panelWidthDp,
+                        panelHeight = panelHeightDp,
+                        windowWidth = windowWidth,
+                        windowHeight = windowHeight
+                    ),
+                    onSizeChanged = { panelSize = it },
+                    actions = actions,
+                    accent = accent,
+                    onHide = {
+                        panelOpen = false
+                        userHidden = true
+                    },
+                    onOpenTransfers = {
+                        panelOpen = false
+                        onOpenTransfers()
+                    }
+                )
+            }
+            BubbleVisibility.BUBBLE -> {
                 TransferBubble(
                     summary = summary,
                     offset = effectiveOffset,
@@ -661,13 +672,26 @@ private fun TransferBubblePanel(
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
+                    // vc191 S11: one line, ellipsized — the row's height must not
+                    // toggle as the totals' digit counts change (panel re-layout).
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = "↑ ${Formatters.bytes(summary.uploadedTotalBytes)}" +
-                        "   ↓ ${Formatters.bytes(summary.downloadedTotalBytes)}",
+                    // vc191 S11: the totals come from the single formatting path
+                    // (queueTotalsLine) and are pinned to one ellipsized line —
+                    // previously this ad-hoc concatenation soft-wrapped mid-token
+                    // at panel width into garbled fragments (Note 13; the same
+                    // fix the strip totals got in vc189 §5.4.1).
+                    text = queueTotalsLine(
+                        summary.uploadedTotalBytes,
+                        summary.downloadedTotalBytes
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             if (summary.anyCancellable) {
@@ -692,7 +716,10 @@ private fun TransferBubblePanel(
             // Every active and paused transfer the shared state holds — queued rows
             // included, each with its own Pause / Resume / Cancel. The list scrolls
             // under a height cap instead of truncating at a fixed count.
-            val listed = state.active + state.paused
+            // vc191 S11: panelListedTasks re-sorts into a stable (createdAt, id)
+            // order — the shared state's progress-descending order reshuffled the
+            // rows on every progress tick, which read as panel flicker.
+            val listed = panelListedTasks(state)
             if (listed.isEmpty()) {
                 Text(
                     text = stringResource(Res.string.bubble_no_active),
@@ -812,6 +839,10 @@ private fun BubbleDirectionRow(
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // vc191 S11: one line — wrapping here changed the panel's
+                    // height (and anchor) as byte values grew digits per tick.
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
@@ -866,7 +897,11 @@ private fun BubbleTransferRow(
             Text(
                 text = bubbleTransferSublabel(task, nowMillis),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                // vc191 S11: fixed row height — a wrapping sublabel changed the
+                // row (and panel) height as speed digits changed per tick.
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         when (task.state) {
@@ -960,6 +995,9 @@ private fun StripShell(
 ) {
     var userHidden by remember { mutableStateOf(false) }
     var panelOpen by remember { mutableStateOf(false) }
+    // vc191 S11: measured panel size at shell level, not inside the panel-open
+    // conditional (same reset-on-every-open re-anchor as the bubble shell had).
+    var panelSize by remember { mutableStateOf(IntSize.Zero) }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // vc188 Note 8: the strip has no bubbleVisibility seam, so this is its
@@ -1016,7 +1054,6 @@ private fun StripShell(
 
         val stripWidth = TransferStripLayout.stripWidth(windowWidth)
         if (panelOpen) {
-            var panelSize by remember { mutableStateOf(IntSize.Zero) }
             val panelHeightDp = if (panelSize == IntSize.Zero) {
                 estimatePanelHeightDp((state.active + state.paused).size)
             } else {
