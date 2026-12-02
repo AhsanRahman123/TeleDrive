@@ -260,6 +260,17 @@ interface TelegramClient {
     suspend fun getDocument(chatId: Long, messageId: Long): RemoteDocument?
 
     /**
+     * Caption text search within one chat (vc192 publish self-heal): finds a
+     * file's manifest message when the row's messageId is wrong too, which a
+     * same-number [getDocument] probe cannot. Only plain-text caption
+     * content is searchable, so encrypted manifests never match. The default
+     * finds nothing, so simple/test clients keep compiling; the TDLib
+     * clients override it with SearchChatMessages.
+     */
+    suspend fun searchDocumentsByCaption(chatId: Long, query: String): List<RemoteDocument> =
+        emptyList()
+
+    /**
      * True when the message has finished sending — its sending state has cleared, the
      * same mark [messageChanges] uses to tell a settled message from one still going
      * out. A message that is still sending refuses caption edits, so work that must

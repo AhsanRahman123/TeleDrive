@@ -215,6 +215,22 @@ interface FileDao {
     @Query("UPDATE files SET chatId = :chatId WHERE id = :id")
     suspend fun repointChat(id: String, chatId: Long)
 
+    /**
+     * vc192 search-heal: re-point ONE row at the chat AND message where a
+     * caption search proved its manifest lives (the row's messageId was
+     * wrong too, so [repointChat] alone cannot fix it).
+     */
+    @Query("UPDATE files SET chatId = :chatId, messageId = :messageId WHERE id = :id")
+    suspend fun repoint(id: String, chatId: Long, messageId: Long)
+
+    /**
+     * vc192 heal candidates: every chat any local row points at. The
+     * storage-channel registry can miss a drive (upstream #34 shape), but a
+     * healthy row's chatId is first-hand evidence the chat exists.
+     */
+    @Query("SELECT DISTINCT chatId FROM files WHERE chatId IS NOT NULL")
+    suspend fun distinctChatIds(): List<Long>
+
     @Query(
         """SELECT folderId AS folderId, chatId AS chatId FROM files
            WHERE folderId IS NOT NULL AND chatId IS NOT NULL AND trashedAt IS NULL

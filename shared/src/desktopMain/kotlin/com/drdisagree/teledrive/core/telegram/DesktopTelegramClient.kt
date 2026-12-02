@@ -1527,6 +1527,25 @@ class DesktopTelegramClient(
         runCatching { send(TdApi.GetMessage(chatId, messageId)).toRemoteDocument() }
             .getOrNull()
 
+    /** vc192: caption text search for the publish self-heal (see TelegramClient). */
+    override suspend fun searchDocumentsByCaption(
+        chatId: Long,
+        query: String
+    ): List<RemoteDocument> = runCatching {
+        send<TdApi.FoundChatMessages>(
+            TdApi.SearchChatMessages(
+                chatId,
+                null,
+                query,
+                null,
+                0,
+                0,
+                CAPTION_SEARCH_LIMIT,
+                null
+            )
+        ).messages.mapNotNull { it.toRemoteDocument() }
+    }.getOrDefault(emptyList())
+
     override suspend fun isMessageSettled(chatId: Long, messageId: Long): Boolean =
         runCatching { send(TdApi.GetMessage(chatId, messageId)) }
             .getOrNull()
@@ -1752,6 +1771,8 @@ class DesktopTelegramClient(
             "teledrive.keybackup"
         )
         private const val HISTORY_RETRIES = 3
+        /** vc192: caption-search page size for the publish self-heal. */
+        private const val CAPTION_SEARCH_LIMIT = 20
         private const val HISTORY_RETRY_MS = 400L
         private const val PHOTO_PRIORITY = 16
         private const val MAX_THUMBNAIL_DIMENSION = 1024
