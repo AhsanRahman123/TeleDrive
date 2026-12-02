@@ -52,7 +52,15 @@ class PublishOutboxDrainer(
         val drained: Boolean,
         val published: Int,
         val total: Int,
-        val permanentFailures: Int = 0
+        val permanentFailures: Int = 0,
+        /**
+         * vc194: rows dead-lettered by the empty-caption repair (no post
+         * at the row's address, no usable local copy), counted SEPARATELY
+         * from [permanentFailures]: they did not fail a publish — their
+         * bytes exist nowhere the app can reach, and each one is named in
+         * the log at the moment it is dead-lettered.
+         */
+        val deadLettered: Int = 0
     ) {
         val madeProgress: Boolean get() = published > 0
     }
@@ -95,17 +103,25 @@ class PublishOutboxDrainer(
         )
         SafeLog.d(
             TAG,
-            "Drain finished: drained=${result.drained}, published $lastPublished of $lastTotal"
+            "Drain finished: drained=${result.drained}, published $lastPublished of " +
+                "$lastTotal, dead-lettered ${result.deadLettered} (empty-caption " +
+                "repair: no post at the row's address and no usable local copy; " +
+                "each named in the log above)"
         )
         return DrainOutcome(
             drained = result.drained,
             published = lastPublished,
             total = lastTotal,
-            permanentFailures = result.permanentFailures
+            permanentFailures = result.permanentFailures,
+            deadLettered = result.deadLettered
         )
     }
 
-    private data class DrainResult(val drained: Boolean, val permanentFailures: Int = 0)
+    private data class DrainResult(
+        val drained: Boolean,
+        val permanentFailures: Int = 0,
+        val deadLettered: Int = 0
+    )
 
     private suspend fun drainOutbox(
         isStopped: () -> Boolean,
@@ -119,6 +135,7 @@ class PublishOutboxDrainer(
 
         val published = AtomicInteger(0)
         var permanentFailures = 0
+        var deadLetteredTotal = 0
         var deferredTotal = 0
         // One attempt per row per drain: a row that failed (or was deferred)
         // is not re-fetched and re-attempted inside the same drain, so its
@@ -145,7 +162,9 @@ class PublishOutboxDrainer(
         // vc190 Note 9 fix 2b: one dead-letter revival per drain (see below).
         var revivedDeadLetter = false
         while (true) {
-            if (isStopped() || deadlineExceeded()) return DrainResult(false, permanentFailures)
+            if (isStopped() || deadlineExceeded()) {
+                return DrainResult(false, permanentFailures, deadLetteredTotal)
+            }
             val fetched = fileDao.pendingPublish(BATCH_SIZE)
             val batch = fetched.filter { it.id !in attempted }
             if (batch.isEmpty()) {
@@ -182,8 +201,11 @@ class PublishOutboxDrainer(
                 healProbes
             )
             permanentFailures += batchResult.permanentFailures
+            deadLetteredTotal += batchResult.deadLettered
             deferredTotal += batchResult.deferred
-            if (batchResult.stopDrain) return DrainResult(false, permanentFailures)
+            if (batchResult.stopDrain) {
+                return DrainResult(false, permanentFailures, deadLetteredTotal)
+            }
         }
 
         SafeLog.d(
@@ -193,30 +215,34 @@ class PublishOutboxDrainer(
         repeat(MAX_FOLDER_PUSHES) {
             if (folderDao.pendingPublishCount() == 0) {
                 return DrainResult(
-                    drained = permanentFailures == 0 && deferredTotal == 0,
-                    permanentFailures = permanentFailures
+                    drained = permanentFailures == 0 && deferredTotal == 0 &&
+                        deadLetteredTotal == 0,
+                    permanentFailures = permanentFailures,
+                    deadLettered = deadLetteredTotal
                 )
             }
             val before = folderSnapshot()
             val pushed = runCatching { folderStateSynchronizer.push() }
                 .onFailure { SafeLog.w(TAG, "Folder state push failed", it) }
                 .isSuccess
-            if (!pushed) return DrainResult(false, permanentFailures)
+            if (!pushed) return DrainResult(false, permanentFailures, deadLetteredTotal)
             database.inImmediateTransaction {
                 if (folderSnapshot() == before) folderDao.clearPendingPublish()
             }
         }
         return DrainResult(
             drained = folderDao.pendingPublishCount() == 0 &&
-                permanentFailures == 0 && deferredTotal == 0,
-            permanentFailures = permanentFailures
+                permanentFailures == 0 && deferredTotal == 0 && deadLetteredTotal == 0,
+            permanentFailures = permanentFailures,
+            deadLettered = deadLetteredTotal
         )
     }
 
     private data class BatchResult(
         val stopDrain: Boolean,
         val permanentFailures: Int = 0,
-        val deferred: Int = 0
+        val deferred: Int = 0,
+        val deadLettered: Int = 0
     )
 
     /**
@@ -248,6 +274,7 @@ class PublishOutboxDrainer(
         val aborted = AtomicBoolean(false)
         val deferred = AtomicInteger(0)
         val permanentFailures = AtomicInteger(0)
+        val deadLettered = AtomicInteger(0)
         val publishedAtStart = published.get()
         val progressLock = Mutex()
 
@@ -363,11 +390,24 @@ class PublishOutboxDrainer(
                                     if (error is AppError.TelegramError &&
                                         ChatHealDecision.isHealableFailure(
                                             error.code, error.message
-                                        ) &&
-                                        healAndRepublish(entity, healProbes)
+                                        )
                                     ) {
-                                        reportProgress()
-                                        return@withPermit
+                                        when (healAndRepublish(entity, healProbes)) {
+                                            HealAttemptOutcome.Published -> {
+                                                reportProgress()
+                                                return@withPermit
+                                            }
+                                            HealAttemptOutcome.DeadLettered -> {
+                                                // vc194: the empty-caption repair
+                                                // already dead-lettered this row
+                                                // (by name) — count it separately
+                                                // and do NOT record a publish
+                                                // failure on top of it.
+                                                deadLettered.incrementAndGet()
+                                                return@withPermit
+                                            }
+                                            HealAttemptOutcome.Failed -> Unit
+                                        }
                                     }
                                     // vc189 Note 1 fix 1+3: isolate the failure
                                     // to this row. It stays pending with its
@@ -405,7 +445,8 @@ class PublishOutboxDrainer(
             stopDrain = aborted.get() || isStopped() ||
                 (deferred.get() > 0 && !madeProgress && permanentFailures.get() == 0),
             permanentFailures = permanentFailures.get(),
-            deferred = deferred.get()
+            deferred = deferred.get(),
+            deadLettered = deadLettered.get()
         )
     }
 
@@ -450,6 +491,22 @@ class PublishOutboxDrainer(
         return true
     }
 
+    /** The three ways one heal attempt for a row can end (vc194). */
+    private enum class HealAttemptOutcome {
+        /** The row published (healed retry, vc193 replace-post, or vc194 widened repair). */
+        Published,
+
+        /**
+         * vc194: the empty-caption repair proved the file's bytes exist
+         * nowhere reachable and the row was dead-lettered (by name). The
+         * caller counts it separately and records NO publish failure.
+         */
+        DeadLettered,
+
+        /** Nothing landed; the caller records the original permanent failure as before. */
+        Failed
+    }
+
     /**
      * vc191 S1 / vc192: one self-heal attempt for a healable rejection.
      * Probes via [ManifestChatHealer] (bounded, per-drain miss cache in
@@ -459,16 +516,21 @@ class PublishOutboxDrainer(
      * loaded the message into TDLib's local DB, so the same address can now
      * accept the edit) and seals it on success. A healed retry rejected
      * with the same healable 400 escalates once to replace-post (vc193,
-     * see [replacePost]); any other failure — not found, probe error, a
-     * differently-rejected retry — returns false and the caller records
-     * the original permanent failure as before. Never loops: this runs
-     * once per row per drain, inside the row's single attempt.
+     * see [replacePost]). A [HealResult.NotFound] outcome — the manifest
+     * exists nowhere — widens once to the vc194 empty-caption repair (see
+     * [repairNotFoundRow]): the row's bytes may still sit at its own
+     * address under an empty caption. Any other failure — probe error, a
+     * differently-rejected retry — returns [HealAttemptOutcome.Failed] and
+     * the caller records the original permanent failure as before. Never
+     * loops: this runs once per row per drain, inside the row's single
+     * attempt, and no caption edit is ever retried beyond the one healed
+     * retry above.
      */
     private suspend fun healAndRepublish(
         entity: FileEntity,
         healProbes: MutableSet<Pair<String, Long>>
-    ): Boolean {
-        val healer = chatHealer ?: return false
+    ): HealAttemptOutcome {
+        val healer = chatHealer ?: return HealAttemptOutcome.Failed
         val healed = when (
             val outcome = try {
                 healer.heal(entity, healProbes)
@@ -476,13 +538,13 @@ class PublishOutboxDrainer(
                 throw e
             } catch (e: Exception) {
                 SafeLog.w(TAG, "Heal attempt threw for ${entity.id}; recording the failure", e)
-                return false
+                return HealAttemptOutcome.Failed
             }
         ) {
             is HealResult.VerifiedInPlace -> outcome.entity
             is HealResult.Repointed -> outcome.entity
             is HealResult.RepointedBySearch -> outcome.entity
-            HealResult.NotFound -> return false
+            HealResult.NotFound -> return repairNotFoundRow(entity)
         }
         val retry = try {
             manifestPublisher.publish(healed)
@@ -495,7 +557,7 @@ class PublishOutboxDrainer(
                     "recording the failure",
                 e
             )
-            return false
+            return HealAttemptOutcome.Failed
         }
         return when (retry) {
             is AppResult.Success -> {
@@ -506,7 +568,7 @@ class PublishOutboxDrainer(
                         "${healed.chatId}, message ${healed.messageId} " +
                         "(row was chat ${entity.chatId}, message ${entity.messageId})"
                 )
-                true
+                HealAttemptOutcome.Published
             }
             is AppResult.Failure -> {
                 SafeLog.w(
@@ -528,11 +590,72 @@ class PublishOutboxDrainer(
                     ChatHealDecision.isHealableFailure(retryError.code, retryError.message) &&
                     replacePost(healed)
                 ) {
-                    true
+                    HealAttemptOutcome.Published
                 } else {
-                    false
+                    HealAttemptOutcome.Failed
                 }
             }
+        }
+    }
+
+    /**
+     * vc194: one widened-repair attempt for a row whose heal just proved
+     * its manifest exists NOWHERE (the empty-caption family: the content
+     * post's manifest caption never landed, so no probe or caption search
+     * can find it, and the publish edit is rejected). Runs inside the
+     * row's single drain attempt — no extra parallelism, flood pacing
+     * untouched, and NO further caption-edit attempt: the replacer's
+     * [ManifestPostReplacer.repairEmptyCaption] owns the ordered safety
+     * contract (probe own address → download-verify size + SHA-256 →
+     * vc193 replace-post tail; else local-copy upload; else dead-letter).
+     * A [ReplacePostResult.DeadLettered] outcome is written to the row
+     * HERE (the drainer owns failure-state writes, as with
+     * `recordPublishFailure`) and reported as
+     * [HealAttemptOutcome.DeadLettered] so the caller counts it in the
+     * drain summary separately from permanent publish failures.
+     */
+    private suspend fun repairNotFoundRow(entity: FileEntity): HealAttemptOutcome {
+        val replacer = postReplacer ?: return HealAttemptOutcome.Failed
+        val outcome = try {
+            replacer.repairEmptyCaption(entity) { replaced ->
+                clearIfUnchanged(replaced, accepted = true)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SafeLog.w(
+                TAG,
+                "Empty-caption repair threw for ${entity.id} " +
+                    "('${entity.name}'); recording the failure",
+                e
+            )
+            return HealAttemptOutcome.Failed
+        }
+        return when (outcome) {
+            ReplacePostResult.Replaced -> {
+                SafeLog.w(
+                    TAG,
+                    "Empty-caption repair published ${entity.id} " +
+                        "('${entity.name}') on a fresh manifested post; row sealed"
+                )
+                HealAttemptOutcome.Published
+            }
+            ReplacePostResult.DeadLettered -> {
+                fileDao.markPublishDeadLetter(
+                    entity.id,
+                    "vc194 empty-caption repair: no document post at the row's " +
+                        "address and no usable local copy — the file's bytes " +
+                        "exist nowhere the app can reach"
+                )
+                SafeLog.w(
+                    TAG,
+                    "Empty-caption repair dead-lettered '${entity.name}' " +
+                        "(${entity.id}); counted separately in the drain summary"
+                )
+                HealAttemptOutcome.DeadLettered
+            }
+            ReplacePostResult.SkippedMultiPart -> HealAttemptOutcome.Failed
+            ReplacePostResult.Failed -> HealAttemptOutcome.Failed
         }
     }
 
@@ -575,6 +698,9 @@ class PublishOutboxDrainer(
             }
             ReplacePostResult.SkippedMultiPart -> false
             ReplacePostResult.Failed -> false
+            // Only repairEmptyCaption can return DeadLettered; replace()
+            // never does. Mapped to false defensively.
+            ReplacePostResult.DeadLettered -> false
         }
     }
 
