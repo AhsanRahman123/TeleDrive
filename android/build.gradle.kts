@@ -19,7 +19,7 @@ android {
         // Pinned per release branch: each shipped build sets its own literal
         // version code (…vc186, now vc187), so the CI run number must not leak
         // into the version code.
-        versionCode = 194
+        versionCode = 195
         versionName = libs.versions.appVersion.get()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
