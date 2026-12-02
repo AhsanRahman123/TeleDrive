@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -51,6 +53,8 @@ import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.presentation.components.EmptyState
+import com.drdisagree.teledrive.presentation.components.SelectionBarCountText
+import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
 import com.drdisagree.teledrive.presentation.theme.space
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -133,177 +137,184 @@ fun EmptyItemsScreen(
     // The Files shell's Scaffold TopAppBar (FilesScreen) is the one header —
     // title "Empty items" plus the single back affordance in its
     // navigationIcon slot, exactly like Trash / Transfers / Free up space.
-    // The old hand-rolled header row that lived here carried a second
-    // ArrowBack IconButton at this column's 18 dp inset, duplicating the
-    // shell's back at a different inset in the same top-left corner.
-    // What remains here is the top shelf: scope line + Scan again on the
-    // theme spacing rhythm (space tokens), then the unchanged body.
-    Column(
-        modifier = modifier.fillMaxSize().padding(horizontal = space.lg, vertical = space.md),
-        verticalArrangement = Arrangement.spacedBy(space.md)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "Searching in " + scopeName,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
+    //
+    // vc191 Note 4: the body below that header used to be a fixed Column of
+    // seven stacked blocks (scope row, description card, counts, search box,
+    // select row, action row) above a weight(1f) LazyColumn. On a phone the
+    // fixed blocks took most of the screen, the results were squeezed into
+    // the leftover strip (rows scrolling under the overlaid floating bottom
+    // bar read as overlapping, and with no bottom content padding the last
+    // rows could never scroll clear of it). The structure is now ONE
+    // LazyColumn that owns the whole screen: every header block is a lazy
+    // item and scrolls away with the results, and the list carries a bottom
+    // content padding of the bottom-bar inset so the last row can always
+    // scroll fully clear of the floating bar. The Move/Copy/Trash actions
+    // live in a floating selection bar (the Files/Gallery selection-bar
+    // placement) shown while a selection exists, so acting on a selection
+    // made deep in the list never needs a scroll back to the top.
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(horizontal = space.lg),
+            verticalArrangement = Arrangement.spacedBy(space.md),
+            contentPadding = PaddingValues(
+                top = space.md,
+                bottom = LocalBottomBarInset.current + space.lg
             )
-            TextButton(onClick = { refreshToken++ }, enabled = !scanning) {
-                Icon(
-                    Icons.Filled.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.size(space.xs))
-                Text("Scan again")
-            }
-        }
-
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shape = RoundedCornerShape(12.dp)
         ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(space.md)) {
-                Text(
-                    "Find zero-byte files and folders with no files or subfolders.",
-                    style = MaterialTheme.typography.bodyMedium
-                )
-                Text(
-                    "Hidden and archived items are included.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            item(key = "empty-scope") {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Checkbox(
-                        checked = includeSubfolders,
-                        onCheckedChange = { includeSubfolders = it },
-                        enabled = !scanning
-                    )
-                    Text("Include all subfolders")
-                }
-            }
-        }
-
-        if (scanning) {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-            Text(
-                "Scanning folders… " + scannedFolders + " checked",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        if (error != null) {
-            Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
-        } else if (!scanning) {
-            Text(
-                emptyFileCount.toString() + " empty files · " +
-                    emptyFolderCount + " empty folders · " +
-                    selectedItems.size + " selected",
-                style = MaterialTheme.typography.titleSmall
-            )
-        }
-
-        OutlinedTextField(
-            value = search,
-            onValueChange = { search = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            label = { Text("Search empty items") }
-        )
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(
-                enabled = matchingResults.isNotEmpty() && !scanning,
-                onClick = { selectedKeys = matchingResults.map { it.key }.toSet() }
-            ) {
-                Icon(Icons.Filled.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("Select all")
-            }
-            TextButton(
-                enabled = selectedKeys.isNotEmpty(),
-                onClick = { selectedKeys = emptySet() }
-            ) { Text("Clear") }
-            Spacer(modifier = Modifier.weight(1f))
-        }
-
-        // Buttons keep their intrinsic width and the row scrolls sideways
-        // rather than squeezing a label on narrow screens (the Note 41/42
-        // action-row squeeze family); when the row fits, the scroll is a no-op.
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(space.sm)
-        ) {
-            OutlinedButton(
-                enabled = selectedItems.isNotEmpty(),
-                onClick = { onMoveSelected(selectedFileIds, selectedFolderIds) }
-            ) { Text("Move", maxLines = 1) }
-            OutlinedButton(
-                enabled = selectedItems.isNotEmpty(),
-                onClick = { onCopySelected(selectedFileIds, selectedFolderIds) }
-            ) { Text("Copy", maxLines = 1) }
-            Button(
-                enabled = selectedItems.isNotEmpty(),
-                onClick = { onDeleteSelected(selectedFileIds, selectedFolderIds) }
-            ) {
-                Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("Move to Trash", maxLines = 1)
-            }
-        }
-
-        when {
-            scanning && results.isEmpty() -> {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator()
-                }
-            }
-            !scanning && matchingResults.isEmpty() && error != null -> {
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    contentAlignment = Alignment.Center
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "Scan failed.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        "Searching in " + scopeName,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { refreshToken++ }, enabled = !scanning) {
+                        Icon(
+                            Icons.Filled.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.size(space.xs))
+                        Text("Scan again", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
+            item(key = "empty-description") {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(space.md)) {
+                        Text(
+                            "Find zero-byte files and folders with no files or subfolders.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            "Hidden and archived items are included.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Checkbox(
+                                checked = includeSubfolders,
+                                onCheckedChange = { includeSubfolders = it },
+                                enabled = !scanning
+                            )
+                            Text("Include all subfolders")
+                        }
+                    }
+                }
+            }
+
+            if (scanning) {
+                item(key = "empty-scanning") {
+                    Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            "Scanning folders… " + scannedFolders + " checked",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            item(key = "empty-status") {
+                if (error != null) {
+                    Text(error.orEmpty(), color = MaterialTheme.colorScheme.error)
+                } else if (!scanning) {
+                    Text(
+                        emptyFileCount.toString() + " empty files · " +
+                            emptyFolderCount + " empty folders · " +
+                            selectedItems.size + " selected",
+                        style = MaterialTheme.typography.titleSmall
                     )
                 }
             }
-            !scanning && matchingResults.isEmpty() -> {
-                // The shared Demo 3 empty state (StatusStates.EmptyState), with
-                // the section's own FolderOff icon — the same composable and
-                // icon Files itself uses for an empty folder. Same words as
-                // before; the icon lives here, centred, nowhere near the
-                // top-left corner.
-                EmptyState(
-                    icon = Icons.Outlined.FolderOff,
-                    title = if (results.isEmpty()) {
-                        "No empty files or folders were found."
-                    } else {
-                        "No empty items match this search."
-                    },
-                    modifier = Modifier.weight(1f)
+
+            item(key = "empty-search") {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Search empty items") }
                 )
             }
-            else -> {
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(space.sm)
+
+            item(key = "empty-select-row") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    TextButton(
+                        enabled = matchingResults.isNotEmpty() && !scanning,
+                        onClick = { selectedKeys = matchingResults.map { it.key }.toSet() }
+                    ) {
+                        Icon(Icons.Filled.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("Select all", maxLines = 1, softWrap = false)
+                    }
+                    TextButton(
+                        enabled = selectedKeys.isNotEmpty(),
+                        onClick = { selectedKeys = emptySet() }
+                    ) { Text("Clear", maxLines = 1, softWrap = false) }
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+
+            when {
+                scanning && results.isEmpty() -> {
+                    item(key = "empty-loading") {
+                        Box(
+                            modifier = Modifier.fillParentMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator()
+                        }
+                    }
+                }
+                !scanning && matchingResults.isEmpty() && error != null -> {
+                    item(key = "empty-failed") {
+                        Box(
+                            modifier = Modifier.fillParentMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "Scan failed.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                !scanning && matchingResults.isEmpty() -> {
+                    item(key = "empty-none") {
+                        // The shared Demo 3 empty state (StatusStates.EmptyState),
+                        // with the section's own FolderOff icon — the same
+                        // composable and icon Files itself uses for an empty
+                        // folder. Same words as before; the icon lives here,
+                        // centred, nowhere near the top-left corner.
+                        EmptyState(
+                            icon = Icons.Outlined.FolderOff,
+                            title = if (results.isEmpty()) {
+                                "No empty files or folders were found."
+                            } else {
+                                "No empty items match this search."
+                            },
+                            modifier = Modifier.fillParentMaxSize()
+                        )
+                    }
+                }
+                else -> {
                     items(matchingResults, key = { it.key }) { item ->
                         val selected = item.key in selectedKeys
                         Row(
@@ -351,6 +362,48 @@ fun EmptyItemsScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // The selection actions, in the app's floating selection-bar
+        // placement (above the floating bottom bar, same inset the Files
+        // selection bar uses). Shown only while a selection exists; labels
+        // are single-line at intrinsic width and the row scrolls sideways
+        // rather than squeezing (vc191 Note 12 pattern).
+        if (selectedItems.isNotEmpty()) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = space.lg)
+                    .navigationBarsPadding()
+                    .padding(bottom = LocalBottomBarInset.current + space.sm),
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 4.dp
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(horizontal = space.sm, vertical = space.xs),
+                    horizontalArrangement = Arrangement.spacedBy(space.sm),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SelectionBarCountText(
+                        text = selectedItems.size.toString() + " selected"
+                    )
+                    OutlinedButton(
+                        onClick = { onMoveSelected(selectedFileIds, selectedFolderIds) }
+                    ) { Text("Move", maxLines = 1, softWrap = false) }
+                    OutlinedButton(
+                        onClick = { onCopySelected(selectedFileIds, selectedFolderIds) }
+                    ) { Text("Copy", maxLines = 1, softWrap = false) }
+                    Button(
+                        onClick = { onDeleteSelected(selectedFileIds, selectedFolderIds) }
+                    ) {
+                        Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text("Move to Trash", maxLines = 1, softWrap = false)
                     }
                 }
             }

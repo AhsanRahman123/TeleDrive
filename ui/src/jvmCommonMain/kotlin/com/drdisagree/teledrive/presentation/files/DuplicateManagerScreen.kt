@@ -1,5 +1,10 @@
 package com.drdisagree.teledrive.presentation.files
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -11,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -35,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -57,6 +64,7 @@ import com.drdisagree.teledrive.domain.repository.DuplicateScanStatus
 import com.drdisagree.teledrive.domain.repository.TrashRepository
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.components.TooltipIconButton
+import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
@@ -96,6 +104,24 @@ fun DuplicateManagerScreen(
     var showQueueSortMenu by remember { mutableStateOf(false) }
     var queueSelectionBase by remember(folderId) { mutableStateOf(emptySet<String>()) }
     val queueListState = rememberLazyListState()
+    val resultsListState = rememberLazyListState()
+    // vc191 Note 4 audit: this screen has the same fixed-header pattern as
+    // Empty items — a tall stack of control rows above a weight(1f) list.
+    // The control rows fold away once the list genuinely scrolls (see
+    // ManagerHeaderCollapse.kt) and return at the top, so the list owns
+    // the screen. The lists themselves stay rows-only: the queue's
+    // drag-select maps LazyColumn item indices to queue rows, so header
+    // items must NOT be inserted into either list.
+    val queueHeaderCollapsed by remember {
+        derivedStateOf {
+            managerHeaderCollapsed(queueListState.firstVisibleItemIndex, queueListState.firstVisibleItemScrollOffset)
+        }
+    }
+    val resultsHeaderCollapsed by remember {
+        derivedStateOf {
+            managerHeaderCollapsed(resultsListState.firstVisibleItemIndex, resultsListState.firstVisibleItemScrollOffset)
+        }
+    }
     var search by remember { mutableStateOf("") }
     var typeFilter by remember { mutableStateOf(DuplicateTypeFilter.ALL) }
     var groupSort by remember { mutableStateOf(DuplicateGroupSort.LARGEST_WASTED) }
@@ -427,6 +453,12 @@ fun DuplicateManagerScreen(
         }
 
         if (showQueue) {
+            AnimatedVisibility(
+                visible = !queueHeaderCollapsed,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+            Column {
             // Note 42: every button row in this section is horizontally
             // scrollable with single-line, non-wrapping labels (the
             // CacheManager segmented-row / ThumbnailManager chip-row rule).
@@ -627,6 +659,8 @@ fun DuplicateManagerScreen(
                 }
             }
 
+            }
+            }
             if (sortedQueue.isEmpty()) {
                 Text(
                     when {
@@ -654,6 +688,9 @@ fun DuplicateManagerScreen(
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     LazyColumn(
                         state = queueListState,
+                        contentPadding = PaddingValues(
+                            bottom = LocalBottomBarInset.current + space.lg
+                        ),
                         modifier = Modifier.fillMaxSize().then(
                             if (showCheckedQueue) Modifier else queueDragSelect
                         ),
@@ -752,6 +789,12 @@ fun DuplicateManagerScreen(
                 }
             }
         } else {
+            AnimatedVisibility(
+                visible = !resultsHeaderCollapsed,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+            Column {
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
@@ -905,6 +948,8 @@ fun DuplicateManagerScreen(
                 }
             }
 
+            }
+            }
             if (filteredGroups.isEmpty()) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Text(
@@ -920,8 +965,12 @@ fun DuplicateManagerScreen(
                 }
             } else {
                 LazyColumn(
+                    state = resultsListState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(
+                        bottom = LocalBottomBarInset.current + space.lg
+                    )
                 ) {
                     items(filteredGroups, key = { it.contentHash }) { group ->
                         Surface(

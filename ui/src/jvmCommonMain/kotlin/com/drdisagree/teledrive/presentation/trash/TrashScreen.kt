@@ -195,7 +195,14 @@ fun TrashScreen(
                 TopAppBar(
                     colors = liftedTopAppBarColors(lifted),
                     title = {
-                        Text(stringResource(Res.string.common_selection_count, state.selection.size))
+                        // vc191 Note 12 audit: same maxLines guard as the
+                        // other selection titles (vc190 Note 1 family) — an
+                        // unguarded title soft-wraps in a narrow slot.
+                        Text(
+                            text = stringResource(Res.string.common_selection_count, state.selection.size),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     },
                     navigationIcon = {
                         TooltipIconButton(tooltip = stringResource(Res.string.common_clear_selection), onClick = viewModel::clearSelection) {
