@@ -41,7 +41,18 @@ data class CacheManagerSummary(
     val untrackedEntries: Int = 0,
     val untrackedBytes: Long = 0L,
     /** vc188: index rows whose file is gone from disk; they contribute 0 bytes to every figure. */
-    val staleIndexRows: Int = 0
+    val staleIndexRows: Int = 0,
+    // vc191 Note 18: the non-cache remainder from the SAME measured pass —
+    // the installed app itself and the app/account data (Telegram and app
+    // databases, settings, keys) that Android App info counts but the
+    // cache piles never did. Information only: never clearable here.
+    val appItselfBytes: Long = 0L,
+    val appDataBytes: Long = 0L,
+    /** totalBytes + appItselfBytes + appDataBytes: the figure App info reports. */
+    val totalOnPhoneBytes: Long = 0L,
+    /** The in-zip part of thumbnailBytes/thumbnailEntries, included in both. */
+    val archiveThumbnailBytes: Long = 0L,
+    val archiveThumbnailEntries: Int = 0
 )
 
 data class CacheRemovalResult(

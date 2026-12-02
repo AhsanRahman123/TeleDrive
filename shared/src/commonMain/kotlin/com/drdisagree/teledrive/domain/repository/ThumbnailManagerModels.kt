@@ -74,8 +74,18 @@ data class ThumbnailEnqueueResult(
 }
 
 data class ThumbnailManagerSummary(
+    // vc191 Note 18: totalBytes/cachedFiles are the WHOLE unified thumbnail
+    // system (library store + in-zip store), measured on disk by the same
+    // snapshot as Free up space — so this page and the Cache tab always
+    // agree. Before this they were DB-recorded library-only sums and the
+    // two pages silently disagreed. The unfiled/orphaned figures below
+    // stay library-row figures: they describe library files this manager
+    // acts on.
     val totalBytes: Long = 0L,
     val cachedFiles: Int = 0,
+    /** The in-zip part of totalBytes/cachedFiles, included in both. */
+    val archiveThumbnailBytes: Long = 0L,
+    val archiveCachedFiles: Int = 0,
     val pendingJobs: Int = 0,
     val unfiledBytes: Long = 0L,
     val unfiledCachedFiles: Int = 0,

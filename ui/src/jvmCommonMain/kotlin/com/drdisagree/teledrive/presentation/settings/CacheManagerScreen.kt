@@ -149,9 +149,15 @@ private fun cachePiles(summary: CacheManagerSummary): List<CachePile> = listOf(
     CachePile(
         key = "THUMBNAIL",
         name = "Thumbnail cache",
-        description = "Generated previews shown in file lists",
+        description = "Generated previews shown in file lists, including thumbnails inside zips",
         bytes = summary.thumbnailBytes,
-        countLabel = "${summary.thumbnailEntries} cached thumbnails"
+        // vc191 Note 18: same universe as the Thumbnails tab — library +
+        // in-zip stores — and the label says the in-zip part is included.
+        countLabel = if (summary.archiveThumbnailEntries > 0) {
+            "${summary.thumbnailEntries} cached thumbnails (incl. ${summary.archiveThumbnailEntries} inside zips)"
+        } else {
+            "${summary.thumbnailEntries} cached thumbnails"
+        }
     )
 ).sortedByDescending { it.bytes }
 
@@ -536,15 +542,33 @@ fun CacheManagerScreen(
                     ) {
             // Option C total: the single Note 5 snapshot total. The piles
             // below are that snapshot's buckets, so they add up to it.
+            // vc191 Note 18: the headline is now piles + the non-cache
+            // remainder measured in the same pass, so it reconciles with
+            // Android App info. The remainder lines live inside this same
+            // card as text only — no new card, no Clear action for them:
+            // the app and its account data are not cache.
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        "${Formatters.bytes(summary.totalBytes)} on this phone",
+                        "${Formatters.bytes(summary.totalOnPhoneBytes)} on this phone",
                         style = MaterialTheme.typography.headlineSmall
                     )
                     Text(
-                        "Everything Pranto Drive keeps locally in its cache. " +
-                            "The piles below add up to this number · ${summary.entryCount} tracked entries.",
+                        "${Formatters.bytes(summary.totalBytes)} of it is cache — the piles below add up to that number · " +
+                            "${summary.entryCount} tracked entries. The rest is the app itself and its account data, " +
+                            "shown below. Together they match Android Settings → Apps → Pranto Drive → " +
+                            "Storage & cache, apart from rounding.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "App itself: ${Formatters.bytes(summary.appItselfBytes)} — the installed app. Not cache, not cleared here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "App & account data: ${Formatters.bytes(summary.appDataBytes)} — Telegram and account databases, " +
+                            "settings and keys. Not cache, not cleared here.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
