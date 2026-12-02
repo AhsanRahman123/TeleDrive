@@ -161,6 +161,8 @@ import com.drdisagree.teledrive.presentation.components.EmptyState
 import com.drdisagree.teledrive.presentation.components.FileGridItem
 import com.drdisagree.teledrive.presentation.components.onDesktopContextClick
 import com.drdisagree.teledrive.presentation.components.onDesktopEmptySpaceContextClick
+import com.drdisagree.teledrive.presentation.components.SelectionBarAction
+import com.drdisagree.teledrive.presentation.components.SelectionBarRow
 import com.drdisagree.teledrive.presentation.components.SortMenu
 import com.drdisagree.teledrive.presentation.components.FileInfoSheet
 import com.drdisagree.teledrive.presentation.components.FileListItem
@@ -1347,49 +1349,42 @@ fun FilesScreen(
                         // selectedCount only, and it appears and
                         // disappears with selection mode exactly as the old bar
                         // did (same touchSelectionActionBar && selectionMode gate).
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = space.xs),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
+                        // vc191 Note 12: the shared selection-bar row
+                        // (components/SelectionBar.kt) — the count and every
+                        // action label get intrinsic width, single-line, and
+                        // the row scrolls sideways on narrow screens instead
+                        // of crushing text into equal weighted slots.
+                        SelectionBarRow(
+                            countText = stringResource(
+                                Res.string.common_selection_count,
+                                selectedCount
+                            ),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = space.xs)
                         ) {
-                            Text(
-                                text = stringResource(
-                                    Res.string.common_selection_count,
-                                    selectedCount
-                                ),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = space.sm)
-                            )
-                            TouchSelectionAction(
+                            SelectionBarAction(
                                 label = stringResource(Res.string.common_select_all),
                                 icon = Icons.Filled.SelectAll,
-                                onClick = viewModel::selectAll,
-                                modifier = Modifier.weight(1f)
+                                onClick = viewModel::selectAll
                             )
-                            TouchSelectionAction(
+                            SelectionBarAction(
                                 label = stringResource(Res.string.common_download),
                                 icon = Icons.Filled.Download,
                                 enabled = selectedCount > 0 &&
                                     (state.folderInSelection || state.capabilities.canDownload),
-                                onClick = viewModel::downloadSelected,
-                                modifier = Modifier.weight(1f)
+                                onClick = viewModel::downloadSelected
                             )
-                            TouchSelectionAction(
+                            SelectionBarAction(
                                 label = "Trash",
                                 icon = Icons.Filled.DeleteOutline,
                                 enabled = selectedCount > 0,
-                                onClick = { confirmTrash = true },
-                                modifier = Modifier.weight(1f)
+                                onClick = { confirmTrash = true }
                             )
-                            Box(modifier = Modifier.weight(1f)) {
-                                TouchSelectionAction(
+                            Box {
+                                SelectionBarAction(
                                     label = "More",
                                     icon = Icons.Filled.MoreVert,
                                     enabled = selectedCount > 0,
-                                    onClick = { showSelectionOverflow = true },
-                                    modifier = Modifier.fillMaxWidth()
+                                    onClick = { showSelectionOverflow = true }
                                 )
                                 ActionMenu(
                                     expanded = showSelectionOverflow,
@@ -1573,39 +1568,6 @@ fun FilesScreen(
     }
 }
 
-
-@Composable
-private fun TouchSelectionAction(
-    label: String,
-    icon: ImageVector,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .clip(MaterialTheme.shapes.small)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = space.xs, vertical = space.sm),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            modifier = Modifier.size(21.dp),
-            tint = if (enabled) MaterialTheme.colorScheme.onSurface
-            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 1,
-            color = if (enabled) MaterialTheme.colorScheme.onSurface
-            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-        )
-    }
-}
 
 /** Deep trees keep only the last three folders inline, so the row never grows past one line. */
 @Composable

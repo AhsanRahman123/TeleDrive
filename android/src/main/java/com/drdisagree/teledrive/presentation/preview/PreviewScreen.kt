@@ -157,6 +157,7 @@ import com.drdisagree.teledrive.presentation.components.EmptyState
 import com.drdisagree.teledrive.presentation.components.ErrorState
 import com.drdisagree.teledrive.presentation.components.FileInfoSheet
 import com.drdisagree.teledrive.presentation.components.LoadingState
+import com.drdisagree.teledrive.presentation.components.SelectionBarRow
 import com.drdisagree.teledrive.presentation.components.SelectionCheckbox
 import com.drdisagree.teledrive.presentation.components.SortMenu
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
@@ -2346,11 +2347,23 @@ private fun ArchiveList(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 4.dp
             ) {
-                Row(
+                // vc191 Note 12: the shared selection-bar row
+                // (components/SelectionBar.kt). The old hand-rolled Row gave
+                // the count Text weight(1f) with no maxLines — measured into
+                // the leftover slot after the buttons, it soft-wrapped one
+                // character per line — and the button labels had no
+                // single-line guard, so "Download selected" stacked inside
+                // its squeezed slot. Now the count and every label get
+                // intrinsic width, single-line, and the row scrolls sideways
+                // on narrow screens instead of crushing.
+                SelectionBarRow(
+                    countText = stringResource(
+                        Res.string.picker_selected_count,
+                        selectedEntries.size + selectedFolders.size
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = space.sm, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = space.sm, vertical = 6.dp)
                 ) {
                     IconButton(
                         onClick = {
@@ -2363,14 +2376,6 @@ private fun ArchiveList(
                             contentDescription = stringResource(Res.string.common_cancel)
                         )
                     }
-                    Text(
-                        text = stringResource(
-                            Res.string.picker_selected_count,
-                            selectedEntries.size + selectedFolders.size
-                        ),
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.weight(1f)
-                    )
                     TextButton(
                         onClick = {
                             val all = selectAllArchiveVisible(
@@ -2381,7 +2386,11 @@ private fun ArchiveList(
                             selectedFolders = all.folderPaths
                         }
                     ) {
-                        Text(stringResource(Res.string.common_select_all))
+                        Text(
+                            stringResource(Res.string.common_select_all),
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     // vc189 (Note 33): Generate thumbnails for the
                     // selection, in the selection bar — the Gallery/Files
@@ -2396,6 +2405,8 @@ private fun ArchiveList(
                             )
                             Text(
                                 text = "Generate",
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(start = 6.dp)
                             )
                         }
@@ -2419,6 +2430,8 @@ private fun ArchiveList(
                         )
                         Text(
                             text = stringResource(Res.string.preview_archive_download_selected),
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(start = 6.dp)
                         )
                     }
