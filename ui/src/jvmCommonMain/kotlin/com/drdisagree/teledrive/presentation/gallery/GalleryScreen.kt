@@ -1264,7 +1264,11 @@ fun GalleryScreen(
             }
 
             if (state.tab == GalleryTab.ALBUMS && !state.isAlbumView) {
-                if (!state.loaded) {
+                // vc191 Note 6: the Albums tab gates on its own load
+                // (albumsLoaded), not the media gate — it shows this same
+                // loading state until the albums pipeline has emitted,
+                // exactly as it did when both shared `loaded`.
+                if (!state.albumsLoaded) {
                     LoadingState()
                     return@Column
                 }

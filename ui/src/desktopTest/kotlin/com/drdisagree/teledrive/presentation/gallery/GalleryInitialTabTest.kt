@@ -53,4 +53,22 @@ class GalleryInitialTabTest {
         assertEquals(GalleryTab.ALL, galleryTabFromRouteName(""))
         assertEquals(GalleryTab.ALL, galleryTabFromRouteName("photos"))
     }
+
+    @Test
+    fun `route seed reaches the first-frame ui state`() {
+        // vc191 Note 6: the uiState StateFlow's initial value is built from
+        // the same seed, so the first frame already selects the tile's tab
+        // instead of flashing All until the first combined emission.
+        GalleryTab.entries.forEach { tab ->
+            val seeded = galleryTabFromRouteName(Route.Gallery(tab.name).tab)
+            val initial = galleryInitialUiState(seeded, isAlbumView = false, albumTitle = null)
+            assertEquals(tab, initial.tab)
+        }
+        val plain = galleryInitialUiState(
+            galleryTabFromRouteName(Route.Gallery().tab),
+            isAlbumView = false,
+            albumTitle = null
+        )
+        assertEquals(GalleryTab.ALL, plain.tab)
+    }
 }

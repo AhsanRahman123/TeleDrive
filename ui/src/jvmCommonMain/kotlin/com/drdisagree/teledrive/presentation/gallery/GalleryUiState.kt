@@ -33,6 +33,13 @@ data class GalleryFilters(
 data class GalleryUiState(
     val tab: GalleryTab = GalleryTab.ALL,
     val albums: List<MediaAlbum> = emptyList(),
+    /**
+     * vc191 Note 6: true once the albums pipeline has emitted at least
+     * once. Tracked separately from [loaded] so the media tabs' first
+     * emission no longer waits for the whole-library albums load; only
+     * the Albums tab gates on this.
+     */
+    val albumsLoaded: Boolean = false,
     val albumTitle: String? = null,
     val viewMode: ViewMode = ViewMode.GRID,
     val isAlbumView: Boolean = false,
