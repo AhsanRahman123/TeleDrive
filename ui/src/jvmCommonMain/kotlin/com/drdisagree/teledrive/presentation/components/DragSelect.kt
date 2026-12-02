@@ -32,25 +32,54 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.fastFirstOrNull
+import kotlin.math.pow
 
 /**
- * The pressed item becomes the anchor; holding near an edge keeps the list scrolling so a range can
- * run past the viewport.
+ * Drag-select for lazy lists and grids — vc191 S5 rebuild.
  *
- * [mouseDragAddsToSelection] makes desktop mouse drags additive even when they start on an item
- * that is already selected. This avoids turning a normal drag-to-select gesture into a range
- * deselection. Touch long-press selection retains its existing toggle behavior.
+ * Two behaviours live in this one helper, so every surface it serves (Files, Gallery,
+ * Search, Collection, Trash, in-zip/archive browsing, the managers, Storage Explorer
+ * and the upload picker) gets both:
  *
- * [resolveNearestVisibleItem] lets a desktop drag keep extending through spacing and the padded
- * edge area of a lazy collection, including while edge auto-scroll is moving the visible items.
+ * (a) ENDPOINT FILL — the settled Solid Explorer / ZArchiver form. Its state is the
+ * committed selection itself: there is no anchor and no gesture-history bookkeeping.
+ * A touch long-press on an UNSELECTED item while a selection already exists fills the
+ * closed interval between the target and its nearest selected neighbours on either
+ * side (the target itself is the bound on a side with no selected neighbour),
+ * add-only. The fill is committed at entry (see the onEnd/onStart re-snapshot in
+ * [dragSelect]) and the slide-paint below then layers on top of it. When nothing is
+ * selected, a long-press behaves exactly as the normal long-press selection.
  *
- * For touch gestures the END of the painted range uses center-crossing hit testing: a row only
- * joins the range once the finger has crossed that row's center. A stationary long-press hold
- * therefore paints the anchor row alone — the small downward drift a thumb makes during the
- * hold (or on lift-off) stays inside the anchor's half of the boundary and can no longer tick
- * the neighbouring row the way raw bounds hit testing did. The anchor itself still comes from
- * plain bounds hit testing (the row actually pressed), and mouse drags keep bounds hit testing
- * throughout.
+ * (b) TRUE SLIDE-PAINTING — the AndroidX SelectionTracker blueprint. Entry is a
+ * slop-guarded long-press: a finger that slides before the long-press timeout becomes
+ * a scroll and never anchors, which (not a paint-time test) is what prevents a plain
+ * hold from ticking the next row. The anchor is a stable item KEY (the lazy item's
+ * key, captured at drag start and re-resolved against the visible items each paint),
+ * not a bare position. State is committed selection + a snapshot taken at drag start
+ * + a provisional range ([ProvisionalDragSelection]); the painted state is the
+ * snapshot with the provisional range layered on, so sliding back shrinks the range
+ * and RESTORES rows leaving it to their snapshot state — pre-existing selections
+ * survive a retreat, they are never toggled away. Hit-testing is plain BOUNDS (the
+ * laid-out item whose bounds contain the point, with the before-content-padding
+ * correction our layouts need, plus the nearest-visible fallback for gaps/padding).
+ * Painting is re-applied per frame, so coalesced MOVE events cannot lose rows. Edge
+ * auto-scroll uses a zone of 12.5% of the viewport height per edge and a per-frame
+ * step of maxStep × depthRatio^10, clamped; it self-reposts while the finger is
+ * parked in the zone and the range re-extends under the parked finger as the list
+ * scrolls. On release the provisional range commits (the call sites' snapshot base
+ * is simply kept); on cancel the provisional range is discarded and the snapshot is
+ * restored (an empty range is re-applied onto the drag-start base). After entry the
+ * drag pointer's moves — and any second finger — are fully consumed here, so the
+ * list scrolls ONLY via the auto-scroller during a drag and a second finger can
+ * never silently select the item under it.
+ *
+ * [mouseDragAddsToSelection] makes desktop mouse drags additive even when they start
+ * on an item that is already selected. Touch long-press selection retains its toggle
+ * semantics (a drag starting on a selected anchor erases the crossed range).
+ *
+ * [resolveNearestVisibleItem] lets a drag keep extending through spacing and the
+ * padded edge area of a lazy collection, including while edge auto-scroll is moving
+ * the visible items.
  */
 @Composable
 fun rememberDragSelect(
@@ -59,31 +88,29 @@ fun rememberDragSelect(
     isSelected: (Int) -> Boolean,
     onRange: (IntRange, shouldSelect: Boolean) -> Unit,
     onEnd: () -> Unit,
-    edgeSize: Dp = EDGE_SIZE,
     scrollPerFrame: Dp = SCROLL_PER_FRAME,
     mouseDragAddsToSelection: Boolean = false,
     resolveNearestVisibleItem: Boolean = false,
-    processReleasePosition: Boolean = false,
-    multiTouchEnabled: Boolean = false,
-    onMultiTouchSelect: (Int) -> Unit = {}
+    processReleasePosition: Boolean = false
 ): Modifier = dragSelect(
     scrollable = gridState,
     indexAt = { offset ->
         gridItemAt(gridState, offset, resolveNearestVisibleItem)?.index
     },
-    endIndexAt = { offset, anchorIndex ->
-        gridEndIndexAt(gridState, offset, anchorIndex, resolveNearestVisibleItem)
+    totalItemCount = { gridState.layoutInfo.totalItemsCount },
+    anchorKeyAt = { index ->
+        gridState.layoutInfo.visibleItemsInfo.fastFirstOrNull { it.index == index }?.key
+    },
+    visibleKeys = {
+        gridState.layoutInfo.visibleItemsInfo.map { it.index to it.key }
     },
     onStart = onStart,
     isSelected = isSelected,
     onRange = onRange,
     onEnd = onEnd,
-    edgeSize = edgeSize,
     scrollPerFrame = scrollPerFrame,
     mouseDragAddsToSelection = mouseDragAddsToSelection,
-    processReleasePosition = processReleasePosition,
-    multiTouchEnabled = multiTouchEnabled,
-    onMultiTouchSelect = onMultiTouchSelect
+    processReleasePosition = processReleasePosition
 )
 
 @Composable
@@ -93,7 +120,6 @@ fun rememberDragSelect(
     isSelected: (Int) -> Boolean,
     onRange: (IntRange, shouldSelect: Boolean) -> Unit,
     onEnd: () -> Unit,
-    edgeSize: Dp = EDGE_SIZE,
     scrollPerFrame: Dp = SCROLL_PER_FRAME,
     mouseDragAddsToSelection: Boolean = false,
     resolveNearestVisibleItem: Boolean = false,
@@ -103,14 +129,17 @@ fun rememberDragSelect(
     indexAt = { offset ->
         listItemAt(listState, offset, resolveNearestVisibleItem)?.index
     },
-    endIndexAt = { offset, anchorIndex ->
-        listEndIndexAt(listState, offset, anchorIndex, resolveNearestVisibleItem)
+    totalItemCount = { listState.layoutInfo.totalItemsCount },
+    anchorKeyAt = { index ->
+        listState.layoutInfo.visibleItemsInfo.fastFirstOrNull { it.index == index }?.key
+    },
+    visibleKeys = {
+        listState.layoutInfo.visibleItemsInfo.map { it.index to it.key }
     },
     onStart = onStart,
     isSelected = isSelected,
     onRange = onRange,
     onEnd = onEnd,
-    edgeSize = edgeSize,
     scrollPerFrame = scrollPerFrame,
     mouseDragAddsToSelection = mouseDragAddsToSelection,
     processReleasePosition = processReleasePosition
@@ -120,26 +149,26 @@ fun rememberDragSelect(
 private fun dragSelect(
     scrollable: ScrollableState,
     indexAt: (Offset) -> Int?,
-    endIndexAt: (Offset, Int) -> Int?,
+    totalItemCount: () -> Int,
+    anchorKeyAt: (Int) -> Any?,
+    visibleKeys: () -> List<Pair<Int, Any>>,
     onStart: () -> Unit,
     isSelected: (Int) -> Boolean,
     onRange: (IntRange, shouldSelect: Boolean) -> Unit,
     onEnd: () -> Unit,
-    edgeSize: Dp,
     scrollPerFrame: Dp,
     mouseDragAddsToSelection: Boolean,
-    processReleasePosition: Boolean,
-    multiTouchEnabled: Boolean = false,
-    onMultiTouchSelect: (Int) -> Unit = {}
+    processReleasePosition: Boolean
 ): Modifier {
     val density = LocalDensity.current
-    val edgePx = with(density) { edgeSize.toPx() }
     val maxScrollPx = with(density) { scrollPerFrame.toPx() }
     var autoScroll by remember { mutableFloatStateOf(0f) }
     var activeAnchor by remember { mutableIntStateOf(-1) }
+    var activeAnchorKey by remember { mutableStateOf<Any?>(null) }
     var activeShouldSelect by remember { mutableStateOf(true) }
     var latestPointerPosition by remember { mutableStateOf<Offset?>(null) }
     var touchPainting by remember { mutableStateOf(false) }
+    var endpointFillApplying by remember { mutableStateOf(false) }
     val scrolling = autoScroll != 0f
     // The frame loop below runs for the whole of a touch painting gesture, not only while
     // edge auto-scroll is active. On a busy device the move events of a fast slide can be
@@ -150,13 +179,13 @@ private fun dragSelect(
     val framePainting = scrolling || touchPainting
 
     val currentIndexAt by rememberUpdatedState(indexAt)
-    val currentEndIndexAt by rememberUpdatedState(endIndexAt)
+    val currentTotalItemCount by rememberUpdatedState(totalItemCount)
+    val currentAnchorKeyAt by rememberUpdatedState(anchorKeyAt)
+    val currentVisibleKeys by rememberUpdatedState(visibleKeys)
     val currentOnStart by rememberUpdatedState(onStart)
     val currentIsSelected by rememberUpdatedState(isSelected)
     val currentOnRange by rememberUpdatedState(onRange)
     val currentOnEnd by rememberUpdatedState(onEnd)
-    val currentMultiTouchEnabled by rememberUpdatedState(multiTouchEnabled)
-    val currentOnMultiTouchSelect by rememberUpdatedState(onMultiTouchSelect)
 
     LaunchedEffect(framePainting, scrollable) {
         while (framePainting) {
@@ -169,18 +198,15 @@ private fun dragSelect(
             // no intermediate move events. Files opts into nearest-item hit testing so the
             // range continues through the collection's bottom content padding instead of
             // scrolling without selecting.
-            val anchor = activeAnchor
+            val rawAnchor = activeAnchor
             val pointer = latestPointerPosition
+            val anchor = if (rawAnchor >= 0) {
+                resolveAnchorIndex(rawAnchor, activeAnchorKey, currentVisibleKeys())
+            } else {
+                rawAnchor
+            }
             val current = if (anchor >= 0 && pointer != null) {
-                // Touch painting resolves the range end with center-crossing hit
-                // testing so a held finger resting near a row boundary cannot pull
-                // the neighbouring row into the range; the mouse auto-scroll loop
-                // keeps plain bounds hit testing.
-                if (touchPainting) {
-                    currentEndIndexAt(pointer, anchor)
-                } else {
-                    currentIndexAt(pointer)
-                }
+                currentIndexAt(pointer)
             } else {
                 null
             }
@@ -198,27 +224,16 @@ private fun dragSelect(
             } else {
                 null
             }
-            val touchStart = if (
-                down.type == PointerType.Touch && currentMultiTouchEnabled
-            ) {
-                awaitLongPressOrMultiTouch(
-                    down = down,
-                    indexAt = currentIndexAt,
-                    onSelectIndex = currentOnMultiTouchSelect
-                )
-            } else {
-                null
-            }
             val shouldStart = when {
                 down.type == PointerType.Mouse -> mouseDragStart != null
-                touchStart != null -> touchStart == TouchGestureStart.LONG_PRESS
                 else -> awaitLongPress(down)
             }
-            if (touchStart == TouchGestureStart.MULTI_TOUCH || !shouldStart) {
+            if (!shouldStart) {
                 return@awaitEachGesture
             }
 
             var selectionStarted = false
+            var gestureCompleted = false
             try {
                 var anchor = currentIndexAt(down.position)
                 currentOnStart()
@@ -249,25 +264,54 @@ private fun dragSelect(
                 }
                 val additiveMouseRange = down.type == PointerType.Mouse && mouseDragAddsToSelection
                 if (selectionAnchor != null) {
-                    activeAnchor = selectionAnchor
+                    // The anchor's identity for this drag is its stable item KEY
+                    // (the lazy item key), captured now; every later paint re-resolves
+                    // the anchor index from that key against the visible items, so a
+                    // dataset shift under the drag cannot silently move the anchor to
+                    // a different item.
+                    activeAnchorKey = currentAnchorKeyAt(selectionAnchor)
                     // Desktop drag-to-select is always additive when opted in. Starting on an
                     // already-selected row must not invert the gesture and erase the range.
                     // Touch long-press keeps its previous selected/unselected toggle semantics.
                     activeShouldSelect = additiveMouseRange || !currentIsSelected(selectionAnchor)
-                    // The initial position is the anchor's own press point, so the
-                    // center-crossing end test resolves it back to the anchor itself;
-                    // routing touch through it keeps every painted end consistent.
-                    val current = if (down.type == PointerType.Touch) {
-                        currentEndIndexAt(initialPosition, selectionAnchor) ?: selectionAnchor
-                    } else {
-                        initialIndex ?: selectionAnchor
+
+                    // (a) ENDPOINT FILL, committed at entry. Touch only: a long-press
+                    // on an unselected item while a selection exists fills the closed
+                    // interval to the nearest selected neighbours, add-only. The fill
+                    // is applied onto the snapshot base the call site just captured,
+                    // then committed by ending and re-starting the range session, so
+                    // the slide-paint below snapshots the filled selection and a
+                    // retreat can never un-fill it. One re-entrancy guard: the flag
+                    // stays set for the whole fill/commit/re-snapshot sequence.
+                    if (down.type == PointerType.Touch && activeShouldSelect &&
+                        !endpointFillApplying
+                    ) {
+                        val snapshot = selectedIndicesSnapshot(
+                            totalItemCount = currentTotalItemCount(),
+                            isSelected = currentIsSelected
+                        )
+                        val fillRange = endpointFillRange(snapshot, selectionAnchor)
+                        if (fillRange != null && fillRange != selectionAnchor..selectionAnchor) {
+                            endpointFillApplying = true
+                            try {
+                                currentOnRange(fillRange, true)
+                                currentOnEnd()
+                                currentOnStart()
+                            } finally {
+                                endpointFillApplying = false
+                            }
+                        }
                     }
+
+                    activeAnchor = selectionAnchor
+                    val current = initialIndex ?: selectionAnchor
                     currentOnRange(
                         dragSelectionRange(selectionAnchor, current),
                         activeShouldSelect
                     )
                 } else {
                     activeAnchor = -1
+                    activeAnchorKey = null
                     activeShouldSelect = true
                 }
 
@@ -275,27 +319,22 @@ private fun dragSelect(
                 // awaitMouseDragStart(). It may be the last movement before release,
                 // so initialize edge scrolling here rather than waiting for another event.
                 if (mouseDragStart != null) {
-                    autoScroll = edgeScroll(
+                    autoScroll = edgeScrollAmount(
                         initialPosition.y,
                         size.height,
-                        edgePx,
                         maxScrollPx
                     )
                 }
 
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
-                    if (down.type == PointerType.Touch && currentMultiTouchEnabled) {
-                        val additionalTouches = event.changes.filter {
-                            it.id != down.id &&
-                                    it.type == PointerType.Touch &&
-                                    it.pressed &&
-                                    !it.previousPressed
-                        }
-                        additionalTouches.mapNotNull { currentIndexAt(it.position) }
-                            .distinct()
-                            .forEach(currentOnMultiTouchSelect)
-                        additionalTouches.forEach { it.consume() }
+                    // Scroll ownership + multi-touch rule: once a drag is running,
+                    // every OTHER pointer's changes are fully consumed and ignored.
+                    // A second finger can therefore never reach a row's click
+                    // handling and silently select (or open) the item under it, and
+                    // no pointer but the auto-scroller can move the list.
+                    event.changes.forEach { change ->
+                        if (change.id != down.id) change.consume()
                     }
                     val change = event.changes.fastFirstOrNull { it.id == down.id } ?: break
                     val released = !change.pressed
@@ -304,13 +343,16 @@ private fun dragSelect(
                     // For the other surfaces (Files above all) the lift-off point of a
                     // hold is thumb-peel noise, not a drag endpoint: a thumb resting in
                     // the anchor row's lower half peels downward as it lifts, and the
-                    // release event can land past the next row's center, adding that
-                    // row to a selection the user never dragged over. Painting it made
-                    // a plain hold-and-lift select the row under the anchor. Drags on
-                    // these surfaces are painted from move events and the per-frame
-                    // loop above, so the gesture's last move position is its final
-                    // range and the release adds nothing.
-                    if (released && !processReleasePosition) break
+                    // release event can land in the next row, adding that row to a
+                    // selection the user never dragged over. Painting it made a plain
+                    // hold-and-lift select the row under the anchor. Drags on these
+                    // surfaces are painted from move events and the per-frame loop
+                    // above, so the gesture's last move position is its final range
+                    // and the release adds nothing.
+                    if (released && !processReleasePosition) {
+                        gestureCompleted = true
+                        break
+                    }
                     if (!released) change.consume()
 
                     // For callers that opted into release processing, the release event
@@ -319,36 +361,45 @@ private fun dragSelect(
                     // deselect drags.
                     val position = clampPosition(change.position)
                     latestPointerPosition = position
-                    // Once the anchor is known, touch resolves the range end with
-                    // center-crossing hit testing (see endIndexAt): a finger resting
-                    // in the anchor row, or drifted just past its boundary during the
-                    // hold, keeps the end on the anchor instead of also painting the
-                    // next row. Before an anchor exists (a press that started in a
-                    // gap) and for mouse drags, plain bounds hit testing applies.
-                    val knownAnchor = anchor
-                    val current = if (knownAnchor != null && down.type == PointerType.Touch) {
-                        currentEndIndexAt(position, knownAnchor)
-                    } else {
-                        currentIndexAt(position)
+                    // Plain BOUNDS hit testing for the range end: the item whose
+                    // bounds contain the finger. No centre-crossing test — entry is
+                    // slop-guarded, so a stationary hold stays inside the anchor row
+                    // and paints it alone, and a slide paints the row actually under
+                    // the finger with no half-row lag in either direction.
+                    val knownAnchor = anchor?.let {
+                        resolveAnchorIndex(it, activeAnchorKey, currentVisibleKeys())
                     }
+                    val current = currentIndexAt(position)
                     if (current != null) {
-                        val start = anchor ?: current.also {
+                        val start = knownAnchor ?: current.also {
                             anchor = it
                             activeAnchor = it
+                            activeAnchorKey = currentAnchorKeyAt(it)
                             activeShouldSelect =
                                 additiveMouseRange || !currentIsSelected(it)
                         }
                         currentOnRange(dragSelectionRange(start, current), activeShouldSelect)
                     }
-                    if (released) break
-                    autoScroll = edgeScroll(change.position.y, size.height, edgePx, maxScrollPx)
+                    if (released) {
+                        gestureCompleted = true
+                        break
+                    }
+                    autoScroll = edgeScrollAmount(change.position.y, size.height, maxScrollPx)
                 }
             } finally {
                 // Always release the selection/auto-scroll state if the pointer gesture is
-                // cancelled by focus changes, recomposition, or navigation.
+                // cancelled by focus changes, recomposition, or navigation. A gesture
+                // that did NOT complete normally (no release seen) is a CANCEL: the
+                // provisional range is discarded by re-applying an empty range onto
+                // the drag-start snapshot base the call sites hold, which restores
+                // the snapshot exactly, before the session is ended.
+                if (selectionStarted && !gestureCompleted) {
+                    currentOnRange(IntRange.EMPTY, activeShouldSelect)
+                }
                 autoScroll = 0f
                 touchPainting = false
                 activeAnchor = -1
+                activeAnchorKey = null
                 latestPointerPosition = null
                 if (selectionStarted) currentOnEnd()
             }
@@ -359,7 +410,7 @@ private fun dragSelect(
 /**
  * Plain bounds hit testing for grids: the item whose bounds contain [offset], or — when
  * [resolveNearest] is set — the nearest visible item, so drags keep resolving through
- * spacing and content padding. Used for anchors and for mouse drags.
+ * spacing and content padding. Used for anchors and for range ends alike.
  */
 private fun gridItemAt(
     gridState: LazyGridState,
@@ -394,44 +445,6 @@ private fun gridItemAt(
     }
 }
 
-/**
- * Center-crossing hit testing for the END of a touch-painted grid range. The candidate is
- * the bounds (or nearest) item under the finger, but it only becomes the range end once
- * the finger has crossed its center in the direction away from the anchor; until then the
- * end stays one item back. A stationary hold inside the anchor item therefore resolves to
- * the anchor alone, and a slow slide extends the range one deliberate row at a time. While
- * edge auto-scroll moves items under a stationary finger, each arriving item's center
- * sweeps past the finger in turn, so the range keeps extending exactly as before.
- */
-private fun gridEndIndexAt(
-    gridState: LazyGridState,
-    offset: Offset,
-    anchorIndex: Int,
-    resolveNearest: Boolean
-): Int? {
-    val candidate = gridItemAt(gridState, offset, resolveNearest) ?: return null
-    if (anchorIndex < 0 || candidate.index == anchorIndex) return candidate.index
-    val anchorItem = gridState.layoutInfo.visibleItemsInfo
-        .fastFirstOrNull { it.index == anchorIndex }
-    val centerX = candidate.offset.x + candidate.size.width / 2
-    val centerY = candidate.offset.y + candidate.size.height / 2
-    // Center-crossing compares in the items' coordinate space (see gridItemAt).
-    val pointY = offset.y - gridState.layoutInfo.beforeContentPadding
-    val crossed = when {
-        anchorItem != null && candidate.offset.y > anchorItem.offset.y -> pointY >= centerY
-        anchorItem != null && candidate.offset.y < anchorItem.offset.y -> pointY <= centerY
-        anchorItem == null && candidate.index > anchorIndex -> pointY >= centerY
-        anchorItem == null && candidate.index < anchorIndex -> pointY <= centerY
-        candidate.index > anchorIndex -> offset.x >= centerX
-        else -> offset.x <= centerX
-    }
-    return when {
-        crossed -> candidate.index
-        candidate.index > anchorIndex -> candidate.index - 1
-        else -> candidate.index + 1
-    }
-}
-
 /** Plain bounds hit testing for lists; see [gridItemAt]. */
 private fun listItemAt(
     listState: LazyListState,
@@ -454,27 +467,6 @@ private fun listItemAt(
         }
     } else {
         null
-    }
-}
-
-/** Center-crossing hit testing for the END of a touch-painted list range; see [gridEndIndexAt]. */
-private fun listEndIndexAt(
-    listState: LazyListState,
-    offset: Offset,
-    anchorIndex: Int,
-    resolveNearest: Boolean
-): Int? {
-    val candidate = listItemAt(listState, offset, resolveNearest) ?: return null
-    if (anchorIndex < 0 || candidate.index == anchorIndex) return candidate.index
-    val centerY = candidate.offset + candidate.size / 2
-    // Center-crossing compares in the items' coordinate space (see listItemAt).
-    val y = offset.y - listState.layoutInfo.beforeContentPadding
-    return when {
-        candidate.index > anchorIndex ->
-            if (y >= centerY) candidate.index else candidate.index - 1
-
-        y <= centerY -> candidate.index
-        else -> candidate.index + 1
     }
 }
 
@@ -526,53 +518,12 @@ private suspend fun AwaitPointerEventScope.awaitMouseDragStart(
     }
 }
 
-private enum class TouchGestureStart {
-    LONG_PRESS,
-    MULTI_TOUCH,
-    CANCELLED
-}
-
 /**
- * A normal first tap remains untouched. When another finger joins before long-press or scrolling,
- * select the items beneath all currently pressed fingers and consume those presses so the tile's
- * ordinary open action cannot also fire.
- */
-private suspend fun AwaitPointerEventScope.awaitLongPressOrMultiTouch(
-    down: PointerInputChange,
-    indexAt: (Offset) -> Int?,
-    onSelectIndex: (Int) -> Unit
-): TouchGestureStart = try {
-    withTimeout(viewConfiguration.longPressTimeoutMillis) {
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Initial)
-            val anchor = event.changes.fastFirstOrNull { it.id == down.id }
-                ?: return@withTimeout TouchGestureStart.CANCELLED
-            if (!anchor.pressed ||
-                (anchor.position - down.position).getDistance() > viewConfiguration.touchSlop
-            ) {
-                return@withTimeout TouchGestureStart.CANCELLED
-            }
-            val activeTouches = event.changes.filter {
-                it.type == PointerType.Touch && it.pressed
-            }
-            if (activeTouches.size >= 2) {
-                activeTouches.mapNotNull { indexAt(it.position) }
-                    .distinct()
-                    .forEach(onSelectIndex)
-                activeTouches.forEach { it.consume() }
-                return@withTimeout TouchGestureStart.MULTI_TOUCH
-            }
-        }
-        @Suppress("UNREACHABLE_CODE")
-        TouchGestureStart.CANCELLED
-    }
-} catch (_: PointerEventTimeoutCancellationException) {
-    TouchGestureStart.LONG_PRESS
-}
-
-/**
- * Consumes nothing while waiting, so the item still gets its long press; moving past touch slop
- * means a scroll.
+ * Consumes nothing of the primary pointer while waiting, so the item still gets its
+ * long press; moving past touch slop means a scroll and cancels the entry — a finger
+ * that slides before the timeout NEVER anchors. Any additional touch pointer that
+ * lands while waiting is consumed and ignored, so it cannot reach a row's click
+ * handling and silently select the item under it before the drag even starts.
  */
 private suspend fun AwaitPointerEventScope.awaitLongPress(down: PointerInputChange): Boolean =
     try {
@@ -580,6 +531,11 @@ private suspend fun AwaitPointerEventScope.awaitLongPress(down: PointerInputChan
             var held = true
             while (held) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
+                event.changes.forEach { change ->
+                    if (change.id != down.id && change.type == PointerType.Touch) {
+                        change.consume()
+                    }
+                }
                 val change = event.changes.fastFirstOrNull { it.id == down.id }
                 held = change != null && change.pressed &&
                         (change.position - down.position).getDistance() <= viewConfiguration.touchSlop
@@ -590,14 +546,28 @@ private suspend fun AwaitPointerEventScope.awaitLongPress(down: PointerInputChan
         true
     }
 
-private fun edgeScroll(y: Float, viewportHeight: Int, edgePx: Float, maxScrollPx: Float): Float =
-    when {
-        y < edgePx -> -((edgePx - y) / edgePx).coerceIn(0f, 1f) * maxScrollPx
-        y > viewportHeight - edgePx ->
-            ((y - (viewportHeight - edgePx)) / edgePx).coerceIn(0f, 1f) * maxScrollPx
+/**
+ * Edge auto-scroll amount for one frame. The scroll zone is [EDGE_ZONE_RATIO] (12.5%)
+ * of the viewport height at each edge; inside a zone the per-frame step is
+ * [maxScrollPx] × depthRatio^10, clamped to [maxScrollPx] — near-zero at zone entry,
+ * maximum only at the very edge. Outside the zones the amount is 0. The frame loop
+ * re-applies this every frame while the finger is parked in a zone, and each frame's
+ * range re-application extends the range to whatever item has scrolled under the
+ * parked finger.
+ */
+internal fun edgeScrollAmount(y: Float, viewportHeight: Int, maxScrollPx: Float): Float {
+    if (viewportHeight <= 0 || maxScrollPx <= 0f) return 0f
+    val zone = viewportHeight * EDGE_ZONE_RATIO
+    if (zone <= 0f) return 0f
+    return when {
+        y < zone -> -maxScrollPx * ((zone - y) / zone).coerceIn(0f, 1f).pow(EDGE_CURVE_EXPONENT)
+        y > viewportHeight - zone ->
+            maxScrollPx * ((y - (viewportHeight - zone)) / zone).coerceIn(0f, 1f)
+                .pow(EDGE_CURVE_EXPONENT)
 
         else -> 0f
     }
+}
 
 /**
  * Inclusive range between an anchor and the current pointer item. min/max makes
@@ -606,5 +576,99 @@ private fun edgeScroll(y: Float, viewportHeight: Int, edgePx: Float, maxScrollPx
 internal fun dragSelectionRange(anchorIndex: Int, currentIndex: Int): IntRange =
     minOf(anchorIndex, currentIndex)..maxOf(anchorIndex, currentIndex)
 
-private val EDGE_SIZE = 88.dp
+/**
+ * The endpoint-fill interval for [target] against the committed [selected] set, or
+ * null when no fill applies (nothing selected, or the target is already selected).
+ * The bounds are the nearest selected index on either side of the target; a side
+ * with no selected neighbour is bounded by the target itself. Filling this closed
+ * interval is add-only — see [endpointFillSelection].
+ */
+internal fun endpointFillRange(selected: Set<Int>, target: Int): IntRange? {
+    if (selected.isEmpty() || target in selected) return null
+    val lower = selected.filter { it < target }.maxOrNull() ?: target
+    val upper = selected.filter { it > target }.minOrNull() ?: target
+    return lower..upper
+}
+
+/** [selected] with the endpoint-fill interval for [target] added; never removes. */
+internal fun endpointFillSelection(selected: Set<Int>, target: Int): Set<Int> {
+    val range = endpointFillRange(selected, target) ?: return selected
+    return selected + range.toSet()
+}
+
+/** The committed selection as a set of indices, probed through [isSelected]. */
+internal fun selectedIndicesSnapshot(totalItemCount: Int, isSelected: (Int) -> Boolean): Set<Int> =
+    (0 until totalItemCount.coerceAtLeast(0)).filterTo(mutableSetOf()) { isSelected(it) }
+
+/**
+ * Re-resolves the anchor index from its stable item [anchorKey] against the visible
+ * items' (index, key) pairs. If the item currently at [anchorIndex] still carries
+ * the anchor key, the anchor is unchanged; if the key now sits at another visible
+ * index (the dataset shifted under the drag), that index is the anchor; if the key
+ * is not visible, the last known index is kept.
+ */
+internal fun resolveAnchorIndex(
+    anchorIndex: Int,
+    anchorKey: Any?,
+    visibleKeys: List<Pair<Int, Any>>
+): Int {
+    if (anchorKey == null) return anchorIndex
+    if (visibleKeys.any { it.first == anchorIndex && it.second == anchorKey }) return anchorIndex
+    return visibleKeys.firstOrNull { it.second == anchorKey }?.first ?: anchorIndex
+}
+
+/**
+ * The slide-painting state machine, in index space: a drag-start [snapshot] of the
+ * committed selection, a stable [anchorIndex], the anchor's target state, and the
+ * provisional range. The painted selection is a PURE function of these — never an
+ * accumulation of toggles — so retreating the finger restores every row that leaves
+ * the provisional range to its snapshot state, and [cancel] returns the snapshot
+ * untouched.
+ */
+internal class ProvisionalDragSelection(
+    val snapshot: Set<Int>,
+    val anchorIndex: Int,
+    val shouldSelect: Boolean
+) {
+    var provisionalRange: IntRange = anchorIndex..anchorIndex
+        private set
+
+    var isClosed: Boolean = false
+        private set
+
+    /** Moves the provisional end to [currentIndex]; returns the painted selection. */
+    fun paintTo(currentIndex: Int): Set<Int> {
+        check(!isClosed) { "drag already closed" }
+        provisionalRange = dragSelectionRange(anchorIndex, currentIndex)
+        return painted()
+    }
+
+    /** Snapshot with the provisional range layered on. */
+    fun painted(): Set<Int> =
+        if (shouldSelect) {
+            snapshot + provisionalRange.toSet()
+        } else {
+            snapshot - provisionalRange.toSet()
+        }
+
+    /** Release: the painted selection becomes the committed selection. */
+    fun commit(): Set<Int> {
+        isClosed = true
+        return painted()
+    }
+
+    /** Cancel: the provisional range is discarded; the snapshot is restored. */
+    fun cancel(): Set<Int> {
+        isClosed = true
+        return snapshot
+    }
+}
+
+/** Zone height per edge, as a fraction of the viewport height (SelectionTracker form). */
+internal const val EDGE_ZONE_RATIO = 0.125f
+
+/** Depth-curve exponent for the edge auto-scroll step (SelectionTracker form). */
+internal const val EDGE_CURVE_EXPONENT = 10
+
+/** Maximum edge auto-scroll step per frame; the curve scales this down inside the zone. */
 private val SCROLL_PER_FRAME = 10.dp
