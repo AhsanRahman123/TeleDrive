@@ -190,10 +190,25 @@ class PreviewViewModel(
 
     init {
         viewModelScope.launch {
+            // vc193 Item 1c: this load runs uncaught in viewModelScope — a
+            // tangled row (foreign chatId, dead folderId) that makes the file
+            // or sibling load throw would kill the whole process on open.
+            // Degrade to the same closed state a missing target already uses.
+            try {
+                loadInitial()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(closed = true) }
+            }
+        }
+    }
+
+    private suspend fun loadInitial() {
             val target = fileRepository.getFile(route.fileId)
             if (target == null) {
                 _uiState.update { it.copy(closed = true) }
-                return@launch
+                return
             }
             val prefs = settingsRepository.preferences.first()
             val categories = route.categories
@@ -261,7 +276,6 @@ class PreviewViewModel(
                     ready = true
                 )
             }
-        }
     }
 
     // ---- Note 37: embedded lyrics --------------------------------------

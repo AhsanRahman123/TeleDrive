@@ -21,6 +21,7 @@ import com.drdisagree.teledrive.data.mapper.toDomain
 import com.drdisagree.teledrive.domain.model.TrashItem
 import com.drdisagree.teledrive.domain.repository.TransferRepository
 import com.drdisagree.teledrive.domain.repository.TrashRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -123,7 +124,35 @@ class TrashRepositoryImpl(
         if (anyRepaired) markFolderStateDirty()
     }
 
-    override suspend fun restoreFiles(ids: List<String>): AppResult<Unit> {
+    /**
+     * vc193 Item 1c: the trash ViewModels launch these actions expecting only
+     * an AppResult back — an exception escaping the repository would kill the
+     * process from inside viewModelScope. A row tangled across chats (foreign
+     * chatId, dead preTrashFolderId, half-cleared binding) must degrade to the
+     * partial-failure message the UI already renders, never to a crash. Only
+     * the action entry points are guarded; nothing inside is re-ordered.
+     */
+    private suspend fun <T> guardTrashAction(
+        action: String,
+        block: suspend () -> AppResult<T>
+    ): AppResult<T> = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: TelegramException) {
+        AppResult.Failure(
+            if (e.isRateLimit) AppError.RateLimited(e.retryAfterSeconds ?: 0)
+            else AppError.TelegramError(e.code, e.message)
+        )
+    } catch (e: Exception) {
+        SafeLog.w(TAG, "Trash $action failed", e)
+        AppResult.Failure(AppError.Unknown(e.message))
+    }
+
+    override suspend fun restoreFiles(ids: List<String>): AppResult<Unit> =
+        guardTrashAction("restore files") { restoreFilesGuarded(ids) }
+
+    private suspend fun restoreFilesGuarded(ids: List<String>): AppResult<Unit> {
         if (ids.isEmpty()) return AppResult.Success(Unit)
         val entities = ids.chunked(SQL_BATCH).flatMap { fileDao.byIds(it) }
         entities.mapNotNull { it.preTrashFolderId }.distinct().forEach { restoreAncestors(it) }
@@ -140,7 +169,10 @@ class TrashRepositoryImpl(
         return AppResult.Success(Unit)
     }
 
-    override suspend fun restoreFolder(id: String): AppResult<Unit> {
+    override suspend fun restoreFolder(id: String): AppResult<Unit> =
+        guardTrashAction("restore folder") { restoreFolderGuarded(id) }
+
+    private suspend fun restoreFolderGuarded(id: String): AppResult<Unit> {
         val folderIds = collectTrashedDescendantFolderIds(id)
         val fileIds = fileDao.trashedInFolders(folderIds, activeChannel.id()).map { it.id }
         val restoredAt = System.currentTimeMillis()
@@ -155,7 +187,10 @@ class TrashRepositoryImpl(
         return AppResult.Success(Unit)
     }
 
-    override suspend fun deleteFilesPermanently(ids: List<String>): AppResult<Unit> {
+    override suspend fun deleteFilesPermanently(ids: List<String>): AppResult<Unit> =
+        guardTrashAction("delete files permanently") { deleteFilesPermanentlyGuarded(ids) }
+
+    private suspend fun deleteFilesPermanentlyGuarded(ids: List<String>): AppResult<Unit> {
         if (ids.isEmpty()) return AppResult.Success(Unit)
         transferRepository.cancelForFiles(ids)
         val entities = ids.chunked(SQL_BATCH).flatMap { fileDao.byIds(it) }
@@ -221,7 +256,10 @@ class TrashRepositoryImpl(
         return AppResult.Success(Unit)
     }
 
-    override suspend fun deleteFolderPermanently(id: String): AppResult<Unit> {
+    override suspend fun deleteFolderPermanently(id: String): AppResult<Unit> =
+        guardTrashAction("delete folder permanently") { deleteFolderPermanentlyGuarded(id) }
+
+    private suspend fun deleteFolderPermanentlyGuarded(id: String): AppResult<Unit> {
         val folderIds = collectTrashedDescendantFolderIds(id)
         val chatId = activeChannel.id()
         val fileIds = fileDao.trashedInFolders(folderIds, chatId).map { it.id }
@@ -248,7 +286,10 @@ class TrashRepositoryImpl(
         secureFileDeleter.delete(file)
     }
 
-    override suspend fun emptyTrash(): AppResult<Unit> {
+    override suspend fun emptyTrash(): AppResult<Unit> =
+        guardTrashAction("empty trash") { emptyTrashGuarded() }
+
+    private suspend fun emptyTrashGuarded(): AppResult<Unit> {
         val chatId = activeChannel.id()
         val files = fileDao.trashInChat(chatId)
         SafeLog.d(TAG, "Emptying trash: ${files.size} files")

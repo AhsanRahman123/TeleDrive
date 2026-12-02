@@ -519,11 +519,17 @@ class SyncRepositoryImpl(
                     manifest.folderId,
                     chatId = chatId
                 ).also { created ->
-                    SafeLog.d(
-                        TAG,
-                        "Message $messageId recreated its folder path as $created " +
-                                "(part ${manifest.partIndex} of ${manifest.partCount})"
-                    )
+                    // vc193 Item 1c: a blank path legitimately resolves to
+                    // root (null) for root-level files; logging it on every
+                    // full sync drowned the field logs in noise. Only a
+                    // non-blank path that had to be recreated is news.
+                    if (manifest.folderPath.isNotBlank()) {
+                        SafeLog.d(
+                            TAG,
+                            "Message $messageId recreated its folder path as $created " +
+                                    "(part ${manifest.partIndex} of ${manifest.partCount})"
+                        )
+                    }
                 }
         }
         cache[manifest.folderPath] = resolved
@@ -576,18 +582,48 @@ class SyncRepositoryImpl(
         // chat's file, however it was matched (manifest id / unique id).
         // Rebuilding it from this document would re-stamp its chatId with
         // this chat — the exact wrong-address rewrite behind the stuck
-        // restore queue. Leave the row untouched; the publish self-heal is
-        // the one sanctioned re-pointer, and it demands caption proof.
+        // restore queue. The publish self-heal is the one sanctioned
+        // re-pointer, and it demands caption proof.
+        //
+        // vc193 Item 1c: S1 PRESERVED such rows untouched, forever — the
+        // field DB's cross-chat-tangled rows survived every sync and stayed
+        // loaded traps for the folder / Preview / trash seams. Repair
+        // instead, in the safe direction only: never re-point the row at
+        // this document (that would be stealing it on suspicion), but clear
+        // its stale remote binding with the same partition finishSync's
+        // prune applies — a row with a local copy is detached (local row
+        // intact, binding cleared, so a later pass can re-home it by
+        // manifest identity); a remote-only row is removed (a later pass
+        // re-indexes the scanned chat's own document fresh). A row with a
+        // publish in flight is exempt: the self-heal owns it and detaching
+        // would strand the publish.
         if (existing != null && existing.chatId != null &&
             existing.chatId != document.chatId && existing.messageId != null
         ) {
+            if (existing.pendingPublish) {
+                SafeLog.w(
+                    TAG,
+                    "Reconcile skipped file ${existing.id}: bound to chat " +
+                        "${existing.chatId} message ${existing.messageId}, document is in " +
+                        "chat ${document.chatId}; publish in flight, preserving the row"
+                )
+                return ReconcileResult.UNCHANGED
+            }
             SafeLog.w(
                 TAG,
-                "Reconcile skipped file ${existing.id}: bound to chat " +
+                "Reconcile repairing file ${existing.id}: bound to chat " +
                     "${existing.chatId} message ${existing.messageId}, document is in " +
-                    "chat ${document.chatId}; preserving the row's own chatId"
+                    "chat ${document.chatId}; clearing the stale remote binding"
             )
-            return ReconcileResult.UNCHANGED
+            // Inline the detach() partition rather than calling detach():
+            // reconcile already runs inside the caller's transaction, and
+            // detach() would open a nested one.
+            if (existing.localPath == null) {
+                fileDao.deleteByIds(listOf(existing.id))
+            } else {
+                fileDao.detachRemote(existing.id)
+            }
+            return ReconcileResult.UPDATED
         }
 
         val publishedBase = FileBase.fromText(existing?.remoteBase)
@@ -654,7 +690,13 @@ class SyncRepositoryImpl(
             // root, and a remote move back to root must still apply.
             else -> resolveFolder(manifest, folderCache, document.chatId, document.messageId)
                 ?: existing?.folderId?.takeIf {
-                    manifest.folderId != null || manifest.folderPath.isNotBlank()
+                    // vc193 Item 1c: the fallback must pass the same existence
+                    // check the laterPart branch applies — an existing folderId
+                    // naming a folder that is gone (or owned by another chat)
+                    // is unresolved, not a placement: keeping it would leave
+                    // the row pointing at a ghost folder no listing can reach.
+                    (manifest.folderId != null || manifest.folderPath.isNotBlank()) &&
+                        folderPathResolver.exists(it, document.chatId)
                 }
         }
         val folderTrashedAt = folderId?.let { folderDao.byId(it)?.trashedAt }

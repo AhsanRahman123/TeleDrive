@@ -337,12 +337,22 @@ class FilesViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FilesUiState())
 
     private suspend fun breadcrumbsFor(folder: DriveFolder?): List<FolderCrumb> {
+        // vc193 Item 1c: this runs inside the uiState combine — a folder whose
+        // parent chain hits a tangled/deleted row mid-walk must not take the
+        // whole Files screen down with it. Degrade to the root-only trail;
+        // the folder's own contents still load through the paging source.
         val trail = ArrayDeque<FolderCrumb>()
         var current = folder
         var guard = 0
-        while (current != null && guard++ < MAX_BREADCRUMB_DEPTH) {
-            trail.addFirst(FolderCrumb(current.id, UiText.Plain(current.name)))
-            current = current.parentId?.let { fileRepository.getFolder(it) }
+        try {
+            while (current != null && guard++ < MAX_BREADCRUMB_DEPTH) {
+                trail.addFirst(FolderCrumb(current.id, UiText.Plain(current.name)))
+                current = current.parentId?.let { fileRepository.getFolder(it) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            trail.clear()
         }
         trail.addFirst(FolderCrumb(null, UiText.Resource(Res.string.files_root_name)))
         return trail.toList()
