@@ -41,6 +41,15 @@ val sharedUiModule = module {
     // no definitions of their own.
     single<OnlineLyricsCache> { FileOnlineLyricsCache(get<AppStoragePaths>()) }
     single<OnlineLyricsSource> { LrcLibSource() }
+    // vc194 Item 1: OnlineLyricsLookup's constructor takes
+    // List<OnlineLyricsSource>; Koin does NOT synthesise a List definition
+    // from the single OnlineLyricsSource binding, so without this line the
+    // lookup singleton — and with it the PreviewViewModel factory — failed
+    // at runtime with "No definition found for type 'java.util.List'"
+    // (vc193 field crash on any file press). Koin verify() does not model
+    // List constructor parameters, which is why CI stayed green vc191–193;
+    // KoinGraphConstructionTest now constructs the graph at runtime.
+    single<List<OnlineLyricsSource>> { listOf(get<OnlineLyricsSource>()) }
     singleOf(::OnlineLyricsLookup)
     singleOf(::FileClipboard)
     viewModelOf(::AppViewModel)
