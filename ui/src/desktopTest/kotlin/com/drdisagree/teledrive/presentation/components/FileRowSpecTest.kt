@@ -1,8 +1,8 @@
 package com.drdisagree.teledrive.presentation.components
 
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertTrue
+import org.junit.Test
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 
 /**
  * vc189 Note 40: the Files LIST and DETAILS densities must stay different.

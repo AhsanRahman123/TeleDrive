@@ -153,7 +153,8 @@ class AlbumSelectionPointerTest {
 
         // One tap on the selected album unselects it.
         rule.onNodeWithTag("album-card-folder-0").performTouchInput {
-            click(center)
+            down(center)
+            up()
         }
         rule.waitForIdle()
         assertEquals(emptySet<String>(), albumSelection)
@@ -161,7 +162,8 @@ class AlbumSelectionPointerTest {
 
         // A tap with nothing selected opens the album instead.
         rule.onNodeWithTag("album-card-folder-1").performTouchInput {
-            click(center)
+            down(center)
+            up()
         }
         rule.waitForIdle()
         assertEquals(listOf("folder-1"), opened)

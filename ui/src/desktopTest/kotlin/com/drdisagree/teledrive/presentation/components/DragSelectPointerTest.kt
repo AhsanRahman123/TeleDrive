@@ -928,13 +928,15 @@ class DragSelectPointerTest {
         rule.waitForIdle()
 
         // Selection active ({0}): tapping folder row 2 toggles it IN.
-        rule.onNodeWithTag("picker-tap-row-2").performTouchInput { click(center) }
+        rule.onNodeWithTag("picker-tap-row-2").performTouchInput { down(center)
+            up() }
         rule.waitForIdle()
         assertEquals(setOf(0, 2), selected)
         assertEquals(0, navigated)
 
         // Tapping the selected folder row 0 toggles it OUT — still no navigation.
-        rule.onNodeWithTag("picker-tap-row-0").performTouchInput { click(center) }
+        rule.onNodeWithTag("picker-tap-row-0").performTouchInput { down(center)
+            up() }
         rule.waitForIdle()
         assertEquals(setOf(2), selected)
         assertEquals(0, navigated)
@@ -942,7 +944,8 @@ class DragSelectPointerTest {
         // Control: with the selection cleared, a folder tap navigates again.
         rule.runOnIdle { selected = emptySet() }
         rule.waitForIdle()
-        rule.onNodeWithTag("picker-tap-row-1").performTouchInput { click(center) }
+        rule.onNodeWithTag("picker-tap-row-1").performTouchInput { down(center)
+            up() }
         rule.waitForIdle()
         assertEquals(1, navigated)
         assertEquals(emptySet<Int>(), selected)

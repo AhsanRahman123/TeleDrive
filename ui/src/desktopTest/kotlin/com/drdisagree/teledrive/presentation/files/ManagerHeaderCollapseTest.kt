@@ -1,8 +1,8 @@
 package com.drdisagree.teledrive.presentation.files
 
-import kotlin.test.Test
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
+import org.junit.Test
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 
 /** vc191 Note 4: the manager control header yields on genuine scroll only. */
 class ManagerHeaderCollapseTest {

@@ -1,7 +1,7 @@
 package com.drdisagree.teledrive.presentation.transfers
 
-import kotlin.test.Test
-import kotlin.test.assertEquals
+import org.junit.Test
+import org.junit.Assert.assertEquals
 
 /** vc189 Note 8: the lift counter behind the strip's displacement in Files. */
 class SelectionBarPresenceTest {
