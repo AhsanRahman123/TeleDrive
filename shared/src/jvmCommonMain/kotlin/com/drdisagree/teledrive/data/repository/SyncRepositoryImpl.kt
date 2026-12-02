@@ -442,12 +442,17 @@ class SyncRepositoryImpl(
         // message id (the accumulated damage the merge sweep collapses); when they
         // do, a row carrying a manifest baseline wins the map slot, as it is the
         // most complete representative of the message.
+        // vc191 S1: the map stays keyed by (chatId, messageId). Message ids
+        // are per-chat — flattening to messageId alone let a row bound to a
+        // message in one channel be matched to the same-numbered message in
+        // another, and reconcile then re-stamped the row with the scanned
+        // chat (the wrong-chatId shape behind the stuck 129).
         val byMessageId = documents.groupBy { it.chatId }
             .flatMap { (chatId, chatDocuments) ->
                 fileDao.byMessageIds(chatId, chatDocuments.map { it.messageId }.distinct())
             }
             .sortedBy { it.remoteBase != null }
-            .associateBy { it.messageId!! }
+            .associateBy { it.chatId!! to it.messageId!! }
         val parts = if (fileIds.isEmpty()) emptyList() else filePartDao.partsOfAll(fileIds)
         return KnownRows(
             manifests = manifests,
@@ -547,7 +552,7 @@ class SyncRepositoryImpl(
         // message, so an orphan whose content duplicates its source's could never
         // match the row a previous pass created for it and was re-inserted fresh,
         // with a new random id, on every pass forever.
-        val indexedExisting = known.byMessageId[document.messageId]
+        val indexedExisting = known.byMessageId[document.chatId to document.messageId]
             ?: manifest?.let { known.byId[it.fileId] }
             ?: known.byUniqueId[document.uniqueFileId]?.takeIf { row ->
                 // A row bound to a different live message is a duplicate upload of the
@@ -555,13 +560,34 @@ class SyncRepositoryImpl(
                 // document's row. Claiming it deletes the twin's row and rewrites both
                 // rows on every sync, forever. Only adopt a unique-id match when it is
                 // unbound or bound to this very message (a re-registered upload).
-                row.messageId == null || row.messageId == document.messageId
+                // vc191 S1: the binding is the (chatId, messageId) PAIR — the
+                // same message number in another chat is a different message.
+                (row.messageId == null || row.messageId == document.messageId) &&
+                    (row.chatId == null || row.chatId == document.chatId)
             }
         // existingForPage() is read before the page transaction begins. A user can move a
         // file in that gap. Re-read the current row inside the transaction so pendingPublish
         // and the latest folderId cannot be lost to the older sync snapshot.
         val existing = indexedExisting?.let { indexed ->
             fileDao.byId(indexed.id) ?: indexed
+        }
+
+        // vc191 S1: a row already bound to a message in ANOTHER chat is that
+        // chat's file, however it was matched (manifest id / unique id).
+        // Rebuilding it from this document would re-stamp its chatId with
+        // this chat — the exact wrong-address rewrite behind the stuck
+        // restore queue. Leave the row untouched; the publish self-heal is
+        // the one sanctioned re-pointer, and it demands caption proof.
+        if (existing != null && existing.chatId != null &&
+            existing.chatId != document.chatId && existing.messageId != null
+        ) {
+            SafeLog.w(
+                TAG,
+                "Reconcile skipped file ${existing.id}: bound to chat " +
+                    "${existing.chatId} message ${existing.messageId}, document is in " +
+                    "chat ${document.chatId}; preserving the row's own chatId"
+            )
+            return ReconcileResult.UNCHANGED
         }
 
         val publishedBase = FileBase.fromText(existing?.remoteBase)

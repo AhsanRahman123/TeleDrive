@@ -733,6 +733,11 @@ private fun PendingSyncCard(
 ) {
     GroupedList(horizontalPadding = 0.dp) {
         add {
+            // vc191 S1: the two rows must live in a Column. GroupedList puts
+            // each add{} block inside a Surface, whose children stack on top
+            // of each other — the failed-count row was drawn OVER the title
+            // row. Layout only; no size or spacing values changed.
+            Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -790,6 +795,7 @@ private fun PendingSyncCard(
                         Text(stringResource(Res.string.home_retry_failed))
                     }
                 }
+            }
             }
         }
     }

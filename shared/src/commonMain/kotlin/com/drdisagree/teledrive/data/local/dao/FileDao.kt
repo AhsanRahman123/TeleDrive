@@ -207,6 +207,14 @@ interface FileDao {
     @Query("UPDATE files SET chatId = :chatId WHERE chatId IS NULL")
     suspend fun claimUnownedRows(chatId: Long)
 
+    /**
+     * vc191 S1 self-heal: re-point ONE row at the chat where its message was
+     * proven to live (caption manifest matched the file's own id). Only the
+     * chatId changes — messageId and every other field are the file's own.
+     */
+    @Query("UPDATE files SET chatId = :chatId WHERE id = :id")
+    suspend fun repointChat(id: String, chatId: Long)
+
     @Query(
         """SELECT folderId AS folderId, chatId AS chatId FROM files
            WHERE folderId IS NOT NULL AND chatId IS NOT NULL AND trashedAt IS NULL

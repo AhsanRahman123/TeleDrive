@@ -40,7 +40,9 @@ class PublishOutboxDrainer(
     private val manifestPublisher: FileManifestPublisher,
     private val folderStateSynchronizer: FolderStateSynchronizer,
     private val tombstoneDao: FolderTombstoneDao,
-    private val database: TeleDriveDatabase
+    private val database: TeleDriveDatabase,
+    /** vc191 S1: wrong-chatId self-heal; nullable so existing callers/tests keep compiling. */
+    private val chatHealer: ManifestChatHealer? = null
 ) {
 
     /** vc189 Note 1: richer drain result so the worker can tell progress from a stall. */
@@ -121,6 +123,11 @@ class PublishOutboxDrainer(
         // attempt counter grows by at most one per drain and the loop always
         // terminates even when nothing in a batch could be published.
         val attempted = mutableSetOf<String>()
+        // vc191 S1: (file, chat) pairs already probed by the self-heal in
+        // THIS drain. A miss is cached here so a drain never re-probes the
+        // same pair; the set dies with the drain, so the next drain may
+        // probe again (a channel can gain the message in between).
+        val healProbes = java.util.Collections.synchronizedSet(mutableSetOf<Pair<String, Long>>())
         // vc190 Note 9 fix 3 (deadline half): a soft per-drain deadline safely
         // under WorkManager's ~10-minute run limit. Batches of slow 45 s
         // timeouts must end the drain with a recorded outcome (the worker
@@ -165,7 +172,8 @@ class PublishOutboxDrainer(
             attempted += batch.map { it.id }
             onProgress(published.get(), published.get() + fileDao.pendingPublishCount())
             val batchResult = publishBatch(
-                batch, published, isStopped, onProgress, onWaiting, deadlineExceeded
+                batch, published, isStopped, onProgress, onWaiting, deadlineExceeded,
+                healProbes
             )
             permanentFailures += batchResult.permanentFailures
             deferredTotal += batchResult.deferred
@@ -225,7 +233,8 @@ class PublishOutboxDrainer(
         isStopped: () -> Boolean,
         onProgress: suspend (published: Int, total: Int) -> Unit,
         onWaiting: suspend (secondsLeft: Int) -> Unit,
-        deadlineExceeded: () -> Boolean = { false }
+        deadlineExceeded: () -> Boolean = { false },
+        healProbes: MutableSet<Pair<String, Long>> = mutableSetOf()
     ): BatchResult = coroutineScope {
         val slots = Semaphore(MAX_PARALLEL_PUBLISHES)
         // Only drain-wide conditions (transient failure, over-long rate limit,
@@ -334,6 +343,24 @@ class PublishOutboxDrainer(
                                     reportProgress()
                                     return@withPermit
                                 } else if (isPermanent(error)) {
+                                    // vc191 S1 self-heal: the two proven
+                                    // wrong-address rejections first get ONE
+                                    // heal attempt per row per drain — probe
+                                    // the other storage chats for the message
+                                    // carrying this file's manifest, re-point
+                                    // the row, retry the publish once. Only
+                                    // when no chat carries the manifest (or
+                                    // the healed retry also fails) does the
+                                    // row fall through to failure recording.
+                                    if (error is AppError.TelegramError &&
+                                        ChatHealDecision.isHealableFailure(
+                                            error.code, error.message
+                                        ) &&
+                                        healAndRepublish(entity, healProbes)
+                                    ) {
+                                        reportProgress()
+                                        return@withPermit
+                                    }
                                     // vc189 Note 1 fix 1+3: isolate the failure
                                     // to this row. It stays pending with its
                                     // baseline intact, the failure is recorded
@@ -413,6 +440,62 @@ class PublishOutboxDrainer(
             left -= step
         }
         return true
+    }
+
+    /**
+     * vc191 S1: one self-heal attempt for a wrong-address rejection. Probes
+     * via [ManifestChatHealer] (bounded, per-drain miss cache in
+     * [healProbes]); on a proven re-point, retries the publish exactly once
+     * against the healed row and seals it on success. Any failure — no
+     * match, probe error, healed retry rejected — returns false and the
+     * caller records the original permanent failure as before. Never loops:
+     * this runs once per row per drain, inside the row's single attempt.
+     */
+    private suspend fun healAndRepublish(
+        entity: FileEntity,
+        healProbes: MutableSet<Pair<String, Long>>
+    ): Boolean {
+        val healer = chatHealer ?: return false
+        val healed = try {
+            healer.heal(entity, healProbes)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SafeLog.w(TAG, "Heal attempt threw for ${entity.id}; recording the failure", e)
+            return false
+        } ?: return false
+        val retry = try {
+            manifestPublisher.publish(healed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SafeLog.w(
+                TAG,
+                "Healed publish threw for ${healed.id} (chat ${healed.chatId}); " +
+                    "recording the failure",
+                e
+            )
+            return false
+        }
+        return when (retry) {
+            is AppResult.Success -> {
+                clearIfUnchanged(healed, accepted = true)
+                SafeLog.w(
+                    TAG,
+                    "Heal succeeded for ${healed.id}: published in chat ${healed.chatId} " +
+                        "after re-pointing from ${entity.chatId}"
+                )
+                true
+            }
+            is AppResult.Failure -> {
+                SafeLog.w(
+                    TAG,
+                    "Healed publish still rejected for ${healed.id} " +
+                        "(chat ${healed.chatId}): ${retry.error}"
+                )
+                false
+            }
+        }
     }
 
     private suspend fun clearIfUnchanged(published: FileEntity, accepted: Boolean) {
