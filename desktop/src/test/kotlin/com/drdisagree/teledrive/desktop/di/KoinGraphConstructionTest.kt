@@ -1,6 +1,7 @@
 package com.drdisagree.teledrive.desktop.di
 
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModelStore
 import com.drdisagree.teledrive.core.archive.ArchiveDownloadQueueControl
 import com.drdisagree.teledrive.core.archive.ArchiveDownloadReporter
 import com.drdisagree.teledrive.core.archive.LocalArchiveService
@@ -28,6 +29,7 @@ import com.drdisagree.teledrive.core.transfer.TransferScheduler
 import com.drdisagree.teledrive.core.transfer.UploadCopyCleanupService
 import com.drdisagree.teledrive.core.update.UpdateChecker
 import com.drdisagree.teledrive.data.local.dao.CacheDao
+import com.drdisagree.teledrive.data.local.dao.FolderTombstoneDao
 import com.drdisagree.teledrive.data.local.dao.FileDao
 import com.drdisagree.teledrive.data.local.dao.FilePartDao
 import com.drdisagree.teledrive.data.local.dao.FolderDao
@@ -114,6 +116,10 @@ class KoinGraphConstructionTest {
     fun everySharedUiDefinitionConstructsAtRuntime() {
         val app = graphApplication()
         val koin = app.koin
+        // Constructed ViewModels are put in a store and cleared before the
+        // test ends, so no viewModelScope coroutine outlives the test and
+        // leaks into other test classes sharing this JVM.
+        val viewModelStore = ViewModelStore()
 
         // Singletons reachable from the file/media screens.
         assertNotNull(koin.get<RemoteArchiveService>())
@@ -137,23 +143,24 @@ class KoinGraphConstructionTest {
         )
 
         // Every ViewModel factory in the module.
-        assertNotNull(koin.get<AppViewModel>())
-        assertNotNull(koin.get<PreviewViewModel>())
-        assertNotNull(koin.get<ChannelsViewModel>())
-        assertNotNull(koin.get<CollectionViewModel>())
-        assertNotNull(koin.get<FilesViewModel>())
-        assertNotNull(koin.get<FilesWorkspaceViewModel>())
-        assertNotNull(koin.get<GalleryViewModel>())
-        assertNotNull(koin.get<HomeViewModel>())
-        assertNotNull(koin.get<OnboardingViewModel>())
-        assertNotNull(koin.get<NoteEditorViewModel>())
-        assertNotNull(koin.get<ProxyViewModel>())
-        assertNotNull(koin.get<SearchViewModel>())
-        assertNotNull(koin.get<SettingsViewModel>())
-        assertNotNull(koin.get<ExclusionsViewModel>())
-        assertNotNull(koin.get<TransfersViewModel>())
-        assertNotNull(koin.get<TrashViewModel>())
+        viewModelStore.put("AppViewModel", koin.get<AppViewModel>())
+        viewModelStore.put("PreviewViewModel", koin.get<PreviewViewModel>())
+        viewModelStore.put("ChannelsViewModel", koin.get<ChannelsViewModel>())
+        viewModelStore.put("CollectionViewModel", koin.get<CollectionViewModel>())
+        viewModelStore.put("FilesViewModel", koin.get<FilesViewModel>())
+        viewModelStore.put("FilesWorkspaceViewModel", koin.get<FilesWorkspaceViewModel>())
+        viewModelStore.put("GalleryViewModel", koin.get<GalleryViewModel>())
+        viewModelStore.put("HomeViewModel", koin.get<HomeViewModel>())
+        viewModelStore.put("OnboardingViewModel", koin.get<OnboardingViewModel>())
+        viewModelStore.put("NoteEditorViewModel", koin.get<NoteEditorViewModel>())
+        viewModelStore.put("ProxyViewModel", koin.get<ProxyViewModel>())
+        viewModelStore.put("SearchViewModel", koin.get<SearchViewModel>())
+        viewModelStore.put("SettingsViewModel", koin.get<SettingsViewModel>())
+        viewModelStore.put("ExclusionsViewModel", koin.get<ExclusionsViewModel>())
+        viewModelStore.put("TransfersViewModel", koin.get<TransfersViewModel>())
+        viewModelStore.put("TrashViewModel", koin.get<TrashViewModel>())
 
+        viewModelStore.clear()
         app.close()
     }
 
@@ -254,7 +261,8 @@ class KoinGraphConstructionTest {
         single<NetworkMonitor> { lenient() }
         single<PermissionChecker> { lenient() }
         single<PowerMonitor> { lenient() }
-        single<FolderPathResolver> { lenient() }
+        single { FolderPathResolver(get(), get(), get()) }
+        single<FolderTombstoneDao> { lenient() }
         single<DownloadWriter> { lenient() }
         single<DispatcherProvider> { lenient() }
         single<WrappedKeyRepository> { lenient() }
