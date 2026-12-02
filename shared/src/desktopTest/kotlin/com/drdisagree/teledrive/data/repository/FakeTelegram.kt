@@ -155,6 +155,20 @@ internal class FakeTelegram : TelegramClient by unused() {
             .firstOrNull { it.messageId == messageId && it.chatId == chatId }
     }
 
+    /** vc192: every caption search, as (chatId, query), so heal tests can bound searching. */
+    val captionSearchCalls = mutableListOf<Pair<Long, String>>()
+
+    override suspend fun searchDocumentsByCaption(
+        chatId: Long,
+        query: String
+    ): List<RemoteDocument> {
+        captionSearchCalls += chatId to query
+        // Text match only, like TDLib caption search: a document is a hit
+        // when its caption TEXT contains the query, whatever it decodes to.
+        return (documents + listOfNotNull(folderStateDocument) + storedFiles.keys)
+            .filter { it.chatId == chatId && it.caption.contains(query) }
+    }
+
     override fun messageChanges(chatId: Long): Flow<MessageChange> = changes
 
     override suspend fun openChat(chatId: Long) {
