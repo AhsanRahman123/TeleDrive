@@ -173,6 +173,18 @@ internal class FakeTelegram : TelegramClient by unused() {
             .firstOrNull { it.messageId == messageId && it.chatId == chatId }
     }
 
+    /** vc194: every empty-caption existence probe, as (chatId, messageId). */
+    val probeCalls = mutableListOf<Pair<Long, Long>>()
+
+    override suspend fun probeDocumentPost(chatId: Long, messageId: Long): RemoteDocument? {
+        probeCalls += chatId to messageId
+        // Existence only, like the real getDocument mapping: a document is
+        // returned whatever its caption — empty captions included, which
+        // is exactly the vc194 field shape.
+        return (documents + uploadedDocuments + listOfNotNull(folderStateDocument) + storedFiles.keys)
+            .firstOrNull { it.messageId == messageId && it.chatId == chatId }
+    }
+
     /** vc192: every caption search, as (chatId, query), so heal tests can bound searching. */
     val captionSearchCalls = mutableListOf<Pair<Long, String>>()
 

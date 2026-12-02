@@ -1,0 +1,446 @@
+package com.drdisagree.teledrive.data.repository
+
+import com.drdisagree.teledrive.core.files.Hashing
+import com.drdisagree.teledrive.core.publish.ManifestChatHealer
+import com.drdisagree.teledrive.core.publish.ManifestPostReplacer
+import com.drdisagree.teledrive.core.publish.PublishOutboxDrainer
+import com.drdisagree.teledrive.core.telegram.RemoteDocument
+import com.drdisagree.teledrive.core.telegram.TelegramException
+import com.drdisagree.teledrive.data.local.entity.FileEntity
+import com.drdisagree.teledrive.data.local.entity.FilePartEntity
+import com.drdisagree.teledrive.data.local.entity.FolderEntity
+import com.drdisagree.teledrive.data.local.entity.StorageChannelEntity
+import com.drdisagree.teledrive.domain.model.BackupState
+import com.drdisagree.teledrive.domain.model.FileCategory
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * vc194 widened replace-post tests — the empty-caption family. Every test
+ * plants the field configuration proven from Pranto's vc193 log
+ * (teledrive-log_31): the row's publish is rejected with the healable 400
+ * ("Message can't be edited"), the vc192 heal finds the manifest NOWHERE
+ * (own chat: no decodable manifest at the row's number; other chat: a
+ * stranger's manifest at the same number; caption search: nothing), so
+ * the vc193 escalation — which requires a heal-proven manifest post —
+ * can never fire. These are content posts whose manifest caption never
+ * landed (empty captions, 2026-12-02 bridge diagnosis): the file's bytes
+ * should still sit at the row's own address.
+ *
+ * The drainer must then, in order: probe the row's OWN address for a
+ * document post; download-verify a found post against the row's size +
+ * SHA-256 and only then run the vc193 replace-post path; fall back to a
+ * fresh upload from a local copy when no post exists; and dead-letter
+ * the row BY NAME, counted separately in the drain summary, when neither
+ * source exists.
+ */
+class PublishOutboxEmptyCaptionRepairTest {
+
+    private val harness = SyncHarness()
+    private val database = harness.database
+    private val files = database.fileDao()
+    private val folders = database.folderDao()
+    private val telegram = harness.telegram
+    private val tempFiles = mutableListOf<File>()
+
+    @After
+    fun tearDown() {
+        harness.close()
+        tempFiles.forEach { it.delete() }
+    }
+
+    @Test
+    fun `W1 document at the row's own address verified by size and SHA-256 - replaced via the vc193 path`() =
+        runBlocking {
+            seedChannels()
+            val content = "verified-bytes"
+            seedEmptyCaptionRow(
+                sizeBytes = content.length.toLong(),
+                contentHash = sha256(content),
+                localPath = null
+            )
+            // The bytes actually sitting at the row's address, served by
+            // the probed post's remote id ("remote-222-5").
+            telegram.downloadableFiles["remote-$CHAT_B-5"] = tempFileWith(content)
+            rejectAllEdits()
+
+            val outcome = drainer().drainOutcome(isStopped = { false })
+
+            assertTrue(outcome.drained)
+            assertEquals(1, outcome.published)
+            assertEquals("no dead-letters on the verified path", 0, outcome.deadLettered)
+            assertEquals(0, outcome.permanentFailures)
+            val row = files.byId(FILE_ID)!!
+            assertEquals(CHAT_B, row.chatId)
+            assertEquals(
+                "row must be re-pointed at the fresh manifested post",
+                FIRST_UPLOAD_MESSAGE_ID, row.messageId
+            )
+            assertEquals("uploaded-$FIRST_UPLOAD_MESSAGE_ID", row.remoteFileId)
+            assertFalse(row.pendingPublish)
+            assertEquals(0, row.publishAttempts)
+            assertEquals(
+                "the replacement carries the verified downloaded bytes",
+                listOf("f.jpg" to content),
+                telegram.uploads
+            )
+            assertEquals(
+                "the old empty-caption post is deleted exactly once, after verification",
+                listOf(5L),
+                telegram.deletedMessages
+            )
+            assertEquals(
+                "the probe went to the row's OWN address only",
+                listOf(CHAT_B to 5L),
+                telegram.probeCalls
+            )
+            assertEquals(
+                "no caption edit is ever attempted on the new post, and the widened " +
+                    "path adds no edit-attempt loop on the old one: the initial " +
+                    "publish attempt is the only edit",
+                listOf(CHAT_B to 5L),
+                telegram.editedCaptionTargets
+            )
+            val stored = telegram.getDocument(CHAT_B, FIRST_UPLOAD_MESSAGE_ID)!!
+            assertEquals(FILE_ID, harness.codec.decode(stored.caption)?.fileId)
+        }
+
+    @Test
+    fun `W2 document at the address but SHA-256 mismatch - row and post untouched, failure recorded as before`() =
+        runBlocking {
+            seedChannels()
+            // Same length as the downloaded bytes, so the size gate passes
+            // and the SHA-256 check is the one that must refuse.
+            val downloadedContent = "verified-bytes"
+            val rowsOwnContent = "verified-byteX"
+            seedEmptyCaptionRow(
+                sizeBytes = downloadedContent.length.toLong(),
+                contentHash = sha256(rowsOwnContent),
+                localPath = null
+            )
+            telegram.downloadableFiles["remote-$CHAT_B-5"] = tempFileWith(downloadedContent)
+            rejectAllEdits()
+
+            val outcome = drainer().drainOutcome(isStopped = { false })
+
+            assertFalse(outcome.drained)
+            assertEquals(0, outcome.published)
+            assertEquals(
+                "a hash mismatch is a failed repair, NOT a dead-letter",
+                0, outcome.deadLettered
+            )
+            val row = files.byId(FILE_ID)!!
+            assertEquals(CHAT_B, row.chatId)
+            assertEquals("a mismatched post never moves the row", 5L, row.messageId)
+            assertEquals("remote-5", row.remoteFileId)
+            assertTrue(row.pendingPublish)
+            assertEquals(
+                "the failure is recorded exactly like an unhealed rejection",
+                1, row.publishAttempts
+            )
+            assertTrue(
+                "unverified bytes are never re-uploaded",
+                telegram.uploads.isEmpty()
+            )
+            assertTrue(
+                "the post at the address is never deleted on a failed verification",
+                telegram.deletedMessages.isEmpty()
+            )
+            assertEquals(listOf(CHAT_B to 5L), telegram.probeCalls)
+        }
+
+    @Test
+    fun `W3 no document at the address but a local copy exists - fresh upload from local, nothing deleted`() =
+        runBlocking {
+            seedChannels()
+            val content = "local-bytes"
+            val local = tempFileWith(content)
+            seedRowWithNoPostAtAddress(
+                sizeBytes = content.length.toLong(),
+                contentHash = sha256(content),
+                localPath = local.absolutePath
+            )
+            rejectAllEdits()
+
+            val outcome = drainer().drainOutcome(isStopped = { false })
+
+            assertTrue(outcome.drained)
+            assertEquals(1, outcome.published)
+            assertEquals(0, outcome.deadLettered)
+            val row = files.byId(FILE_ID)!!
+            assertEquals(CHAT_B, row.chatId)
+            assertEquals(FIRST_UPLOAD_MESSAGE_ID, row.messageId)
+            assertFalse(row.pendingPublish)
+            assertEquals(0, row.publishAttempts)
+            assertEquals(
+                "the fresh post carries the local copy's bytes",
+                listOf("f.jpg" to content),
+                telegram.uploads
+            )
+            assertTrue(
+                "no post existed at the old address, so nothing is deleted",
+                telegram.deletedMessages.isEmpty()
+            )
+            assertEquals(listOf(CHAT_B to 5L), telegram.probeCalls)
+            val stored = telegram.getDocument(CHAT_B, FIRST_UPLOAD_MESSAGE_ID)!!
+            assertEquals(FILE_ID, harness.codec.decode(stored.caption)?.fileId)
+        }
+
+    @Test
+    fun `W4 neither a post at the address nor a local copy - row dead-lettered and counted separately`() =
+        runBlocking {
+            seedChannels()
+            seedRowWithNoPostAtAddress(
+                sizeBytes = 10,
+                contentHash = sha256("gone-bytes!"),
+                localPath = null
+            )
+            rejectAllEdits()
+
+            val outcome = drainer().drainOutcome(isStopped = { false })
+
+            assertFalse(outcome.drained)
+            assertEquals(0, outcome.published)
+            assertEquals(
+                "dead-lettered rows are counted separately in the drain summary",
+                1, outcome.deadLettered
+            )
+            assertEquals(
+                "a dead-letter is not a permanent publish failure",
+                0, outcome.permanentFailures
+            )
+            val row = files.byId(FILE_ID)!!
+            assertTrue(
+                "the row is never silently dropped: it stays pending, " +
+                    "visible in the failed-items surface",
+                row.pendingPublish
+            )
+            assertEquals(
+                "attempts jump straight to the dead-letter cap so the row " +
+                    "is never fetched for automatic publishing again",
+                3, row.publishAttempts
+            )
+            assertNotNull("the dead-letter reason is recorded on the row", row.lastPublishError)
+            assertTrue(row.lastPublishError!!.contains("vc194"))
+            assertEquals("the row's address is left as it was", 5L, row.messageId)
+            assertTrue(telegram.uploads.isEmpty())
+            assertTrue(telegram.deletedMessages.isEmpty())
+            assertEquals(listOf(CHAT_B to 5L), telegram.probeCalls)
+        }
+
+    @Test
+    fun `W5 multi-part rows keep the vc193 exclusion - skipped by name, untouched, never probed or dead-lettered`() =
+        runBlocking {
+            seedChannels()
+            val content = "verified-bytes"
+            val local = tempFileWith(content)
+            folders.upsert(folder("fld"))
+            files.upsert(
+                file(
+                    sizeBytes = content.length.toLong(),
+                    contentHash = sha256(content),
+                    localPath = local.absolutePath
+                ).copy(partCount = 2)
+            )
+            database.filePartDao().upsert(
+                FilePartEntity(
+                    fileId = FILE_ID, partIndex = 0, chatId = CHAT_B, messageId = 5,
+                    remoteFileId = "remote-5", remoteUniqueId = "unique-5",
+                    plainOffset = 0, plainSize = 10, storedSize = 10, uploadedAt = 1_000
+                )
+            )
+            database.filePartDao().upsert(
+                FilePartEntity(
+                    fileId = FILE_ID, partIndex = 1, chatId = CHAT_B, messageId = 6,
+                    remoteFileId = "remote-6", remoteUniqueId = "unique-6",
+                    plainOffset = 10, plainSize = 10, storedSize = 10, uploadedAt = 1_000
+                )
+            )
+            // The empty-caption shape: a post IS at the address, but its
+            // caption never landed — the widened path is reached and must
+            // still refuse multi-part rows before probing anything.
+            telegram.documents = listOf(
+                documentIn(CHAT_B, 5, caption = "", sizeBytes = content.length.toLong()),
+                documentIn(CHAT_A, 5, harness.caption(manifest("someone-else", "x.jpg")))
+            )
+            rejectAllEdits()
+
+            val outcome = drainer().drainOutcome(isStopped = { false })
+
+            assertFalse(outcome.drained)
+            assertEquals(0, outcome.published)
+            assertEquals(
+                "multi-part rows are excluded, not dead-lettered",
+                0, outcome.deadLettered
+            )
+            val row = files.byId(FILE_ID)!!
+            assertEquals(CHAT_B, row.chatId)
+            assertEquals(5L, row.messageId)
+            assertEquals("remote-5", row.remoteFileId)
+            assertTrue(row.pendingPublish)
+            assertEquals(
+                "the row takes the normal failure recording, not the dead-letter cap",
+                1, row.publishAttempts
+            )
+            assertTrue(
+                "the exclusion fires before any probing",
+                telegram.probeCalls.isEmpty()
+            )
+            assertTrue("no replacement upload for a multi-part file", telegram.uploads.isEmpty())
+            assertTrue(
+                "part 1's post must survive: deleting it would destroy the file's first part",
+                telegram.deletedMessages.isEmpty()
+            )
+            val parts = database.filePartDao().partsOf(FILE_ID)
+            assertEquals(
+                "file_parts rows are untouched too",
+                listOf(5L, 6L),
+                parts.map { it.messageId }
+            )
+        }
+
+    /**
+     * The proven empty-caption shape: the row points at (CHAT_B, 5), a post
+     * IS there but its caption is empty (the manifest never landed), the
+     * other chat holds a stranger's manifest at the same number, and every
+     * caption edit is rejected — the heal ends NotFound.
+     */
+    private suspend fun seedEmptyCaptionRow(
+        sizeBytes: Long,
+        contentHash: String?,
+        localPath: String?
+    ) {
+        folders.upsert(folder("fld"))
+        files.upsert(
+            file(sizeBytes = sizeBytes, contentHash = contentHash, localPath = localPath)
+        )
+        telegram.documents = listOf(
+            documentIn(CHAT_B, 5, caption = "", sizeBytes = sizeBytes),
+            documentIn(CHAT_A, 5, harness.caption(manifest("someone-else", "x.jpg")))
+        )
+    }
+
+    /** Same heal outcome, but nothing at all sits at the row's address. */
+    private suspend fun seedRowWithNoPostAtAddress(
+        sizeBytes: Long,
+        contentHash: String?,
+        localPath: String?
+    ) {
+        folders.upsert(folder("fld"))
+        files.upsert(
+            file(sizeBytes = sizeBytes, contentHash = contentHash, localPath = localPath)
+        )
+        telegram.documents = listOf(
+            documentIn(CHAT_A, 5, harness.caption(manifest("someone-else", "x.jpg")))
+        )
+    }
+
+    private fun rejectAllEdits() {
+        telegram.onEditCaptionInChat = { _, _ ->
+            throw TelegramException(400, "Bad Request: message can't be edited")
+        }
+    }
+
+    private fun sha256(content: String): String =
+        Hashing.sha256(content.byteInputStream())!!
+
+    private fun tempFileWith(content: String): File =
+        File.createTempFile("empty-caption", ".bin").also {
+            it.writeText(content)
+            tempFiles += it
+        }
+
+    private suspend fun seedChannels() {
+        val now = 1_000L
+        database.storageChannelDao().upsert(
+            StorageChannelEntity(chatId = CHAT_A, title = "First", addedAt = now, lastOpenedAt = now)
+        )
+        database.storageChannelDao().upsert(
+            StorageChannelEntity(chatId = CHAT_B, title = "Second", addedAt = now, lastOpenedAt = now)
+        )
+    }
+
+    private fun documentIn(chatId: Long, messageId: Long, caption: String, sizeBytes: Long = 10) =
+        RemoteDocument(
+            chatId = chatId,
+            messageId = messageId,
+            remoteFileId = "remote-$chatId-$messageId",
+            uniqueFileId = "unique-$chatId-$messageId",
+            fileName = "file-$messageId",
+            mimeType = "application/octet-stream",
+            sizeBytes = sizeBytes,
+            caption = caption,
+            dateSeconds = 100
+        )
+
+    private fun file(
+        sizeBytes: Long,
+        contentHash: String?,
+        localPath: String?
+    ) = FileEntity(
+        id = FILE_ID,
+        folderId = "fld",
+        name = "f.jpg",
+        sizeBytes = sizeBytes,
+        mimeType = "image/jpeg",
+        category = FileCategory.IMAGE,
+        localPath = localPath,
+        contentHash = contentHash,
+        chatId = CHAT_B,
+        messageId = 5,
+        remoteFileId = "remote-5",
+        remoteUniqueId = "unique-5",
+        backupState = BackupState.BACKED_UP,
+        createdAt = 1_000,
+        modifiedAt = 1_000,
+        addedAt = 1_000,
+        pendingPublish = true
+    )
+
+    private fun folder(id: String) = FolderEntity(
+        id = id,
+        chatId = CHAT_A,
+        parentId = null,
+        name = id,
+        createdAt = 1_000,
+        modifiedAt = 1_000,
+        changedAt = 1_000
+    )
+
+    private fun drainer(): PublishOutboxDrainer {
+        val publisher = FileManifestPublisher(
+            telegram, harness.codec, harness.folderPaths, database.filePartDao()
+        )
+        return PublishOutboxDrainer(
+            fileDao = files,
+            folderDao = folders,
+            pendingDeleteDao = database.pendingDeleteDao(),
+            telegramClient = telegram,
+            manifestPublisher = publisher,
+            folderStateSynchronizer = harness.folderState,
+            tombstoneDao = database.folderTombstoneDao(),
+            database = database,
+            chatHealer = ManifestChatHealer(
+                telegram, harness.codec, files, database.storageChannelDao()
+            ),
+            postReplacer = ManifestPostReplacer(
+                telegram, publisher, harness.codec, files
+            )
+        )
+    }
+
+    private companion object {
+        const val FILE_ID = "empty-caption-file-1"
+        const val CHAT_A = 111L
+        const val CHAT_B = 222L
+
+        /** FakeTelegram assigns uploaded posts message ids from 2_000_000 up. */
+        const val FIRST_UPLOAD_MESSAGE_ID = 2_000_000L
+    }
+}
