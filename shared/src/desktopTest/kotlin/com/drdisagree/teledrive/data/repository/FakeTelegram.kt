@@ -144,9 +144,16 @@ internal class FakeTelegram : TelegramClient by unused() {
         storedFiles.keys.removeAll { it.messageId in messageIds }
     }
 
-    override suspend fun getDocument(chatId: Long, messageId: Long): RemoteDocument? =
-        (documents + listOfNotNull(folderStateDocument) + storedFiles.keys)
-            .firstOrNull { it.messageId == messageId }
+    /** vc191 S1: every probe, as (chatId, messageId), so heal tests can bound probing. */
+    val getDocumentCalls = mutableListOf<Pair<Long, Long>>()
+
+    override suspend fun getDocument(chatId: Long, messageId: Long): RemoteDocument? {
+        getDocumentCalls += chatId to messageId
+        // vc191 S1: match the chat too — message ids are per-chat, and the
+        // self-heal tests place same-numbered messages in two chats.
+        return (documents + listOfNotNull(folderStateDocument) + storedFiles.keys)
+            .firstOrNull { it.messageId == messageId && it.chatId == chatId }
+    }
 
     override fun messageChanges(chatId: Long): Flow<MessageChange> = changes
 
@@ -196,8 +203,15 @@ internal class FakeTelegram : TelegramClient by unused() {
 
     var onEditCaption: suspend (messageId: Long) -> Unit = {}
 
+    /** vc191 S1: chat-aware edit hook; when set it replaces [onEditCaption]. */
+    var onEditCaptionInChat: (suspend (chatId: Long, messageId: Long) -> Unit)? = null
+
+    /** vc191 S1: every edit attempt, as (chatId, messageId), in order. */
+    val editedCaptionTargets = mutableListOf<Pair<Long, Long>>()
+
     override suspend fun editCaption(chatId: Long, messageId: Long, caption: String) {
-        onEditCaption(messageId)
+        editedCaptionTargets += chatId to messageId
+        onEditCaptionInChat?.invoke(chatId, messageId) ?: onEditCaption(messageId)
         editedCaptions[messageId] = caption
     }
 
