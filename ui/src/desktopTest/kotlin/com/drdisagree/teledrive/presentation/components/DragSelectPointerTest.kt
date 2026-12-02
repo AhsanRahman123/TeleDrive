@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -317,11 +318,14 @@ class DragSelectPointerTest {
         rule.onNodeWithTag("edge-scroll-grid").performMouseInput {
             moveTo(Offset(90f, 30f))
             press()
-            // Keep the button down at the padded bottom edge. Auto-scroll must keep
+            // Keep the button down at the very bottom edge. Auto-scroll must keep
             // mapping that point to the nearest visible row and extending the range.
-            moveTo(Offset(90f, 210f))
+            // (vc191: the edge zone is 12.5% of the viewport with a depthRatio^10
+            // step curve, so the strong scroll lives at the very edge — y=218 of
+            // the 220px viewport — not spread over the old fixed 88.dp zone.)
+            moveTo(Offset(90f, 218f))
             // Advance event time with the pointer still held at the edge.
-            moveTo(Offset(90f, 210f), delayMillis = 900)
+            moveTo(Offset(90f, 218f), delayMillis = 900)
             release()
         }
         rule.waitForIdle()
@@ -515,7 +519,7 @@ class DragSelectPointerTest {
 
     @OptIn(ExperimentalFoundationApi::class)
     @Test
-    fun `touch hold selects only the anchor until the next row center is crossed`() {
+    fun `touch hold selects only the anchor and bounds hit testing has no half row lag`() {
         var selected by mutableStateOf(emptySet<Int>())
         var rangeBase by mutableStateOf(emptySet<Int>())
         val paintHistory = mutableListOf<Set<Int>>()
@@ -560,17 +564,20 @@ class DragSelectPointerTest {
         // Single-call gesture (see the fast-slide test for why); mid-gesture states
         // are read from paintHistory.
         rule.onNodeWithTag("touch-overshoot-grid").performTouchInput {
-            // Hold in the LOWER half of the first row (row 0 spans y 0..60, center
-            // 30). A stationary hold must select exactly that one row.
+            // Hold in the LOWER half of the first row (row 0 spans y 0..60). A
+            // stationary hold must select exactly that one row: entry is
+            // slop-guarded, so the hold itself is what paints — the "hold one row,
+            // two get ticked" defect from the V2 test video has no source here.
             down(Offset(90f, 50f))
             advanceEventTime(1_000)
-            // The thumb settles a few pixels into the next row's upper half (row 1
-            // spans y 60..120, center 90). The row's center has not been crossed, so
-            // the range must still end at the anchor — this is the "hold one row,
-            // two get ticked" defect from the V2 test video.
-            moveBy(Offset(0f, 15f))
-            // Sliding deliberately past the next row's center extends the range.
-            moveBy(Offset(0f, 30f))
+            // The thumb settles a few pixels but stays INSIDE the anchor row
+            // (y 50 -> 55): still the anchor alone.
+            moveBy(Offset(0f, 5f))
+            // vc191 hit-testing is plain BOUNDS (the centre-crossing end test is
+            // deleted): the first pixels inside the next row (y 65, row 1 spans
+            // 60..120) already join the range — no half-row lag in either
+            // direction, exactly as the SelectionTracker model paints.
+            moveBy(Offset(0f, 10f))
             up()
         }
         rule.waitForIdle()
@@ -709,5 +716,259 @@ class DragSelectPointerTest {
         }
         assertEquals(setOf(1, 2, 3), sequence.first())
         assertEquals(setOf(3), selected)
+    }
+
+    // ------------------------------------------------------- vc191 S5 additions
+
+    /** Shared grid harness for the vc191 touch tests below. */
+    @OptIn(ExperimentalFoundationApi::class)
+    private fun touchGridHarness(
+        tag: String,
+        selectedState: androidx.compose.runtime.MutableState<Set<Int>>,
+        paintHistory: MutableList<Set<Int>>,
+        rowClicks: MutableSet<Int>? = null,
+        processReleasePosition: Boolean = false
+    ) {
+        rule.setContent {
+            val gridState = rememberLazyGridState()
+            var rangeBase by remember { mutableStateOf(emptySet<Int>()) }
+            val dragSelect = rememberDragSelect(
+                gridState = gridState,
+                onStart = { rangeBase = selectedState.value },
+                isSelected = { it in selectedState.value },
+                onRange = { range, shouldSelect ->
+                    selectedState.value = if (shouldSelect) {
+                        rangeBase + range
+                    } else {
+                        rangeBase - range.toSet()
+                    }
+                    paintHistory += selectedState.value
+                },
+                onEnd = {},
+                resolveNearestVisibleItem = true,
+                processReleasePosition = processReleasePosition
+            )
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Fixed(1),
+                modifier = Modifier
+                    .size(width = 180.dp, height = 360.dp)
+                    .testTag(tag)
+                    .then(dragSelect)
+            ) {
+                items((0 until 5).toList()) { index ->
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(60.dp)
+                            .background(
+                                if (index in selectedState.value) Color.Blue else Color.Gray
+                            )
+                            .combinedClickable(
+                                onClick = { rowClicks?.add(index) },
+                                onLongClick = {}
+                            )
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun `touch paint down slide back erases from the far end and repaints in one hold`() {
+        val selectedState = mutableStateOf(emptySet<Int>())
+        val paintHistory = mutableListOf<Set<Int>>()
+        touchGridHarness("touch-repaint-grid", selectedState, paintHistory)
+
+        rule.onNodeWithTag("touch-repaint-grid").performTouchInput {
+            down(Offset(90f, 30f))
+            advanceEventTime(1_000)
+            // Paint down to row 3 (centre y=210).
+            moveBy(Offset(0f, 180f))
+            // Slide back to row 1 (y=90): rows 2 and 3 un-paint from the far end.
+            moveBy(Offset(0f, -120f))
+            // Repaint down to row 2 (y=150) in the SAME continuous hold.
+            moveBy(Offset(0f, 60f))
+            up()
+        }
+        rule.waitForIdle()
+        val sequence = paintHistory.fold(listOf<Set<Int>>()) { acc, value ->
+            if (acc.lastOrNull() == value) acc else acc + listOf(value)
+        }
+        assertEquals(
+            listOf(setOf(0), setOf(0, 1, 2, 3), setOf(0, 1), setOf(0, 1, 2)),
+            sequence
+        )
+        // The selection stays exactly as painted on release.
+        assertEquals(setOf(0, 1, 2), selectedState.value)
+    }
+
+    @Test
+    fun `touch erase retreat restores a pre-existing selected row that leaves the range`() {
+        // Rows 3 and 4 are selected before the gesture. The long-press lands on
+        // row 3 (selected, so NO endpoint fill — fill only triggers on unselected
+        // targets) and the drag erases.
+        val selectedState = mutableStateOf(setOf(3, 4))
+        val paintHistory = mutableListOf<Set<Int>>()
+        touchGridHarness("touch-restore-grid", selectedState, paintHistory)
+
+        rule.onNodeWithTag("touch-restore-grid").performTouchInput {
+            down(Offset(90f, 210f))
+            advanceEventTime(1_000)
+            // Slide down over row 4 (y=270): both rows erase.
+            moveBy(Offset(0f, 60f))
+            // Retreat to the anchor row (y=210): row 4 leaves the range and must
+            // be RESTORED to its pre-drag selected state, not left toggled off.
+            moveBy(Offset(0f, -60f))
+            up()
+        }
+        rule.waitForIdle()
+        val sequence = paintHistory.fold(listOf<Set<Int>>()) { acc, value ->
+            if (acc.lastOrNull() == value) acc else acc + listOf(value)
+        }
+        assertEquals(listOf(setOf(4), emptySet(), setOf(4)), sequence)
+        assertEquals(setOf(4), selectedState.value)
+    }
+
+    @Test
+    fun `touch long press on an unselected row fills to the nearest selected neighbour`() {
+        // Endpoint fill: row 0 is already selected; a long-press (no slide) on
+        // row 2 fills the closed interval 0..2 in one gesture.
+        val selectedState = mutableStateOf(setOf(0))
+        val paintHistory = mutableListOf<Set<Int>>()
+        touchGridHarness("touch-fill-grid", selectedState, paintHistory)
+
+        rule.onNodeWithTag("touch-fill-grid").performTouchInput {
+            down(Offset(90f, 150f))
+            advanceEventTime(1_000)
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals(setOf(0, 1, 2), selectedState.value)
+    }
+
+    @Test
+    fun `touch long press fills one-sided when the only neighbour is above`() {
+        // Rows 2,3 selected; long-press row 0: no neighbour below the target, so
+        // the target itself is that bound and the fill runs 0..2.
+        val selectedState = mutableStateOf(setOf(2, 3))
+        val paintHistory = mutableListOf<Set<Int>>()
+        touchGridHarness("touch-fill-one-sided-grid", selectedState, paintHistory)
+
+        rule.onNodeWithTag("touch-fill-one-sided-grid").performTouchInput {
+            down(Offset(90f, 30f))
+            advanceEventTime(1_000)
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals(setOf(0, 1, 2, 3), selectedState.value)
+    }
+
+    @OptIn(ExperimentalFoundationApi::class)
+    @Test
+    fun `picker shaped tap with a selection active toggles the folder row instead of navigating`() {
+        // The upload-picker tap rule (AndroidUploadPickerDialog.entryTap): with a
+        // selection active, tapping ANY row — folder or file — toggles it; only
+        // with an empty selection does a folder tap navigate. This harness wires
+        // the picker-shaped list (processReleasePosition = true) with folder rows
+        // carrying that exact rule, proving the drag-select helper attached to
+        // the list does not swallow or convert the tap.
+        var selected by mutableStateOf(setOf(0))
+        var navigated = 0
+        rule.setContent {
+            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+            var rangeBase by remember { mutableStateOf(emptySet<Int>()) }
+            val dragSelect = rememberDragSelect(
+                listState = listState,
+                onStart = { rangeBase = selected },
+                isSelected = { it in selected },
+                onRange = { range, shouldSelect ->
+                    selected = if (shouldSelect) rangeBase + range else rangeBase - range.toSet()
+                },
+                onEnd = {},
+                resolveNearestVisibleItem = true,
+                processReleasePosition = true
+            )
+            androidx.compose.foundation.lazy.LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .size(width = 360.dp, height = 400.dp)
+                    .testTag("picker-tap-list")
+                    .then(dragSelect),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                items((0 until 5).toList()) { index ->
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .testTag("picker-tap-row-$index")
+                            .combinedClickable(
+                                onClick = {
+                                    // Folder-row tap: toggle while a selection is
+                                    // active, navigate only when none is.
+                                    if (selected.isNotEmpty()) {
+                                        selected = if (index in selected) {
+                                            selected - index
+                                        } else {
+                                            selected + index
+                                        }
+                                    } else {
+                                        navigated++
+                                    }
+                                },
+                                onLongClick = {}
+                            )
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // Selection active ({0}): tapping folder row 2 toggles it IN.
+        rule.onNodeWithTag("picker-tap-row-2").performTouchInput { click(center) }
+        rule.waitForIdle()
+        assertEquals(setOf(0, 2), selected)
+        assertEquals(0, navigated)
+
+        // Tapping the selected folder row 0 toggles it OUT — still no navigation.
+        rule.onNodeWithTag("picker-tap-row-0").performTouchInput { click(center) }
+        rule.waitForIdle()
+        assertEquals(setOf(2), selected)
+        assertEquals(0, navigated)
+
+        // Control: with the selection cleared, a folder tap navigates again.
+        rule.runOnIdle { selected = emptySet() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("picker-tap-row-1").performTouchInput { click(center) }
+        rule.waitForIdle()
+        assertEquals(1, navigated)
+        assertEquals(emptySet<Int>(), selected)
+    }
+
+    @Test
+    fun `a second finger during a touch drag does not select the item under it`() {
+        val selectedState = mutableStateOf(emptySet<Int>())
+        val paintHistory = mutableListOf<Set<Int>>()
+        val rowClicks = mutableSetOf<Int>()
+        touchGridHarness("touch-multitouch-grid", selectedState, paintHistory, rowClicks)
+
+        rule.onNodeWithTag("touch-multitouch-grid").performTouchInput {
+            // First finger: long-press row 0 and slide to row 1.
+            down(0, Offset(90f, 30f))
+            advanceEventTime(1_000)
+            moveBy(0, Offset(0f, 60f))
+            // Second finger lands on row 3 and lifts while the drag is running.
+            // It must be consumed and ignored: no row click, no silent selection.
+            down(1, Offset(90f, 210f))
+            advanceEventTime(50)
+            up(1)
+            up(0)
+        }
+        rule.waitForIdle()
+        assertEquals(setOf(0, 1), selectedState.value)
+        assertTrue("second finger reached a row click: $rowClicks", 3 !in rowClicks)
     }
 }
