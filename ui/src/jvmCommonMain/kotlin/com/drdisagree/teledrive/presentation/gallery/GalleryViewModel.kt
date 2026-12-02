@@ -107,6 +107,15 @@ private data class GalleryBrowseState(
     val filters: GalleryFilters
 )
 
+/** vc191 Note 6: the albums slice of uiState, decoupled from its load. */
+private data class GalleryAlbumsState(
+    val albums: List<MediaAlbum>,
+    val albumsLoaded: Boolean,
+    val viewMode: com.drdisagree.teledrive.domain.model.ViewMode,
+    val albumSortField: AlbumSortField,
+    val albumSortDirection: SortDirection
+)
+
 /**
  * The categories a gallery listing may show: the tab's category set intersected
  * with the album media-type filter's set. With the filter at
@@ -134,6 +143,47 @@ private data class GalleryBrowseState(
  */
 fun galleryTabFromRouteName(name: String?): GalleryTab =
     GalleryTab.entries.firstOrNull { it.name == name } ?: GalleryTab.ALL
+
+/** The search debounce every non-initial Gallery query/filter change pays. */
+const val GALLERY_SEARCH_DEBOUNCE_MS: Long = 250L
+
+/**
+ * vc191 Note 6: the debounce a search-query value pays before it may drive
+ * a load. The construction-time initial query is statically known to be
+ * blank, so it pays nothing — charging it the typing debounce put a hard
+ * 250 ms floor under every Gallery landing (D-tile-delay.md, seam 5).
+ * Every typed (non-blank) value pays the full typing debounce, exactly as
+ * before; clearing back to blank applies at once.
+ */
+fun gallerySearchDebounceMillis(query: String): Long =
+    if (query.isEmpty()) 0L else GALLERY_SEARCH_DEBOUNCE_MS
+
+/**
+ * vc191 Note 6: the debounce a (query-stripped) filter set pays. The
+ * construction-time initial value is the default [GalleryFilters], so it
+ * pays nothing (same landing floor as [gallerySearchDebounceMillis]); any
+ * user-changed filter set pays the full debounce, exactly as before.
+ */
+fun galleryFilterDebounceMillis(filters: GalleryFilters): Long =
+    if (filters == GalleryFilters()) 0L else GALLERY_SEARCH_DEBOUNCE_MS
+
+/**
+ * vc191 Note 6: the [GalleryUiState] a fresh Gallery entry shows before
+ * its first combined emission — it already carries the tab the ViewModel
+ * was seeded with (vc190), so the first frame's tab selector shows the
+ * requested tab selected instead of flashing All. `loaded` and
+ * `albumsLoaded` stay false: the content area keeps its honest loading
+ * state until the corresponding load actually lands.
+ */
+fun galleryInitialUiState(
+    tab: GalleryTab,
+    isAlbumView: Boolean,
+    albumTitle: String?
+): GalleryUiState = GalleryUiState(
+    tab = tab,
+    isAlbumView = isAlbumView,
+    albumTitle = albumTitle
+)
 
 fun mediaCategories(tab: GalleryTab, mediaType: GalleryMediaType): List<FileCategory> {
     val tabCategories = when (tab) {
@@ -343,14 +393,19 @@ class GalleryViewModel(
     ) { persisted, mediaOverride, albumOverride ->
         (mediaOverride ?: persisted.first) to (albumOverride ?: persisted.second)
     }
+    // vc191 Note 6: the debounce timeout is per-value — the known initial
+    // values (blank query / default filters) emit immediately, so a fresh
+    // Gallery entry starts its first load at once; typed changes keep the
+    // full 250 ms debounce (see gallerySearchDebounceMillis /
+    // galleryFilterDebounceMillis).
     private val debouncedQuery = filters
         .map { it.searchQuery }
-        .debounce(250.milliseconds)
+        .debounce { gallerySearchDebounceMillis(it).milliseconds }
         .distinctUntilChanged()
     private val filterOptions = filters
         .map { it.copy(searchQuery = "") }
         .distinctUntilChanged()
-        .debounce(250.milliseconds)
+        .debounce { galleryFilterDebounceMillis(it).milliseconds }
 
     val listPosition = ListPosition(savedStateHandle)
 
@@ -411,6 +466,25 @@ class GalleryViewModel(
         }
     }
 
+    // vc191 Note 6: albums are collected into holders that emit immediately
+    // (empty / not-loaded), instead of feeding uiState's combine directly.
+    // The albums pipeline — a whole-library GROUP BY plus per-album cover
+    // resolution — was the slowest input to that combine, so `loaded`
+    // (and with it the Photos/Videos landing) waited on work those tabs
+    // never display. The Albums tab now gates on albumsLoaded alone and
+    // keeps showing its loading state until the first albums emission.
+    private val albumsState = MutableStateFlow<List<MediaAlbum>>(emptyList())
+    private val albumsLoaded = MutableStateFlow(false)
+
+    init {
+        viewModelScope.launch {
+            albums.collect { rows ->
+                albumsState.value = rows
+                albumsLoaded.value = true
+            }
+        }
+    }
+
     val previewSequence: StateFlow<PreviewSequence> = combine(tab, sort, filters) {
             current, (field, dir), currentFilters ->
         PreviewSequence(
@@ -443,8 +517,15 @@ class GalleryViewModel(
 
     private val selectionCapabilities: Flow<Pair<Set<String>, SelectionCapabilities>> = selection
         .flatMapLatest { ids ->
-            flow {
-                emit(ids to SelectionCapabilities.of(fileRepository.getFiles(ids.toList())))
+            // vc191 Note 6: the empty-selection fast path FilesViewModel
+            // already has — the initial empty selection must not cost a DB
+            // round-trip inside uiState's gating combine.
+            if (ids.isEmpty()) {
+                flowOf(ids to SelectionCapabilities.of(emptyList()))
+            } else {
+                flow {
+                    emit(ids to SelectionCapabilities.of(fileRepository.getFiles(ids.toList())))
+                }
             }
         }
 
@@ -463,33 +544,46 @@ class GalleryViewModel(
         albumSelection,
         effectiveGridSizes,
         combine(
-            albums,
+            albumsState,
+            albumsLoaded,
             settingsRepository.preferences.map { it.galleryViewMode }.distinctUntilChanged(),
             albumSort
-        ) { albumList, mode, currentAlbumSort -> Triple(albumList, mode, currentAlbumSort) }
+        ) { albumList, loadedAlbums, mode, currentAlbumSort ->
+            GalleryAlbumsState(
+                albums = albumList,
+                albumsLoaded = loadedAlbums,
+                viewMode = mode,
+                albumSortField = currentAlbumSort.first,
+                albumSortDirection = currentAlbumSort.second
+            )
+        }
     ) { browse, selectionState, selectedAlbums, sizes, extras ->
         val (selected, capabilities) = selectionState
-        val (albumList, mode, currentAlbumSort) = extras
         val (gridSize, albumGridSize) = sizes
         GalleryUiState(
             tab = browse.tab,
-            albums = albumList,
+            albums = extras.albums,
+            albumsLoaded = extras.albumsLoaded,
             albumTitle = route?.title,
-            viewMode = mode,
+            viewMode = extras.viewMode,
             isAlbumView = isAlbumView,
             gridSize = gridSize,
             albumGridSize = albumGridSize,
             sortField = browse.sortField,
             sortDirection = browse.sortDirection,
-            albumSortField = currentAlbumSort.first,
-            albumSortDirection = currentAlbumSort.second,
+            albumSortField = extras.albumSortField,
+            albumSortDirection = extras.albumSortDirection,
             filters = browse.filters,
             selection = selected,
             albumSelection = selectedAlbums,
             capabilities = capabilities,
             loaded = true
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), GalleryUiState())
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        galleryInitialUiState(tab.value, isAlbumView, route?.title)
+    )
 
     private fun withDayHeaders(
         data: PagingData<DriveFile>,
