@@ -149,6 +149,59 @@ class PdfPageCacheTest {
         assertTrue(baseEvicted.isEmpty())
     }
 
+    // vc191 Note 9: eviction must never recycle a bitmap a page is
+    // currently displaying — pinned keys are skipped, and if every
+    // other entry is pinned the bounds yield instead of evicting one.
+    @Test
+    fun `pinned entries are never evicted`() {
+        val evicted = mutableListOf<String>()
+        val cache = BoundedLruCache<Int, String>(
+            maxBytes = 100,
+            maxPages = 100,
+            sizeOf = { it.length.toLong() },
+            onEvict = { evicted += it },
+            isPinnedKey = { it == 0 }
+        )
+        cache.put(0, page('a', 40)) // pinned (displayed)
+        cache.put(1, page('b', 40))
+        cache.put(2, page('c', 40)) // 120 > 100: page 1 goes, NOT pinned page 0
+        assertEquals(page('a', 40), cache.get(0))
+        assertNull(cache.get(1))
+        assertEquals(page('c', 40), cache.get(2))
+        assertEquals(listOf(page('b', 40)), evicted)
+    }
+
+    @Test
+    fun `bounds yield when every other entry is pinned`() {
+        val evicted = mutableListOf<String>()
+        val cache = BoundedLruCache<Int, String>(
+            maxBytes = 50,
+            maxPages = 100,
+            sizeOf = { it.length.toLong() },
+            onEvict = { evicted += it },
+            isPinnedKey = { it == 0 }
+        )
+        cache.put(0, page('a', 40)) // pinned
+        cache.put(1, page('b', 40)) // 80 > 50, but the only victim would be pinned
+        assertEquals(page('a', 40), cache.get(0))
+        assertEquals(page('b', 40), cache.get(1))
+        assertEquals(80L, cache.byteSize)
+        assertTrue(evicted.isEmpty())
+    }
+
+    @Test
+    fun `a put never evicts the entry it just stored`() {
+        val evicted = mutableListOf<String>()
+        val cache = cache(maxBytes = 50, evicted = evicted)
+        cache.put(0, page('a', 40))
+        // The new entry alone exceeds what fits beside page 0 under the
+        // bound; page 0 is the victim, never the just-stored page 1.
+        cache.put(1, page('b', 40))
+        assertNull(cache.get(0))
+        assertEquals(page('b', 40), cache.get(1))
+        assertEquals(listOf(page('a', 40)), evicted)
+    }
+
     @Test
     fun `clear evicts everything exactly once`() {
         val evicted = mutableListOf<String>()

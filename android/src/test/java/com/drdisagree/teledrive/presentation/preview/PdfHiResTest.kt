@@ -57,12 +57,22 @@ class PdfHiResTest {
         assertEquals(2160, bucket20.renderWidth)
         assertEquals(3056, bucket20.renderHeight)
 
+        // vc191 Note 9: the full-page threshold is 12 MP (was 24 MP in
+        // vc189 — a 24 MP cap permits a ~92 MB single bitmap, a root
+        // cause of the deep-zoom crash). Bucket 2.5 (2700 x 3820 =
+        // 10.3 MP) is the last full-page plan for A4; bucket 3.0
+        // (3240 x 4585 = 14.9 MP) goes to a visible-region render at
+        // the same pixels-per-point, so on-screen quality is unchanged.
+        val bucket25 = pdfHiResPlan(595, 842, 25)
+        assertEquals(PdfRenderKind.FULL_PAGE, bucket25.kind)
+        assertEquals(2700, bucket25.renderWidth)
+
         val bucket30 = pdfHiResPlan(595, 842, 30)
-        assertEquals(PdfRenderKind.FULL_PAGE, bucket30.kind)
+        assertEquals(PdfRenderKind.VISIBLE_REGION, bucket30.kind)
         assertEquals(3240, bucket30.renderWidth)
 
-        // Bucket 4.0: width hits the 4320 cap exactly, but the pixel
-        // count (4320 x 6113 = 26.4 MP) exceeds 24 MP -> region plan.
+        // Bucket 4.0: width hits the 4320 cap exactly, and the pixel
+        // count (4320 x 6113 = 26.4 MP) exceeds 12 MP -> region plan.
         val bucket40 = pdfHiResPlan(595, 842, 40)
         assertEquals(PdfRenderKind.VISIBLE_REGION, bucket40.kind)
         assertEquals(4320, bucket40.renderWidth)

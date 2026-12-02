@@ -52,7 +52,18 @@ internal class BoundedLruCache<K, T>(
     private val maxBytes: Long,
     private val maxPages: Int,
     private val sizeOf: (T) -> Long,
-    private val onEvict: (T) -> Unit = {}
+    private val onEvict: (T) -> Unit = {},
+    /**
+     * vc191 Note 9: keys whose values are currently DISPLAYED. The PDF
+     * route's onEvict recycles bitmaps, and in vc189 a put could evict
+     * (and recycle) the very entry a composed page was showing — the
+     * ghost/garbage layer, and a crash when the recycled bitmap was
+     * drawn. Eviction skips pinned keys entirely; if every other entry
+     * is pinned the cache temporarily exceeds its bounds instead
+     * (bounded in practice by the few pages on screen). The entry a
+     * [put] just stored is likewise never its own victim.
+     */
+    private val isPinnedKey: (K) -> Boolean = { false }
 ) {
     private val entries = LinkedHashMap<K, T>(16, 0.75f, true)
     private var bytes = 0L
@@ -72,10 +83,15 @@ internal class BoundedLruCache<K, T>(
         entries[key] = value
         bytes += sizeOf(value)
         while (entries.size > 1 && (bytes > maxBytes || entries.size > maxPages)) {
-            val eldest = entries.entries.first()
-            entries.remove(eldest.key)
-            bytes -= sizeOf(eldest.value)
-            onEvict(eldest.value)
+            // Eldest entry that is neither the just-stored one nor a
+            // pinned (displayed) one; if there is none, the bounds
+            // yield until a later put — never recycle under a viewer.
+            val victim = entries.entries.firstOrNull {
+                it.key != key && !isPinnedKey(it.key)
+            } ?: break
+            entries.remove(victim.key)
+            bytes -= sizeOf(victim.value)
+            onEvict(victim.value)
         }
     }
 
