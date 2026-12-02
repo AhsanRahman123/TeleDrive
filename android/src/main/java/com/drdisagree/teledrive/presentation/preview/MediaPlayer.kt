@@ -79,6 +79,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
+import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.core.media.PipController
 import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
@@ -153,12 +154,77 @@ fun MediaPlayer(
     // effect below that reads both (watchdog trip sets them further down).
     var useSoftwareSelector by remember(content) { mutableStateOf(false) }
     var rebuildTick by remember(content) { mutableIntStateOf(0) }
+    // vc191 S14: profile-aware HEVC route + the device inventory it was
+    // decided from (declared before the creation effect that computes both).
+    var hevcRoute by remember(content) { mutableStateOf(HevcPlaybackRoute.DEFAULT) }
+    var hevcInventory by remember(content) { mutableStateOf<List<DecoderCandidate>>(emptyList()) }
+    var noMain10Decoder by remember(content) { mutableStateOf(false) }
+    var forceSoftwareMain10 by remember(content) { mutableStateOf(false) }
     val subtitleAppearance = session.subtitleAppearance
     var resumeReady by remember(player) { mutableStateOf(player?.playbackState == Player.STATE_READY) }
     val resumeReadyForListener by rememberUpdatedState(resumeReady)
 
     LaunchedEffect(holder, isActivePage, rebuildTick) {
         if (!isActivePage || holder.value != null) return@LaunchedEffect
+        // vc191 S14: inventory + (for local files) format probe BEFORE the
+        // player is built, so a Main-10 route is decided before prepare(),
+        // not after a failure. Every line goes through SafeLog under
+        // PlayerPlayback so it lands in the exported app log.
+        val inventory = hevcDecoderInventory()
+        hevcInventory = inventory
+        val localProbe = (content as? PreviewContent.LocalMedia)
+            ?.takeIf { !it.isAudio }
+            ?.let { probeLocalVideoFormat(it.path) }
+        val probedMain10 = localProbe != null && isMain10Hevc(
+            codecs = null,
+            mimeType = localProbe.mimeType,
+            profileIsMain10 = localProbe.profileIsMain10
+        )
+        val route = when {
+            // Watchdog rebuild: the previously trusted decoder rendered no
+            // frame, so the route is re-decided with software forced.
+            forceSoftwareMain10 -> decideHevcRoute(
+                isMain10 = true, candidates = inventory, forceSoftware = true
+            )
+            useSoftwareSelector -> decideHevcRoute(isMain10 = true, candidates = inventory)
+            probedMain10 -> decideHevcRoute(isMain10 = true, candidates = inventory)
+            else -> hevcRoute
+        }
+        hevcRoute = route
+        SafeLog.w(
+            PlayerPlaybackLog.TAG,
+            PlayerPlaybackLog.attemptLine(
+                sourceKind = when (content) {
+                    is PreviewContent.LocalMedia -> "local"
+                    is PreviewContent.StreamedMedia -> "streamed"
+                    else -> "other"
+                },
+                route = route,
+                candidates = inventory
+            )
+        )
+        if (probedMain10) {
+            SafeLog.w(
+                PlayerPlaybackLog.TAG,
+                PlayerPlaybackLog.trackLine(
+                    codecs = null, mimeType = localProbe?.mimeType, colorTransfer = null,
+                    width = localProbe?.width ?: 0, height = localProbe?.height ?: 0,
+                    isMain10 = true
+                )
+            )
+        }
+        if (route == HevcPlaybackRoute.NO_MAIN10_DECODER) {
+            // Honest end of the line, before any black screen: no decoder on
+            // this device verifies Main 10 for this content.
+            SafeLog.e(
+                PlayerPlaybackLog.TAG,
+                "no Main-10-capable HEVC decoder on this device; " +
+                    PlayerPlaybackLog.inventoryLine(inventory)
+            )
+            noMain10Decoder = true
+            return@LaunchedEffect
+        }
+        val inventoryByName = inventory.associateBy { it.name }
         val renderers = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
@@ -166,24 +232,29 @@ fun MediaPlayer(
                 val infos = MediaCodecSelector.DEFAULT
                     .getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
                     .filterNot { it.name in failedDecoders }
-                // vc189 Note 3 stage 2 ONLY: for video/hevc, software decoders
-                // first (AOSP c2.android.hevc.decoder). Every other mime and
-                // stage 1 keep the default ordering byte-for-byte.
-                if (useSoftwareSelector && mimeType == "video/hevc") {
-                    val ordered = orderDecodersForMain10(
-                        infos.map { info ->
-                            DecoderCandidate(
-                                name = info.name,
-                                isSoftware = if (android.os.Build.VERSION.SDK_INT >= 29) {
-                                    // Media3's MediaCodecInfo exposes this as the
-                                    // `softwareOnly` field (isSoftwareOnly() is the
-                                    // android.media.MediaCodecInfo method).
-                                    info.softwareOnly
-                                } else {
-                                    isSoftwareDecoderName(info.name)
-                                }
-                            )
-                        }
+                // vc191 S14: for video/hevc on a Main-10 route, the selector
+                // serves ONLY verified Main-10 decoders, selected one first
+                // (profile-aware, decided above). Every other mime and the
+                // DEFAULT route keep the default ordering byte-for-byte.
+                if (mimeType == "video/hevc" &&
+                    (route == HevcPlaybackRoute.HARDWARE_MAIN10 ||
+                        route == HevcPlaybackRoute.SOFTWARE_MAIN10)
+                ) {
+                    val candidates = infos.map { info ->
+                        inventoryByName[info.name] ?: DecoderCandidate(
+                            name = info.name,
+                            isSoftware = if (android.os.Build.VERSION.SDK_INT >= 29) {
+                                info.softwareOnly
+                            } else {
+                                isSoftwareDecoderName(info.name)
+                            }
+                        )
+                    }
+                    val ordered = orderDecodersForRoute(candidates, route)
+                    SafeLog.w(
+                        PlayerPlaybackLog.TAG,
+                        "selector route=$route chosen=${ordered.firstOrNull()?.name ?: "none"} " +
+                            "candidates=${ordered.joinToString(",") { it.name }}"
                     )
                     val byName = infos.associateBy { it.name }
                     ordered.mapNotNull { byName[it.name] }
@@ -392,11 +463,26 @@ fun MediaPlayer(
                         mimeType = format.sampleMimeType,
                         colorTransfer = format.colorInfo?.colorTransfer
                     )
+                    // vc191 S14: the selected format, in the exported log.
+                    SafeLog.w(
+                        PlayerPlaybackLog.TAG,
+                        PlayerPlaybackLog.trackLine(
+                            codecs = format.codecs,
+                            mimeType = format.sampleMimeType,
+                            colorTransfer = format.colorInfo?.colorTransfer,
+                            width = format.width, height = format.height,
+                            isMain10 = main10Detected
+                        )
+                    )
                 }
             }
 
             override fun onRenderedFirstFrame() {
                 firstFrameWatchdog.onFirstFrame()
+                SafeLog.w(
+                    PlayerPlaybackLog.TAG,
+                    "firstFrame rendered decoder=${currentVideoDecoder ?: "unknown"} route=$hevcRoute"
+                )
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -436,6 +522,17 @@ fun MediaPlayer(
                     }
                 }
                 Log.e("TeleDriveMediaPlayer", "Playback failed: ${playbackErrorDetails}", error)
+                // vc191 S14: the same failure, with the full cause chain,
+                // through SafeLog so it is in his exported app log.
+                SafeLog.e(
+                    PlayerPlaybackLog.TAG,
+                    PlayerPlaybackLog.errorLine(
+                        error.errorCode,
+                        PlaybackException.getErrorCodeName(error.errorCode),
+                        error
+                    ) + " decoder=${currentVideoDecoder ?: "unknown"} route=$hevcRoute",
+                    error
+                )
                 when (error.errorCode) {
                     PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
                     PlaybackException.ERROR_CODE_DECODING_FAILED,
@@ -463,12 +560,76 @@ fun MediaPlayer(
                 initializationDurationMs: Long
             ) {
                 currentVideoDecoder = decoderName
+                SafeLog.w(
+                    PlayerPlaybackLog.TAG,
+                    PlayerPlaybackLog.decoderLine(
+                        decoderName,
+                        hevcInventory.firstOrNull { it.name == decoderName }
+                    ) + " route=$hevcRoute"
+                )
             }
         }
         (player as? ExoPlayer)?.addAnalyticsListener(analyticsListener)
         onDispose {
             player.removeListener(listener)
             (player as? ExoPlayer)?.removeAnalyticsListener(analyticsListener)
+        }
+    }
+
+    // vc191 S14: streamed media cannot be probed before the player exists,
+    // so the route is enforced the moment BOTH the Main-10 track and the
+    // actually-initialized decoder are known — before the first frame is
+    // due, not after 8 s of black. If the initialized decoder is not the
+    // profile-aware selection, rebuild once on the correct route; if no
+    // decoder verifies Main 10, go straight to the honest codec surface.
+    LaunchedEffect(player, main10Detected, currentVideoDecoder) {
+        val activePlayer = player ?: return@LaunchedEffect
+        if (!main10Detected || audioOnly) return@LaunchedEffect
+        if (hevcRoute != HevcPlaybackRoute.DEFAULT) return@LaunchedEffect
+        // An empty inventory means the codec-list query failed, not that no
+        // decoder exists — never turn "unknown" into the honest-error path.
+        if (hevcInventory.isEmpty()) return@LaunchedEffect
+        val decoderName = currentVideoDecoder ?: return@LaunchedEffect
+        val decision = decideHevcRoute(isMain10 = true, candidates = hevcInventory)
+        when (decision) {
+            HevcPlaybackRoute.NO_MAIN10_DECODER -> {
+                SafeLog.e(
+                    PlayerPlaybackLog.TAG,
+                    "no Main-10-capable HEVC decoder on this device; " +
+                        PlayerPlaybackLog.inventoryLine(hevcInventory)
+                )
+                hevcRoute = decision
+                noMain10Decoder = true
+                main10Failed = true
+                decoderFailed = true
+                activePlayer.pause()
+            }
+            else -> {
+                val selected = selectedDecoderForRoute(decision, hevcInventory)
+                if (selected != null && selected.name != decoderName) {
+                    SafeLog.w(
+                        PlayerPlaybackLog.TAG,
+                        "route enforcement: decoder=$decoderName is not the Main-10 " +
+                            "selection ${selected.name}; rebuilding on route=$decision"
+                    )
+                    hevcRoute = decision
+                    PlaybackResumeStore.save(
+                        context, fileId, activePlayer.currentPosition, activePlayer.duration
+                    )
+                    activePlayer.release()
+                    holder.value = null
+                    rebuildTick++
+                } else {
+                    // The running decoder already IS the selection: pin the
+                    // route so any later rebuild of this content serves the
+                    // same verified Main-10 list from its selector.
+                    hevcRoute = decision
+                    SafeLog.w(
+                        PlayerPlaybackLog.TAG,
+                        "route enforcement: decoder=$decoderName already matches route=$decision"
+                    )
+                }
+            }
         }
     }
 
@@ -488,15 +649,26 @@ fun MediaPlayer(
             WatchdogAction.REBUILD_SOFTWARE -> {
                 currentVideoDecoder?.let { failedDecoders.add(it) }
                 Log.w("TeleDriveMediaPlayer", "Main-10 first-frame watchdog tripped; rebuilding with software-preferring selector")
+                SafeLog.w(
+                    PlayerPlaybackLog.TAG,
+                    "watchdog: no first frame from decoder=${currentVideoDecoder ?: "unknown"}; " +
+                        "rebuilding with the verified software Main-10 decoder forced"
+                )
                 // Save the position BEFORE release: the creation effect seeks
                 // to the stored resume position, so the rebuilt player resumes here.
                 PlaybackResumeStore.save(context, fileId, activePlayer.currentPosition, activePlayer.duration)
                 activePlayer.release()
                 holder.value = null
                 useSoftwareSelector = true
+                forceSoftwareMain10 = true
                 rebuildTick++
             }
             WatchdogAction.SHOW_CODEC_ERROR -> {
+                SafeLog.e(
+                    PlayerPlaybackLog.TAG,
+                    "watchdog: still no first frame after the software Main-10 rebuild; " +
+                        "decoder=${currentVideoDecoder ?: "unknown"} — codec-unsupported surface"
+                )
                 main10Failed = true
                 decoderFailed = true
             }
@@ -645,7 +817,7 @@ fun MediaPlayer(
                 )
             }
         }
-        if (decoderFailed || playbackFailed) {
+        if (decoderFailed || playbackFailed || noMain10Decoder) {
             Column(
                 modifier = Modifier
                     .matchParentSize()
@@ -662,7 +834,7 @@ fun MediaPlayer(
                 )
                 Text(
                     text = stringResource(
-                        if (decoderFailed) {
+                        if (decoderFailed || noMain10Decoder) {
                             Res.string.player_codec_unsupported
                         } else {
                             Res.string.player_playback_failed
@@ -673,7 +845,7 @@ fun MediaPlayer(
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                if (main10Failed) {
+                if (main10Failed || noMain10Decoder) {
                     Text(
                         text = stringResource(Res.string.player_main10_unsupported_details),
                         modifier = Modifier.padding(top = 10.dp),
@@ -695,7 +867,7 @@ fun MediaPlayer(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (decoderFailed) {
+                if (decoderFailed || noMain10Decoder) {
                     Button(
                         onClick = onDownload,
                         modifier = Modifier.padding(top = 20.dp),
@@ -835,6 +1007,7 @@ fun MediaPlayer(
                         !locked &&
                         !inPipMode &&
                         !decoderFailed &&
+                        !noMain10Decoder &&
                         !playbackFailed,
                 audioOnly = audioOnly,
                 resizeMode = resizeMode,
@@ -1078,6 +1251,90 @@ private const val LOCK_ALPHA = 0.7f
 private val AUDIO_ICON_SIZE = 96.dp
 
 private val ARTWORK_SIZE = 260.dp
+
+/**
+ * vc191 S14: the device's HEVC decoder inventory with VERIFIED Main-10
+ * capability, read from the platform codec list (advertised profile levels
+ * include an HEVC Main 10 profile). This is the capability check vc189
+ * never made. Pure decision-making on this list lives in Main10Hevc.kt.
+ */
+private fun hevcDecoderInventory(): List<DecoderCandidate> = runCatching {
+    val main10Profiles = setOf(
+        android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+        android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10
+    )
+    android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS).codecInfos
+        .filter { !it.isEncoder }
+        .filter { info -> info.supportedTypes.any { it.equals("video/hevc", ignoreCase = true) } }
+        .map { info ->
+            val capabilities = runCatching {
+                info.getCapabilitiesForType("video/hevc")
+            }.getOrNull()
+            DecoderCandidate(
+                name = info.name,
+                isSoftware = if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    info.isSoftwareOnly
+                } else {
+                    isSoftwareDecoderName(info.name)
+                },
+                supportsMain10 = capabilities?.profileLevels
+                    ?.any { it.profile in main10Profiles } == true
+            )
+        }
+}.getOrDefault(emptyList())
+
+/** Result of the pre-playback local-file probe (vc191 S14). */
+private data class LocalVideoProbe(
+    val mimeType: String?,
+    val profileIsMain10: Boolean,
+    val width: Int,
+    val height: Int
+)
+
+/**
+ * vc191 S14: probe a local file's video track BEFORE the player is built.
+ * The platform-reported codec profile is the signal vc189 lacked for SDR
+ * Main 10 (its detection needed a codecs string or an HDR transfer, and
+ * SDR rips have neither guarantee). Returns null when no video track can
+ * be read; the caller then falls back to the track-selection route.
+ */
+private fun probeLocalVideoFormat(path: String): LocalVideoProbe? {
+    val extractor = android.media.MediaExtractor()
+    return try {
+        extractor.setDataSource(path)
+        var probe: LocalVideoProbe? = null
+        for (i in 0 until extractor.trackCount) {
+            val format = extractor.getTrackFormat(i)
+            val mime = format.getString(android.media.MediaFormat.KEY_MIME)
+            if (mime?.startsWith("video/") == true) {
+                val profile = if (format.containsKey(android.media.MediaFormat.KEY_PROFILE)) {
+                    format.getInteger(android.media.MediaFormat.KEY_PROFILE)
+                } else {
+                    null
+                }
+                probe = LocalVideoProbe(
+                    mimeType = mime,
+                    profileIsMain10 = profile ==
+                        android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10 ||
+                        profile ==
+                        android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10,
+                    width = if (format.containsKey(android.media.MediaFormat.KEY_WIDTH)) {
+                        format.getInteger(android.media.MediaFormat.KEY_WIDTH)
+                    } else 0,
+                    height = if (format.containsKey(android.media.MediaFormat.KEY_HEIGHT)) {
+                        format.getInteger(android.media.MediaFormat.KEY_HEIGHT)
+                    } else 0
+                )
+                break
+            }
+        }
+        probe
+    } catch (_: Exception) {
+        null
+    } finally {
+        extractor.release()
+    }
+}
 
 @OptIn(UnstableApi::class)
 private fun PlaybackException.failedDecoderName(): String? =
