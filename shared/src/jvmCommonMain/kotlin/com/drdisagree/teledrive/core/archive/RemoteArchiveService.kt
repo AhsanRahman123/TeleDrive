@@ -29,7 +29,7 @@ class RemoteArchiveService(
     suspend fun listEntries(file: DriveFile): List<ZipEntryInfo> {
         val sevenZ = isSevenZArchive(file)
         checkReadable(file, archiveLabel = if (sevenZ) SEVEN_Z_LABEL else ZIP_LABEL)
-        val source = openSource(file)
+        val source = openSource(file).buffered
         try {
             return if (sevenZ) {
                 SevenZRemoteArchiveReader(source).entries()
@@ -52,7 +52,13 @@ class RemoteArchiveService(
     suspend fun openThumbnailSession(file: DriveFile): ArchiveThumbnailSession {
         val sevenZ = isSevenZArchive(file)
         checkReadable(file, archiveLabel = if (sevenZ) SEVEN_Z_LABEL else ZIP_LABEL)
-        return ArchiveThumbnailSession(openSource(file), isSevenZ = sevenZ)
+        val opened = openSource(file)
+        return ArchiveThumbnailSession(
+            opened.buffered,
+            isSevenZ = sevenZ,
+            pulledBytes = { opened.buffered.totalPulledBytes },
+            abortDownloads = { opened.telegram.cancelActiveDownload() }
+        )
     }
 
     /**
@@ -139,7 +145,7 @@ class RemoteArchiveService(
         onProgress: ((transferredBytes: Long) -> Unit)? = null
     ): java.io.File {
         checkReadable(file)
-        val source = openSource(file)
+        val source = openSource(file).buffered
         try {
             val reader = ZipArchiveReader(source)
             // Occurrence counts only non-directory entries with this name; the preview view
@@ -190,7 +196,7 @@ class RemoteArchiveService(
         onProgress: ((transferredBytes: Long) -> Unit)?
     ): Pair<java.io.File, ZipEntryInfo> {
         checkReadable(file, archiveLabel = SEVEN_Z_LABEL)
-        val source = openSource(file)
+        val source = openSource(file).buffered
         try {
             val reader = SevenZRemoteArchiveReader(source)
             val entry = reader.entries().getOrNull(entryIndex)?.takeIf { !it.isDirectory }
@@ -308,18 +314,23 @@ class RemoteArchiveService(
     private fun isSevenZArchive(file: DriveFile): Boolean =
         file.mimeType == SEVEN_Z_MIME || file.extension.equals("7z", ignoreCase = true)
 
-    private fun openSource(file: DriveFile): MediaByteSource {
-        return BufferedMediaByteSource(
-            TelegramMediaByteSource(
-                telegramClient = telegramClient,
-                remoteFileId = file.remoteFileId!!,
-                chatId = file.chatId,
-                messageId = file.messageId,
-                // Never prime a whole-file download from byte 0: ranged reads request the
-                // exact offsets they need.
-                primeFromStart = false
-            )
+    /** One opened byte source: the buffered reader plus the Telegram source beneath it. */
+    private class OpenedSource(
+        val buffered: BufferedMediaByteSource,
+        val telegram: TelegramMediaByteSource
+    )
+
+    private fun openSource(file: DriveFile): OpenedSource {
+        val telegram = TelegramMediaByteSource(
+            telegramClient = telegramClient,
+            remoteFileId = file.remoteFileId!!,
+            chatId = file.chatId,
+            messageId = file.messageId,
+            // Never prime a whole-file download from byte 0: ranged reads request the
+            // exact offsets they need.
+            primeFromStart = false
         )
+        return OpenedSource(BufferedMediaByteSource(telegram), telegram)
     }
 }
 
@@ -340,7 +351,22 @@ class ArchiveThumbnailSession internal constructor(
      * [SevenZRemoteArchiveReader] instead of the ZIP reader. The store reads
      * this to give 7z image fetches the solid-block timeout protection.
      */
-    val isSevenZ: Boolean = false
+    val isSevenZ: Boolean = false,
+    /**
+     * vc191 (S12): the byte source's total WIRE bytes pulled from Telegram
+     * so far (the buffered source's pulled counter). The partial-poster
+     * wire budget charges the delta of this across each range read, so
+     * chunk rounding and seek re-fetches count. Defaults to a zero counter
+     * for directly constructed (local/test) sessions, whose range reads
+     * then charge their returned size instead.
+     */
+    private val pulledBytes: () -> Long = { 0L },
+    /**
+     * vc191 (S12): cancels the archive file's active TDLib download
+     * without closing the source — the hard stop behind the poster wire
+     * budget's abort action. No-op for local/test sessions.
+     */
+    private val abortDownloads: () -> Unit = {}
 ) : AutoCloseable {
 
     private val reader = ZipArchiveReader(source)
@@ -397,24 +423,72 @@ class ArchiveThumbnailSession internal constructor(
     suspend fun entryRangeReader(
         info: ZipEntryInfo,
         fetchBudgetBytes: Long
+    ): ZipEntryRangeReader? = entryRangeReader(
+        info, com.drdisagree.teledrive.core.media.PosterWireBudget(fetchBudgetBytes)
+    )
+
+    /**
+     * The wire-budgeted form (vc191, S12): every archive read this reader
+     * issues is charged to [wireBudget] with the bytes ACTUALLY pulled from
+     * the underlying Telegram source — measured as the buffered source's
+     * pulled-bytes delta across the read, taken inside this session's mutex
+     * so no other session read can interleave into the delta. A read issued
+     * while the budget is exhausted is refused BEFORE it is issued; a read
+     * whose pulled bytes cross the budget throws
+     * [PartialFetchFailure.BUDGET] (and the budget's abort action cancels
+     * the file's TDLib download, which a ranged read may have started as a
+     * download-to-EOF). The reader's own logical budget stays as a second
+     * guard at the same cap.
+     */
+    suspend fun entryRangeReader(
+        info: ZipEntryInfo,
+        wireBudget: com.drdisagree.teledrive.core.media.PosterWireBudget
     ): ZipEntryRangeReader? {
         if (isSevenZ) return null
+        wireBudget.bindAbortAction(abortDownloads)
+        // The local-header read that locates the entry's data is part of
+        // this poster's cost: charge its pulled delta to the same budget.
+        val pulledBeforeHeader = pulledBytes()
         val dataStart = mutex.withLock {
             check(!closed) { "Archive thumbnail session is closed." }
             reader.entryDataStart(info)
         }
+        val headerDelta = pulledBytes() - pulledBeforeHeader
+        if (headerDelta > 0L) wireBudget.charge(headerDelta)
         return ZipEntryRangeReader(
             entrySizeBytes = info.sizeBytes,
             entryCompressedBytes = info.compressedBytes,
             method = info.method,
             dataStart = dataStart,
-            fetchBudgetBytes = fetchBudgetBytes,
+            fetchBudgetBytes = wireBudget.budgetBytes,
             rangeRead = { position, count ->
                 mutex.withLock {
                     check(!closed) { "Archive thumbnail session is closed." }
-                    source.read(position, count)
+                    if (wireBudget.isExhausted) {
+                        throw PartialFetchException(
+                            PartialFetchFailure.BUDGET,
+                            "Partial poster wire budget of ${wireBudget.budgetBytes} bytes " +
+                                "already exhausted (${wireBudget.wireBytes} wire bytes spent)."
+                        )
+                    }
+                    val pulledBefore = pulledBytes()
+                    val chunk = source.read(position, count)
+                    val pulledDelta = pulledBytes() - pulledBefore
+                    // A session without a pulled counter (local/test)
+                    // charges the returned size; a live session charges
+                    // what Telegram actually gave up for this read.
+                    val wireCharge = if (pulledDelta > 0L) pulledDelta else chunk.size.toLong()
+                    if (!wireBudget.charge(wireCharge)) {
+                        throw PartialFetchException(
+                            PartialFetchFailure.BUDGET,
+                            "Partial poster wire budget of ${wireBudget.budgetBytes} bytes " +
+                                "exhausted (${wireBudget.wireBytes} wire bytes spent)."
+                        )
+                    }
+                    chunk
                 }
-            }
+            },
+            wireBudget = wireBudget
         )
     }
 

@@ -283,6 +283,15 @@ class ArchiveEntryThumbnailStore private constructor(
     private val states = ConcurrentHashMap<String, MutableStateFlow<ArchiveThumbState>>()
     private val failedKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    // vc191 (S12): the per-poster WIRE budget ledger, keyed by thumbnail
+    // cache key. One budget per poster for the life of the process: wire
+    // bytes spent by every attempt accumulate in it, so a retry (including
+    // the SELECTION rescue, which clears failedKeys) can never reset the
+    // accounting and burn a fresh 32 MiB. An entry leaves the map only
+    // when its poster succeeds (the disk cache serves it forever after).
+    private val posterWireBudgets =
+        ConcurrentHashMap<String, com.drdisagree.teledrive.core.media.PosterWireBudget>()
+
     // vc189 (Note 19): why each failed key failed — one short tag per key
     // (OVER_CAP, FREE_SPACE, TIMEOUT, DECODE_NULL, WRITE_FAILED,
     // EXTRACT:<kind>, INELIGIBLE[:<detail>]). Internal/test-visible so a
@@ -667,7 +676,13 @@ class ArchiveEntryThumbnailStore private constructor(
                 val reader = session.entryRangeReader(
                     info, ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_FETCH_BUDGET_BYTES
                 ) ?: return@withPermit ArchiveLyricsResult.Unavailable("PARTIAL_UNSUPPORTED")
-                val lyrics = EmbeddedLyricsParser.extractLyrics(reader)
+                val lyrics = try {
+                    EmbeddedLyricsParser.extractLyrics(reader)
+                } finally {
+                    // vc191 (S12): stop any download-to-EOF the tag read
+                    // started at the TDLib layer once the read is over.
+                    reader.wireBudget?.settle()
+                }
                 thumbsDir.mkdirs()
                 // Persist both outcomes: the text, or the empty "none"
                 // marker — a no-lyrics file is never re-read either.
@@ -968,7 +983,10 @@ class ArchiveEntryThumbnailStore private constructor(
      * grab (video) or embedded-picture read (audio) runs against a
      * [ArchiveEntryMediaDataSource] over the session's range reader, so the
      * ONLY archive bytes pulled are the ranges the retriever actually
-     * touches, bounded by the policy's fetched-bytes budget. No extraction
+     * touches, bounded by the policy's budget — charged since vc191 (S12)
+     * in WIRE bytes actually pulled from Telegram, shared across every
+     * attempt of the poster, with the underlying TDLib download cancelled
+     * when the budget is exhausted and when the attempt settles. No extraction
      * temp, no free-space preflight (nothing whole is ever written), and —
      * Pranto's hard rule — no whole-entry fallback: a budget refusal, a
      * seek the inflate cursor cannot serve, or a decode with no result all
@@ -982,9 +1000,38 @@ class ArchiveEntryThumbnailStore private constructor(
         info: com.drdisagree.teledrive.core.archive.ZipEntryInfo,
         audio: Boolean
     ) {
-        val reader = session.entryRangeReader(
-            info, ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_FETCH_BUDGET_BYTES
-        )
+        // vc191 (S12): ONE wire budget per poster (per cache key), kept
+        // across attempts — a retry spends only what remains, never a
+        // fresh budget. An already-exhausted budget settles the attempt
+        // immediately as PARTIAL_BUDGET with zero reads.
+        val wireBudget = posterWireBudgets.computeIfAbsent(cacheKey) {
+            com.drdisagree.teledrive.core.media.PosterWireBudget(
+                ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_FETCH_BUDGET_BYTES
+            )
+        }
+        wireBudget.beginAttempt()
+        try {
+            fetchPartialThumbnailWithBudget(cacheKey, flow, session, info, audio, wireBudget)
+        } finally {
+            // Whatever the outcome, the attempt is over: cancel any
+            // download-to-EOF its ranged reads started at the TDLib layer.
+            wireBudget.settle()
+        }
+    }
+
+    private suspend fun fetchPartialThumbnailWithBudget(
+        cacheKey: String,
+        flow: MutableStateFlow<ArchiveThumbState>,
+        session: ArchiveThumbnailSession,
+        info: com.drdisagree.teledrive.core.archive.ZipEntryInfo,
+        audio: Boolean,
+        wireBudget: com.drdisagree.teledrive.core.media.PosterWireBudget
+    ) {
+        if (wireBudget.isExhausted) {
+            markFailed(cacheKey, flow, "PARTIAL_BUDGET")
+            return
+        }
+        val reader = session.entryRangeReader(info, wireBudget)
         if (reader == null) {
             // Defensive: the caller already refused 7z sessions; a null here
             // is the same refusal arriving by the other door.
@@ -1033,6 +1080,9 @@ class ArchiveEntryThumbnailStore private constructor(
             markFailed(cacheKey, flow, "WRITE_FAILED")
             return
         }
+        // Success: the poster is in the persistent disk cache and will
+        // never be fetched again, so its wire-budget ledger can go.
+        posterWireBudgets.remove(cacheKey)
         flow.value = ArchiveThumbState.Ready(target)
     }
 
