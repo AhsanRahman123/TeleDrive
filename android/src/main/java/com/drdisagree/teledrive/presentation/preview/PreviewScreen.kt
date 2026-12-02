@@ -206,6 +206,7 @@ import com.drdisagree.teledrive.resources.files_unhide
 import com.drdisagree.teledrive.resources.folder_count
 import com.drdisagree.teledrive.resources.item_count
 import com.drdisagree.teledrive.resources.note_edit_action
+import com.drdisagree.teledrive.resources.search_open_folder
 import com.drdisagree.teledrive.resources.preview_add_favorites
 import com.drdisagree.teledrive.resources.player_play
 import com.drdisagree.teledrive.resources.preview_archive
@@ -253,11 +254,16 @@ import org.koin.compose.viewmodel.koinViewModel
 fun PreviewScreen(
     onBack: () -> Unit,
     onEditNote: (String, String) -> Unit,
+    // vc191 S2 (Note 7): "Open containing folder" for the viewed file —
+    // (folderId, fileId), routed by the NavHost to Route.Files(folderId,
+    // fileId), the exact seam Search's existing action uses.
+    onOpenContainingFolder: (String?, String) -> Unit,
     viewModel: PreviewViewModel = koinViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
     val infoTarget by viewModel.infoTarget.collectAsStateWithLifecycle()
+    val infoFolderPath by viewModel.infoFolderPath.collectAsStateWithLifecycle()
     val archiveInfoTarget by viewModel.archiveInfoTarget.collectAsStateWithLifecycle()
     val backgroundPlayback by viewModel.backgroundPlayback.collectAsStateWithLifecycle()
     val preferredAudioLanguage by viewModel.preferredAudioLanguage.collectAsStateWithLifecycle()
@@ -700,6 +706,31 @@ fun PreviewScreen(
                                         )
                                     }
                                 )
+                                // vc191 S2 (Note 7): "Open containing folder",
+                                // the same action (same string, same
+                                // Route.Files(folderId, fileId) navigation)
+                                // the Search selection menu already offers.
+                                // This top-bar menu is the one file menu for
+                                // every viewer surface this screen serves —
+                                // video, audio, image, document and text —
+                                // so this single item covers them all. Like
+                                // Search, it is not offered for archived
+                                // files; a root file's folderId is null,
+                                // which the route reads as the Drive root.
+                                if (!currentFile.isArchived) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(stringResource(Res.string.search_open_folder))
+                                        },
+                                        onClick = {
+                                            showOverflow = false
+                                            onOpenContainingFolder(
+                                                currentFile.folderId,
+                                                currentFile.id
+                                            )
+                                        }
+                                    )
+                                }
                                 if (currentFile.hasLocalCopy) {
                                     DropdownMenuItem(
                                         text = { Text(stringResource(Res.string.preview_share_copy)) },
@@ -814,6 +845,22 @@ fun PreviewScreen(
                     onPlayVideo = viewModel::playCurrentArchiveVideo,
                     onDownload = viewModel::downloadCurrentArchiveEntry,
                     onInfo = viewModel::showArchiveEntryInfo,
+                    // vc191 S2 (Note 7): an in-zip entry's Drive-side
+                    // containing folder is the archive file's own folder —
+                    // the same action, name and navigation as the main
+                    // viewer's. Null when the archive file is not an
+                    // (unarchived) Drive file in this pager's list.
+                    onOpenContainingFolder = state.archivePreviewFileId
+                        ?.let { fileId -> state.files.firstOrNull { it.id == fileId } }
+                        ?.takeIf { !it.isArchived }
+                        ?.let { archiveFile ->
+                            {
+                                onOpenContainingFolder(
+                                    archiveFile.folderId,
+                                    archiveFile.id
+                                )
+                            }
+                        },
                     // Not gated on the busy index (vc183 N8): the overlay's
                     // Download queues behind a running extraction in the
                     // ViewModel instead of being disabled/dropped.
@@ -918,7 +965,11 @@ fun PreviewScreen(
         )
     }
     infoTarget?.let { file ->
-        FileInfoSheet(file = file, onDismiss = viewModel::dismissInfo)
+        FileInfoSheet(
+            file = file,
+            onDismiss = viewModel::dismissInfo,
+            folderPath = infoFolderPath
+        )
     }
     archiveInfoTarget?.let { info ->
         ArchiveEntryInfoSheet(info = info, onDismiss = viewModel::dismissArchiveEntryInfo)
@@ -1310,6 +1361,9 @@ private fun ArchiveEntryPreviewOverlay(
     onPlayVideo: () -> Unit = {},
     onDownload: () -> Unit = {},
     onInfo: () -> Unit = {},
+    // vc191 S2 (Note 7): opens the containing folder of the archive file
+    // itself (see the call site); null hides the action.
+    onOpenContainingFolder: (() -> Unit)? = null,
     storedTextScale: Float = 1f,
     onTextScaleChange: (Float) -> Unit = {},
     downloadBusy: Boolean = false,
@@ -1331,6 +1385,9 @@ private fun ArchiveEntryPreviewOverlay(
     onLoadArchiveLyrics: suspend (ArchiveEntryPreview.Audio) -> Unit = {}
 ) {
     val overlaySession = remember(preview) { PlayerSession() }
+    // vc191 S2: the in-zip header overflow's expanded state (hoisted so the
+    // remember call is unconditional).
+    var showArchiveOverflow by remember { mutableStateOf(false) }
     // vc186 A3: the in-zip surfaces own a real controls-visibility state.
     // Before this, the in-zip MediaPlayer calls passed neither
     // controlsVisible nor onControlsVisibilityChanged, so the player used
@@ -1667,6 +1724,34 @@ private fun ArchiveEntryPreviewOverlay(
                         Icons.Filled.Info,
                         contentDescription = stringResource(Res.string.preview_file_info)
                     )
+                }
+                // vc191 S2 (Note 7): the in-zip header had no file menu at
+                // all; this overflow carries the one Drive-side file action
+                // that applies to an entry preview — "Open containing
+                // folder" of the archive file.
+                if (onOpenContainingFolder != null) {
+                    Box {
+                        IconButton(onClick = { showArchiveOverflow = true }) {
+                            Icon(
+                                Icons.Filled.MoreVert,
+                                contentDescription = stringResource(Res.string.common_actions)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showArchiveOverflow,
+                            onDismissRequest = { showArchiveOverflow = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(stringResource(Res.string.search_open_folder))
+                                },
+                                onClick = {
+                                    showArchiveOverflow = false
+                                    onOpenContainingFolder()
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }

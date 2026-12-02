@@ -45,6 +45,7 @@ import java.io.File
 import kotlinx.coroutines.withContext
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
 import com.drdisagree.teledrive.domain.model.DriveFile
+import com.drdisagree.teledrive.domain.model.DriveFilePath
 import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileSortField
@@ -117,6 +118,11 @@ class PreviewViewModel(
 
     private val _infoTarget = MutableStateFlow<DriveFile?>(null)
     val infoTarget: StateFlow<DriveFile?> = _infoTarget.asStateFlow()
+
+    // vc191 S2 (Note 1): the info target's Drive folder path, derived from
+    // the folder ancestry (DriveFilePath) when the sheet is opened.
+    private val _infoFolderPath = MutableStateFlow<String?>(null)
+    val infoFolderPath: StateFlow<String?> = _infoFolderPath.asStateFlow()
 
     private val _archiveInfoTarget = MutableStateFlow<ArchiveEntryInfo?>(null)
     val archiveInfoTarget: StateFlow<ArchiveEntryInfo?> = _archiveInfoTarget.asStateFlow()
@@ -2140,11 +2146,21 @@ class PreviewViewModel(
 
     fun showInfo(file: DriveFile) {
         viewModelScope.launch {
-            _infoTarget.update { fileRepository.getFile(file.id) ?: file }
+            val resolved = fileRepository.getFile(file.id) ?: file
+            _infoFolderPath.update {
+                DriveFilePath.folderPath(
+                    resolved.folderId,
+                    fileRepository.observeAllFolders().first().associateBy { it.id }
+                )
+            }
+            _infoTarget.update { resolved }
         }
     }
 
-    fun dismissInfo() = _infoTarget.update { null }
+    fun dismissInfo() {
+        _infoTarget.update { null }
+        _infoFolderPath.update { null }
+    }
 }
 
 /**

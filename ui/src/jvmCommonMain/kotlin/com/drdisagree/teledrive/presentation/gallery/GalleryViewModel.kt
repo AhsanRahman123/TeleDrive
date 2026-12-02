@@ -27,6 +27,7 @@ import com.drdisagree.teledrive.resources.files_kept_offline_copies
 import com.drdisagree.teledrive.resources.files_removed_local_copies
 import com.drdisagree.teledrive.domain.model.AlbumSortField
 import com.drdisagree.teledrive.domain.model.DriveFile
+import com.drdisagree.teledrive.domain.model.DriveFilePath
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
 import com.drdisagree.teledrive.domain.model.FileSortField
@@ -255,17 +256,13 @@ class GalleryViewModel(
     }
 
     private suspend fun folderPathFor(folderId: String?): String? {
-        if (folderId == null) return "Drive root"
+        if (folderId == null) return DriveFilePath.ROOT_LABEL
         folderPathCache[folderId]?.let { return it }
-        var currentId = folderId
-        val visited = mutableSetOf<String>()
-        val segments = mutableListOf<String>()
-        while (currentId != null && visited.add(currentId)) {
-            val folder = fileRepository.getFolder(currentId) ?: break
-            segments += folder.name
-            currentId = folder.parentId
-        }
-        return segments.asReversed().joinToString(" / ").takeIf { it.isNotBlank() }
+        // vc191 S2: the walk itself is the shared pure derivation
+        // (DriveFilePath) over the library's folder rows, so Gallery, Files
+        // and the viewers all derive the same path for the same file.
+        val foldersById = fileRepository.observeAllFolders().first().associateBy { it.id }
+        return DriveFilePath.folderPath(folderId, foldersById)
             ?.also { cacheFolderPath(folderId, it) }
     }
 
