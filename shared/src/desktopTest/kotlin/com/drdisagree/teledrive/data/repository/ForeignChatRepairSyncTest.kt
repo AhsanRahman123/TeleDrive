@@ -2,6 +2,7 @@ package com.drdisagree.teledrive.data.repository
 
 import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.data.local.entity.FileEntity
+import com.drdisagree.teledrive.data.local.entity.FolderEntity
 import com.drdisagree.teledrive.domain.model.BackupState
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.repository.SyncStats
@@ -24,6 +25,7 @@ class ForeignChatRepairSyncTest {
     private val harness = SyncHarness()
     private val telegram = harness.telegram
     private val files = harness.database.fileDao()
+    private val folders = harness.database.folderDao()
 
     @After
     fun tearDown() = harness.close()
@@ -87,6 +89,21 @@ class ForeignChatRepairSyncTest {
 
     @Test
     fun `row naming a non existent folder is rehomed to root`() = runBlocking {
+        // The folder row must exist for the files.folderId foreign key to
+        // accept the seed at all; the reachable field shape (and the one
+        // reconcile's exists(id, chatId) gate is about) is a folder owned
+        // by the OTHER chat — present in the table, absent for this chat.
+        folders.upsert(
+            FolderEntity(
+                id = GHOST_FOLDER,
+                chatId = OTHER_CHAT,
+                parentId = null,
+                name = "ghost",
+                createdAt = 1_000,
+                modifiedAt = 1_000,
+                changedAt = 1_000
+            )
+        )
         files.upsert(
             file(id = "f2", chatId = TEST_CHAT, messageId = 42, localPath = null)
                 .copy(folderId = GHOST_FOLDER)
