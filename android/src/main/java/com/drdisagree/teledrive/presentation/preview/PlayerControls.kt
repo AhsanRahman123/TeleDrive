@@ -95,11 +95,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import android.content.res.Configuration
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import android.provider.Settings
 import android.view.WindowManager
@@ -175,6 +178,11 @@ fun PlayerControls(
     /** Note 37: embedded-lyrics state for the audio surface; null hides the
      * Lyrics chip entirely (video, local-preview and other non-wired paths). */
     lyricsState: LyricsState? = null,
+    /** vc191 Note 8: reports the measured height of the audio bottom stack
+     * (chips row + transport + seek) so the stage can reserve exactly that
+     * band and centre its cover+title block in the space above it. Only
+     * fired when [audioOnly]; the video path never reserves. */
+    onAudioControlsBandChanged: (Dp) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = playerTokens(playerTheme, pillEnabled)
@@ -233,6 +241,7 @@ fun PlayerControls(
 
     val activity = LocalActivity.current
     val context = LocalContext.current
+    val density = LocalDensity.current
     var brightness by remember(activity) {
         mutableFloatStateOf(
             activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f }
@@ -467,6 +476,14 @@ fun PlayerControls(
                     // for one-handed thumb reach; touch target unchanged.
                     // Landscape is governed by Note 7 compact, not this note.
                     .padding(bottom = if (isLandscape) 0.dp else 12.dp)
+                    // vc191 Note 8: the audio stage reserves exactly this
+                    // stack's measured height (see onAudioControlsBandChanged)
+                    // — the two overlays no longer share unowned space.
+                    .onSizeChanged { size ->
+                        if (audioOnly) {
+                            onAudioControlsBandChanged(with(density) { size.height.toDp() })
+                        }
+                    }
             ) {
                 if (audioOnly) {
                     AudioActionRow(
@@ -809,10 +826,11 @@ fun PlayerControls(
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
                 )
-                listOf(15, 30, 45, 60, 90, 120).forEach { minutes ->
+                SLEEP_TIMER_PRESET_MINUTES.forEach { minutes ->
                     TextButton(
                         onClick = {
-                            sleepTimerDeadlineMillis = System.currentTimeMillis() + minutes * 60_000L
+                            sleepTimerDeadlineMillis =
+                                sleepTimerDeadlineFor(System.currentTimeMillis(), minutes)
                             showSleepTimer = false
                             onInteraction()
                         },
@@ -820,6 +838,47 @@ fun PlayerControls(
                     ) {
                         Text("$minutes minutes")
                     }
+                }
+                // vc191 Note 17: Custom free entry — his own minutes, same
+                // pattern as the Note 24 custom double-tap seek interval
+                // (typed value + Apply + inline error). The engine is
+                // deadline-based, so any validated duration just works.
+                var customSleepText by remember { mutableStateOf("") }
+                var customSleepError by remember { mutableStateOf(false) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = customSleepText,
+                        onValueChange = { customSleepText = it; customSleepError = false },
+                        label = { Text("Custom minutes (1 to $MAX_SLEEP_TIMER_MINUTES)") },
+                        isError = customSleepError,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            val parsed = parseSleepTimerMinutes(customSleepText)
+                            if (parsed == null) {
+                                customSleepError = true
+                            } else {
+                                sleepTimerDeadlineMillis =
+                                    sleepTimerDeadlineFor(System.currentTimeMillis(), parsed)
+                                showSleepTimer = false
+                                onInteraction()
+                            }
+                        },
+                        modifier = Modifier.padding(start = 8.dp)
+                    ) { Text("Apply") }
+                }
+                if (customSleepError) {
+                    Text(
+                        text = "Enter a whole number of minutes, 1 to $MAX_SLEEP_TIMER_MINUTES",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    )
                 }
                 if (sleepTimerDeadlineMillis > 0L) {
                     TextButton(

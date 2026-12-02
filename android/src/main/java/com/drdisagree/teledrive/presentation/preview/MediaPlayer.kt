@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -52,6 +51,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -309,6 +309,9 @@ fun MediaPlayer(
     // The manual scale preset is per-track: a new file always starts at Best fit.
     LaunchedEffect(fileId) { session.resetVideoScale() }
 
+    // vc191 Note 8: measured height of the audio controls' bottom stack,
+    // reported by PlayerControls; the AudioStage reserves it (see below).
+    var audioControlsBand by remember { mutableStateOf(0.dp) }
     var locked by remember(content) { mutableStateOf(false) }
     var lockHintVisible by remember(content) { mutableStateOf(false) }
     val visibleControls by rememberUpdatedState(controlsVisible)
@@ -571,6 +574,10 @@ fun MediaPlayer(
                 fallbackTitle = title,
                 tokens = tokens,
                 playerTheme = playerTheme,
+                // vc191 Note 8: the stage centres its cover+title block in
+                // the screen MINUS the controls' measured bottom band, so
+                // the block and the chips row own separate vertical space.
+                bottomReserve = audioControlsBand,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -860,7 +867,8 @@ fun MediaPlayer(
                 pillEnabled = playerPillEnabled,
                 iconColor = playerIconColor,
                 onSeekStepSecondsChange = onDoubleTapSeekSecondsChange,
-                lyricsState = lyricsState
+                lyricsState = lyricsState,
+                onAudioControlsBandChanged = { audioControlsBand = it }
             )
         }
         if (locked) {
@@ -901,7 +909,10 @@ private fun AudioStage(
     fallbackTitle: String,
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** vc191 Note 8: bottom band owned by the controls stack; the
+     * cover+title block centres in the space above it, never inside it. */
+    bottomReserve: Dp = 0.dp
 ) {
     var metadata by remember(player) { mutableStateOf(player.mediaMetadata) }
 
@@ -941,13 +952,22 @@ private fun AudioStage(
     }
 
     Box(modifier = modifier.background(stageBrush)) {
+    // vc191 Note 8: ONE owned region for the cover+title block — the full
+    // stage minus the controls' measured bottom band. The block centres
+    // inside this region only, so its title/artist/album lines can never
+    // reach the chips row beneath it. This replaces the vc189 Note 20 patch
+    // (a blind -28.dp offset on a column centred in the FULL screen), which
+    // changed no structure: the centred block and the bottom-anchored
+    // controls stack were two independent overlays sharing unowned space,
+    // so the block's lower lines still landed across the chips row.
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(bottom = bottomReserve)
+    ) {
     Column(
         modifier = Modifier
             .align(Alignment.Center)
-            // vc189 Note 20: raise the art+title block so the controls below
-            // (speed/sleep chips, transport, seek) stop being tight/overlapped.
-            // Spacing only, no redesign.
-            .offset(y = -28.dp)
             .padding(horizontal = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1006,6 +1026,7 @@ private fun AudioStage(
                 modifier = Modifier.padding(top = 2.dp)
             )
         }
+    }
     }
     }
 }
