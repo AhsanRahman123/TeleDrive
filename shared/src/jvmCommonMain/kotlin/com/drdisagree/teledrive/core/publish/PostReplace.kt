@@ -103,13 +103,20 @@ class ManifestPostReplacer(
      */
     suspend fun replace(
         entity: FileEntity,
+        onStopReason: (String) -> Unit = {},
         seal: suspend (FileEntity) -> Unit
     ): ReplacePostResult {
-        val chatId = entity.chatId ?: return ReplacePostResult.Failed
-        val messageId = entity.messageId ?: return ReplacePostResult.Failed
+        val chatId = entity.chatId ?: run {
+            onStopReason(REASON_REPLACE_POST_FAILED)
+            return ReplacePostResult.Failed
+        }
+        val messageId = entity.messageId ?: run {
+            onStopReason(REASON_REPLACE_POST_FAILED)
+            return ReplacePostResult.Failed
+        }
 
         val manifest = manifestPublisher.buildManifest(entity)
-        if (isMultiPartSkipped(entity, manifest)) {
+        if (isMultiPartSkipped(entity, manifest, onStopReason)) {
             return ReplacePostResult.SkippedMultiPart
         }
         // Exactly the caption FileManifestPublisher.publish would write:
@@ -123,6 +130,7 @@ class ManifestPostReplacer(
                     "copy and the download of its post (chat $chatId, message " +
                     "$messageId) produced nothing; row and old post untouched"
             )
+            onStopReason(REASON_REPLACE_POST_FAILED)
             return ReplacePostResult.Failed
         }
 
@@ -134,6 +142,7 @@ class ManifestPostReplacer(
             oldMessageId = messageId,
             seal = seal
         )
+        if (!replaced) onStopReason(REASON_REPLACE_POST_FAILED)
         return if (replaced) ReplacePostResult.Replaced else ReplacePostResult.Failed
     }
 
@@ -153,16 +162,29 @@ class ManifestPostReplacer(
      *  1. Probe the row's OWN address for a document post
      *     ([TelegramClient.probeDocumentPost] — any media post, whatever
      *     its caption; the caption is precisely what is broken here).
-     *  2. A post exists there → download THE POST AT THE ADDRESS (the
-     *     probed document's remote id, not the row's possibly stale one)
-     *     and verify it is this file: size AND SHA-256 must both equal
-     *     the row's known size/hash. Only a verified match proceeds —
+     *  2. A post exists there → verify it is this file, then proceed
      *     through the unchanged vc193 tail ([finishReplacement]): fresh
      *     upload with the current manifest, read-back verify, re-point +
      *     seal, ONLY THEN delete the old post. No caption edit is ever
      *     attempted on the old post (the log proves edits there are
-     *     rejected). A mismatch — or a row carrying no hash to verify
-     *     against — leaves the row and the post exactly as they were.
+     *     rejected). Verification has two paths (vc195):
+     *     - HASHED row (the row carries a SHA-256): download THE POST AT
+     *       THE ADDRESS (the probed document's remote id, not the row's
+     *       possibly stale one) and require size AND SHA-256 to both
+     *       equal the row's known size/hash — exactly the vc194 rule.
+     *     - HASH-LESS row (the row carries no SHA-256 — the vc194 field
+     *       log's 56 stuck rows, whose verification stopped at "the row
+     *       carries no SHA-256"): the post is verified by the triple —
+     *       probed size equals the row's size exactly, the probed
+     *       document's file name equals the row's name exactly, and the
+     *       downloaded bytes' length equals the row's size — and the
+     *       SHA-256 computed over those downloaded bytes then HEALS the
+     *       row: the replacement post's manifest is built from a copy of
+     *       the row carrying the computed hash, and the computed hash is
+     *       persisted on the row after the replacement succeeds. Any
+     *       element of the triple failing leaves the row and the post
+     *       exactly as they were; an unverifiable post is still never
+     *       replaced.
      *  3. No post at the address, but a usable local copy exists → the
      *     same fresh upload from the local bytes, re-point, seal. There
      *     is no old post, so nothing is deleted.
@@ -178,17 +200,34 @@ class ManifestPostReplacer(
      * post holds sealed bytes, so verification fails and the row stays
      * untouched — the safe direction; their local copy is likewise
      * unusable in step 3 for the vc193 reason (plaintext is not the
-     * stored bytes).
+     * stored bytes). vc195: a hash-less ENCRYPTED row is stopped
+     * explicitly in step 2 — the triple (address + size + name) must
+     * never verify an encrypted row, because its size describes the
+     * plaintext, not the sealed bytes at the address; the size step
+     * already stops such rows in practice (sealed length differs), and
+     * the explicit guard closes the coincidental-equal-length case.
+     *
+     * [onStopReason] (vc195) is invoked at each stop point with one of
+     * the REASON_* constants, so the drainer can report WHY rows stopped
+     * with counts; it defaults to a no-op so existing callers and tests
+     * stay source-compatible.
      */
     suspend fun repairEmptyCaption(
         entity: FileEntity,
+        onStopReason: (String) -> Unit = {},
         seal: suspend (FileEntity) -> Unit
     ): ReplacePostResult {
-        val chatId = entity.chatId ?: return ReplacePostResult.Failed
-        val messageId = entity.messageId ?: return ReplacePostResult.Failed
+        val chatId = entity.chatId ?: run {
+            onStopReason(REASON_REPLACE_POST_FAILED)
+            return ReplacePostResult.Failed
+        }
+        val messageId = entity.messageId ?: run {
+            onStopReason(REASON_REPLACE_POST_FAILED)
+            return ReplacePostResult.Failed
+        }
 
         val manifest = manifestPublisher.buildManifest(entity)
-        if (isMultiPartSkipped(entity, manifest)) {
+        if (isMultiPartSkipped(entity, manifest, onStopReason)) {
             return ReplacePostResult.SkippedMultiPart
         }
         // Exactly the caption FileManifestPublisher.publish would write.
@@ -206,21 +245,96 @@ class ManifestPostReplacer(
                     "at chat $chatId, message $messageId; row left untouched",
                 e
             )
+            onStopReason(REASON_PROBE_FAILED)
             null
         }
         if (probed != null) {
             // Step 2: verify the bytes at the address before anything moves.
-            val verifiedPath = verifyProbedPost(entity, probed, chatId, messageId)
+            val verified = verifyProbedPost(entity, probed, chatId, messageId, onStopReason)
                 ?: return ReplacePostResult.Failed
+            // vc195 hash-less heal: when verification computed the file's
+            // hash from the downloaded bytes, the replacement post's
+            // manifest/caption must be rebuilt from the healed copy so
+            // the sealed manifest carries that hash, and the healed copy
+            // is what finishReplacement re-points and seals. The hashed
+            // path (computedHash == null) keeps the top-built caption and
+            // the original entity, unchanged from vc194.
+            val computedHash = verified.computedHash
+            val effectiveEntity = if (computedHash != null) {
+                entity.copy(contentHash = computedHash)
+            } else {
+                entity
+            }
+            val effectiveCaption = if (computedHash != null) {
+                manifestCodec.encode(
+                    manifestPublisher.buildManifest(effectiveEntity),
+                    entity.isEncrypted
+                )
+            } else {
+                caption
+            }
+            // The drainer's seal compares the row's contentHash against
+            // the sealed entity's (publisher-owned fields): persisting
+            // the computed hash just before the real seal runs keeps that
+            // comparison from vetoing the clear as a concurrent change.
+            // This write is best-effort here — the authoritative persist
+            // after finishReplacement below retries it, guarded.
+            val effectiveSeal: suspend (FileEntity) -> Unit = if (computedHash != null) {
+                { replaced ->
+                    try {
+                        fileDao.setContentHash(entity.id, computedHash)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        SafeLog.w(
+                            TAG,
+                            "Empty-caption hash heal for '${entity.name}' (${entity.id}): " +
+                                "persisting the computed SHA-256 before the seal failed; " +
+                                "the post-replacement persist will retry it",
+                            e
+                        )
+                    }
+                    seal(replaced)
+                }
+            } else {
+                seal
+            }
             val replaced = finishReplacement(
-                entity = entity,
+                entity = effectiveEntity,
                 chatId = chatId,
-                contentPath = verifiedPath,
-                caption = caption,
+                contentPath = verified.path,
+                caption = effectiveCaption,
                 oldMessageId = messageId,
-                seal = seal
+                seal = effectiveSeal
             )
-            return if (replaced) ReplacePostResult.Replaced else ReplacePostResult.Failed
+            if (!replaced) {
+                onStopReason(REASON_REPLACE_POST_FAILED)
+                return ReplacePostResult.Failed
+            }
+            if (computedHash != null) {
+                // Placement: AFTER finishReplacement succeeds, so the hash
+                // is only written to the row once the replacement post —
+                // whose manifest already carries this hash — is verified,
+                // the row is re-pointed and the seal has run. Guarded: a
+                // failed row write must not un-seal anything (the manifest
+                // on the new post is the durable copy of the hash; the row
+                // write is retried by the next drain's normal paths).
+                try {
+                    fileDao.setContentHash(entity.id, computedHash)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    SafeLog.w(
+                        TAG,
+                        "Empty-caption hash heal for '${entity.name}' (${entity.id}): " +
+                            "the replacement succeeded and its manifest carries the " +
+                            "computed SHA-256, but persisting that hash on the row " +
+                            "failed; the row keeps no hash and nothing is un-sealed",
+                        e
+                    )
+                }
+            }
+            return ReplacePostResult.Replaced
         }
 
         // Step 3: no post at the address — a usable local copy is the
@@ -241,6 +355,7 @@ class ManifestPostReplacer(
                 oldMessageId = null,
                 seal = seal
             )
+            if (!replaced) onStopReason(REASON_REPLACE_POST_FAILED)
             return if (replaced) ReplacePostResult.Replaced else ReplacePostResult.Failed
         }
 
@@ -264,9 +379,11 @@ class ManifestPostReplacer(
      */
     private fun isMultiPartSkipped(
         entity: FileEntity,
-        manifest: RemoteFileManifest
+        manifest: RemoteFileManifest,
+        onStopReason: (String) -> Unit = {}
     ): Boolean {
         if (!manifest.isPart) return false
+        onStopReason(REASON_MULTI_PART_SKIPPED)
         SafeLog.w(
             TAG,
             "Replace-post skipped for '${entity.name}' (${entity.id}): multi-part " +
@@ -277,22 +394,43 @@ class ManifestPostReplacer(
         return true
     }
 
+    /** A probed post that passed verification: the verified bytes to carry, plus the healed hash. */
+    private data class VerifiedProbedPost(
+        val path: String,
+        /** vc195: the SHA-256 computed from the downloaded bytes for a hash-less row; null on the hashed path. */
+        val computedHash: String?
+    )
+
     /**
-     * Step 2 of [repairEmptyCaption]: downloads the post actually sitting
-     * at the row's address and proves it is this file — the downloaded
-     * bytes' length must equal the row's size AND their SHA-256 must
-     * equal the row's content hash. Any mismatch (or a row with no hash
-     * to verify against, or a failed download) returns null with the
-     * reason logged by file name; the row and the post stay untouched.
-     * On success returns the downloaded file's path: those verified bytes
-     * are what the replacement post will carry.
+     * Step 2 of [repairEmptyCaption]: proves the post actually sitting at
+     * the row's address is this file. The size check runs FIRST for both
+     * paths (probed size must equal the row's size exactly). Then:
+     * - HASHED row: download the post at the address and require the
+     *   downloaded bytes' length to equal the row's size AND their
+     *   SHA-256 to equal the row's content hash — the vc194 rule,
+     *   unchanged, with no name check added.
+     * - HASH-LESS row (vc195): require the probed document's file name to
+     *   equal the row's name exactly (checked BEFORE any download),
+     *   download the post, require the downloaded length to equal the
+     *   row's size, and compute the SHA-256 of the downloaded bytes —
+     *   that computed hash becomes the file's hash (the caller seals it
+     *   into the replacement manifest and persists it on the row). An
+     *   encrypted hash-less row is stopped explicitly: its row size
+     *   describes the plaintext, not the sealed bytes at the address, so
+     *   address+size+name must never verify it.
+     * Any mismatch (or a failed download) returns null with the reason
+     * logged by file name and reported through [onStopReason]; the row
+     * and the post stay untouched. On success returns the downloaded
+     * file's path: those verified bytes are what the replacement post
+     * will carry.
      */
     private suspend fun verifyProbedPost(
         entity: FileEntity,
         probed: RemoteDocument,
         chatId: Long,
-        messageId: Long
-    ): String? {
+        messageId: Long,
+        onStopReason: (String) -> Unit = {}
+    ): VerifiedProbedPost? {
         if (probed.sizeBytes != entity.sizeBytes) {
             SafeLog.w(
                 TAG,
@@ -301,17 +439,36 @@ class ManifestPostReplacer(
                     "$messageId is ${probed.sizeBytes} bytes, the row expects " +
                     "${entity.sizeBytes}; not this file — row and post untouched"
             )
+            onStopReason(REASON_SIZE_MISMATCH)
             return null
         }
-        val expectedHash = entity.contentHash ?: run {
-            SafeLog.w(
-                TAG,
-                "Empty-caption verification failed for '${entity.name}' " +
-                    "(${entity.id}): the row carries no SHA-256 to verify the " +
-                    "post at chat $chatId, message $messageId against; an " +
-                    "unverifiable post is never replaced — row and post untouched"
-            )
-            return null
+        val expectedHash = entity.contentHash
+        if (expectedHash == null) {
+            // vc195 hash-less path: the triple replaces the vc194 hard stop.
+            if (entity.isEncrypted) {
+                SafeLog.w(
+                    TAG,
+                    "Empty-caption verification failed for '${entity.name}' " +
+                        "(${entity.id}): the row is encrypted and carries no " +
+                        "SHA-256; its size describes the plaintext, not the " +
+                        "sealed bytes at chat $chatId, message $messageId, so " +
+                        "address+size+name can never verify it — row and post untouched"
+                )
+                onStopReason(REASON_ENCRYPTED_HASHLESS)
+                return null
+            }
+            if (probed.fileName.isBlank() || probed.fileName != entity.name) {
+                SafeLog.w(
+                    TAG,
+                    "Empty-caption verification failed for '${entity.name}' " +
+                        "(${entity.id}): the post at chat $chatId, message " +
+                        "$messageId is named '${probed.fileName}', the row's " +
+                        "name is '${entity.name}'; not this file — row and " +
+                        "post untouched, nothing downloaded"
+                )
+                onStopReason(REASON_NAME_MISMATCH)
+                return null
+            }
         }
         var downloadedPath: String? = null
         try {
@@ -332,6 +489,7 @@ class ManifestPostReplacer(
                 "Empty-caption download threw for '${entity.name}' (${entity.id})",
                 e
             )
+            onStopReason(REASON_DOWNLOAD_FAILED)
             return null
         }
         val downloaded = downloadedPath?.let { File(it) }?.takeIf { it.isFile } ?: run {
@@ -341,6 +499,7 @@ class ManifestPostReplacer(
                     "(${entity.id}): downloading the post at chat $chatId, " +
                     "message $messageId produced nothing; row and post untouched"
             )
+            onStopReason(REASON_DOWNLOAD_FAILED)
             return null
         }
         if (downloaded.length() != entity.sizeBytes) {
@@ -351,26 +510,52 @@ class ManifestPostReplacer(
                     "from chat $chatId, message $messageId, the row expects " +
                     "${entity.sizeBytes}; row and post untouched"
             )
+            onStopReason(REASON_DOWNLOADED_LENGTH_MISMATCH)
             return null
         }
-        val actualHash = Hashing.sha256(downloaded)
-        if (actualHash == null || !actualHash.equals(expectedHash, ignoreCase = true)) {
+        if (expectedHash != null) {
+            val actualHash = Hashing.sha256(downloaded)
+            if (actualHash == null || !actualHash.equals(expectedHash, ignoreCase = true)) {
+                SafeLog.w(
+                    TAG,
+                    "Empty-caption verification failed for '${entity.name}' " +
+                        "(${entity.id}): SHA-256 of the post at chat $chatId, " +
+                        "message $messageId does not match the row's hash; not " +
+                        "this file — row and post untouched"
+                )
+                onStopReason(REASON_HASH_MISMATCH)
+                return null
+            }
+            SafeLog.w(
+                TAG,
+                "Empty-caption verification passed for '${entity.name}' (${entity.id}): " +
+                    "the post at chat $chatId, message $messageId matches the row's " +
+                    "size and SHA-256; replacing it with a manifested fresh post"
+            )
+            return VerifiedProbedPost(downloaded.absolutePath, computedHash = null)
+        }
+        // Hash-less path, triple complete: the computed hash heals the row.
+        val computedHash = Hashing.sha256(downloaded) ?: run {
             SafeLog.w(
                 TAG,
                 "Empty-caption verification failed for '${entity.name}' " +
-                    "(${entity.id}): SHA-256 of the post at chat $chatId, " +
-                    "message $messageId does not match the row's hash; not " +
-                    "this file — row and post untouched"
+                    "(${entity.id}): could not compute a SHA-256 for the " +
+                    "downloaded post at chat $chatId, message $messageId; " +
+                    "row and post untouched"
             )
+            onStopReason(REASON_HASH_COMPUTATION_FAILED)
             return null
         }
         SafeLog.w(
             TAG,
-            "Empty-caption verification passed for '${entity.name}' (${entity.id}): " +
-                "the post at chat $chatId, message $messageId matches the row's " +
-                "size and SHA-256; replacing it with a manifested fresh post"
+            "Empty-caption hash heal for '${entity.name}' (${entity.id}): the row " +
+                "carried no SHA-256; the post at chat $chatId, message $messageId " +
+                "matched by address, size (${entity.sizeBytes} bytes) and name " +
+                "('${entity.name}'); computed SHA-256 $computedHash from the " +
+                "downloaded bytes — it will be sealed into the replacement " +
+                "manifest and persisted on the row"
         )
-        return downloaded.absolutePath
+        return VerifiedProbedPost(downloaded.absolutePath, computedHash = computedHash)
     }
 
     /**
@@ -620,8 +805,24 @@ class ManifestPostReplacer(
         return document
     }
 
-    private companion object {
+    companion object {
         const val TAG = "PublishOutbox"
         const val OCTET_STREAM = "application/octet-stream"
+
+        // vc195 stop-reason buckets: the single place the replacer's stop
+        // reasons are defined. The drainer aggregates them by these exact
+        // strings (thread-safe counts) and prints the non-zero buckets in
+        // its "Drain finished" line, so a drain reports WHY rows stopped
+        // instead of one lump explanation.
+        const val REASON_SIZE_MISMATCH = "size mismatch"
+        const val REASON_NAME_MISMATCH = "name mismatch"
+        const val REASON_HASH_MISMATCH = "hash mismatch"
+        const val REASON_DOWNLOADED_LENGTH_MISMATCH = "downloaded-length mismatch"
+        const val REASON_DOWNLOAD_FAILED = "download failed"
+        const val REASON_HASH_COMPUTATION_FAILED = "hash computation failed"
+        const val REASON_ENCRYPTED_HASHLESS = "encrypted hash-less row"
+        const val REASON_PROBE_FAILED = "probe failed"
+        const val REASON_REPLACE_POST_FAILED = "replace-post failure"
+        const val REASON_MULTI_PART_SKIPPED = "multi-part skip"
     }
 }
