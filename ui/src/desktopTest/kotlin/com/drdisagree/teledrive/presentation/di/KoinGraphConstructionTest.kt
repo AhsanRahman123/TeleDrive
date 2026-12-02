@@ -1,4 +1,4 @@
-package com.drdisagree.teledrive.desktop.di
+package com.drdisagree.teledrive.presentation.di
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
@@ -94,13 +94,23 @@ import org.koin.dsl.module
  * [sharedUiModule] graph — every screen ViewModel/factory and singleton the
  * Files / Gallery / Preview / player / selection paths can reach.
  *
- * Why this exists alongside [DesktopModulesTest] (Koin `verify`): verify()
+ * Why this exists alongside the Koin `verify` tests (AppModulesTest /
+ * DesktopModulesTest): verify()
  * passed through vc191–vc193 while the shipped app crashed on any file press
  * with "No definition found for type 'java.util.List'" — Koin's static
  * verifier does not model the `List<OnlineLyricsSource>` constructor
  * parameter of [OnlineLyricsLookup] (injected into [PreviewViewModel]), so
  * the missing definition was invisible to it. Only actually calling `get()`
  * on each definition reproduces the phone's composition-time construction.
+ *
+ * This copy lives in the ui module's desktopTest source set because that
+ * is the desktop test gate CI actually runs (:ui:desktopTest in the
+ * desktop-preview workflow); the Android copy lives in
+ * android/src/test (di/KoinGraphConstructionTest.kt) and runs in
+ * testDebugUnitTest. (A desktop-module copy would not run today:
+ * :desktop:test is blocked by a pre-existing, unrelated desktop-main
+ * compile breakage — DesktopMediaPlayer lyricsState/player_lyrics*
+ * unresolved references from vc191.)
  *
  * Dependencies that live OUTSIDE sharedUiModule (repositories, DAOs, platform
  * services — the Android/desktop modules' job, covered by verify) are

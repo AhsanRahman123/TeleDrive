@@ -45,6 +45,9 @@ kotlin {
                 implementation(compose.desktop.currentOs)
                 implementation(libs.cmp.ui.test.junit4)
                 implementation(libs.junit)
+                // vc194 Item 1: KoinGraphConstructionTest constructs ViewModels,
+                // whose viewModelScope needs a Dispatchers.Main on desktop.
+                implementation(libs.kotlinx.coroutines.swing)
             }
         }
         commonMain {

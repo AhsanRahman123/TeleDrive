@@ -41,6 +41,7 @@ val sharedUiModule = module {
     // no definitions of their own.
     single<OnlineLyricsCache> { FileOnlineLyricsCache(get<AppStoragePaths>()) }
     single<OnlineLyricsSource> { LrcLibSource() }
+    single<List<OnlineLyricsSource>> { listOf(get<OnlineLyricsSource>()) }
     // vc194 Item 1: OnlineLyricsLookup's constructor takes
     // List<OnlineLyricsSource>; Koin does NOT synthesise a List definition
     // from the single OnlineLyricsSource binding, so without this line the
