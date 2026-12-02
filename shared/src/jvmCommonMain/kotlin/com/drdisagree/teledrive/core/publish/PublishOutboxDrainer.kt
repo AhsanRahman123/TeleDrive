@@ -42,7 +42,9 @@ class PublishOutboxDrainer(
     private val tombstoneDao: FolderTombstoneDao,
     private val database: TeleDriveDatabase,
     /** vc191 S1: wrong-chatId self-heal; nullable so existing callers/tests keep compiling. */
-    private val chatHealer: ManifestChatHealer? = null
+    private val chatHealer: ManifestChatHealer? = null,
+    /** vc193: replace-post escalation for proven-uneditable posts; nullable like [chatHealer]. */
+    private val postReplacer: ManifestPostReplacer? = null
 ) {
 
     /** vc189 Note 1: richer drain result so the worker can tell progress from a stall. */
@@ -455,10 +457,12 @@ class PublishOutboxDrainer(
      * or found by caption search — retries the publish exactly once against
      * the outcome's row (the ORIGINAL row for verified-in-place: the probe
      * loaded the message into TDLib's local DB, so the same address can now
-     * accept the edit) and seals it on success. Any failure — not found,
-     * probe error, healed retry rejected — returns false and the caller
-     * records the original permanent failure as before. Never loops: this
-     * runs once per row per drain, inside the row's single attempt.
+     * accept the edit) and seals it on success. A healed retry rejected
+     * with the same healable 400 escalates once to replace-post (vc193,
+     * see [replacePost]); any other failure — not found, probe error, a
+     * differently-rejected retry — returns false and the caller records
+     * the original permanent failure as before. Never loops: this runs
+     * once per row per drain, inside the row's single attempt.
      */
     private suspend fun healAndRepublish(
         entity: FileEntity,
@@ -510,8 +514,67 @@ class PublishOutboxDrainer(
                     "Healed publish still rejected for ${healed.id} " +
                         "(chat ${healed.chatId}): ${retry.error}"
                 )
-                false
+                // vc193 replace-post escalation: the heal just PROVED the
+                // manifest post present (verified in place / re-pointed /
+                // found by search) and the retry was still rejected with
+                // the same healable 400 — the proven permanently-uneditable
+                // pattern (Telegram-level proof, 2026-12-02). No caption
+                // edit can ever land on such a post, so the post itself is
+                // replaced with a fresh upload. ONLY that exact pattern
+                // escalates: a rate limit, a timeout, or any other retry
+                // failure falls through to the normal failure recording.
+                val retryError = retry.error
+                if (retryError is AppError.TelegramError &&
+                    ChatHealDecision.isHealableFailure(retryError.code, retryError.message) &&
+                    replacePost(healed)
+                ) {
+                    true
+                } else {
+                    false
+                }
             }
+        }
+    }
+
+    /**
+     * vc193: one replace-post attempt for a row whose post is proven
+     * present yet permanently uneditable. Runs inside the row's single
+     * drain attempt (no extra parallelism, flood pacing untouched). The
+     * replacer owns the safety ordering — content, fresh upload, read-back
+     * verification, re-point, seal (via [clearIfUnchanged]), old-post
+     * delete last — and reports [ReplacePostResult.Replaced] only when
+     * the row is sealed on the verified new post. Any other outcome
+     * returns false and the caller records the original permanent failure
+     * exactly as before; the row and the old post stay as they were.
+     */
+    private suspend fun replacePost(healed: FileEntity): Boolean {
+        val replacer = postReplacer ?: return false
+        val outcome = try {
+            replacer.replace(healed) { replaced ->
+                clearIfUnchanged(replaced, accepted = true)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SafeLog.w(
+                TAG,
+                "Replace-post escalation threw for ${healed.id} " +
+                    "('${healed.name}'); recording the failure",
+                e
+            )
+            return false
+        }
+        return when (outcome) {
+            ReplacePostResult.Replaced -> {
+                SafeLog.w(
+                    TAG,
+                    "Replace-post escalation published ${healed.id} " +
+                        "('${healed.name}') on a fresh post; row sealed"
+                )
+                true
+            }
+            ReplacePostResult.SkippedMultiPart -> false
+            ReplacePostResult.Failed -> false
         }
     }
 

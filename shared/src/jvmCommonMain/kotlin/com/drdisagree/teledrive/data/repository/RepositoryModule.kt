@@ -1,6 +1,7 @@
 package com.drdisagree.teledrive.data.repository
 
 import com.drdisagree.teledrive.core.publish.ManifestChatHealer
+import com.drdisagree.teledrive.core.publish.ManifestPostReplacer
 import com.drdisagree.teledrive.core.telegram.TelegramSession
 import com.drdisagree.teledrive.data.remote.telegram.ManifestCodec
 import com.drdisagree.teledrive.domain.repository.BackupRepository
@@ -29,6 +30,7 @@ val repositoryModule = module {
     singleOf(::MediaCategoryRepair)
     singleOf(::FileManifestPublisher)
     singleOf(::ManifestChatHealer)
+    singleOf(::ManifestPostReplacer)
     singleOf(::FolderPathResolver)
     singleOf(::FolderMerger)
     singleOf(::IndexSnapshot)

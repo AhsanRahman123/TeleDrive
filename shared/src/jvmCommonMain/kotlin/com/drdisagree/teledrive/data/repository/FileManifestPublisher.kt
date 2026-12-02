@@ -31,6 +31,37 @@ class FileManifestPublisher(
         val messageId = entity.messageId ?: return AppResult.Failure(
             AppError.TelegramError(LOCAL_ONLY_CODE, "File has no channel message yet")
         )
+        val manifest = buildManifest(entity)
+        return try {
+            telegramClient.editCaption(
+                chatId,
+                messageId,
+                manifestCodec.encode(manifest, entity.isEncrypted)
+            )
+            AppResult.Success(Unit)
+        } catch (e: TelegramException) {
+            // vc189 Note 1 (H1b): Telegram already holds exactly this caption.
+            // That is the desired end state, so it is a success — treating it
+            // as a permanent failure poisoned every later drain of the row.
+            if (isNotModified(e.code, e.message)) {
+                AppResult.Success(Unit)
+            } else {
+                AppResult.Failure(
+                    if (e.isRateLimit) AppError.RateLimited(e.retryAfterSeconds ?: 0)
+                    else AppError.TelegramError(e.code, e.message)
+                )
+            }
+        }
+    }
+
+    /**
+     * vc193 replace-post: the manifest [publish] would send for [entity]
+     * right now, including the multi-part first-part wrap. The replace-post
+     * escalation uploads a genuinely new post carrying exactly this
+     * manifest, so the caption a fresh post is born with and the caption a
+     * caption-edit would have written can never drift apart.
+     */
+    suspend fun buildManifest(entity: FileEntity): RemoteFileManifest {
         val fileManifest = RemoteFileManifest(
             fileId = entity.id,
             name = entity.name,
@@ -53,30 +84,10 @@ class FileManifestPublisher(
             extra = ExtraFields.fromText(entity.manifestExtra)
         )
         val partCount = maxOf(filePartDao.countOf(entity.id), entity.partCount)
-        val manifest = if (partCount > 1) {
+        return if (partCount > 1) {
             FileParts.asFirstPart(fileManifest, partCount)
         } else {
             fileManifest
-        }
-        return try {
-            telegramClient.editCaption(
-                chatId,
-                messageId,
-                manifestCodec.encode(manifest, entity.isEncrypted)
-            )
-            AppResult.Success(Unit)
-        } catch (e: TelegramException) {
-            // vc189 Note 1 (H1b): Telegram already holds exactly this caption.
-            // That is the desired end state, so it is a success — treating it
-            // as a permanent failure poisoned every later drain of the row.
-            if (isNotModified(e.code, e.message)) {
-                AppResult.Success(Unit)
-            } else {
-                AppResult.Failure(
-                    if (e.isRateLimit) AppError.RateLimited(e.retryAfterSeconds ?: 0)
-                    else AppError.TelegramError(e.code, e.message)
-                )
-            }
         }
     }
 

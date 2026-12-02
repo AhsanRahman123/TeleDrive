@@ -102,6 +102,19 @@ internal class FakeTelegram : TelegramClient by unused() {
             uploads.last { it.first == RemoteFolderState.FILE_NAME }.second
         )
 
+    /** vc193 replace-post seams: uploads land here so getDocument can read them back. */
+    val uploadedDocuments = mutableListOf<RemoteDocument>()
+
+    /** vc193: when true, uploads never complete (the flow emits nothing). */
+    var failUploads = false
+
+    /**
+     * vc193: transforms the caption of the STORED uploaded document only —
+     * the Completed event still reports the caption the caller sent, so a
+     * test can plant a read-back that fails verification.
+     */
+    var uploadCaptionTransform: (String) -> String = { it }
+
     override fun uploadDocument(
         chatId: Long,
         localPath: String,
@@ -110,6 +123,7 @@ internal class FakeTelegram : TelegramClient by unused() {
         caption: String,
         thumbnailPath: String?
     ): Flow<TelegramUploadEvent> {
+        if (failUploads) return flowOf()
         val content = File(localPath).readText()
         uploads += fileName to content
         val messageId = nextMessageId++
@@ -124,6 +138,7 @@ internal class FakeTelegram : TelegramClient by unused() {
             caption = caption,
             dateSeconds = uploadDateSeconds
         )
+        uploadedDocuments += uploaded.copy(caption = uploadCaptionTransform(caption))
         if (fileName == RemoteFolderState.FILE_NAME) {
             publishRawFolderState(content, messageId)
         }
@@ -142,6 +157,7 @@ internal class FakeTelegram : TelegramClient by unused() {
         failDeletesWith?.let { throw it }
         deletedMessages += messageIds
         storedFiles.keys.removeAll { it.messageId in messageIds }
+        uploadedDocuments.removeAll { it.chatId == chatId && it.messageId in messageIds }
     }
 
     /** vc191 S1: every probe, as (chatId, messageId), so heal tests can bound probing. */
@@ -151,7 +167,9 @@ internal class FakeTelegram : TelegramClient by unused() {
         getDocumentCalls += chatId to messageId
         // vc191 S1: match the chat too — message ids are per-chat, and the
         // self-heal tests place same-numbered messages in two chats.
-        return (documents + listOfNotNull(folderStateDocument) + storedFiles.keys)
+        // vc193: uploaded documents are readable too (replace-post verifies
+        // its fresh post by reading it back).
+        return (documents + uploadedDocuments + listOfNotNull(folderStateDocument) + storedFiles.keys)
             .firstOrNull { it.messageId == messageId && it.chatId == chatId }
     }
 
@@ -179,6 +197,9 @@ internal class FakeTelegram : TelegramClient by unused() {
         closedChats++
     }
 
+    /** vc193: downloadable content by remoteFileId, for the replace-post download path. */
+    val downloadableFiles = mutableMapOf<String, File>()
+
     override fun downloadDocument(
         remoteFileId: String,
         chatId: Long?,
@@ -186,6 +207,9 @@ internal class FakeTelegram : TelegramClient by unused() {
         queuePriority: Int
     ): Flow<TelegramDownloadEvent> {
         if (failDownloads) return flowOf()
+        downloadableFiles[remoteFileId]?.let {
+            return flowOf(TelegramDownloadEvent.Completed(it.absolutePath, it.length()))
+        }
         val file = storedFiles.entries.firstOrNull { it.key.remoteFileId == remoteFileId }?.value
             ?: folderStateFile
             ?: return flowOf()
