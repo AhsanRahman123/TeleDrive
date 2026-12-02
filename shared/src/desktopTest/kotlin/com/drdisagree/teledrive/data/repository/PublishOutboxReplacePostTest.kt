@@ -274,7 +274,17 @@ class PublishOutboxReplacePostTest {
             val row = files.byId(FILE_ID)!!
             assertEquals(5L, row.messageId)
             assertTrue(row.pendingPublish)
-            assertEquals(1, row.publishAttempts)
+            // vc194 FIX-CI (test harness only): Item 2's widened repair owns
+            // exactly this shape now — heal-NotFound, no post at the row's
+            // address, no local copy — and dead-letters the row by design
+            // (attempts straight to the cap, vc194 reason on the row, counted
+            // separately; mirrored by W4 in
+            // PublishOutboxEmptyCaptionRepairTest). R7's safety core is
+            // unchanged: no upload, no delete, row never re-pointed.
+            assertEquals(1, outcome.deadLettered)
+            assertEquals(0, outcome.permanentFailures)
+            assertEquals(3, row.publishAttempts)
+            assertTrue(row.lastPublishError!!.contains("vc194"))
             assertTrue("escalation requires a verified-present post", telegram.uploads.isEmpty())
             assertTrue(telegram.deletedMessages.isEmpty())
         }
