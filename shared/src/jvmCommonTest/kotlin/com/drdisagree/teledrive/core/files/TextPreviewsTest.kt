@@ -194,7 +194,7 @@ class TextPreviewsTest {
         assertTrue(steps.indexOf(HtmlReleaseStep.CLEAR_DOWNLOAD_LISTENER) < steps.indexOf(HtmlReleaseStep.DESTROY))
         assertEquals(HtmlReleaseStep.DESTROY, steps.last())
         assertEquals("destroy must run exactly once", 1, steps.count { it == HtmlReleaseStep.DESTROY })
-        assertEquals(steps.size, steps.toSet().size, "no step may repeat")
+        assertEquals("no step may repeat", steps.size, steps.toSet().size)
     }
 
     @Test
