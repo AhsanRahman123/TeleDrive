@@ -123,10 +123,14 @@ class PublishOutboxDrainer(
         // attempt counter grows by at most one per drain and the loop always
         // terminates even when nothing in a batch could be published.
         val attempted = mutableSetOf<String>()
-        // vc191 S1: (file, chat) pairs already probed by the self-heal in
-        // THIS drain. A miss is cached here so a drain never re-probes the
-        // same pair; the set dies with the drain, so the next drain may
-        // probe again (a channel can gain the message in between).
+        // vc191 S1 / vc192: (file, other-chat) pairs already probed by the
+        // self-heal in THIS drain. A miss is cached here so a drain never
+        // re-probes the same pair; the set dies with the drain, so the next
+        // drain may probe again (a channel can gain the message in between).
+        // vc192: a row's own-chat probe is never cached here — verifying it
+        // is per-row evidence and the TDLib load the publish retry needs.
+        // The set's identity also keys the healer's once-per-drain
+        // candidate-sources log line.
         val healProbes = java.util.Collections.synchronizedSet(mutableSetOf<Pair<String, Long>>())
         // vc190 Note 9 fix 3 (deadline half): a soft per-drain deadline safely
         // under WorkManager's ~10-minute run limit. Batches of slow 45 s
@@ -343,12 +347,14 @@ class PublishOutboxDrainer(
                                     reportProgress()
                                     return@withPermit
                                 } else if (isPermanent(error)) {
-                                    // vc191 S1 self-heal: the two proven
-                                    // wrong-address rejections first get ONE
+                                    // vc191 S1 / vc192 self-heal: the two
+                                    // proven healable rejections first get ONE
                                     // heal attempt per row per drain — probe
-                                    // the other storage chats for the message
-                                    // carrying this file's manifest, re-point
-                                    // the row, retry the publish once. Only
+                                    // the candidate chats (own chat first)
+                                    // for the message carrying this file's
+                                    // manifest, caption-search if no probe
+                                    // matches, re-point the row when a home
+                                    // is proven, retry the publish once. Only
                                     // when no chat carries the manifest (or
                                     // the healed retry also fails) does the
                                     // row fall through to failure recording.
@@ -443,27 +449,37 @@ class PublishOutboxDrainer(
     }
 
     /**
-     * vc191 S1: one self-heal attempt for a wrong-address rejection. Probes
-     * via [ManifestChatHealer] (bounded, per-drain miss cache in
-     * [healProbes]); on a proven re-point, retries the publish exactly once
-     * against the healed row and seals it on success. Any failure — no
-     * match, probe error, healed retry rejected — returns false and the
-     * caller records the original permanent failure as before. Never loops:
-     * this runs once per row per drain, inside the row's single attempt.
+     * vc191 S1 / vc192: one self-heal attempt for a healable rejection.
+     * Probes via [ManifestChatHealer] (bounded, per-drain miss cache in
+     * [healProbes]); on any proven outcome — verified in place, re-pointed,
+     * or found by caption search — retries the publish exactly once against
+     * the outcome's row (the ORIGINAL row for verified-in-place: the probe
+     * loaded the message into TDLib's local DB, so the same address can now
+     * accept the edit) and seals it on success. Any failure — not found,
+     * probe error, healed retry rejected — returns false and the caller
+     * records the original permanent failure as before. Never loops: this
+     * runs once per row per drain, inside the row's single attempt.
      */
     private suspend fun healAndRepublish(
         entity: FileEntity,
         healProbes: MutableSet<Pair<String, Long>>
     ): Boolean {
         val healer = chatHealer ?: return false
-        val healed = try {
-            healer.heal(entity, healProbes)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            SafeLog.w(TAG, "Heal attempt threw for ${entity.id}; recording the failure", e)
-            return false
-        } ?: return false
+        val healed = when (
+            val outcome = try {
+                healer.heal(entity, healProbes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                SafeLog.w(TAG, "Heal attempt threw for ${entity.id}; recording the failure", e)
+                return false
+            }
+        ) {
+            is HealResult.VerifiedInPlace -> outcome.entity
+            is HealResult.Repointed -> outcome.entity
+            is HealResult.RepointedBySearch -> outcome.entity
+            HealResult.NotFound -> return false
+        }
         val retry = try {
             manifestPublisher.publish(healed)
         } catch (e: CancellationException) {
@@ -482,8 +498,9 @@ class PublishOutboxDrainer(
                 clearIfUnchanged(healed, accepted = true)
                 SafeLog.w(
                     TAG,
-                    "Heal succeeded for ${healed.id}: published in chat ${healed.chatId} " +
-                        "after re-pointing from ${entity.chatId}"
+                    "Heal succeeded for ${healed.id}: published at chat " +
+                        "${healed.chatId}, message ${healed.messageId} " +
+                        "(row was chat ${entity.chatId}, message ${entity.messageId})"
                 )
                 true
             }
