@@ -337,15 +337,20 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                 detectTapGestures(
                     onDoubleTap = { tapOffset ->
                         flingJob?.cancel()
-                        val zoomedIn = scale > 1f
-                        val target = if (zoomedIn) 1f else DOUBLE_TAP_SCALE
-                        // vc202: the double tap uses the same
-                        // content-space anchor math as the pinch —
-                        // the tapped content point stays under the
-                        // tap (zoom-in), zoom-out re-anchors on the
-                        // viewport centre, and the result is clamped
-                        // against the content bounds like any step.
-                        val anchor = if (zoomedIn) {
+                        // vc202: the double tap CYCLES three levels
+                        // (1 -> mid -> max -> 1), the documented
+                        // modern-viewer pattern (AndroidPdfViewer's
+                        // min/mid/max cycle: a scale between levels
+                        // goes to the next level up). The target is
+                        // the pure pdfDoubleTapTarget; the animation
+                        // uses the same content-space anchor math as
+                        // the pinch — the tapped content point stays
+                        // under the tap while zooming in, the return
+                        // to 1x re-anchors on the viewport centre, and
+                        // the result is clamped against the content
+                        // bounds like any step.
+                        val target = pdfDoubleTapTarget(scale)
+                        val anchor = if (target <= 1f) {
                             Offset(viewport.width / 2f, viewport.height / 2f)
                         } else {
                             tapOffset
@@ -1159,6 +1164,19 @@ internal fun pdfVisibleRegionViewport(
         right = right.coerceIn(0f, 1f),
         bottom = bottom.coerceIn(0f, 1f)
     )
+}
+
+/**
+ * vc202 — the double-tap zoom cycle's next level: the three-level
+ * cycle modern viewers document (min -> mid -> max -> min; a scale
+ * sitting between two levels goes to the NEXT level up, so a
+ * pinch-zoomed 3x double-taps to max, not back to 1). Levels are
+ * this viewer's own: min 1, mid [DOUBLE_TAP_SCALE], max [MAX_SCALE].
+ */
+internal fun pdfDoubleTapTarget(currentScale: Float): Float = when {
+    currentScale < DOUBLE_TAP_SCALE -> DOUBLE_TAP_SCALE
+    currentScale < MAX_SCALE -> MAX_SCALE
+    else -> 1f
 }
 
 private const val MAX_SCALE = 6f

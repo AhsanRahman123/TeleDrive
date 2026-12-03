@@ -637,6 +637,17 @@ class ViewerRound3Test {
         assertEquals(Offset(-1000f, 0f), atEdge.offset)
     }
 
+    @Test
+    fun `pdf double tap cycles min mid max and back`() {
+        // vc202 NEW pin: the three-level cycle (see pdfDoubleTapTarget).
+        assertEquals(2.5f, pdfDoubleTapTarget(1f), 0f)
+        assertEquals(6f, pdfDoubleTapTarget(2.5f), 0f)
+        assertEquals(1f, pdfDoubleTapTarget(6f), 0f)
+        // Between levels the cycle goes to the NEXT level up.
+        assertEquals(2.5f, pdfDoubleTapTarget(1.8f), 0f)
+        assertEquals(6f, pdfDoubleTapTarget(3.2f), 0f)
+    }
+
     // ---- vc202: content layout + visible window + region ----
 
     @Test
