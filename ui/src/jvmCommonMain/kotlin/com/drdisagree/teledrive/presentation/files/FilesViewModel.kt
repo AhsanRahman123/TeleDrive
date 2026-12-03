@@ -488,27 +488,9 @@ class FilesViewModel(
         }
     }
 
-    /**
-     * Selects every file and folder that is currently in the active Files query except
-     * those already selected. This is intentionally scoped to the current folder/query.
-     */
-    fun invertSelection() {
-        viewModelScope.launch {
-            val allFileIds = fileRepository.fileIds(querySpec.first()).toSet()
-            val allFolderIds = uiState.value.folders.map { it.id }.toSet()
-            val nextFileIds = allFileIds - selection.value
-            val nextFolderIds = allFolderIds - folderSelection.value
-
-            selection.value = nextFileIds
-            folderSelection.value = nextFolderIds
-            _allSelected.value =
-                (allFileIds.isNotEmpty() || allFolderIds.isNotEmpty()) &&
-                    nextFileIds.size == allFileIds.size &&
-                    nextFolderIds.size == allFolderIds.size
-            _selectionModeEnabled.value = nextFileIds.isNotEmpty() || nextFolderIds.isNotEmpty()
-            publishSelectionSnapshot()
-        }
-    }
+    // vc203 (report 82 note 6): invertSelection() was deleted with its only
+    // caller, the selection top bar's Invert (SwapHoriz) button — Pranto
+    // ordered the button and its behaviour removed.
 
     fun startRangeSelection() {
         rangeBase = selection.value to folderSelection.value

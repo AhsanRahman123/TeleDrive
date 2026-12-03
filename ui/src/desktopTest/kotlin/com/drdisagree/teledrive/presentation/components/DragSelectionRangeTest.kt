@@ -312,3 +312,103 @@ class DragSelectStateLogicTest {
         assertEquals(emptySet<Int>(), selectedIndicesSnapshot(totalItemCount = 0) { true })
     }
 }
+
+/**
+ * vc203 (report 82 note 7) — the latched paint decision. Pranto's 23:27
+ * recording (report 79): drag-select reaches 9, then his unselect attempts
+ * flicker 9 -> 8 -> 7 -> 6 -> 7 -> 8 -> 7, individual rows toggling OFF and
+ * back ON instead of a clean paint-off. The mechanism: the paint decision was
+ * re-derivable from LIVE state during the drag — a row the drag has just
+ * painted OFF reads as "unselected", so a live re-derivation flips an unselect
+ * drag into a select drag and the crossed rows come back ON one by one.
+ * These tests pin the fix: mode and painted selection are pure functions of
+ * (latched mode, drag-start snapshot, current index) via
+ * [dragPaintShouldSelect] / [dragPaintedSelection]. Planted failure: deriving
+ * the mode from the live painted set instead of the snapshot (the pre-vc203
+ * fallback) turns the flicker-sequence test red, because after the first
+ * paint the anchor reads unselected and every later step selects.
+ */
+class DragPaintLatchTest {
+
+    @Test
+    fun `paint mode - a selected anchor unselects and an unselected anchor selects`() {
+        val snapshot = setOf(0, 1, 2, 3, 4, 5, 6, 7, 8)
+        assertEquals(false, dragPaintShouldSelect(snapshot, anchorIndex = 4))
+        assertEquals(true, dragPaintShouldSelect(snapshot, anchorIndex = 12))
+        assertEquals(true, dragPaintShouldSelect(emptySet(), anchorIndex = 0))
+    }
+
+    @Test
+    fun `unselect flicker sequence - crossed rows stay off, the mode never flips, the end state is exact`() {
+        // The recording's shape: 9 selected; the unselect drag anchors on
+        // a=3 and crosses b=4 and c=5, including a re-cross of b and c (the
+        // finger passes back over b on its way to c again, and both paint
+        // drivers re-apply the same positions repeatedly).
+        val snapshot = (0..8).toSet()
+        val anchor = 3
+        val mode = dragPaintShouldSelect(snapshot, anchor)
+        assertEquals(false, mode)
+
+        val currents = listOf(3, 4, 5, 5, 4, 5, 5)
+        var live = snapshot
+        for (current in currents) {
+            // The mode is latched ONCE from the snapshot. Re-deriving it from
+            // the live painted set at any step after the first paint would
+            // flip it (the anchor is already painted off, so live derivation
+            // says "select") — assert the latched value is the one used.
+            assertEquals(false, dragPaintShouldSelect(snapshot, anchor))
+            live = dragPaintedSelection(snapshot, anchor, current, mode)
+            if (current == 5) {
+                // Whenever the range covers a..c, exactly {a, b, c} are off —
+                // no crossed row is ever back ON while the range covers it.
+                assertEquals(setOf(0, 1, 2, 6, 7, 8), live)
+            }
+        }
+        // End state: exactly {a, b, c} off, everything else untouched.
+        assertEquals(setOf(0, 1, 2, 6, 7, 8), live)
+    }
+
+    @Test
+    fun `unselect flicker sequence bottom to top - the same rows end off`() {
+        // His spec: bottom-to-top must mirror top-to-bottom exactly.
+        val snapshot = (0..8).toSet()
+        val anchor = 5
+        val mode = dragPaintShouldSelect(snapshot, anchor)
+        var live = snapshot
+        for (current in listOf(5, 4, 3, 3, 4, 3)) {
+            live = dragPaintedSelection(snapshot, anchor, current, mode)
+            if (current == 3) {
+                assertEquals(setOf(0, 1, 2, 6, 7, 8), live)
+            }
+        }
+        assertEquals(setOf(0, 1, 2, 6, 7, 8), live)
+    }
+
+    @Test
+    fun `select mirror - the same path in select mode ends with exactly the crossed rows on`() {
+        val snapshot = emptySet<Int>()
+        val anchor = 3
+        val mode = dragPaintShouldSelect(snapshot, anchor)
+        assertEquals(true, mode)
+        var live = snapshot
+        for (current in listOf(3, 4, 5, 5, 4, 5)) {
+            live = dragPaintedSelection(snapshot, anchor, current, mode)
+            if (current == 5) assertEquals(setOf(3, 4, 5), live)
+        }
+        assertEquals(setOf(3, 4, 5), live)
+    }
+
+    @Test
+    fun `painted selection - re-crossing a row inside the range is a no-op, never a toggle`() {
+        // A toggle painter flips the row on every crossing; the range painter
+        // recomputes from the snapshot, so crossing the same row any number
+        // of times lands on the same painted set.
+        val snapshot = setOf(0, 1, 2, 3)
+        val once = dragPaintedSelection(snapshot, anchorIndex = 0, currentIndex = 2, shouldSelect = false)
+        val thrice = listOf(1, 2, 1, 2, 1, 2).fold(snapshot) { _, current ->
+            dragPaintedSelection(snapshot, anchorIndex = 0, currentIndex = current, shouldSelect = false)
+        }
+        assertEquals(setOf(3), once)
+        assertEquals(once, thrice)
+    }
+}

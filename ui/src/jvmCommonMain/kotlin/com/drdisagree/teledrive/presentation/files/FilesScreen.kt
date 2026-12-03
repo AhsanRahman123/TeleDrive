@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Deselect
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.DriveFolderUpload
@@ -60,7 +61,6 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarOutline
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -850,6 +850,11 @@ fun FilesScreen(
                                 }
                             },
                             actions = {
+                                // vc203 (report 82 note 6): the select-all toggle
+                                // carries DoneAll, NOT SelectAll — the dashed-square
+                                // SelectAll glyph belongs to the range-fill button
+                                // beside it alone, so the two remaining selection
+                                // buttons never share an icon again.
                                 TooltipIconButton(
                                     tooltip = stringResource(if (allSelected) Res.string.common_deselect_all else Res.string.common_select_all),
                                     onClick = {
@@ -860,7 +865,7 @@ fun FilesScreen(
                                         imageVector = if (allSelected) {
                                             Icons.Filled.Deselect
                                         } else {
-                                            Icons.Filled.SelectAll
+                                            Icons.Filled.DoneAll
                                         },
                                         contentDescription = if (allSelected) {
                                             stringResource(Res.string.common_deselect_all)
@@ -869,8 +874,7 @@ fun FilesScreen(
                                         }
                                     )
                                 }
-                                // Range-fill button, beside the Invert (swap)
-                                // action. It is the working drag selection as a
+                                // Range-fill button. It is the working drag selection as a
                                 // button: select one item, tap another, tap
                                 // this, and the whole closed range between the
                                 // selection's extremes selects. The commit
@@ -895,17 +899,11 @@ fun FilesScreen(
                                         contentDescription = stringResource(Res.string.common_select_range)
                                     )
                                 }
-                                if (touchSelectionActionBar) {
-                                    TooltipIconButton(
-                                        tooltip = "Invert selection",
-                                        onClick = viewModel::invertSelection
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.SwapHoriz,
-                                            contentDescription = "Invert selection"
-                                        )
-                                    }
-                                }
+                                // vc203 (report 82 note 6, Pranto's instruction):
+                                // the third top-bar button — Invert selection
+                                // (SwapHoriz) — is DELETED from this bar, button
+                                // and behaviour alike (FilesViewModel.invertSelection
+                                // is removed with it; it had no other caller).
                                 if (selectedCount > 0) {
                                     if (!touchSelectionActionBar) {
                                         TooltipIconButton(tooltip = stringResource(Res.string.files_move), onClick = { showMovePicker = true }) {
