@@ -184,7 +184,6 @@ import com.drdisagree.teledrive.presentation.components.keyboardCollectionItem
 import com.drdisagree.teledrive.presentation.components.liftedTopAppBarColors
 import com.drdisagree.teledrive.presentation.components.pinchZoom
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
-import com.drdisagree.teledrive.presentation.components.selectionExtremesFillRange
 import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollection
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.navigation.FabBottomBarInset
@@ -870,62 +869,26 @@ fun FilesScreen(
                                         }
                                     )
                                 }
-                                // vc200 Item 10a: range-fill button, beside the
-                                // Invert (swap) action. It is the working drag
-                                // selection as a button: select one item, tap
-                                // another, tap this, and the whole closed range
-                                // between the selection's extremes selects. The
-                                // index<->id mapping below is exactly the one
-                                // FilesContent's onRange uses (folders first,
-                                // then files offset by the folder count), and
-                                // the fill goes through the same range-session
-                                // state the drag uses (start -> extend -> end
-                                // over the committed-selection snapshot), so the
-                                // committed result is identical to a drag fill.
-                                // Disabled below two selected items: with fewer
-                                // than two extremes there is no range to fill.
+                                // Range-fill button, beside the Invert (swap)
+                                // action. It is the working drag selection as a
+                                // button: select one item, tap another, tap
+                                // this, and the whole closed range between the
+                                // selection's extremes selects. The commit
+                                // lives in the VM (vc202 W5): it plans the fill
+                                // in ID space over the repository's full
+                                // ordered id list and commits through the same
+                                // range-session state the drag uses, so the
+                                // result is identical to a drag fill — complete,
+                                // no skips, add-only, idempotent. (vc200 planned
+                                // it here over `files.peek`, which silently
+                                // dropped items in never-loaded paging pages
+                                // from the range.) Disabled below two selected
+                                // items: with fewer than two extremes there is
+                                // no range to fill.
                                 TooltipIconButton(
                                     tooltip = stringResource(Res.string.common_select_range),
                                     enabled = selectedCount >= 2,
-                                    onClick = {
-                                        val selectedIndices = mutableSetOf<Int>()
-                                        state.folders.forEachIndexed { index, folder ->
-                                            if (folder.id in selectedFolderIds) {
-                                                selectedIndices += index
-                                            }
-                                        }
-                                        for (fileIndex in 0 until files.itemCount) {
-                                            val file = files.peek(fileIndex) ?: continue
-                                            if (file.id in selectedFileIds) {
-                                                selectedIndices += state.folders.size + fileIndex
-                                            }
-                                        }
-                                        val fillRange =
-                                            selectionExtremesFillRange(selectedIndices)
-                                        if (fillRange != null) {
-                                            val folderIds = mutableListOf<String>()
-                                            val fileIds = mutableListOf<String>()
-                                            for (index in fillRange) {
-                                                if (index < state.folders.size) {
-                                                    folderIds += state.folders[index].id
-                                                } else {
-                                                    val fileIndex =
-                                                        index - state.folders.size
-                                                    if (fileIndex < files.itemCount) {
-                                                        files.peek(fileIndex)
-                                                            ?.let { fileIds += it.id }
-                                                    }
-                                                }
-                                            }
-                                            viewModel.startRangeSelection()
-                                            viewModel.extendRangeSelection(
-                                                fileIds,
-                                                folderIds,
-                                                shouldSelect = true
-                                            )
-                                            viewModel.endRangeSelection()
-                                        }
-                                    }
+                                    onClick = viewModel::fillSelectionBetweenExtremes
                                 ) {
                                     Icon(
                                         Icons.Filled.SelectAll,

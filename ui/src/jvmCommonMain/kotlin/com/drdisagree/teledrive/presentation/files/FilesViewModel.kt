@@ -38,6 +38,7 @@ import com.drdisagree.teledrive.presentation.common.UiText
 import com.drdisagree.teledrive.presentation.common.toUiText
 import com.drdisagree.teledrive.presentation.components.GridZoomLevel
 import com.drdisagree.teledrive.presentation.components.SelectionCapabilities
+import com.drdisagree.teledrive.presentation.components.extremesFillSelection
 import com.drdisagree.teledrive.presentation.components.zoomedIn
 import com.drdisagree.teledrive.presentation.components.zoomedOut
 import com.drdisagree.teledrive.presentation.navigation.Route
@@ -552,6 +553,35 @@ class FilesViewModel(
             selectedFolderCount = folderSelection.value.size
         )
         publishSelectionSnapshot()
+    }
+
+    /**
+     * The range-fill button (vc202 W5): selects the complete closed range
+     * between the current selection's extremes — every folder and file from
+     * the first selected item to the last, in the surface's combined order
+     * (folders first, then files, exactly the drag's index space). The plan
+     * is computed in ID space over the repository's full ordered id list
+     * ([com.drdisagree.teledrive.presentation.components.extremesFillSelection]),
+     * NOT over the paging items the header can peek: peek returns null for
+     * items in never-loaded pages, and the vc200 button silently dropped
+     * those from the fill, leaving a middle item unselected between two
+     * selected neighbours. The commit goes through the same range-session
+     * state as a drag fill (start -> extend -> end over the committed
+     * snapshot), is add-only, and is idempotent: tapping again with the
+     * range filled plans the same set and changes nothing.
+     */
+    fun fillSelectionBetweenExtremes() {
+        viewModelScope.launch {
+            val plan = extremesFillSelection(
+                orderedFolderIds = uiState.value.folders.map { it.id },
+                orderedFileIds = fileRepository.fileIds(querySpec.first()),
+                selectedFolderIds = folderSelection.value,
+                selectedFileIds = selection.value
+            ) ?: return@launch
+            startRangeSelection()
+            extendRangeSelection(plan.second, plan.first, shouldSelect = true)
+            endRangeSelection()
+        }
     }
 
     fun zoomIn() = applyZoom(GridZoomLevel::zoomedIn)

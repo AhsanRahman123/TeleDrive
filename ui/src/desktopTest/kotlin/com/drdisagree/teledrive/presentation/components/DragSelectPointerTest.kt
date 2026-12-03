@@ -1034,3 +1034,154 @@ class DragSelectPointerTest {
         assertTrue("second finger reached a row click: $rowClicks", 3 !in rowClicks)
     }
 }
+
+/**
+ * vc202 W5 — device-shaped mirror tests. The vc200 harness grids had no
+ * content padding, no row spacing and one-jump slides; Pranto's phone runs
+ * the Files arrangement (12.dp content padding, 10.dp row spacing, tall
+ * rows) and a real thumb slides SLOWLY, in many small move events. These
+ * tests reproduce that shape and pin the spec he restated at 23:28: the
+ * unselect drag is the EXACT mirror of the select drag — same anchor rule,
+ * same range painting in both directions — and what a drag paints is what
+ * stays selected on release (no restore-on-lift).
+ *
+ * Row geometry (density 1.0 in the harness): row i spans
+ * y = 12 + i * 74 .. +64, so centres are row0=44, row1=118, row2=192.
+ */
+@OptIn(ExperimentalTestApi::class, ExperimentalFoundationApi::class)
+class DragSelectDeviceShapeTest {
+
+    @get:Rule
+    val rule = createComposeRule()
+
+    private val selectedState = mutableStateOf(emptySet<Int>())
+    private val paintHistory = mutableListOf<Set<Int>>()
+
+    private fun deviceGrid(tag: String) {
+        rule.setContent {
+            val gridState = rememberLazyGridState()
+            var rangeBase by remember { mutableStateOf(emptySet<Int>()) }
+            val dragSelect = rememberDragSelect(
+                gridState = gridState,
+                onStart = { rangeBase = selectedState.value },
+                isSelected = { it in selectedState.value },
+                onRange = { range, shouldSelect ->
+                    selectedState.value = if (shouldSelect) {
+                        rangeBase + range
+                    } else {
+                        rangeBase - range.toSet()
+                    }
+                    paintHistory += selectedState.value
+                },
+                onEnd = {},
+                // Files wiring: nearest-item hit testing, no release opt-in.
+                resolveNearestVisibleItem = true
+            )
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Fixed(1),
+                modifier = Modifier
+                    .size(width = 360.dp, height = 640.dp)
+                    .testTag(tag)
+                    .then(dragSelect),
+                contentPadding = PaddingValues(
+                    start = 12.dp, end = 12.dp, top = 12.dp, bottom = 100.dp
+                ),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items((0 until 6).toList()) { index ->
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(64.dp)
+                            .background(
+                                if (index in selectedState.value) Color.Blue else Color.Gray
+                            )
+                            .combinedClickable(onClick = {}, onLongClick = {})
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+    }
+
+    /** A slow thumb slide: [steps] small moves with time passing between. */
+    private fun androidx.compose.ui.test.TouchInjectionScope.slowSlide(totalDy: Float, steps: Int = 9) {
+        val step = totalDy / steps
+        repeat(steps) {
+            moveBy(Offset(0f, step))
+            advanceEventTime(80)
+        }
+    }
+
+    @Test
+    fun `slow slide select paints the crossed range and keeps it on release`() {
+        selectedState.value = emptySet()
+        deviceGrid("device-select-grid")
+
+        rule.onNodeWithTag("device-select-grid").performTouchInput {
+            down(Offset(180f, 118f)) // row 1 centre
+            advanceEventTime(1_000)
+            slowSlide(74f) // -> row 2 centre
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals(setOf(1, 2), selectedState.value)
+    }
+
+    @Test
+    fun `slow slide unselect is the exact mirror of select over the same path`() {
+        // Same gesture as the select test, starting from the full block:
+        // rows 1..2 paint OFF, rows outside the path keep their state, and
+        // the erased state SURVIVES the release (vc200 reverted it on lift).
+        selectedState.value = setOf(0, 1, 2, 3)
+        deviceGrid("device-unselect-grid")
+
+        rule.onNodeWithTag("device-unselect-grid").performTouchInput {
+            down(Offset(180f, 118f)) // row 1 centre, selected -> erase drag
+            advanceEventTime(1_000)
+            slowSlide(74f) // -> row 2 centre
+            up()
+        }
+        rule.waitForIdle()
+        val sequence = paintHistory.fold(listOf<Set<Int>>()) { acc, value ->
+            if (acc.lastOrNull() == value) acc else acc + listOf(value)
+        }
+        assertEquals(setOf(0, 2, 3), sequence.first())
+        assertEquals(setOf(0, 3), selectedState.value)
+    }
+
+    @Test
+    fun `slow slide unselect bottom to top erases the same range`() {
+        // His words: "bottom to top way and also top to bottom way" — the
+        // upward erase over rows 2..1 must land on the identical end state
+        // as the downward erase in the mirror test.
+        selectedState.value = setOf(0, 1, 2, 3)
+        deviceGrid("device-unselect-up-grid")
+
+        rule.onNodeWithTag("device-unselect-up-grid").performTouchInput {
+            down(Offset(180f, 192f)) // row 2 centre, selected -> erase drag
+            advanceEventTime(1_000)
+            slowSlide(-74f) // -> row 1 centre
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals(setOf(0, 3), selectedState.value)
+    }
+
+    @Test
+    fun `slow slide select bottom to top paints the same range as top to bottom`() {
+        selectedState.value = emptySet()
+        deviceGrid("device-select-up-grid")
+
+        rule.onNodeWithTag("device-select-up-grid").performTouchInput {
+            down(Offset(180f, 192f)) // row 2 centre
+            advanceEventTime(1_000)
+            slowSlide(-74f) // -> row 1 centre
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals(setOf(1, 2), selectedState.value)
+    }
+}
