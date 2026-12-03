@@ -76,6 +76,9 @@ data class UserPreferences(
     val pictureInPicture: Boolean = true,
     /** vc202 W2 note 3(d): show lyrics on the audio stage; persisted like the other player preferences. */
     val showLyrics: Boolean = true,
+    /** vc203 (report 82 note 15): lyrics sync offset in ms, set from the
+     * audio player's More sheet; persisted like the other player preferences. */
+    val lyricsSyncOffsetMs: Long = 0L,
     val streamBeforeDownload: Boolean = true,
     val preferredAudioLanguage: String = "",
     val preferredSubtitleLanguage: String = "",

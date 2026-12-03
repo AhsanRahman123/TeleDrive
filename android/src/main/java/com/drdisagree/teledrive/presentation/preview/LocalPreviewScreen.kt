@@ -223,6 +223,16 @@ fun LocalPreviewScreen(
                             }
                         }
                     },
+                    // vc203 (report 82 note 15): the same persisted
+                    // lyrics sync offset reaches this route too.
+                    lyricsSyncOffsetMs = localPrefs.lyricsSyncOffsetMs,
+                    onLyricsSyncOffsetChange = { offsetMs ->
+                        localScope.launch {
+                            settingsRepository.update {
+                                it.copy(lyricsSyncOffsetMs = offsetMs)
+                            }
+                        }
+                    },
                     session = playerSession
                 )
 
