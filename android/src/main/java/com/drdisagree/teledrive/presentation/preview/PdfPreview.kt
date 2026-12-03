@@ -486,7 +486,20 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                                     value, scale, contentSize, viewport
                                 )
                                 if (clamped == last && value != last) {
-                                    cancelAnimation()
+                                    // Animatable.animateDecay's block
+                                    // receiver is the Animatable itself
+                                    // in the pinned Compose version
+                                    // (BOM 2026.09.00), which has no
+                                    // cancelAnimation() — that lives on
+                                    // AnimationScope, the receiver of
+                                    // AnimationState.animateDecay. Cancelling
+                                    // the fling job is the same stop the
+                                    // rest of this file already uses for
+                                    // this job, and it lands identically:
+                                    // the loop exits before another frame
+                                    // is applied, with offset already
+                                    // holding the clamped edge value.
+                                    flingJob?.cancel()
                                 }
                                 last = clamped
                                 offset = clamped
