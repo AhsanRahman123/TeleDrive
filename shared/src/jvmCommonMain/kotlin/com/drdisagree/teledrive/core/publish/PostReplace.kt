@@ -472,16 +472,9 @@ class ManifestPostReplacer(
                 onStopReason(REASON_REPLACE_POST_FAILED)
                 return ReplacePostResult.Failed
             }
-            val manifest = ManifestCodec.buildManifest(
-                id = entity.id,
-                contentHash = entity.contentHash,
-                sizeBytes = entity.sizeBytes,
-                width = entity.width,
-                height = entity.height,
-                durationMs = entity.durationMs
-            )
+            val manifest = manifestPublisher.buildManifest(entity)
             if (isMultiPartSkipped(entity, manifest, onStopReason)) {
-                return ReplacePostResult.Failed
+                return ReplacePostResult.SkippedMultiPart
             }
             val localPath = verifiedLocalCopy(entity)
             if (localPath == null) {
@@ -494,14 +487,19 @@ class ManifestPostReplacer(
                 onStopReason(REASON_REPLACE_POST_FAILED)
                 return ReplacePostResult.Failed
             }
-            return finishReplacement(
+            // Exactly the caption FileManifestPublisher.publish would
+            // write: same manifest object, same codec, same flag.
+            val caption = manifestCodec.encode(manifest, entity.isEncrypted)
+            val replaced = finishReplacement(
                 entity = entity,
                 chatId = chatId,
-                localPath = localPath,
-                caption = codec.encode(manifest),
+                contentPath = localPath,
+                caption = caption,
                 oldMessageId = entity.messageId,
                 seal = seal
             )
+            if (!replaced) onStopReason(REASON_REPLACE_POST_FAILED)
+            return if (replaced) ReplacePostResult.Replaced else ReplacePostResult.Failed
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
