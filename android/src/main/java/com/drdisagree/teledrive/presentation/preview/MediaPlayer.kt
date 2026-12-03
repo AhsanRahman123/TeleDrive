@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LockOpen
@@ -1231,11 +1232,17 @@ private fun AudioStage(
             if (stageLyrics != null) {
                 // vc200 Item 9: artwork block on top, lyrics region taking
                 // the stage's remaining flexible space below it.
+                // vc202 W8: the block is the COMPACT header (small artwork
+                // beside the title/artist/album) while lyrics are on stage,
+                // so the bounded lyrics region below gets the height the
+                // full artwork block would otherwise take — the same
+                // shrink-for-lyrics form the reference players use.
                 AudioArtworkBlock(
                     metadata = metadata,
                     artwork = artwork,
                     fallbackTitle = fallbackTitle,
-                    modifier = Modifier.padding(top = 24.dp)
+                    compact = audioArtworkCompact(hasLyrics = true),
+                    modifier = Modifier.padding(top = 20.dp)
                 )
                 LyricsLines(
                     content = stageLyrics,
@@ -1271,42 +1278,99 @@ private fun AudioStage(
     }
 }
 
-/** The audio stage's cover + title/artist/album block (Item 9 extraction). */
+/** The audio stage's cover artwork card, shared by both block forms below. */
+@Composable
+private fun AudioArtworkImage(
+    artwork: androidx.compose.ui.graphics.ImageBitmap?,
+    size: Dp
+) {
+    Surface(
+        shape = MaterialTheme.shapes.extraLarge,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 3.dp,
+        modifier = Modifier.size(size)
+    ) {
+        if (artwork != null) {
+            Image(
+                bitmap = artwork,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Filled.MusicNote,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(if (size <= COMPACT_ARTWORK_SIZE) 28.dp else AUDIO_ICON_SIZE)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The audio stage's cover + title/artist/album block (Item 9 extraction).
+ *
+ * vc202 W8: two forms of the SAME block, chosen by the pure
+ * [audioArtworkCompact] decision. Full (no lyrics on stage): the centred
+ * 260dp artwork with centred title/artist/album below it, exactly as
+ * before. Compact (lyrics on stage): a header row — the 64dp artwork
+ * with the title/artist/album left-aligned beside it — so the lyrics
+ * region owns the stage height instead of the artwork.
+ */
 @Composable
 private fun AudioArtworkBlock(
     metadata: MediaMetadata,
     artwork: androidx.compose.ui.graphics.ImageBitmap?,
     fallbackTitle: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
-    Column(
-        modifier = modifier.padding(horizontal = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Surface(
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 3.dp,
-            modifier = Modifier.size(ARTWORK_SIZE)
+    if (compact) {
+        Row(
+            modifier = modifier.padding(horizontal = 24.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            if (artwork != null) {
-                Image(
-                    bitmap = artwork,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
+            AudioArtworkImage(artwork = artwork, size = COMPACT_ARTWORK_SIZE)
+            Column(modifier = Modifier.padding(start = 16.dp)) {
+                Text(
+                    text = metadata.title?.toString() ?: fallbackTitle,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
-            } else {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.MusicNote,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(AUDIO_ICON_SIZE)
+                metadata.artist?.toString()?.let { artist ->
+                    Text(
+                        text = artist,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+                metadata.albumTitle?.toString()?.let { album ->
+                    Text(
+                        text = album,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp)
                     )
                 }
             }
         }
+        return
+    }
+    Column(
+        modifier = modifier.padding(horizontal = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        AudioArtworkImage(artwork = artwork, size = ARTWORK_SIZE)
         Text(
             text = metadata.title?.toString() ?: fallbackTitle,
             style = MaterialTheme.typography.headlineSmall,
@@ -1408,7 +1472,10 @@ private const val LOCK_ALPHA = 0.7f
 
 private val AUDIO_ICON_SIZE = 96.dp
 
-private val ARTWORK_SIZE = 260.dp
+private val ARTWORK_SIZE = AUDIO_ARTWORK_FULL_DP.dp
+
+/** vc202 W8: the compact header's artwork edge (see [audioArtworkSizeDp]). */
+private val COMPACT_ARTWORK_SIZE = AUDIO_ARTWORK_COMPACT_DP.dp
 
 /**
  * vc191 S14: the device's HEVC decoder inventory with VERIFIED Main-10

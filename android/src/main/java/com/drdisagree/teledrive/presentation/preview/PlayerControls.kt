@@ -521,31 +521,47 @@ fun PlayerControls(
                         }
                     }
             ) {
+                // vc202 W8 (AUDIO band only): the band's sections follow
+                // audioControlSections() — seek, transport, secondary
+                // actions — the now-playing order of every reference
+                // player studied for this round. The seek row itself is
+                // the shared SeekControlsRow below, rendered for VIDEO in
+                // its exact previous position (transport, then seek), so
+                // the video band is unchanged in content and order.
                 if (audioOnly) {
-                    AudioActionRow(
-                        speedValue = speedLabel(speed),
-                        sleepTimerOn = sleepTimerDeadlineMillis > 0L,
-                        sleepTimerValue = sleepTimerRemainingText
-                            ?: if (sleepTimerDeadlineMillis > 0L) "On" else "Off",
-                        queueValue = if (queueItems.isNotEmpty()) {
-                            "${currentQueueIndex + 1} / ${queueItems.size}"
-                        } else {
-                            null
-                        },
+                    SeekControlsRow(
                         tokens = tokens,
                         playerTheme = playerTheme,
-                        onSpeed = { onInteraction(); showSpeeds = true },
-                        onSleepTimer = { onInteraction(); showSleepTimer = true },
-                        onLyrics = if (lyricsState != null) {
-                            { onInteraction(); showLyrics = true }
-                        } else {
-                            null
+                        audioOnly = true,
+                        muted = muted,
+                        onMuteToggle = {
+                            onInteraction()
+                            muted = !muted
+                            player.volume = if (muted) 0f else 1f
                         },
-                        onQueue = { onInteraction(); showQueue = true },
-                        onMore = { onInteraction(); showMore = true },
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .padding(bottom = 14.dp)
+                        position = position,
+                        duration = duration,
+                        scrubTarget = scrubTarget,
+                        onScrubChange = { value ->
+                            onInteraction()
+                            scrubTarget = value
+                        },
+                        onScrubFinished = {
+                            scrubTarget?.let { target ->
+                                val millis = target.toLong()
+                                position = millis
+                                pendingSeek = millis
+                                player.seekTo(millis)
+                            }
+                            scrubTarget = null
+                        },
+                        speed = speed,
+                        rotation = rotation,
+                        onRotate = {
+                            onInteraction()
+                            rotation = rotation.next()
+                            activity?.requestedOrientation = rotation.orientation
+                        }
                     )
                 }
                 TransportRow(
@@ -563,44 +579,83 @@ fun PlayerControls(
                     hasNextFile = hasNextFile,
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
-                        .padding(bottom = 2.dp)
+                        .padding(top = if (audioOnly) 4.dp else 0.dp, bottom = 2.dp)
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = {
+                if (audioOnly) {
+                    AudioActionRow(
+                        speedValue = speedLabel(speed),
+                        sleepTimerOn = sleepTimerDeadlineMillis > 0L,
+                        sleepTimerValue = sleepTimerRemainingText
+                            ?: if (sleepTimerDeadlineMillis > 0L) "On" else "Off",
+                        queueValue = if (queueItems.isNotEmpty()) {
+                            "${currentQueueIndex + 1} / ${queueItems.size}"
+                        } else {
+                            null
+                        },
+                        shuffleOn = shuffle,
+                        repeatMode = playerRepeatMode(repeatAll, repeatOne),
+                        tokens = tokens,
+                        playerTheme = playerTheme,
+                        onSpeed = { onInteraction(); showSpeeds = true },
+                        onSleepTimer = { onInteraction(); showSleepTimer = true },
+                        onLyrics = if (lyricsState != null) {
+                            { onInteraction(); showLyrics = true }
+                        } else {
+                            null
+                        },
+                        onQueue = { onInteraction(); showQueue = true },
+                        onMore = { onInteraction(); showMore = true },
+                        onShuffleToggle = {
+                            onInteraction()
+                            shuffle = !shuffle
+                        },
+                        onRepeatCycle = {
+                            onInteraction()
+                            // vc202 W8: the surface toggle walks the SAME
+                            // state the More sheet's two toggles write —
+                            // session repeat-all for ALL, the player's
+                            // repeat mode for ONE — never a parallel store.
+                            when (playerRepeatMode(repeatAll, repeatOne).next()) {
+                                PlayerRepeatMode.OFF -> {
+                                    repeatAll = false
+                                    repeatOne = false
+                                    player.repeatMode = Player.REPEAT_MODE_OFF
+                                }
+                                PlayerRepeatMode.ALL -> {
+                                    repeatAll = true
+                                    repeatOne = false
+                                    player.repeatMode = Player.REPEAT_MODE_OFF
+                                }
+                                PlayerRepeatMode.ONE -> {
+                                    repeatAll = false
+                                    repeatOne = true
+                                    player.repeatMode = Player.REPEAT_MODE_ONE
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(top = 14.dp)
+                    )
+                } else {
+                    SeekControlsRow(
+                        tokens = tokens,
+                        playerTheme = playerTheme,
+                        audioOnly = false,
+                        muted = muted,
+                        onMuteToggle = {
                             onInteraction()
                             muted = !muted
                             player.volume = if (muted) 0f else 1f
                         },
-                        modifier = Modifier.size(40.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (muted) {
-                                Icons.AutoMirrored.Filled.VolumeOff
-                            } else {
-                                Icons.AutoMirrored.Filled.VolumeUp
-                            },
-                            contentDescription = if (muted) {
-                                stringResource(Res.string.player_unmute)
-                            } else {
-                                stringResource(Res.string.player_mute)
-                            },
-                            tint = playerContentColor(tokens, playerTheme)
-                        )
-                    }
-                    Text(
-                        text = Formatters.duration(scrubTarget?.toLong() ?: position),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = playerContentColor(tokens, playerTheme),
-                        modifier = Modifier.padding(start = 4.dp)
-                    )
-                    Slider(
-                        value = scrubTarget ?: position.toFloat(),
-                        onValueChange = { value ->
+                        position = position,
+                        duration = duration,
+                        scrubTarget = scrubTarget,
+                        onScrubChange = { value ->
                             onInteraction()
                             scrubTarget = value
                         },
-                        onValueChangeFinished = {
+                        onScrubFinished = {
                             scrubTarget?.let { target ->
                                 val millis = target.toLong()
                                 position = millis
@@ -609,56 +664,14 @@ fun PlayerControls(
                             }
                             scrubTarget = null
                         },
-                        valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
-                        thumb = {
-                            Box(
-                                modifier = Modifier
-                                    .size(width = THUMB_WIDTH, height = THUMB_HEIGHT)
-                                    .background(
-                                        color = tokens.accent,
-                                        shape = CircleShape
-                                    )
-                            )
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 10.dp)
-                    )
-                    if (speed != 1f) {
-                        Text(
-                            text = speedLabel(speed),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = playerSecondaryColor(tokens, playerTheme),
-                            modifier = Modifier.padding(end = 8.dp)
-                        )
-                    }
-                    Text(
-                        text = Formatters.duration(duration),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = playerSecondaryColor(tokens, playerTheme)
-                    )
-                    if (!audioOnly) {
-                        IconButton(
-                            onClick = {
-                                onInteraction()
-                                rotation = rotation.next()
-                                activity?.requestedOrientation = rotation.orientation
-                            },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .padding(start = 4.dp)
-                        ) {
-                            Icon(
-                                imageVector = rotation.icon,
-                                contentDescription = rotation.description,
-                                tint = if (rotation != PlayerRotation.AUTO) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    playerContentColor(tokens, playerTheme)
-                                }
-                            )
+                        speed = speed,
+                        rotation = rotation,
+                        onRotate = {
+                            onInteraction()
+                            rotation = rotation.next()
+                            activity?.requestedOrientation = rotation.orientation
                         }
-                    }
+                    )
                 }
             }
         }
@@ -1342,6 +1355,109 @@ fun PlayerControls(
 }
 
 /**
+ * vc202 W8 extraction (behaviour-preserving): the seek row — mute,
+ * elapsed time, slider, speed readout, total time, and (video only)
+ * the rotation button — as ONE composable, so the audio band can place
+ * it above the transport while the video band keeps it in its exact
+ * previous place below the transport. All state stays in
+ * [PlayerControls]; this row only receives values and callbacks, and
+ * its content, sizes and order are the pre-W8 row's, unchanged.
+ */
+@Composable
+private fun SeekControlsRow(
+    tokens: PlayerTokens,
+    playerTheme: PlayerTheme,
+    audioOnly: Boolean,
+    muted: Boolean,
+    onMuteToggle: () -> Unit,
+    position: Long,
+    duration: Long,
+    scrubTarget: Float?,
+    onScrubChange: (Float) -> Unit,
+    onScrubFinished: () -> Unit,
+    speed: Float,
+    rotation: PlayerRotation,
+    onRotate: () -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(
+            onClick = onMuteToggle,
+            modifier = Modifier.size(40.dp)
+        ) {
+            Icon(
+                imageVector = if (muted) {
+                    Icons.AutoMirrored.Filled.VolumeOff
+                } else {
+                    Icons.AutoMirrored.Filled.VolumeUp
+                },
+                contentDescription = if (muted) {
+                    stringResource(Res.string.player_unmute)
+                } else {
+                    stringResource(Res.string.player_mute)
+                },
+                tint = playerContentColor(tokens, playerTheme)
+            )
+        }
+        Text(
+            text = Formatters.duration(scrubTarget?.toLong() ?: position),
+            style = MaterialTheme.typography.labelLarge,
+            color = playerContentColor(tokens, playerTheme),
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Slider(
+            value = scrubTarget ?: position.toFloat(),
+            onValueChange = onScrubChange,
+            onValueChangeFinished = onScrubFinished,
+            valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+            thumb = {
+                Box(
+                    modifier = Modifier
+                        .size(width = THUMB_WIDTH, height = THUMB_HEIGHT)
+                        .background(
+                            color = tokens.accent,
+                            shape = CircleShape
+                        )
+                )
+            },
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 10.dp)
+        )
+        if (speed != 1f) {
+            Text(
+                text = speedLabel(speed),
+                style = MaterialTheme.typography.labelLarge,
+                color = playerSecondaryColor(tokens, playerTheme),
+                modifier = Modifier.padding(end = 8.dp)
+            )
+        }
+        Text(
+            text = Formatters.duration(duration),
+            style = MaterialTheme.typography.labelLarge,
+            color = playerSecondaryColor(tokens, playerTheme)
+        )
+        if (!audioOnly) {
+            IconButton(
+                onClick = onRotate,
+                modifier = Modifier
+                    .size(40.dp)
+                    .padding(start = 4.dp)
+            ) {
+                Icon(
+                    imageVector = rotation.icon,
+                    contentDescription = rotation.description,
+                    tint = if (rotation != PlayerRotation.AUTO) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        playerContentColor(tokens, playerTheme)
+                    }
+                )
+            }
+        }
+    }
+}
+
+/**
  * Slice 10b / spec §6.1: the audio page's Arc-style action row — labelled,
  * value-showing buttons for actions that already exist, each opening the
  * same sheet its More-sheet row opens. Presentation only.
@@ -1355,6 +1471,13 @@ private fun AudioActionRow(
      * while a timer is armed, "On"/"Off" otherwise. Defaults to the
      * pre-Item-11 On/Off derivation from [sleepTimerOn]. */
     sleepTimerValue: String = if (sleepTimerOn) "On" else "Off",
+    /** vc202 W8: shuffle/repeat surface toggles — these two named
+     * must-haves previously existed ONLY inside the More sheet (two
+     * taps, state invisible). They now lead this row as one-tap toggles
+     * writing the SAME session/player state; the More sheet's toggles
+     * stay, untouched, as the second home. */
+    shuffleOn: Boolean = false,
+    repeatMode: PlayerRepeatMode = PlayerRepeatMode.OFF,
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
     onSpeed: () -> Unit,
@@ -1362,6 +1485,8 @@ private fun AudioActionRow(
     onLyrics: (() -> Unit)? = null,
     onQueue: () -> Unit,
     onMore: () -> Unit,
+    onShuffleToggle: () -> Unit = {},
+    onRepeatCycle: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -1369,6 +1494,26 @@ private fun AudioActionRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        AudioToggleButton(
+            icon = Icons.Filled.Shuffle,
+            label = "Shuffle",
+            active = shuffleOn,
+            tokens = tokens,
+            playerTheme = playerTheme,
+            onClick = onShuffleToggle
+        )
+        AudioToggleButton(
+            icon = if (repeatMode == PlayerRepeatMode.ONE) {
+                Icons.Filled.RepeatOne
+            } else {
+                Icons.Filled.Repeat
+            },
+            label = if (repeatMode == PlayerRepeatMode.ONE) "Repeat one" else "Repeat",
+            active = repeatMode != PlayerRepeatMode.OFF,
+            tokens = tokens,
+            playerTheme = playerTheme,
+            onClick = onRepeatCycle
+        )
         AudioActionButton(
             icon = Icons.Filled.SlowMotionVideo,
             label = stringResource(Res.string.preview_playback_speed),
@@ -1412,6 +1557,37 @@ private fun AudioActionRow(
             tokens = tokens,
             playerTheme = playerTheme,
             onClick = onMore
+        )
+    }
+}
+
+/**
+ * vc202 W8: an icon-only toggle in the audio actions row, same chip
+ * height and surface as [AudioActionButton]. State reads at a glance:
+ * the glyph takes the accent colour while the toggle is on (the
+ * reference players' convention), the plain content colour while off.
+ */
+@Composable
+private fun AudioToggleButton(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    tokens: PlayerTokens,
+    playerTheme: PlayerTheme,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.extraLarge,
+        color = playerSurfaceColor(tokens, playerTheme).copy(alpha = SURFACE_ALPHA),
+        contentColor = if (active) tokens.accent else playerContentColor(tokens, playerTheme)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            modifier = Modifier
+                .padding(horizontal = 12.dp, vertical = 9.dp)
+                .size(18.dp)
         )
     }
 }
