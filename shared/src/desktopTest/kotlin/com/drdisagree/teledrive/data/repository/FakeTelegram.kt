@@ -12,8 +12,10 @@ import com.drdisagree.teledrive.data.remote.telegram.IndexSnapshotFile
 import com.drdisagree.teledrive.data.remote.telegram.RemoteFolderState
 import com.drdisagree.teledrive.testing.unused
 import java.io.File
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.json.Json
 
@@ -212,12 +214,29 @@ internal class FakeTelegram : TelegramClient by unused() {
     /** vc193: downloadable content by remoteFileId, for the replace-post download path. */
     val downloadableFiles = mutableMapOf<String, File>()
 
+    /** vc196: every downloadDocument call, as (remoteFileId, chatId, messageId), in order. */
+    val downloadCalls = mutableListOf<Triple<String, Long?, Long?>>()
+
+    /**
+     * vc196: when true, MANAGED downloads (chatId != null) return a flow
+     * that never emits and never completes — the EP26 stall shape.
+     * Direct downloads (chatId == null) keep their normal behaviour.
+     */
+    var stallManagedDownloads = false
+
+    /** vc196: when true, EVERY downloadDocument call returns the never-emitting flow. */
+    var stallAllDownloads = false
+
     override fun downloadDocument(
         remoteFileId: String,
         chatId: Long?,
         messageId: Long?,
         queuePriority: Int
     ): Flow<TelegramDownloadEvent> {
+        downloadCalls += Triple(remoteFileId, chatId, messageId)
+        if (stallAllDownloads || (stallManagedDownloads && chatId != null)) {
+            return flow { awaitCancellation() }
+        }
         if (failDownloads) return flowOf()
         downloadableFiles[remoteFileId]?.let {
             return flowOf(TelegramDownloadEvent.Completed(it.absolutePath, it.length()))

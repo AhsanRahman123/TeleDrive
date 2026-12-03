@@ -15,6 +15,7 @@ import com.drdisagree.teledrive.domain.model.BackupState
 import com.drdisagree.teledrive.domain.model.FileCategory
 import java.io.File
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -547,6 +548,242 @@ class PublishOutboxEmptyCaptionRepairTest {
             )
         }
 
+    // ------------------------------------------------------------------
+    // vc196: the EP26 stall (vc195 field log teledrive-log_5_t74c.txt).
+    // The managed verification download of the post at the row's address
+    // starts and then never emits — no Completed, no throw — so vc195's
+    // unbounded collect hung every drain containing the file forever.
+    // vc196 bounds each attempt by a stall watchdog (no event within the
+    // window = stalled), falls back ONCE to the direct download path on
+    // a stall, and gates the whole corridor on the probed post's caption
+    // NOT decoding to a manifest.
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `Y1 vc196 EP26 reproduction - managed verification download stalls, direct fallback completes the repair`() =
+        runBlocking {
+            seedChannels()
+            // The real census name of the vc195 stuck file, verbatim.
+            val rowName = "Take_My_Brother_Away_480P_S01_EP26.mp4"
+            val content = "hashless-bytes"
+            val computedHash = sha256(content)
+            seedHashlessRow(
+                sizeBytes = content.length.toLong(),
+                rowName = rowName,
+                documentFileName = rowName
+            )
+            telegram.downloadableFiles["remote-$CHAT_B-5"] = tempFileWith(content)
+            // The EP26 shape: the managed download never emits anything.
+            telegram.stallManagedDownloads = true
+            rejectAllEdits()
+
+            // The 15 s bound is what turns the vc195 hang (this drain
+            // never returned) into a clean failure instead of a stuck test.
+            val outcome = withTimeoutOrNull(15_000) {
+                drainer().drainOutcome(isStopped = { false })
+            }
+
+            assertNotNull(
+                "the drain must finish: on vc195 the stalled managed download hung it forever",
+                outcome
+            )
+            val result = outcome!!
+            assertTrue(result.drained)
+            assertEquals(1, result.published)
+            assertEquals(0, result.deadLettered)
+            assertEquals(0, result.permanentFailures)
+            assertEquals(
+                "the fallback repair records no verification stop",
+                emptyMap<String, Int>(), result.stopReasons
+            )
+            val row = files.byId(FILE_ID)!!
+            assertEquals(CHAT_B, row.chatId)
+            assertEquals(
+                "row must be re-pointed at the fresh manifested post",
+                FIRST_UPLOAD_MESSAGE_ID, row.messageId
+            )
+            assertEquals("uploaded-$FIRST_UPLOAD_MESSAGE_ID", row.remoteFileId)
+            assertFalse(row.pendingPublish)
+            assertEquals(0, row.publishAttempts)
+            assertEquals(
+                "the computed SHA-256 is persisted on the row after the repair",
+                computedHash, row.contentHash
+            )
+            assertEquals(
+                "the replacement carries the verified downloaded bytes",
+                listOf(rowName to content),
+                telegram.uploads
+            )
+            assertEquals(
+                "the old empty-caption post is deleted exactly once, after verification",
+                listOf(5L),
+                telegram.deletedMessages
+            )
+            assertEquals(
+                "the probe went to the row's OWN address only",
+                listOf(CHAT_B to 5L),
+                telegram.probeCalls
+            )
+            assertEquals(
+                "managed attempt first, direct fallback second, nothing else",
+                listOf(
+                    Triple<String, Long?, Long?>("remote-$CHAT_B-5", CHAT_B, 5L),
+                    Triple<String, Long?, Long?>("remote-$CHAT_B-5", null, null)
+                ),
+                telegram.downloadCalls
+            )
+            val stored = telegram.getDocument(CHAT_B, FIRST_UPLOAD_MESSAGE_ID)!!
+            val sealedManifest = harness.codec.decode(stored.caption)
+            assertNotNull(sealedManifest)
+            assertEquals(FILE_ID, sealedManifest!!.fileId)
+            assertEquals(
+                "the sealed manifest carries the COMPUTED SHA-256 of the downloaded bytes",
+                computedHash, sealedManifest.contentHash
+            )
+        }
+
+    @Test
+    fun `Y2 vc196 manifest gate - post at the address carries another file's manifest, repair refused before any download`() =
+        runBlocking {
+            seedChannels()
+            val content = "hashless-bytes"
+            seedHashlessRow(
+                sizeBytes = content.length.toLong(),
+                rowName = "f.jpg",
+                documentFileName = "f.jpg"
+            )
+            // Same address, same size AND same name as the row — size and
+            // name would both pass, so only the gate may stop this: the
+            // post's caption is ANOTHER file's decodable manifest.
+            telegram.documents = listOf(
+                documentIn(
+                    CHAT_B, 5,
+                    caption = harness.caption(manifest("someone-else", "x.jpg")),
+                    sizeBytes = content.length.toLong()
+                ).copy(fileName = "f.jpg"),
+                documentIn(CHAT_A, 5, harness.caption(manifest("someone-else", "x.jpg")))
+            )
+            // Downloadable bytes are planted too: the gate must fire
+            // before they are ever touched.
+            telegram.downloadableFiles["remote-$CHAT_B-5"] = tempFileWith(content)
+            rejectAllEdits()
+
+            val outcome = drainer().drainOutcome(isStopped = { false })
+
+            assertFalse(outcome.drained)
+            assertEquals(0, outcome.published)
+            assertEquals(
+                "a manifest-carrying post is a failed repair, NOT a dead-letter",
+                0, outcome.deadLettered
+            )
+            assertEquals(
+                mapOf(ManifestPostReplacer.REASON_POST_CARRIES_MANIFEST to 1),
+                outcome.stopReasons
+            )
+            val row = files.byId(FILE_ID)!!
+            assertEquals(CHAT_B, row.chatId)
+            assertEquals("a manifest-carrying post never moves the row", 5L, row.messageId)
+            assertEquals("remote-5", row.remoteFileId)
+            assertEquals("no hash is healed through the gate", null, row.contentHash)
+            assertTrue(row.pendingPublish)
+            assertEquals(
+                "the failure is recorded exactly like an unhealed rejection",
+                1, row.publishAttempts
+            )
+            assertTrue("a manifest-carrying post is never replaced", telegram.uploads.isEmpty())
+            assertTrue(
+                "the post at the address is never deleted by the gate",
+                telegram.deletedMessages.isEmpty()
+            )
+            assertTrue(
+                "the gate fires before any download is attempted",
+                telegram.downloadCalls.isEmpty()
+            )
+            assertEquals(listOf(CHAT_B to 5L), telegram.probeCalls)
+        }
+
+    @Test
+    fun `Y3 vc196 both download attempts stall - the drain still completes with the download-failed stop reason`() =
+        runBlocking {
+            seedChannels()
+            val rowName = "Take_My_Brother_Away_480P_S01_EP26.mp4"
+            val content = "hashless-bytes"
+            seedHashlessRow(
+                sizeBytes = content.length.toLong(),
+                rowName = rowName,
+                documentFileName = rowName
+            )
+            telegram.downloadableFiles["remote-$CHAT_B-5"] = tempFileWith(content)
+            // BOTH paths stall: the watchdog must abandon each attempt
+            // and the drain must still return with the failure recorded.
+            telegram.stallAllDownloads = true
+            rejectAllEdits()
+
+            val outcome = withTimeoutOrNull(15_000) {
+                drainer().drainOutcome(isStopped = { false })
+            }
+
+            assertNotNull(
+                "the drain must finish even when both download attempts stall",
+                outcome
+            )
+            val result = outcome!!
+            assertFalse(result.drained)
+            assertEquals(0, result.published)
+            assertEquals(0, result.deadLettered)
+            assertEquals(
+                mapOf(ManifestPostReplacer.REASON_DOWNLOAD_FAILED to 1),
+                result.stopReasons
+            )
+            val row = files.byId(FILE_ID)!!
+            assertEquals(CHAT_B, row.chatId)
+            assertEquals("a stalled-out verification never moves the row", 5L, row.messageId)
+            assertEquals("remote-5", row.remoteFileId)
+            assertEquals("no hash is healed from undownloaded bytes", null, row.contentHash)
+            assertTrue("the row stays pending for the next drain", row.pendingPublish)
+            assertEquals(
+                "the failure is recorded exactly like an unhealed rejection",
+                1, row.publishAttempts
+            )
+            assertTrue(telegram.uploads.isEmpty())
+            assertTrue(telegram.deletedMessages.isEmpty())
+            assertEquals(
+                "both attempts were made and both were abandoned by the watchdog",
+                listOf(
+                    Triple<String, Long?, Long?>("remote-$CHAT_B-5", CHAT_B, 5L),
+                    Triple<String, Long?, Long?>("remote-$CHAT_B-5", null, null)
+                ),
+                telegram.downloadCalls
+            )
+            assertEquals(listOf(CHAT_B to 5L), telegram.probeCalls)
+        }
+
+    @Test
+    fun `Y4 vc196 healthy managed download - exactly one managed call, no direct fallback`() =
+        runBlocking {
+            seedChannels()
+            // X1's shape with no stall flags: the managed download
+            // completes instantly, so the direct path must never run.
+            val censusName = "Take_My_Brother_Away_480P_S01_EP15 (1).mp4"
+            val content = "hashless-bytes"
+            seedHashlessRow(
+                sizeBytes = content.length.toLong(),
+                rowName = censusName,
+                documentFileName = censusName
+            )
+            telegram.downloadableFiles["remote-$CHAT_B-5"] = tempFileWith(content)
+            rejectAllEdits()
+
+            val outcome = drainer().drainOutcome(isStopped = { false })
+
+            assertEquals(1, outcome.published)
+            assertEquals(
+                "one managed call and no direct call on the healthy path",
+                listOf(Triple<String, Long?, Long?>("remote-$CHAT_B-5", CHAT_B, 5L)),
+                telegram.downloadCalls
+            )
+        }
+
     /**
      * vc195 hash-less shape: like [seedEmptyCaptionRow], but the row
      * carries NO content hash, and the document at the row's address
@@ -697,7 +934,12 @@ class PublishOutboxEmptyCaptionRepairTest {
             ),
             postReplacer = ManifestPostReplacer(
                 telegram, publisher, harness.codec, files
-            )
+            ).apply {
+                // vc196: shrink the verification-download stall window so
+                // the Y stall tests run in milliseconds; inert for the
+                // instantly-completing fake downloads in the W/X tests.
+                downloadStallWindowMs = 300
+            }
         )
     }
 
