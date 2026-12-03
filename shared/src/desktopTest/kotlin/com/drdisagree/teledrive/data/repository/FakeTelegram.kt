@@ -245,6 +245,34 @@ internal class FakeTelegram : TelegramClient by unused() {
      */
     var slowDirectDownloads = false
 
+    /**
+     * vc198: the ordered download/clear sequence for the verification
+     * corridor — "download-managed" / "download-direct" per
+     * [downloadDocument] call and "clear" per [removeManagedDownload]
+     * call, in call order, so a test can prove the clear lands between
+     * the direct attempt and the managed retry.
+     */
+    val downloadClearSequence = mutableListOf<String>()
+
+    /**
+     * vc198: when true, downloads emit ONE Progress(0, total) event
+     * and then never emit again — the zero-byte wedge shape vc197's
+     * device log proved for EP26 ("0 of 143168804 bytes" on both
+     * routes) — EXCEPT a managed download of a file that has since
+     * been cleared via [removeManagedDownload]: that one falls
+     * through to the normal completion behaviour, as if the clear
+     * dislodged the wedged entry.
+     */
+    var stallZeroDownloadsUntilClear = false
+
+    /**
+     * vc198: with [stallZeroDownloadsUntilClear], when true the
+     * zero-byte stall persists even after the clear — the retry
+     * wedges at 0 too (the refutation shape: the wedge is below the
+     * downloads-list entry).
+     */
+    var zeroStallPersistsAfterClear = false
+
     override fun downloadDocument(
         remoteFileId: String,
         chatId: Long?,
@@ -252,8 +280,19 @@ internal class FakeTelegram : TelegramClient by unused() {
         queuePriority: Int
     ): Flow<TelegramDownloadEvent> {
         downloadCalls += Triple(remoteFileId, chatId, messageId)
+        downloadClearSequence += if (chatId != null) "download-managed" else "download-direct"
         if (stallAllDownloads || (stallManagedDownloads && chatId != null)) {
             return flow { awaitCancellation() }
+        }
+        if (stallZeroDownloadsUntilClear &&
+            (chatId == null || remoteFileId !in managedDownloadRemovalRequests ||
+                zeroStallPersistsAfterClear)
+        ) {
+            val total = downloadableFiles[remoteFileId]?.length() ?: 14L
+            return flow {
+                emit(TelegramDownloadEvent.Progress(0L, total))
+                awaitCancellation()
+            }
         }
         if (chatId == null && pokeDirectDownloadsWithSameSize) {
             return flow {
@@ -304,11 +343,31 @@ internal class FakeTelegram : TelegramClient by unused() {
 
     override suspend fun removeManagedDownload(remoteFileId: String) {
         managedDownloadRemovalRequests += remoteFileId
+        downloadClearSequence += "clear"
         if (failManagedDownloadRemoval) {
             error("simulated TDLib cache cleanup failure")
         }
         resolvedLocalPaths.remove(remoteFileId)
     }
+
+    /**
+     * vc198: the source-aware overload the repair calls, spelled out —
+     * this class delegates the interface to a throwing proxy, so the
+     * interface's own default (which would delegate to the 1-arg
+     * override above) is never reached without an explicit override.
+     */
+    override suspend fun removeManagedDownload(
+        remoteFileId: String,
+        chatId: Long?,
+        messageId: Long?
+    ) = removeManagedDownload(remoteFileId)
+
+    /** vc198: same proxy reason as [removeManagedDownload] above. */
+    override suspend fun resolveFile(
+        remoteFileId: String,
+        chatId: Long?,
+        messageId: Long?
+    ): TelegramFileInfo = resolveFile(remoteFileId)
 
     var onEditCaption: suspend (messageId: Long) -> Unit = {}
 
