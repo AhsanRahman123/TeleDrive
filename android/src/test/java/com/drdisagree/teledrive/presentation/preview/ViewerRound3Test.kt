@@ -687,9 +687,10 @@ class ViewerRound3Test {
             listOf(0, 1, 2),
             pdfVisiblePageIndices(layout, 1f, Offset.Zero, pdfViewport, overscan = 1)
         )
-        // Scrolled to content y 5500: pages 5 and 6 (tops 5000, 6000).
+        // Scrolled to content y 5500: the 2000px window covers
+        // content 5500..7500, intersecting pages 5, 6 and 7.
         assertEquals(
-            listOf(5, 6),
+            listOf(5, 6, 7),
             pdfVisiblePageIndices(layout, 1f, Offset(0f, -5500f), pdfViewport, overscan = 0)
         )
         // At the document end the window clamps to the last page.
