@@ -508,6 +508,16 @@ class StorageExplorerRepositoryImpl(
         }
     }
 
+    override suspend fun downloadedFiles(): com.drdisagree.teledrive.domain.repository.DownloadedFilesInventory {
+        val preferences = settingsRepository.preferences.first()
+        return withContext(Dispatchers.IO) {
+            // vc202 (notes 7+8): the same download root the explorer uses,
+            // measured with the same ruler — the "Files you've downloaded"
+            // row and its section both read this one inventory.
+            measureDownloadedFiles(downloadRoot(preferences.downloadDirectory), measure)
+        }
+    }
+
     override suspend fun clearTelegramDownloads(): Boolean {
         return try {
             telegramClient.clearDownloadedFiles()

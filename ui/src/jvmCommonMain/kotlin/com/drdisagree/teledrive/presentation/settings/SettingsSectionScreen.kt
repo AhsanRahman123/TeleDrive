@@ -57,6 +57,7 @@ import org.jetbrains.compose.resources.stringArrayResource
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.unit.dp
+import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.drdisagree.teledrive.domain.model.AccentColor
@@ -94,7 +95,6 @@ import com.drdisagree.teledrive.resources.backup_interval_with_sweep
 import com.drdisagree.teledrive.resources.backup_size_limit_labels
 import com.drdisagree.teledrive.resources.common_back
 import com.drdisagree.teledrive.resources.common_clear
-import com.drdisagree.teledrive.resources.common_free_space
 import com.drdisagree.teledrive.resources.common_storage_channels
 import com.drdisagree.teledrive.resources.lock_timeout_labels
 import com.drdisagree.teledrive.resources.rebuild_indexed_files
@@ -218,8 +218,6 @@ import com.drdisagree.teledrive.presentation.platform.LocalDisplayRefreshRateCon
 import com.drdisagree.teledrive.resources.settings_download_location
 import com.drdisagree.teledrive.resources.settings_download_location_default
 import com.drdisagree.teledrive.resources.settings_download_location_reset
-import com.drdisagree.teledrive.resources.settings_free_up_none
-import com.drdisagree.teledrive.resources.settings_free_up_subtitle
 import com.drdisagree.teledrive.presentation.platform.LocalDeleteConsentLauncher
 import com.drdisagree.teledrive.presentation.platform.LocalStandardFolders
 import com.drdisagree.teledrive.presentation.platform.LocalDeviceOwnerGate
@@ -248,6 +246,7 @@ fun SettingsSectionScreen(
     onOpenExclusions: () -> Unit,
     onOpenProxy: () -> Unit,
     onOpenCacheManager: (String) -> Unit,
+    onOpenDownloadedFiles: () -> Unit = {},
     onLoggedOut: () -> Unit,
     viewModel: SettingsViewModel = koinViewModel()
 ) {
@@ -345,7 +344,8 @@ fun SettingsSectionScreen(
                         SettingsSectionType.STORAGE -> StorageSection(
                             state = state,
                             viewModel = viewModel,
-                            onOpenCacheManager = onOpenCacheManager
+                            onOpenCacheManager = onOpenCacheManager,
+                            onOpenDownloadedFiles = onOpenDownloadedFiles
                         )
 
                         SettingsSectionType.THUMBNAILS -> Unit
@@ -656,11 +656,22 @@ private fun BackupSection(
 private fun StorageSection(
     state: SettingsUiState,
     viewModel: SettingsViewModel,
-    onOpenCacheManager: (String) -> Unit
+    onOpenCacheManager: (String) -> Unit,
+    onOpenDownloadedFiles: () -> Unit = {}
 ) {
     val prefs = state.preferences
-    val reclaimable by viewModel.reclaimableBytes.collectAsStateWithLifecycle()
     val strandedCopies by viewModel.strandedUploadCopies.collectAsStateWithLifecycle()
+    // vc202 (notes 7+8): the whole public download folder, counted on its
+    // own — this row's number is the folder total, never added into the
+    // cache total or the Android App-info comparison.
+    val storageExplorer = koinInject<com.drdisagree.teledrive.domain.repository.StorageExplorerRepository>()
+    var downloadedTotal by remember { mutableStateOf<Long?>(null) }
+    var downloadedCount by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        val inventory = storageExplorer.downloadedFiles()
+        downloadedTotal = inventory.totalBytes
+        downloadedCount = inventory.fileCount
+    }
     var showTrashDialog by remember { mutableStateOf(false) }
 
     if (showTrashDialog) {
@@ -721,17 +732,15 @@ private fun StorageSection(
             )
         }
         add {
+            // vc202 (note 7): Pranto's two-row model. This row is the whole
+            // download folder and opens the downloaded-files section —
+            // NOT the cache screen. Cache lives only behind Manage cache.
             SettingsClickRow(
-                title = stringResource(Res.string.common_free_space),
-                subtitle = if (reclaimable > 0) {
-                    stringResource(
-                        Res.string.settings_free_up_subtitle,
-                        Formatters.bytes(reclaimable)
-                    )
-                } else {
-                    stringResource(Res.string.settings_free_up_none)
-                },
-                onClick = { onOpenCacheManager("ALL") }
+                title = "Files you've downloaded",
+                subtitle = downloadedTotal?.let { total ->
+                    "${Formatters.bytes(total)} · $downloadedCount files in your Downloads folder"
+                } ?: "Counting your Downloads folder…",
+                onClick = { onOpenDownloadedFiles() }
             )
         }
         add {
@@ -767,15 +776,31 @@ private fun StorageSection(
             )
         }
         add {
-            SettingsSliderRow(
-                title = stringResource(Res.string.settings_cache_limit),
-                value = prefs.maxCacheSizeMb / 256,
-                range = 1..16,
-                onChange = { value ->
-                    viewModel.update { it.copy(maxCacheSizeMb = value * 256) }
-                },
-                valueLabel = { Formatters.bytes(it * 256L * 1024 * 1024) }
-            )
+            // vc202 (note 9): the limit explains itself, and changing it
+            // enforces it straight away (the daily cleanup keeps it true
+            // after that). It covers the whole cache — preview copies,
+            // streamed parts and Telegram's downloaded copies — because
+            // that is the cache that grows.
+            Column {
+                SettingsSliderRow(
+                    title = stringResource(Res.string.settings_cache_limit),
+                    value = prefs.maxCacheSizeMb / 256,
+                    range = 1..16,
+                    onChange = { value ->
+                        viewModel.update { it.copy(maxCacheSizeMb = value * 256) }
+                        viewModel.enforceCacheLimitNow(value * 256L * 1024 * 1024)
+                    },
+                    valueLabel = { Formatters.bytes(it * 256L * 1024 * 1024) }
+                )
+                Text(
+                    "The most the app's cache may take: copies kept so files reopen fast — previews, " +
+                        "streamed parts and Telegram's downloaded copies. Past this, the oldest go first. " +
+                        "Files in your Downloads folder and thumbnails are not counted here.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = space.lg, vertical = 4.dp)
+                )
+            }
         }
         add {
             SettingsClickRow(

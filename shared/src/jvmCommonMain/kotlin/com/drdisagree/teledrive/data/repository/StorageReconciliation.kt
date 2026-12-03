@@ -36,7 +36,9 @@ data class StorageRemainder(
     /** Everything else under the app's data roots that the cache snapshot did not measure. */
     val appDataBytes: Long = 0L,
     /** Files counted in [appDataBytes]; the app-itself files are not included in this count. */
-    val appDataEntries: Int = 0
+    val appDataEntries: Int = 0,
+    /** Folder (directory) entries counted in [appDataBytes] (vc202, note 5). */
+    val appDataDirectories: Int = 0
 ) {
     val totalBytes: Long get() = appItselfBytes + appDataBytes
 }
@@ -76,12 +78,20 @@ fun reconcileStorage(snapshot: CacheSnapshot, remainder: StorageRemainder): Stor
  *   file is ever counted in both the piles and the remainder.
  * @param measure the one ruler; tests inject an independent measure, as
  *   with [buildCacheSnapshot].
+ * @param directoryMeasure ruler for folder (directory) entries. vc202
+ *   (report 79, note 5): Android's App-info accounting includes the
+ *   blocks a folder itself occupies, but both walks here used to filter
+ *   to regular files only, so every folder inside and around the TDLib
+ *   tree was counted nowhere — a miss that grows with the Downloaded &
+ *   streamed pile's folder tree. Production passes [allocatedBytes];
+ *   the default keeps the pure seam file-only for older checks.
  */
 fun measureStorageRemainder(
     remainderRoots: List<File>,
     appCodeFiles: List<File>,
     alreadyMeasuredPaths: Set<String>,
-    measure: (File) -> Long = ::allocatedBytes
+    measure: (File) -> Long = ::allocatedBytes,
+    directoryMeasure: (File) -> Long = { 0L }
 ): StorageRemainder {
     fun canonical(file: File): String =
         runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
@@ -103,6 +113,16 @@ fun measureStorageRemainder(
 
     var appDataBytes = 0L
     var appDataEntries = 0
+    var appDataDirectories = 0
+    val seenDirectories = mutableSetOf<String>()
+    fun countDirectory(dir: File) {
+        if (!seenDirectories.add(canonical(dir))) return
+        val bytes = runCatching { directoryMeasure(dir) }.getOrDefault(0L).coerceAtLeast(0L)
+        if (bytes > 0L) {
+            appDataBytes += bytes
+            appDataDirectories++
+        }
+    }
     for (root in remainderRoots) {
         if (!root.exists()) continue
         if (root.isFile) {
@@ -110,9 +130,11 @@ fun measureStorageRemainder(
             continue
         }
         root.walkTopDown()
-            .filter { it.isFile }
-            .forEach { file ->
-                countOnce(file)?.let { appDataBytes += it; appDataEntries++ }
+            .forEach { node ->
+                when {
+                    node.isDirectory -> countDirectory(node)
+                    node.isFile -> countOnce(node)?.let { appDataBytes += it; appDataEntries++ }
+                }
             }
     }
 
@@ -125,6 +147,7 @@ fun measureStorageRemainder(
     return StorageRemainder(
         appItselfBytes = appItselfBytes,
         appDataBytes = appDataBytes,
-        appDataEntries = appDataEntries
+        appDataEntries = appDataEntries,
+        appDataDirectories = appDataDirectories
     )
 }

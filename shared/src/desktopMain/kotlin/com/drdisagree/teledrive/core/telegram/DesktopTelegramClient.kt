@@ -1464,6 +1464,11 @@ class DesktopTelegramClient(
         send(TdApi.OptimizeStorage(0, 0, 0, 0, null, null, null, false, 0))
     }
 
+    override suspend fun enforceStorageLimit(maxBytes: Long) {
+        if (client == null) return
+        send(TdApi.OptimizeStorage(maxBytes, 0, 0, 0, null, null, null, false, 0))
+    }
+
     override suspend fun deleteLocalCopy(remoteFileId: String) {
         send(TdApi.DeleteFile(remoteFile(remoteFileId).id))
     }

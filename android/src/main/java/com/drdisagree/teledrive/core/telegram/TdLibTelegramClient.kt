@@ -1635,6 +1635,14 @@ class TdLibTelegramClient(
         send(TdApi.OptimizeStorage(0, 0, 0, 0, null, null, null, false, 0))
     }
 
+    override suspend fun enforceStorageLimit(maxBytes: Long) {
+        // No live client: TDLib is not running, so its pile cannot grow
+        // right now; the next cleanup run with a client enforces the limit.
+        // Never delete TDLib's files directly from here.
+        if (client == null) return
+        send(TdApi.OptimizeStorage(maxBytes, 0, 0, 0, null, null, null, false, 0))
+    }
+
     override suspend fun deleteLocalCopy(remoteFileId: String) {
         send(TdApi.DeleteFile(remoteFile(remoteFileId).id))
     }

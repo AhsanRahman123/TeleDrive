@@ -133,7 +133,14 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
             file = file,
             path = path,
             exists = exists,
-            actualBytes = if (exists) runCatching { localFile?.length() ?: 0L }.getOrDefault(0L) else 0L,
+            // vc202 (item 5): the LOCAL copy's measured size — the one
+            // ruler (allocatedBytes), never the file's size on Telegram.
+            actualBytes = if (exists) {
+                runCatching { localFile?.let { com.drdisagree.teledrive.core.files.allocatedBytes(it) } ?: 0L }
+                    .getOrDefault(0L)
+            } else {
+                0L
+            },
             managedByTeleDrive = path?.let(::isManaged) == true
         )
     }.filter { row ->
@@ -167,9 +174,9 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                         } else {
                             val cleanup = result.value
                             message = buildString {
-                                append("Removed ${cleanup.deletedCount} Pranto Drive-managed local copies.")
+                                append("Removed ${cleanup.deletedCount} copies kept by this app.")
                                 if (cleanup.keptOffline > 0) append(" Kept ${cleanup.keptOffline} Available Offline files.")
-                                if (cleanup.keptUnmanaged > 0) append(" Preserved ${cleanup.keptUnmanaged} external/original files.")
+                                if (cleanup.keptUnmanaged > 0) append(" Kept ${cleanup.keptUnmanaged} of your own files outside the app.")
                                 if (cleanup.unverifiedCount > 0) append(" Left ${cleanup.unverifiedCount} unverified files untouched.")
                                 if (cleanup.failedCount > 0) append(" ${cleanup.failedCount} items need another review.")
                             }
@@ -186,12 +193,13 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
 
     Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
         Text(
-            "Backed-up local copies",
+            "Copies on this phone",
             style = MaterialTheme.typography.titleLarge
         )
         Text(
-            "These are library files with a verified Telegram backup. Inspect each app-managed and " +
-                "TDLib cache path before deciding what to keep. External/original paths are protected.",
+            "Files that are backed up on Telegram and also have a copy on this phone. The size on " +
+                "each file is the copy on this phone — never the size on Telegram. Your own files " +
+                "outside the app are never deleted.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -199,13 +207,13 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Card(modifier = Modifier.weight(1f)) {
                 Column(Modifier.padding(12.dp)) {
-                    Text("Visible backed-up items", style = MaterialTheme.typography.labelMedium)
+                    Text("Files shown", style = MaterialTheme.typography.labelMedium)
                     Text(rows.size.toString(), style = MaterialTheme.typography.headlineSmall)
                 }
             }
             Card(modifier = Modifier.weight(1f)) {
                 Column(Modifier.padding(12.dp)) {
-                    Text("Existing app-copy size", style = MaterialTheme.typography.labelMedium)
+                    Text("Copies on this phone", style = MaterialTheme.typography.labelMedium)
                     Text(Formatters.bytes(visibleBytes), style = MaterialTheme.typography.headlineSmall)
                 }
             }
@@ -216,7 +224,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
             onValueChange = { search = it },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            label = { Text("Search file name or full path") }
+            label = { Text("Search files") }
         )
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -246,7 +254,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
         }
         if (rows.isEmpty()) {
             Text(
-                "No backed-up library files with a saved local path match this view.",
+                "No backed-up files with a copy on this phone match this view.",
                 modifier = Modifier.padding(vertical = 16.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -312,7 +320,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
-                            tdlibError = error.message ?: "Could not inspect TDLib cache"
+                            tdlibError = error.message ?: "Could not check the Telegram copy"
                             tdlibInspected = true
                         } finally {
                             tdlibInspecting = false
@@ -344,12 +352,21 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                // vc202 (item 5): the number on a row is the
+                                // copy ON THIS PHONE. The old line showed the
+                                // file's full Telegram size when no local copy
+                                // existed — a row could read "2.2 GB" while
+                                // taking no space at all. Now a missing copy
+                                // says so in words, with no size number.
                                 Text(
-                                    "${Formatters.bytes(if (row.exists) row.actualBytes else row.file.sizeBytes)} · " +
-                                        if (row.file.isAvailableOffline) "Available Offline"
-                                        else if (row.exists && row.managedByTeleDrive) "Pranto Drive-managed app copy"
-                                        else if (row.exists) "External/original file (protected)"
-                                        else "No app-managed local copy registered",
+                                    if (row.exists) {
+                                        "${Formatters.bytes(row.actualBytes)} on this phone · " +
+                                            if (row.file.isAvailableOffline) "Available Offline"
+                                            else if (row.managedByTeleDrive) "Copy kept by this app"
+                                            else "Your own file outside the app — never deleted"
+                                    } else {
+                                        "No copy on this phone"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -357,7 +374,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                                 )
                                 row.path?.let { path ->
                                     Text(
-                                        "App path: $path",
+                                        "Saved at: $path",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 2,
@@ -366,7 +383,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                                 }
                                 if (tdlibInspected && tdlibPath == null && tdlibError == null) {
                                     Text(
-                                        "TDLib: no local cache copy currently present",
+                                        "No Telegram copy on this phone",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -375,15 +392,25 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                                     val tdlibFile = remember(path) { File(path) }
                                     val tdlibExists = remember(path) { runCatching { tdlibFile.isFile }.getOrDefault(false) }
                                     val tdlibBytes = remember(path, tdlibExists) {
-                                        if (tdlibExists) runCatching { tdlibFile.length() }.getOrDefault(0L) else 0L
+                                        if (tdlibExists) {
+                                            runCatching {
+                                                com.drdisagree.teledrive.core.files.allocatedBytes(tdlibFile)
+                                            }.getOrDefault(0L)
+                                        } else {
+                                            0L
+                                        }
                                     }
                                     Text(
-                                        "TDLib cache: ${if (tdlibExists) Formatters.bytes(tdlibBytes) else "path missing"}",
+                                        if (tdlibExists) {
+                                            "Telegram copy on this phone: ${Formatters.bytes(tdlibBytes)}"
+                                        } else {
+                                            "Telegram copy: not on this phone anymore"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        "TDLib path: $path",
+                                        "Saved at: $path",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 2,
@@ -391,9 +418,9 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                                     )
                                     Text(
                                         if (tdlibCanBeDeleted == true) {
-                                            "TDLib reports this cache file can be deleted"
+                                            "This copy can be removed"
                                         } else {
-                                            "TDLib marks this cache file as protected"
+                                            "Telegram says this copy cannot be removed"
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -423,7 +450,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                                                 } catch (cancelled: CancellationException) {
                                                     throw cancelled
                                                 } catch (error: Exception) {
-                                                    tdlibError = error.message ?: "Could not inspect TDLib cache"
+                                                    tdlibError = error.message ?: "Could not check the Telegram copy"
                                                     tdlibInspected = true
                                                 } finally {
                                                     tdlibInspecting = false
@@ -431,17 +458,17 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                                             }
                                         }
                                     ) {
-                                        Text(if (tdlibInspecting) "Inspecting…" else if (tdlibInspected) "Refresh TDLib" else "Inspect TDLib")
+                                        Text(if (tdlibInspecting) "Checking…" else if (tdlibInspected) "Check again" else "Check Telegram copy")
                                     }
                                 }
                                 if (fileRevealer != null && row.exists && row.path != null) {
                                     TextButton(onClick = { fileRevealer.reveal(row.path) }) {
-                                        Text("Reveal app copy")
+                                        Text("Show in file manager")
                                     }
                                 }
                                 if (fileRevealer != null && tdlibPath != null) {
                                     TextButton(onClick = { fileRevealer.reveal(tdlibPath!!) }) {
-                                        Text("Reveal TDLib copy")
+                                        Text("Show Telegram copy in file manager")
                                     }
                                 }
                             }
@@ -458,9 +485,9 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
             title = { Text("Free up selected local copies?") },
             text = {
                 Text(
-                    "Pranto Drive removes only its managed local copies after checking the Telegram backup. " +
-                        "External/original files and Available Offline copies are preserved. " +
-                        "Your Telegram cloud backups are not deleted."
+                    "Only copies kept by this app are removed, and only after checking the backup on " +
+                        "Telegram is really there. Your own files outside the app and Available Offline " +
+                        "copies are kept. Your backups on Telegram are not deleted."
                 )
             },
             confirmButton = {

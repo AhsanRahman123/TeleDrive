@@ -104,6 +104,31 @@ class StorageReconciliationTest {
     }
 
     @Test
+    fun `T-S13-10 vc202 folder entries themselves are counted in the remainder`() {
+        // Report 79 note 5: the gap vs Android App info scales with the
+        // Downloaded & streamed pile. Both walks filtered to regular files
+        // only, so the folder entries (directories) inside and around the
+        // TDLib tree — which Android's accounting includes — were counted
+        // nowhere. The remainder now measures directories too, through
+        // their own injected ruler.
+        write(tdlibDb, "db.sqlite", 500)
+        val dirMeasure: (File) -> Long = { 100L }
+
+        val remainder = measureStorageRemainder(
+            remainderRoots = listOf(tdlibDb),
+            appCodeFiles = emptyList(),
+            alreadyMeasuredPaths = emptySet(),
+            measure = { it.length() },
+            directoryMeasure = dirMeasure
+        )
+
+        // The file (500) plus the tdlibDb directory entry itself (100).
+        assertEquals(600L, remainder.appDataBytes)
+        assertEquals(1, remainder.appDataEntries)
+        assertEquals(1, remainder.appDataDirectories)
+    }
+
+    @Test
     fun `T-S13-3 both thumbnail surfaces project the same whole-system universe from one snapshot`() {
         write(thumbnails, "a.thumb", 10)
         write(thumbnails, "b.thumb", 20)

@@ -33,6 +33,7 @@ import com.drdisagree.teledrive.presentation.search.SearchScreen
 import com.drdisagree.teledrive.presentation.proxy.ProxyScreen
 import com.drdisagree.teledrive.presentation.settings.ExclusionsScreen
 import com.drdisagree.teledrive.presentation.settings.CacheManagerScreen
+import com.drdisagree.teledrive.presentation.settings.DownloadedFilesScreen
 import com.drdisagree.teledrive.presentation.settings.ThumbnailQueueScreen
 import com.drdisagree.teledrive.presentation.settings.SettingsScreen
 import com.drdisagree.teledrive.presentation.settings.SettingsSectionScreen
@@ -291,6 +292,7 @@ fun AppNavHost(
                 onOpenExclusions = { navController.navigateOnce(Route.Exclusions) },
                 onOpenProxy = { navController.navigateOnce(Route.Proxy) },
                 onOpenCacheManager = { filter -> navController.navigateOnce(Route.CacheManager(filter)) },
+                onOpenDownloadedFiles = { navController.navigateOnce(Route.DownloadedFiles) },
                 onLoggedOut = {
                     navController.navigateOnce(Route.Onboarding) {
                         popUpTo(0) { inclusive = true }
@@ -307,6 +309,9 @@ fun AppNavHost(
                 onBack = { navController.popBackStackOnce() },
                 initialFilter = route.initialFilter
             )
+        }
+        composable<Route.DownloadedFiles> {
+            DownloadedFilesScreen(onBack = { navController.popBackStackOnce() })
         }
         composable<Route.Exclusions> {
             ExclusionsScreen(onBack = { navController.popBackStackOnce() })

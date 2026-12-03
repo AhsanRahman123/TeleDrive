@@ -334,6 +334,17 @@ class SettingsViewModel(
         }
     }
 
+    /**
+     * vc202 (note 9): when the user changes the cache limit, enforce it
+     * now — not only at the next daily cleanup — so the number they just
+     * set is true from the moment they leave this screen.
+     */
+    fun enforceCacheLimitNow(maxBytes: Long) {
+        viewModelScope.launch {
+            cacheRepository.enforceLimit(maxBytes)
+        }
+    }
+
     fun clearThumbnails(onCompleted: () -> Unit = {}) {
         viewModelScope.launch {
             cacheRepository.clearThumbnails()

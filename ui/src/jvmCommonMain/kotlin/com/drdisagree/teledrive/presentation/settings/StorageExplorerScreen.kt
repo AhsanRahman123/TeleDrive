@@ -661,7 +661,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
             title = { Text("Clear Telegram downloaded cache?") },
             text = {
                 Text(
-                    "Pranto Drive will ask TDLib to clear its downloaded local files. This does not delete Telegram cloud originals, but items marked Available Offline may need to be downloaded again."
+                    "Pranto Drive will ask Telegram to clear the copies it downloaded to this phone. This does not delete your files on Telegram, but items marked Available Offline may need to be downloaded again."
                 )
             },
             confirmButton = {
