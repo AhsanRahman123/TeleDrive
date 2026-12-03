@@ -13,6 +13,7 @@ import com.drdisagree.teledrive.data.remote.telegram.RemoteFolderState
 import com.drdisagree.teledrive.testing.unused
 import java.io.File
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.flow
@@ -227,6 +228,23 @@ internal class FakeTelegram : TelegramClient by unused() {
     /** vc196: when true, EVERY downloadDocument call returns the never-emitting flow. */
     var stallAllDownloads = false
 
+    /**
+     * vc197: when true, DIRECT downloads (chatId == null) emit a Progress
+     * event with the SAME transferredBytes forever, every 20 ms — the
+     * resumer-poke shape from the vc196 device log (the direct client's
+     * 15 s resumer re-issues DownloadFile and each cycle can surface as
+     * a Progress event with no new bytes).
+     */
+    var pokeDirectDownloadsWithSameSize = false
+
+    /**
+     * vc197: when true, DIRECT downloads emit Progress events with
+     * strictly increasing transferredBytes every 150 ms and then
+     * complete with the downloadable file — slow but moving, with a
+     * total duration longer than one (test-shrunk) stall window.
+     */
+    var slowDirectDownloads = false
+
     override fun downloadDocument(
         remoteFileId: String,
         chatId: Long?,
@@ -236,6 +254,28 @@ internal class FakeTelegram : TelegramClient by unused() {
         downloadCalls += Triple(remoteFileId, chatId, messageId)
         if (stallAllDownloads || (stallManagedDownloads && chatId != null)) {
             return flow { awaitCancellation() }
+        }
+        if (chatId == null && pokeDirectDownloadsWithSameSize) {
+            return flow {
+                while (true) {
+                    emit(TelegramDownloadEvent.Progress(5L, 14L))
+                    delay(20)
+                }
+            }
+        }
+        if (chatId == null && slowDirectDownloads) {
+            val target = downloadableFiles[remoteFileId]
+            return flow {
+                var size = 2L
+                while (size <= 12L) {
+                    emit(TelegramDownloadEvent.Progress(size, 14L))
+                    delay(150)
+                    size += 2L
+                }
+                if (target != null) {
+                    emit(TelegramDownloadEvent.Completed(target.absolutePath, target.length()))
+                }
+            }
         }
         if (failDownloads) return flowOf()
         downloadableFiles[remoteFileId]?.let {

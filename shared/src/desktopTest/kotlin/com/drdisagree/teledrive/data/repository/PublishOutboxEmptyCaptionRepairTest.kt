@@ -784,6 +784,115 @@ class PublishOutboxEmptyCaptionRepairTest {
             )
         }
 
+    // ------------------------------------------------------------------
+    // vc197: the direct-path byte stall (vc196 device log
+    // teledrive-log_8_a5ql.txt). vc196's watchdog restarted its window
+    // on ANY event; the direct client's 15 s resumer can surface as
+    // Progress events with no new bytes, so the direct attempt ran 7+
+    // minutes with no outcome at all. vc197 restarts the window ONLY
+    // on strictly increasing transferredBytes.
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `Z1 vc197 direct path emits same-size progress forever - declared stalled, drain finishes with download-failed`() =
+        runBlocking {
+            seedChannels()
+            val rowName = "Take_My_Brother_Away_480P_S01_EP26.mp4"
+            val content = "hashless-bytes"
+            seedHashlessRow(
+                sizeBytes = content.length.toLong(),
+                rowName = rowName,
+                documentFileName = rowName
+            )
+            telegram.downloadableFiles["remote-$CHAT_B-5"] = tempFileWith(content)
+            // Managed stalls silently (vc196 shape); the direct path
+            // then pokes Progress(5, 14) every 20 ms forever — traffic
+            // with zero byte progress, the exact device shape.
+            telegram.stallManagedDownloads = true
+            telegram.pokeDirectDownloadsWithSameSize = true
+            rejectAllEdits()
+
+            val outcome = withTimeoutOrNull(15_000) {
+                drainer().drainOutcome(isStopped = { false })
+            }
+
+            assertNotNull(
+                "the drain must finish: on vc196 the same-size progress traffic " +
+                    "restarted the stall window forever and the direct attempt never ended",
+                outcome
+            )
+            val result = outcome!!
+            assertFalse(result.drained)
+            assertEquals(0, result.published)
+            assertEquals(0, result.deadLettered)
+            assertEquals(
+                mapOf(ManifestPostReplacer.REASON_DOWNLOAD_FAILED to 1),
+                result.stopReasons
+            )
+            val row = files.byId(FILE_ID)!!
+            assertEquals("a byte-stalled verification never moves the row", 5L, row.messageId)
+            assertEquals("remote-5", row.remoteFileId)
+            assertEquals(null, row.contentHash)
+            assertTrue(row.pendingPublish)
+            assertEquals(1, row.publishAttempts)
+            assertTrue(telegram.uploads.isEmpty())
+            assertTrue(telegram.deletedMessages.isEmpty())
+            assertEquals(
+                "managed attempt first, direct fallback second, nothing else",
+                listOf(
+                    Triple<String, Long?, Long?>("remote-$CHAT_B-5", CHAT_B, 5L),
+                    Triple<String, Long?, Long?>("remote-$CHAT_B-5", null, null)
+                ),
+                telegram.downloadCalls
+            )
+            assertEquals(listOf(CHAT_B to 5L), telegram.probeCalls)
+        }
+
+    @Test
+    fun `Z2 vc197 direct path slow but moving - increasing progress completes the repair past one window`() =
+        runBlocking {
+            seedChannels()
+            val rowName = "Take_My_Brother_Away_480P_S01_EP26.mp4"
+            val content = "hashless-bytes"
+            val computedHash = sha256(content)
+            seedHashlessRow(
+                sizeBytes = content.length.toLong(),
+                rowName = rowName,
+                documentFileName = rowName
+            )
+            telegram.downloadableFiles["remote-$CHAT_B-5"] = tempFileWith(content)
+            // Managed stalls; direct emits increasing sizes every
+            // 150 ms (inside the 300 ms window) for ~900 ms total —
+            // longer than one window, so only genuine byte progress
+            // can keep this attempt alive to completion.
+            telegram.stallManagedDownloads = true
+            telegram.slowDirectDownloads = true
+            rejectAllEdits()
+
+            val outcome = withTimeoutOrNull(15_000) {
+                drainer().drainOutcome(isStopped = { false })
+            }
+
+            assertNotNull("the drain must finish", outcome)
+            val result = outcome!!
+            assertTrue(result.drained)
+            assertEquals(1, result.published)
+            assertEquals(emptyMap<String, Int>(), result.stopReasons)
+            val row = files.byId(FILE_ID)!!
+            assertEquals(FIRST_UPLOAD_MESSAGE_ID, row.messageId)
+            assertFalse(row.pendingPublish)
+            assertEquals(computedHash, row.contentHash)
+            assertEquals(listOf(5L), telegram.deletedMessages)
+            assertEquals(
+                "managed attempt first, direct fallback second, nothing else",
+                listOf(
+                    Triple<String, Long?, Long?>("remote-$CHAT_B-5", CHAT_B, 5L),
+                    Triple<String, Long?, Long?>("remote-$CHAT_B-5", null, null)
+                ),
+                telegram.downloadCalls
+            )
+        }
+
     /**
      * vc195 hash-less shape: like [seedEmptyCaptionRow], but the row
      * carries NO content hash, and the document at the row's address
