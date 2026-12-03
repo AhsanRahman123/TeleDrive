@@ -15,6 +15,13 @@ import org.junit.Test
  * defence is param discipline: publish only on a GENUINE ratio change.
  * These tests pin that pure logic (Int pairs, no android.util.Rational,
  * so they run on the plain JVM).
+ *
+ * vc203 Notes 10-11 PLANTED FAILURES: dropping the rotation swap in
+ * PipAspectRatio.displayedSize reddens the 90/270 tests; returning
+ * the clamped ratio from expandedRatio (the vc202 call) reddens the
+ * in-range-null tests; building the seek selection as prev + rewind
+ * + play/pause + fast-forward + next (5 actions) reddens the cap
+ * test; hard-coding 10 in PipSeek reddens the 5 and custom-45 pins.
  */
 class PipPolicyTest {
 
@@ -84,6 +91,88 @@ class PipPolicyTest {
         assertTrue(PipPolicy.shouldPublish(1920 to 1080, 1440 to 1080))
     }
 
+    // --- vc203 Note 10: the DISPLAYED size — rotation metadata swaps
+    // the axes, so a portrait picture publishes a portrait ratio. ---
+
+    @Test
+    fun `displayed size applies pixel aspect without rotation`() {
+        assertEquals(1920 to 1080, PipAspectRatio.displayedSize(1920, 1080, 1f, 0))
+        assertEquals(1080 to 1920, PipAspectRatio.displayedSize(1080, 1920, 1f, 0))
+        // Anamorphic: coded width stretches by the pixel aspect.
+        assertEquals(1920 to 1080, PipAspectRatio.displayedSize(1440, 1080, 4f / 3f, 0))
+        // 180 degrees is a flip, not an axis swap.
+        assertEquals(1920 to 1080, PipAspectRatio.displayedSize(1920, 1080, 1f, 180))
+    }
+
+    @Test
+    fun `displayed size swaps axes for 90 and 270 degree rotation`() {
+        // The common phone-recording shape: coded landscape, rotation
+        // metadata makes the DISPLAYED picture portrait. vc202
+        // published 1920x1080 (landscape) for this — the PiP window
+        // took the wrong orientation class and could not be enlarged
+        // as the portrait picture it showed.
+        assertEquals(1080 to 1920, PipAspectRatio.displayedSize(1920, 1080, 1f, 90))
+        assertEquals(1080 to 1920, PipAspectRatio.displayedSize(1920, 1080, 1f, 270))
+        assertEquals(1080 to 1920, PipAspectRatio.displayedSize(1920, 1080, 1f, -90))
+        // A portrait-coded video with rotation is landscape on screen.
+        assertEquals(1920 to 1080, PipAspectRatio.displayedSize(1080, 1920, 1f, 90))
+        // Pixel aspect applies BEFORE the swap (it belongs to the
+        // coded width): 1440x1080 at 4:3 PAR displays 1920x1080,
+        // rotated that is 1080x1920.
+        assertEquals(1080 to 1920, PipAspectRatio.displayedSize(1440, 1080, 4f / 3f, 90))
+    }
+
+    @Test
+    fun `displayed size is null without a coded size`() {
+        assertNull(PipAspectRatio.displayedSize(0, 1080, 1f, 90))
+        assertNull(PipAspectRatio.displayedSize(1920, 0, 1f, 0))
+        assertNull(PipAspectRatio.displayedSize(-1, 1080, 1f, 0))
+    }
+
+    @Test
+    fun `portrait displayed ratio passes the clamp unchanged and publishes by value`() {
+        // End-to-end policy for a rotated portrait recording: the
+        // published (clamped) ratio is portrait, and re-reporting the
+        // same picture at another coded size is NOT a change (the
+        // vc202 publish discipline must not regress).
+        val first = PipAspectRatio.displayedSize(1920, 1080, 1f, 90)!!
+        val clampedFirst = PipAspectRatio.clamped(first.first, first.second)
+        assertEquals(1080 to 1920, clampedFirst)
+        val second = PipAspectRatio.displayedSize(1280, 720, 1f, 90)!!
+        val clampedSecond = PipAspectRatio.clamped(second.first, second.second)
+        assertFalse(PipPolicy.shouldPublish(clampedFirst, clampedSecond))
+        // Rotating the SAME coded size to landscape IS a genuine change.
+        val landscape = PipAspectRatio.displayedSize(1920, 1080, 1f, 0)!!
+        assertTrue(
+            PipPolicy.shouldPublish(
+                clampedFirst,
+                PipAspectRatio.clamped(landscape.first, landscape.second)
+            )
+        )
+    }
+
+    // --- vc203 Note 10: the expanded ratio is only ever the TRUE
+    // ratio of out-of-range content; in-range content (both
+    // orientations) gets none. vc202 passed the clamped ratio, which
+    // the API contract forbids (it must NOT lie inside the range). ---
+
+    @Test
+    fun `expanded ratio is null for ordinary landscape and portrait content`() {
+        assertNull(PipAspectRatio.expandedRatio(1920, 1080))
+        assertNull(PipAspectRatio.expandedRatio(1080, 1920))
+        assertNull(PipAspectRatio.expandedRatio(1000, 1000))
+        // Exactly at the normal-range bounds is still IN range.
+        assertNull(PipAspectRatio.expandedRatio(239, 100))
+        assertNull(PipAspectRatio.expandedRatio(100, 239))
+        assertNull(PipAspectRatio.expandedRatio(0, 1080))
+    }
+
+    @Test
+    fun `expanded ratio is the unclamped ratio for out-of-range content`() {
+        assertEquals(3840 to 1000, PipAspectRatio.expandedRatio(3840, 1000))
+        assertEquals(1000 to 3840, PipAspectRatio.expandedRatio(1000, 3840))
+    }
+
     // --- in-PiP actions: play/pause always; prev/next only when the
     // player actually has them; never more than the phone cap of 3. ---
 
@@ -109,6 +198,81 @@ class PipPolicyTest {
             listOf(PipPlaybackAction.PREVIOUS, PipPlaybackAction.PLAY_PAUSE),
             PipPolicy.actionSelection(hasPrevious = true, hasNext = false)
         )
+    }
+
+    // --- vc203 Note 11: with seek offered, rewind / play-pause /
+    // fast-forward fill the 3 slots and prev/next give way (the cap
+    // is the system's truncation limit — the selection must be built
+    // to it, never over it, so the system never truncates play/pause
+    // or an end action away). ---
+
+    @Test
+    fun `pip actions with seek are rewind, play-pause, fast-forward`() {
+        val expected = listOf(
+            PipPlaybackAction.REWIND,
+            PipPlaybackAction.PLAY_PAUSE,
+            PipPlaybackAction.FAST_FORWARD
+        )
+        assertEquals(
+            expected,
+            PipPolicy.actionSelection(hasPrevious = false, hasNext = false, hasSeek = true)
+        )
+        // Even with a full queue either side, seek keeps the slots:
+        // prev/next give way rather than pushing the list over the cap.
+        assertEquals(
+            expected,
+            PipPolicy.actionSelection(hasPrevious = true, hasNext = true, hasSeek = true)
+        )
+        assertEquals(
+            expected,
+            PipPolicy.actionSelection(hasPrevious = true, hasNext = false, hasSeek = true)
+        )
+    }
+
+    @Test
+    fun `pip action selection never exceeds the phone cap of three`() {
+        for (prev in listOf(false, true)) {
+            for (next in listOf(false, true)) {
+                for (seek in listOf(false, true)) {
+                    val actions = PipPolicy.actionSelection(prev, next, seek)
+                    assertTrue(actions.size <= 3)
+                    assertTrue(PipPlaybackAction.PLAY_PAUSE in actions)
+                }
+            }
+        }
+    }
+
+    // --- vc203 Notes 11 + 12-addendum: the seek step is the player's
+    // double-tap seek interval setting — the PiP titles show the set
+    // value and the jumps land by the set value. ---
+
+    @Test
+    fun `pip seek titles show the set value for presets and custom values`() {
+        assertEquals("Rewind 5", PipSeek.title(forward = false, seekSeconds = 5))
+        assertEquals("Forward 5", PipSeek.title(forward = true, seekSeconds = 5))
+        assertEquals("Rewind 10", PipSeek.title(forward = false, seekSeconds = 10))
+        assertEquals("Forward 10", PipSeek.title(forward = true, seekSeconds = 10))
+        assertEquals("Rewind 45", PipSeek.title(forward = false, seekSeconds = 45))
+        assertEquals("Forward 45", PipSeek.title(forward = true, seekSeconds = 45))
+        // A degenerate stored value is sanitised to 1, like the gesture.
+        assertEquals("Forward 1", PipSeek.title(forward = true, seekSeconds = 0))
+    }
+
+    @Test
+    fun `pip seek target jumps by the set value and clamps to the media`() {
+        // Preset 5 from the field note: 30s in, rewind lands on 25s.
+        assertEquals(25_000L, PipSeek.targetMs(30_000L, 120_000L, 5, forward = false))
+        assertEquals(35_000L, PipSeek.targetMs(30_000L, 120_000L, 5, forward = true))
+        // Preset 10 and a custom value jump by exactly those values.
+        assertEquals(40_000L, PipSeek.targetMs(30_000L, 120_000L, 10, forward = true))
+        assertEquals(75_000L, PipSeek.targetMs(30_000L, 120_000L, 45, forward = true))
+        // Clamps: never before 0, never past a known duration.
+        assertEquals(0L, PipSeek.targetMs(3_000L, 120_000L, 10, forward = false))
+        assertEquals(120_000L, PipSeek.targetMs(115_000L, 120_000L, 10, forward = true))
+        // Unknown duration (streaming / TIME_UNSET): forward is
+        // unclamped above, rewind still floors at 0.
+        assertEquals(40_000L, PipSeek.targetMs(30_000L, -1L, 10, forward = true))
+        assertEquals(0L, PipSeek.targetMs(3_000L, -1L, 10, forward = false))
     }
 
     // --- entry gate: the user's PiP toggle is one of the conditions,

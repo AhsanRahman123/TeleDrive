@@ -96,6 +96,42 @@ private fun formatCacheQueueEta(totalSeconds: Long): String {
 private const val CACHE_MANAGER_PAGE_SIZE = 60
 
 /**
+ * vc203 Note 5: which section ("tool") of this screen an incoming
+ * navigation argument opens on. The Storage settings rows pass the
+ * argument through Route.CacheManager(initialFilter): "Manage cache"
+ * passes "ALL" and must land on the Cache section (vc202 shipped
+ * that correctly), but "Manage thumbnail cache" passes "THUMBNAIL" —
+ * vc202 fed it ONLY to the Cache section's type filter while the
+ * section itself always started on "CACHE", so the thumbnail row
+ * landed on the Cache section instead of the Thumbnails section
+ * (Pranto: "I end up in cache"). The argument now seeds the section
+ * as well: THUMBNAIL -> the Thumbnails section, LOCAL_COPIES -> the
+ * Copies section (the stranded-copies row passes that argument and
+ * had the same latent defect), QUEUE -> the Queue section; every
+ * cache-type filter value and anything unknown lands on Cache.
+ */
+fun cacheManagerInitialTool(initialFilter: String?): String = when (initialFilter) {
+    "THUMBNAIL" -> "THUMBNAILS"
+    "LOCAL_COPIES" -> "LOCAL_COPIES"
+    "QUEUE" -> "QUEUE"
+    else -> "CACHE"
+}
+
+/**
+ * vc203 Note 5: the Cache section's type filter an incoming argument
+ * seeds. Only real cache-type filters survive; a section argument
+ * (LOCAL_COPIES / QUEUE) or an unknown value must not become a type
+ * filter the repository cannot match — it falls back to "ALL".
+ * "THUMBNAIL" stays a filter too, so switching from the Thumbnails
+ * section to Cache keeps the thumbnail focus the row promised.
+ */
+fun cacheManagerInitialTypeFilter(initialFilter: String?): String =
+    when (initialFilter) {
+        "ALL", "THUMBNAIL", "PREVIEW", "STREAM", "TEMP" -> initialFilter ?: "ALL"
+        else -> "ALL"
+    }
+
+/**
  * vc188 Slice 8 (Option C cleanup checklist): one checklist pile.
  * Every [bytes] value comes from the single Note 5 [CacheManagerSummary]
  * snapshot — the piles are its buckets, so Σ piles == totalBytes by
@@ -176,7 +212,12 @@ fun CacheManagerScreen(
     val scrollState = rememberScrollState()
     val commandFocusRequester = rememberCollectionCommandFocusRequester()
     val snackbarHostState = remember { SnackbarHostState() }
-    var selectedTool by remember { mutableStateOf("CACHE") }
+    // vc203 Note 5: the section is seeded from the navigation
+    // argument (see cacheManagerInitialTool) — the thumbnail row
+    // must open on Thumbnails, not on Cache with a thumbnail filter.
+    var selectedTool by remember(initialFilter) {
+        mutableStateOf(cacheManagerInitialTool(initialFilter))
+    }
     var thumbnailManagerHasInternalBack by remember { mutableStateOf(false) }
     var thumbnailManagerBackAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var confirmClearAllCache by remember { mutableStateOf(false) }
@@ -198,7 +239,9 @@ fun CacheManagerScreen(
     var selectedFolderIds by remember { mutableStateOf(emptySet<String>()) }
     var searchInput by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
-    var typeFilter by remember(initialFilter) { mutableStateOf(initialFilter) }
+    var typeFilter by remember(initialFilter) {
+        mutableStateOf(cacheManagerInitialTypeFilter(initialFilter))
+    }
     var sortOrder by remember { mutableStateOf("LARGEST") }
     var pageOffset by remember { mutableStateOf(0) }
     var hasMore by remember { mutableStateOf(false) }

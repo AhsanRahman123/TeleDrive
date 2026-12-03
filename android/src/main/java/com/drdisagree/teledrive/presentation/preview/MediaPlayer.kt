@@ -85,8 +85,10 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.drdisagree.teledrive.core.common.SafeLog
+import com.drdisagree.teledrive.core.media.PipAspectRatio
 import com.drdisagree.teledrive.core.media.PipController
 import com.drdisagree.teledrive.core.media.PipPlaybackAction
+import com.drdisagree.teledrive.core.media.PipSeek
 import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
 import com.drdisagree.teledrive.domain.model.PlayerIconColor
@@ -104,7 +106,6 @@ import java.io.File
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
-import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
 
 /**
@@ -466,13 +467,21 @@ fun MediaPlayer(
     }
     var playing by remember(player) { mutableStateOf(player?.isPlaying == true) }
     var sized by remember(player) { mutableStateOf((player?.videoSize?.width ?: 0) > 0) }
+    // vc203 Note 10: the selected video track's rotation metadata
+    // (Format.rotationDegrees, fed from onTracksChanged below).
+    // VideoSize carries no usable rotation in Media3 1.11 — its
+    // unappliedRotationDegrees is deprecated and always zero — so
+    // the track format is the only place the displayed orientation
+    // can be learned. 0 until the tracks arrive; onTracksChanged
+    // refreshes the ratio/display size the moment it lands.
+    var videoRotationDegrees by remember(player) { mutableIntStateOf(0) }
     var videoRatio by remember(player) {
-        mutableStateOf(player?.videoSize?.toRational())
+        mutableStateOf(player?.videoSize?.toRational(videoRotationDegrees))
     }
     // Display size of the current video (pixel aspect applied) and of the stage the
     // PlayerView fills; the manual scale preset's factors are computed from these.
     var videoDisplaySize by remember(player) {
-        mutableStateOf(player?.videoSize?.displaySize() ?: IntSize.Zero)
+        mutableStateOf(player?.videoSize?.displaySize(videoRotationDegrees) ?: IntSize.Zero)
     }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
     // vc202 W7: the stage's window bounds, offered to PipController as
@@ -535,6 +544,22 @@ fun MediaPlayer(
                     .firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
                     ?.getTrackFormat(0)
                 if (format != null) {
+                    // vc203 Note 10: the track's rotation metadata —
+                    // the displayed shape's missing half. Refresh the
+                    // ratio/display size from the last known coded
+                    // size so a rotated video publishes its DISPLAYED
+                    // (e.g. portrait) ratio, not its coded one.
+                    videoRotationDegrees =
+                        if (format.rotationDegrees == androidx.media3.common.Format.NO_VALUE) {
+                            0
+                        } else {
+                            format.rotationDegrees
+                        }
+                    val currentSize = player.videoSize
+                    if (currentSize.width > 0 && currentSize.height > 0) {
+                        videoRatio = currentSize.toRational(videoRotationDegrees)
+                        videoDisplaySize = currentSize.displaySize(videoRotationDegrees)
+                    }
                     main10Detected = isMain10Hevc(
                         codecs = format.codecs,
                         mimeType = format.sampleMimeType,
@@ -564,8 +589,8 @@ fun MediaPlayer(
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 sized = videoSize.width > 0 && videoSize.height > 0
-                videoRatio = videoSize.toRational()
-                videoDisplaySize = videoSize.displaySize()
+                videoRatio = videoSize.toRational(videoRotationDegrees)
+                videoDisplaySize = videoSize.displaySize(videoRotationDegrees)
             }
 
             override fun onCues(cueGroup: CueGroup) {
@@ -818,21 +843,46 @@ fun MediaPlayer(
     // player's own UI or behaviour.
     val nextFileCallback by rememberUpdatedState(onNextFile)
     val previousFileCallback by rememberUpdatedState(onPreviousFile)
+    // vc203 Note 11: the PiP rewind / fast-forward step is the SAME
+    // double-tap seek interval the gesture and the transport buttons
+    // use (session.seekStepSeconds, synced from the persisted
+    // setting above) — never a PiP-side fixed value. It is an effect
+    // key so changing the setting re-offers the actions with the new
+    // titles and jumps.
+    val pipSeekSeconds = sanitizeDoubleTapSeekSeconds(session.seekStepSeconds)
     DisposableEffect(
-        pipController, pipOwner, player, playing, hasNextFile, hasPreviousFile, activePage, audioOnly
+        pipController, pipOwner, player, playing, hasNextFile, hasPreviousFile,
+        activePage, audioOnly, pipSeekSeconds
     ) {
         if (player != null && activePage && !audioOnly) {
             pipController.offerPlayback(
                 owner = pipOwner,
                 playing = playing,
                 hasNext = hasNextFile,
-                hasPrevious = hasPreviousFile
+                hasPrevious = hasPreviousFile,
+                seekSeconds = pipSeekSeconds
             ) { action ->
                 when (action) {
                     PipPlaybackAction.PLAY_PAUSE ->
                         if (player.isPlaying) player.pause() else player.play()
                     PipPlaybackAction.NEXT -> nextFileCallback()
                     PipPlaybackAction.PREVIOUS -> previousFileCallback()
+                    PipPlaybackAction.REWIND -> player.seekTo(
+                        PipSeek.targetMs(
+                            positionMs = player.currentPosition,
+                            durationMs = player.duration,
+                            seekSeconds = pipSeekSeconds,
+                            forward = false
+                        )
+                    )
+                    PipPlaybackAction.FAST_FORWARD -> player.seekTo(
+                        PipSeek.targetMs(
+                            positionMs = player.currentPosition,
+                            durationMs = player.duration,
+                            seekSeconds = pipSeekSeconds,
+                            forward = true
+                        )
+                    )
                 }
             }
         }
@@ -1520,9 +1570,19 @@ private fun PlayerView.applyResizeMode(mode: PlayerResizeMode): Boolean {
 
 /** vc202 W7: the PiP ratio is the DISPLAYED shape — coded size with the
  * pixel aspect ratio applied — so anamorphic videos get a PiP window
- * shaped like the picture the user actually sees. */
-private fun VideoSize.toRational(): Rational? {
-    val display = displaySize()
+ * shaped like the picture the user actually sees.
+ * vc203 Note 10: the displayed shape also honours the rotation
+ * metadata: a video coded landscape whose track carries rotation
+ * 90/270 displays PORTRAIT, and vc202 published the un-rotated
+ * landscape ratio for it — the PiP window took the wrong orientation
+ * class, which the framework then refuses to change while PiP is
+ * shown. The rotation comes from the selected track's
+ * Format.rotationDegrees (fed in by the caller): VideoSize itself
+ * carries none in Media3 1.11 — its unappliedRotationDegrees field
+ * is deprecated and always zero. The swap lives in the pure
+ * PipAspectRatio.displayedSize so it is unit-pinned. */
+private fun VideoSize.toRational(rotationDegrees: Int): Rational? {
+    val display = displaySize(rotationDegrees)
     return if (display.width > 0 && display.height > 0) {
         Rational(display.width, display.height)
     } else {
@@ -1530,13 +1590,17 @@ private fun VideoSize.toRational(): Rational? {
     }
 }
 
-/** The size the video is displayed at: coded size with the pixel aspect ratio applied. */
-private fun VideoSize.displaySize(): IntSize =
-    if (width > 0 && height > 0) {
-        IntSize((width * pixelWidthHeightRatio).roundToInt().coerceAtLeast(1), height)
-    } else {
-        IntSize.Zero
-    }
+/** The size the video is displayed at: coded size with the pixel aspect
+ * ratio applied and the track rotation honoured (90/270 swap axes). */
+private fun VideoSize.displaySize(rotationDegrees: Int): IntSize {
+    val displayed = PipAspectRatio.displayedSize(
+        width = width,
+        height = height,
+        pixelWidthHeightRatio = pixelWidthHeightRatio,
+        rotationDegrees = rotationDegrees
+    )
+    return displayed?.let { IntSize(it.first, it.second) } ?: IntSize.Zero
+}
 
 private const val CONTROLLER_TIMEOUT_MS = 3_000L
 private const val LOCK_ALPHA = 0.7f

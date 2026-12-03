@@ -46,6 +46,86 @@ object PipAspectRatio {
     /** Ratio equality by value: 1920x1080 and 1280x720 are the SAME ratio. */
     fun sameRatio(a: Pair<Int, Int>, b: Pair<Int, Int>): Boolean =
         a.first.toLong() * b.second.toLong() == b.first.toLong() * a.second.toLong()
+
+    /**
+     * vc203 Notes 10-11: the DISPLAYED size of a video — coded size
+     * with the pixel aspect ratio applied AND the container's
+     * rotation metadata honoured. A 90/270-degree rotation swaps the
+     * axes: a phone recording coded 1920x1080 with rotation 90 IS a
+     * 1080x1920 portrait picture. vc202's displaySize applied only
+     * the pixel aspect, so every such video published a LANDSCAPE
+     * PiP ratio for a portrait picture — and the framework states
+     * the published ratio "does not change upon device rotation" and
+     * ignores horizontal<->vertical changes while PiP is shown, so
+     * the window could never take the portrait shape (or be enlarged
+     * as one) for the whole PiP session. Returns null for no size.
+     */
+    fun displayedSize(
+        width: Int,
+        height: Int,
+        pixelWidthHeightRatio: Float,
+        rotationDegrees: Int
+    ): Pair<Int, Int>? {
+        if (width <= 0 || height <= 0) return null
+        val displayWidth = (width * pixelWidthHeightRatio)
+            .let { kotlin.math.round(it).toInt() }.coerceAtLeast(1)
+        val normalized = ((rotationDegrees % 360) + 360) % 360
+        return if (normalized == 90 || normalized == 270) {
+            height to displayWidth
+        } else {
+            displayWidth to height
+        }
+    }
+
+    /**
+     * vc203 Note 10: the value that may legally go into
+     * PictureInPictureParams.setExpandedAspectRatio, or null when
+     * none may. The API contract (android.app.PictureInPictureParams
+     * .Builder, API 33): the expanded ratio "must NOT be between
+     * 2.39:1 and 1:2.39 (inclusive)" — expanded PiP is the Android TV
+     * / large-screen mode for content MORE extreme than the normal
+     * PiP range, gated on FEATURE_EXPANDED_PICTURE_IN_PICTURE. vc202
+     * passed the CLAMPED ratio — by construction always inside the
+     * normal range, i.e. always an illegal expanded value, for every
+     * video in both orientations. The only legal use is the true,
+     * unclamped displayed ratio of content outside the normal range
+     * (e.g. 21:9+ or 9:21+); for ordinary content — landscape AND
+     * portrait alike — no expanded ratio is set at all, and phone
+     * PiP resize (pinch / double-tap, driven by the normal ratio and
+     * the publish discipline) is identical for both orientations.
+     */
+    fun expandedRatio(width: Int, height: Int): Pair<Int, Int>? {
+        if (width <= 0 || height <= 0) return null
+        val value = width.toFloat() / height
+        return if (value < MIN_RATIO || value > MAX_RATIO) width to height else null
+    }
+}
+
+/**
+ * vc203 Notes 11 + 12-addendum: the pure seek maths and labels the
+ * PiP rewind / fast-forward RemoteActions and the main player's
+ * transport buttons share. The step is ALWAYS the player's
+ * double-tap seek interval setting (UserPreferences
+ * .doubleTapSeekSeconds, sanitised to >= 1 by the same rule the
+ * double-tap gesture uses): preset 5 shows and jumps 5, preset 10
+ * shows and jumps 10, a custom value shows and jumps that value.
+ * Nothing here carries a fixed 10.
+ */
+object PipSeek {
+
+    /** The RemoteAction title for a PiP seek action: the set value, verbatim. */
+    fun title(forward: Boolean, seekSeconds: Int): String {
+        val seconds = seekSeconds.coerceAtLeast(1)
+        return if (forward) "Forward $seconds" else "Rewind $seconds"
+    }
+
+    /** Where a seek of [seekSeconds] lands, clamped to [0, durationMs] when the duration is known. */
+    fun targetMs(positionMs: Long, durationMs: Long, seekSeconds: Int, forward: Boolean): Long {
+        val stepMs = seekSeconds.coerceAtLeast(1).toLong() * 1_000L
+        val raw = if (forward) positionMs + stepMs else positionMs - stepMs
+        val floored = raw.coerceAtLeast(0L)
+        return if (durationMs > 0L) floored.coerceAtMost(durationMs) else floored
+    }
 }
 
 /**
@@ -78,21 +158,44 @@ object PipPolicy {
     }
 
     /**
-     * The in-PiP playback actions, in display order: previous (only
-     * when the player has one), play/pause (always), next (only when
-     * the player has one). Phones cap PiP at 3 custom actions, and
-     * play/pause is the one that must never be crowded out.
+     * The in-PiP playback actions, in display order. The system
+     * truncates the list to Activity.getMaxNumPictureInPictureActions()
+     * — 3 on phones — and play/pause is the one that must never be
+     * crowded out, so the selection is built to the cap, never over it.
+     *
+     * vc203 Note 11: when the player offers seek (every video player
+     * does), rewind / fast-forward take the two side slots —
+     * [REWIND, PLAY_PAUSE, FAST_FORWARD] — and previous/next give
+     * way. That is the trade modern players make in PiP (YouTube's
+     * PiP likewise drops track-skipping when slots are scarce): seek
+     * works on every video, including the single-file case where
+     * prev/next do not exist, while prev/next remain one tap away in
+     * the full player. Without seek offered, the vc202 selection is
+     * unchanged: previous (only when the player has one), play/pause
+     * (always), next (only when the player has one).
      */
-    fun actionSelection(hasPrevious: Boolean, hasNext: Boolean): List<PipPlaybackAction> =
-        buildList {
-            if (hasPrevious) add(PipPlaybackAction.PREVIOUS)
-            add(PipPlaybackAction.PLAY_PAUSE)
-            if (hasNext) add(PipPlaybackAction.NEXT)
+    fun actionSelection(
+        hasPrevious: Boolean,
+        hasNext: Boolean,
+        hasSeek: Boolean = false
+    ): List<PipPlaybackAction> =
+        if (hasSeek) {
+            listOf(
+                PipPlaybackAction.REWIND,
+                PipPlaybackAction.PLAY_PAUSE,
+                PipPlaybackAction.FAST_FORWARD
+            )
+        } else {
+            buildList {
+                if (hasPrevious) add(PipPlaybackAction.PREVIOUS)
+                add(PipPlaybackAction.PLAY_PAUSE)
+                if (hasNext) add(PipPlaybackAction.NEXT)
+            }
         }
 }
 
 /** A playback control the user can tap inside the PiP window. */
-enum class PipPlaybackAction { PLAY_PAUSE, NEXT, PREVIOUS }
+enum class PipPlaybackAction { PLAY_PAUSE, NEXT, PREVIOUS, REWIND, FAST_FORWARD }
 
 /**
  * A FLAG_SECURE window shows as black in picture-in-picture, so app lock and screenshot blocking
@@ -134,6 +237,8 @@ class PipController(context: Context) {
     private var playbackPlaying = false
     private var playbackHasNext = false
     private var playbackHasPrevious = false
+    /** vc203 Note 11: the offered seek step in seconds; 0 = no seek actions. */
+    private var playbackSeekSeconds = 0
     private var actionHandler: ((PipPlaybackAction) -> Unit)? = null
 
     /** Window bounds of the video stage, for the PiP transition hint. */
@@ -147,6 +252,8 @@ class PipController(context: Context) {
                 ACTION_PLAY_PAUSE -> PipPlaybackAction.PLAY_PAUSE
                 ACTION_NEXT -> PipPlaybackAction.NEXT
                 ACTION_PREVIOUS -> PipPlaybackAction.PREVIOUS
+                ACTION_REWIND -> PipPlaybackAction.REWIND
+                ACTION_FAST_FORWARD -> PipPlaybackAction.FAST_FORWARD
                 else -> null
             } ?: return
             actionHandler?.invoke(action)
@@ -179,12 +286,16 @@ class PipController(context: Context) {
         playing: Boolean,
         hasNext: Boolean,
         hasPrevious: Boolean,
+        seekSeconds: Int = 0,
         handler: (PipPlaybackAction) -> Unit
     ) {
         playbackOwner = owner
         playbackPlaying = playing
         playbackHasNext = hasNext
         playbackHasPrevious = hasPrevious
+        // vc203 Note 11: the step comes from the player's double-tap
+        // seek interval setting, sanitised by the same >= 1 rule.
+        playbackSeekSeconds = if (seekSeconds > 0) seekSeconds.coerceAtLeast(1) else 0
         actionHandler = handler
         publishParamsIfChanged()
     }
@@ -193,6 +304,7 @@ class PipController(context: Context) {
         if (playbackOwner !== owner) return
         playbackOwner = null
         actionHandler = null
+        playbackSeekSeconds = 0
         publishParamsIfChanged()
     }
 
@@ -236,6 +348,8 @@ class PipController(context: Context) {
             addAction(ACTION_PLAY_PAUSE)
             addAction(ACTION_NEXT)
             addAction(ACTION_PREVIOUS)
+            addAction(ACTION_REWIND)
+            addAction(ACTION_FAST_FORWARD)
         }
         runCatching {
             ContextCompat.registerReceiver(
@@ -298,12 +412,19 @@ class PipController(context: Context) {
     /** Fingerprint of the currently offered in-PiP actions; null = no actions. */
     private fun actionsKey(): String? {
         if (actionHandler == null) return null
-        return "$playbackPlaying|$playbackHasPrevious|$playbackHasNext"
+        // vc203 Note 11: the seek step is part of the fingerprint — a
+        // settings change (5 -> 10 -> custom) changes the actions'
+        // titles and jumps, so it is a genuine actions change and
+        // republishes (actions republishing never recomputes PiP
+        // bounds; only a ratio change does).
+        return "$playbackPlaying|$playbackHasPrevious|$playbackHasNext|$playbackSeekSeconds"
     }
 
     private fun buildRemoteActions(): List<RemoteAction> {
         if (actionHandler == null) return emptyList()
-        return PipPolicy.actionSelection(playbackHasPrevious, playbackHasNext).map { action ->
+        return PipPolicy.actionSelection(
+            playbackHasPrevious, playbackHasNext, hasSeek = playbackSeekSeconds > 0
+        ).map { action ->
             val (iconRes, title, intentAction, requestCode) = when (action) {
                 PipPlaybackAction.PLAY_PAUSE -> ActionSpec(
                     if (playbackPlaying) R.drawable.ic_pip_pause else R.drawable.ic_pip_play,
@@ -315,6 +436,16 @@ class PipController(context: Context) {
                 )
                 PipPlaybackAction.PREVIOUS -> ActionSpec(
                     R.drawable.ic_pip_previous, "Previous", ACTION_PREVIOUS, REQUEST_PREVIOUS
+                )
+                PipPlaybackAction.REWIND -> ActionSpec(
+                    R.drawable.ic_pip_rewind,
+                    PipSeek.title(forward = false, seekSeconds = playbackSeekSeconds),
+                    ACTION_REWIND, REQUEST_REWIND
+                )
+                PipPlaybackAction.FAST_FORWARD -> ActionSpec(
+                    R.drawable.ic_pip_fast_forward,
+                    PipSeek.title(forward = true, seekSeconds = playbackSeekSeconds),
+                    ACTION_FAST_FORWARD, REQUEST_FAST_FORWARD
                 )
             }
             val intent = Intent(intentAction).setPackage(appContext.packageName)
@@ -358,10 +489,19 @@ class PipController(context: Context) {
             builder.setAutoEnterEnabled(autoEnterEligible())
             builder.setSeamlessResizeEnabled(true)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && clamped != null) {
-            // Android 13+: declaring an expanded aspect ratio is what
-            // tells the system this PiP supports the expanded state.
-            builder.setExpandedAspectRatio(Rational(clamped.first, clamped.second))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && ratio != null) {
+            // vc203 Note 10: setExpandedAspectRatio takes the TRUE
+            // ratio of content MORE extreme than the normal PiP range
+            // (its contract forbids values inside 1:2.39..2.39:1, and
+            // the mode is a TV / large-screen feature). vc202 passed
+            // the clamped ratio — always in-range, always illegal.
+            // Ordinary landscape and portrait content now sets no
+            // expanded ratio at all; only out-of-range content does,
+            // with its unclamped displayed ratio. See
+            // PipAspectRatio.expandedRatio.
+            PipAspectRatio.expandedRatio(ratio.numerator, ratio.denominator)?.let { expanded ->
+                builder.setExpandedAspectRatio(Rational(expanded.first, expanded.second))
+            }
         }
         sourceRect?.let { builder.setSourceRectHint(it) }
         val actions = buildRemoteActions()
@@ -382,8 +522,12 @@ class PipController(context: Context) {
         const val ACTION_PLAY_PAUSE = "com.drdisagree.teledrive.PIP_PLAY_PAUSE"
         const val ACTION_NEXT = "com.drdisagree.teledrive.PIP_NEXT"
         const val ACTION_PREVIOUS = "com.drdisagree.teledrive.PIP_PREVIOUS"
+        const val ACTION_REWIND = "com.drdisagree.teledrive.PIP_REWIND"
+        const val ACTION_FAST_FORWARD = "com.drdisagree.teledrive.PIP_FAST_FORWARD"
         const val REQUEST_PLAY_PAUSE = 71
         const val REQUEST_NEXT = 72
         const val REQUEST_PREVIOUS = 73
+        const val REQUEST_REWIND = 74
+        const val REQUEST_FAST_FORWARD = 75
     }
 }

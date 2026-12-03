@@ -34,6 +34,20 @@ fun doubleTapZone(xFraction: Double): DoubleTapZone {
 fun sanitizeDoubleTapSeekSeconds(seconds: Int): Int = seconds.coerceAtLeast(1)
 
 /**
+ * vc203 Note 12 addendum: the number the on-screen rewind /
+ * fast-forward transport buttons DISPLAY. It is the set interval
+ * itself — 5 shows "5", 10 shows "10", a custom value shows that
+ * value — never a baked-in "10" (the old buttons used the static
+ * Replay10 / Forward10 glyphs and a fixed 10_000 ms step while the
+ * setting said 5). The label and the jump come from the same
+ * sanitised value, so what the button shows is what it does.
+ */
+fun seekStepLabel(seconds: Int): String = sanitizeDoubleTapSeekSeconds(seconds).toString()
+
+/** vc203 Note 12 addendum: the transport buttons' jump, from the same set interval. */
+fun seekStepMillis(seconds: Int): Long = sanitizeDoubleTapSeekSeconds(seconds).toLong() * 1_000L
+
+/**
  * Note 24 custom free entry: parses a user-typed seconds value.
  * Returns null for blank/non-numeric/zero/negative input (caller shows an error);
  * valid values are >= 1 with no upper ceiling.
