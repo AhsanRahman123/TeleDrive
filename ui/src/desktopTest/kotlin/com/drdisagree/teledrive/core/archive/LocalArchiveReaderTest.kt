@@ -158,4 +158,58 @@ class LocalArchiveReaderTest {
             assertEquals(format, LocalArchiveFormat.fromArchiveLabel(format.archiveLabel))
         }
     }
+
+    // ---- vc200: shared ladder + size provenance (local 7z) ----
+
+    @Test
+    fun `seven z reader draws its cap from the one shared ladder`() {
+        // The local and remote readers must never drift apart on the cap:
+        // both draw from SevenZMemoryLimitLadder in :shared, whose first
+        // rung is the value this reader historically hard-coded.
+        assertEquals(128 * 1024, SevenZMemoryLimitLadder.FIRST_LIMIT_KIB)
+        assertEquals(512 * 1024, SevenZMemoryLimitLadder.MAX_LIMIT_KIB)
+        assertEquals(
+            listOf(128 * 1024, 256 * 1024, 512 * 1024),
+            SevenZMemoryLimitLadder.LIMITS_KIB
+        )
+    }
+
+    @Test
+    fun `seven z lzma2 listing and extraction round trip under the ladder`() {
+        val file = File.createTempFile("local-archive-reader-lzma2-", ".7z")
+        file.deleteOnExit()
+        val entries = listOf(
+            "a.txt" to "first".toByteArray(),
+            "b.bin" to ByteArray(50_000) { (it % 241).toByte() }
+        )
+        SevenZOutputFile(file).use { archive ->
+            archive.setContentMethods(
+                listOf(SevenZMethodConfiguration(SevenZMethod.LZMA2))
+            )
+            for ((name, data) in entries) {
+                val entry = SevenZArchiveEntry()
+                entry.name = name
+                entry.size = data.size.toLong()
+                archive.putArchiveEntry(entry)
+                archive.write(data)
+                archive.closeArchiveEntry()
+            }
+        }
+        val reader = localArchiveReader(LocalArchiveFormat.SEVEN_Z)
+        assertEquals(entries.map { it.second.size.toLong() }, reader.list(file).map { it.sizeBytes })
+        assertTrue(entries[1].second.contentEquals(extractToBytes(reader, file, 1)))
+    }
+
+    @Test
+    fun `seven z empty entry lists as zero bytes and real entries keep their size`() {
+        // Same library provenance as the remote reader's pin: an
+        // empty-stream entry is setSize(0) by Commons Compress itself.
+        val entries = listOf(
+            "empty.lib" to ByteArray(0),
+            "real.lib" to "real bytes".toByteArray()
+        )
+        val file = buildSevenZ(entries)
+        val listing = localArchiveReader(LocalArchiveFormat.SEVEN_Z).list(file)
+        assertEquals(listOf(0L, 10L), listing.map { it.sizeBytes })
+    }
 }

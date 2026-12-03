@@ -55,8 +55,20 @@ fun reconcileStorage(snapshot: CacheSnapshot, remainder: StorageRemainder): Stor
 /**
  * Measures the remainder.
  *
- * @param remainderRoots roots walked for app data (the app's `dataDir`,
- *   plus any external cache roots). A file under two roots is counted once.
+ * @param remainderRoots roots walked for app data: every app-owned root
+ *   Android App info attributes to the app — the internal `dataDir` (which
+ *   already covers files/, cache/, databases/, shared_prefs/ and
+ *   code_cache/), the app-specific external cache dirs, the app-specific
+ *   external FILES dirs (`Android/data/<pkg>/files`) and the external media
+ *   dirs (`Android/media/<pkg>`). vc200: the external files/media dirs were
+ *   missing from this list until now, which is the proven part of the
+ *   vc194 shortfall vs App info. A file under two roots is counted once.
+ *   One Android-counted bucket stays unreachable from inside the app: the
+ *   compiled-code artefacts (oat/odex/vdex) the runtime generates next to
+ *   the installed APK under `/data/app` — [appCodeFiles] resolves only to
+ *   `applicationInfo.sourceDir` + split source dirs, and stock Android
+ *   gives the app no read access to that parent directory, so those bytes
+ *   are honestly absent here rather than estimated.
  * @param appCodeFiles installed app files (APK + splits), measured
  *   separately because they do not live under the data roots.
  * @param alreadyMeasuredPaths canonical paths the [CacheSnapshot] already

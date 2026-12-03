@@ -29,6 +29,9 @@ class AndroidStoragePaths(
     override val externalCacheDirs: List<File>
         get() = context.externalCacheDirs.filterNotNull()
 
+    override val externalMediaDirs: List<File>
+        get() = context.externalMediaDirs.filterNotNull()
+
     override val codeCacheDir: File
         get() = context.codeCacheDir
 

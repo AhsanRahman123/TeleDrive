@@ -3,6 +3,7 @@ package com.drdisagree.teledrive.core.archive
 import com.drdisagree.teledrive.core.media.PosterWireBudget
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -171,4 +172,83 @@ class PosterWireBudgetFetchTest {
             wireAfterFirstAttempt, source.wireBytes
         )
     }
+
+    // ---- vc200: the deliberate ledger rescues a poisoned poster ----
+
+    @Test
+    fun `deliberate budget completes the index-at-end grab after the automatic budget is exhausted`() =
+        runBlocking {
+            val entrySize = 1_300_000_000L // his 1.3 GB zip entry
+            val buffer = ByteArray(8192)
+
+            // Phase 1 (the field failure, reproduced): automatic/lazy
+            // attempts share ONE 32 MiB ledger; seek hops — each evicting
+            // the one buffered chunk and re-pulling 512 KiB of wire — burn
+            // it without the frame ever being found.
+            val autoBudget = PosterWireBudget(
+                ArchiveEntryThumbnailPolicy.partialPosterBudgetBytes(deliberate = false)
+            )
+            val autoSource = FakeWireSource(autoBudget)
+            val autoReader = storedReader(entrySize, autoBudget, autoSource)
+            var autoTripped = false
+            for (hop in 0 until 200) {
+                try {
+                    autoReader.readAt(hop * 1_000_003L, buffer, 0, buffer.size)
+                } catch (expected: PartialFetchException) {
+                    assertEquals(PartialFetchFailure.BUDGET, expected.failure)
+                    autoTripped = true
+                    break
+                }
+            }
+            assertTrue("automatic budget never tripped", autoTripped)
+            assertTrue(autoBudget.isExhausted)
+            // And an automatic retry is refused with zero new wire bytes —
+            // the pre-vc200 fate the deliberate tap inherited.
+            val wireAfterAuto = autoSource.wireBytes
+            autoBudget.beginAttempt()
+            try {
+                storedReader(entrySize, autoBudget, autoSource)
+                    .readAt(0, buffer, 0, buffer.size)
+                fail("automatic retry was not refused by the exhausted shared budget")
+            } catch (expected: PartialFetchException) {
+                assertEquals(PartialFetchFailure.BUDGET, expected.failure)
+            }
+            assertEquals(wireAfterAuto, autoSource.wireBytes)
+
+            // Phase 2 (the fix): the deliberate Generate action draws its
+            // OWN ledger at the deliberate cap — untouched by phase 1 —
+            // and the same index-at-end retriever walk (head, tail index,
+            // head cluster, tail sample) now completes inside it.
+            val deliberateBudget = PosterWireBudget(
+                ArchiveEntryThumbnailPolicy.partialPosterBudgetBytes(deliberate = true)
+            )
+            val deliberateSource = FakeWireSource(deliberateBudget)
+            val deliberateReader = storedReader(entrySize, deliberateBudget, deliberateSource)
+            val positions = listOf(
+                0L,
+                entrySize - 8192,
+                4096L,
+                entrySize - 1_000_000L,
+                8192L,
+                entrySize - 8192,
+                2048L,
+                entrySize - 500_000L
+            )
+            for (position in positions) {
+                val read = deliberateReader.readAt(position, buffer, 0, buffer.size)
+                assertEquals("read at $position served no bytes", buffer.size, read)
+            }
+            assertFalse(deliberateBudget.isExhausted)
+            assertTrue(
+                "deliberate wire ${deliberateSource.wireBytes} exceeded its budget",
+                deliberateSource.wireBytes <=
+                    ArchiveEntryThumbnailPolicy.DELIBERATE_PARTIAL_POSTER_FETCH_BUDGET_BYTES
+            )
+            // Never the whole file: the deliberate grab spent a small
+            // fraction of the 1.3 GB entry.
+            assertTrue(
+                "deliberate grab pulled ${deliberateSource.wireBytes} of $entrySize bytes",
+                deliberateSource.wireBytes < entrySize / 100
+            )
+        }
 }

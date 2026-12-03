@@ -16,12 +16,21 @@ package com.drdisagree.teledrive.core.media
  * Telegram source (the buffered source's pulled-bytes delta, measured inside
  * the archive session's serialized range-read), so chunk rounding and
  * seek-restart re-fetches are all counted. One instance is created per
- * poster (per thumbnail cache key) and KEPT by the store across attempts:
- * a retry — including the SELECTION trigger's deliberate rescue retry —
- * continues from the amount already spent; it never silently resets the
- * accounting. Once the budget is exhausted it stays exhausted for the life
- * of the instance, and every later charge is refused before any read is
- * issued.
+ * poster (per thumbnail cache key) PER LEDGER and KEPT by the store across
+ * the attempts that share that ledger: a retry continues from the amount
+ * already spent; it never silently resets the accounting. Once the budget
+ * is exhausted it stays exhausted for the life of the instance, and every
+ * later charge is refused before any read is issued.
+ *
+ * vc200: the store keeps TWO ledgers per poster — the automatic/lazy one
+ * at the policy's 32 MiB cap (this class's original S12 discipline,
+ * unchanged) and a separate deliberate one for the SELECTION Generate
+ * action at the policy's larger deliberate cap. Sharing ONE ledger across
+ * modes is what poisoned the deliberate tap in the field (vc194): wire
+ * bytes burned by unprompted attempts left the user's explicit Generate
+ * starting from an exhausted budget, refused with zero reads. The class
+ * semantics are unchanged — per-instance accumulation, terminal
+ * exhaustion — only the store's choice of instance is now mode-aware.
  *
  * Hard stop: the first charge that crosses the budget — and [settle], which
  * the store calls when the poster attempt ends for ANY reason — fires the

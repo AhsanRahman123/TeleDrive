@@ -44,11 +44,15 @@ import org.apache.commons.compress.archivers.sevenz.SevenZMethod
  * SOLID ARCHIVES: 7z's default layout packs entries into shared solid blocks,
  * so extracting an entry deep in a block decompresses-and-discards everything
  * before it in that block — per-entry cost is O(block offset + entry size),
- * not O(entry size). The bounds are the local path's: a 128 MiB in-memory cap
- * (the library refuses rather than allocating past it), the callers'
- * free-space preflights, and a chunked extraction loop that checks coroutine
- * cancellation between chunks, so a stop or a supersede lands within one
- * chunk instead of hanging.
+ * not O(entry size). The bounds are the callers' free-space preflights, a
+ * chunked extraction loop that checks coroutine cancellation between chunks,
+ * so a stop or a supersede lands within one chunk instead of hanging, and
+ * the memory-limit ladder ([SevenZMemoryLimitLadder], vc200): the library's
+ * LZMA/LZMA2 estimate gate starts at the proven 128 MiB cap and climbs in
+ * steps to a 512 MiB ceiling when an archive's dictionary demands it,
+ * instead of refusing every large-dictionary archive outright (the vc194
+ * field failure: listing worked — the header estimate is small — while
+ * every entry open/download died at the decoder's dictionary gate).
  *
  * vc191 (S10): extraction over the live Telegram source is hardened to the
  * ZIP path's discipline — the channel adapter retries transient empty/failed
@@ -69,19 +73,21 @@ class SevenZRemoteArchiveReader(
     suspend fun entries(): List<ZipEntryInfo> {
         currentCoroutineContext().ensureActive()
         try {
-            openArchive().use { archive ->
-                val result = ArrayList<ZipEntryInfo>()
-                for (entry in archive.entries) {
-                    if (result.size >= maxEntries) {
-                        throw ArchiveException(
-                            ArchiveErrorKind.CORRUPT,
-                            "This 7z archive has too many entries to open here " +
-                                "(more than $maxEntries)."
-                        )
+            return SevenZMemoryLimitLadder.withRetry { limitKiB ->
+                openArchive(limitKiB).use { archive ->
+                    val result = ArrayList<ZipEntryInfo>()
+                    for (entry in archive.entries) {
+                        if (result.size >= maxEntries) {
+                            throw ArchiveException(
+                                ArchiveErrorKind.CORRUPT,
+                                "This 7z archive has too many entries to open here " +
+                                    "(more than $maxEntries)."
+                            )
+                        }
+                        result += mapEntry(entry)
                     }
-                    result += mapEntry(entry)
+                    result
                 }
-                return result
             }
         } catch (failure: ArchiveException) {
             throw failure
@@ -102,10 +108,37 @@ class SevenZRemoteArchiveReader(
      * [out], verifying the produced length against the entry's recorded size
      * before returning (Commons Compress additionally verifies its own CRCs
      * while decoding). Cancellation between chunks propagates unwrapped.
+     *
+     * vc200: the whole attempt runs under [SevenZMemoryLimitLadder]. A
+     * [MemoryLimitException] is retried at the next rung ONLY while nothing
+     * has been written to [out] yet (the LZMA/LZMA2 gate in Commons Compress
+     * fires when the decoder is constructed, before any byte is produced);
+     * once bytes have flowed, a memory failure is converted to the honest
+     * typed failure instead of retrying into duplicated output.
      */
     suspend fun extract(entryIndex: Int, out: OutputStream) {
         try {
-            openArchive().use { archive ->
+            SevenZMemoryLimitLadder.withRetry { limitKiB ->
+                extractOnce(entryIndex, out, limitKiB)
+            }
+        } catch (failure: ArchiveException) {
+            throw failure
+        } catch (failure: CancellationException) {
+            // vc183 rule: cancellation is not corruption.
+            throw failure
+        } catch (failure: Exception) {
+            throw ArchiveException(
+                ArchiveErrorKind.CORRUPT,
+                sevenZFailureMessage(failure, opening = false),
+                failure
+            )
+        }
+    }
+
+    private suspend fun extractOnce(entryIndex: Int, out: OutputStream, limitKiB: Int) {
+        var produced = 0L
+        try {
+            openArchive(limitKiB).use { archive ->
                 val entries = archive.entries.toList()
                 val entry = entries.getOrNull(entryIndex)
                     ?: throw ArchiveException(
@@ -123,7 +156,6 @@ class SevenZRemoteArchiveReader(
                         ArchiveErrorKind.CORRUPT,
                         "This 7z entry has no readable data stream in the archive."
                     )
-                var produced = 0L
                 var consecutiveZeroReads = 0
                 stream.use { input ->
                     val buffer = ByteArray(CHUNK_BYTES)
@@ -146,7 +178,7 @@ class SevenZRemoteArchiveReader(
                                         ArchiveErrorKind.CORRUPT,
                                         "The 7z decoder stopped producing data for " +
                                             "\"${entry.name}\". The online copy may be " +
-                                            "incomplete — try again."
+                                            "incomplete \u2014 try again."
                                     )
                                 }
                             }
@@ -167,33 +199,46 @@ class SevenZRemoteArchiveReader(
                 }
                 out.flush()
             }
-        } catch (failure: ArchiveException) {
+        } catch (failure: MemoryLimitException) {
+            // Retryable only before the first byte: see [extract].
+            if (produced > 0L) {
+                throw ArchiveException(
+                    ArchiveErrorKind.CORRUPT,
+                    sevenZFailureMessage(failure, opening = false),
+                    failure
+                )
+            }
             throw failure
-        } catch (failure: CancellationException) {
-            // vc183 rule: cancellation is not corruption.
-            throw failure
-        } catch (failure: Exception) {
-            throw ArchiveException(
-                ArchiveErrorKind.CORRUPT,
-                sevenZFailureMessage(failure, opening = false),
-                failure
-            )
         }
     }
 
-    private fun openArchive(): SevenZFile = SevenZFile.builder()
+    private fun openArchive(limitKiB: Int): SevenZFile = SevenZFile.builder()
         .setSeekableByteChannel(
             // The reader does not own the source: the service/session that
             // handed it in closes it, so per-parse channels must not.
             SeekableByteChannelMediaByteSource(source, ownsSource = false)
         )
-        // The local path's proven cap: solid archives can make extraction
-        // decompress a whole block, so the library refuses past 128 MiB
-        // instead of allocating.
-        .setMaxMemoryLimitKiB(MAX_MEMORY_LIMIT_KIB)
+        // vc200: the current ladder rung (see SevenZMemoryLimitLadder). The
+        // first rung is the local path's proven 128 MiB cap; a
+        // MemoryLimitException climbs it instead of failing the entry.
+        .setMaxMemoryLimitKiB(limitKiB)
         .get()
 
     private fun mapEntry(entry: SevenZArchiveEntry): ZipEntryInfo {
+        // Size provenance (vc200 investigation of the field report that
+        // some entries of the large-dictionary archive listed as 0 B while
+        // the same files carry real sizes elsewhere): Commons Compress
+        // 1.28's SevenZFile.readFilesInfo assigns an entry's size ONLY
+        // from the header's SubStreamsInfo unpack sizes, and only for
+        // entries the header flags as having a stream; an entry flagged
+        // empty-stream (no stream bit in FilesInfo) is explicitly
+        // setSize(0) by the library, and a streamed entry's recorded
+        // unpack size can itself be 0. This mapping therefore cannot
+        // invent or lose a size: a 0 B listing means the archive's own
+        // header records no stream / no bytes for that entry (an
+        // empty-stream placeholder or anti-item in the split set), not a
+        // reader bug — so no code change is made for it here; fabricating
+        // a size would corrupt the produced-length check in [extract].
         // No isEncrypted accessor exists in Commons Compress 1.28: an entry
         // is encrypted exactly when AES is among its content methods.
         val encrypted = runCatching {
@@ -222,7 +267,11 @@ class SevenZRemoteArchiveReader(
         /** Listing cap, ZIP parity ([ZipArchiveReader]'s MAX_ENTRIES). */
         const val MAX_ENTRIES: Int = 200_000
 
-        /** In-memory cap for header/block decoding, the local reader's value. */
+        /**
+         * First rung of [SevenZMemoryLimitLadder] (vc200): the historical
+         * 128 MiB cap. Kept as the named starting value both readers used
+         * before the ladder existed.
+         */
         const val MAX_MEMORY_LIMIT_KIB: Int = 128 * 1024
 
         private const val CHUNK_BYTES: Int = 512 * 1024
@@ -244,7 +293,7 @@ class SevenZRemoteArchiveReader(
  * names the actual cause the library/transport reported; the fallback
  * appends the deepest reported detail instead of guessing.
  */
-internal fun sevenZFailureMessage(failure: Throwable, opening: Boolean): String {
+fun sevenZFailureMessage(failure: Throwable, opening: Boolean): String {
     val chain = generateSequence(failure) { it.cause }.toList()
     val messages = chain.mapNotNull { it.message?.takeIf { m -> m.isNotBlank() } }
     if (chain.any { it is MemoryLimitException }) {
@@ -295,4 +344,112 @@ internal fun sevenZFailureMessage(failure: Throwable, opening: Boolean): String 
         "This 7z entry could not be extracted."
     }
     return if (detail != null) "$base $detail" else base
+}
+
+/**
+ * The adaptive memory-limit ladder for Commons Compress 7z opens (vc200 —
+ * the fix for the vc194 field failure in which entries of a
+ * large-dictionary archive neither opened nor downloaded while listing
+ * worked).
+ *
+ * Proven mechanism (Commons Compress 1.28.0 sources, SevenZFile /
+ * LZMADecoder / LZMA2Decoder): the max-memory limit is an ESTIMATE gate,
+ * checked before any dictionary is allocated. At listing time the gate is
+ * the header statistics estimate (SevenZFile.ArchiveStatistics
+ * .assertValidity — entry/folder bookkeeping, a few hundred bytes per
+ * entry), which a 128 MiB cap passes for any realistic archive. At
+ * extraction time the LZMA/LZMA2 decoder additionally compares
+ * `LZMA(2)InputStream.getMemoryUsage(dictSize)` against the same limit and
+ * throws [MemoryLimitException] while CONSTRUCTING the decoder — before a
+ * single output byte exists. Desktop 7z defaults and common custom
+ * settings (-mx9 with a 64–256 MiB dictionary, archivers shipped with
+ * -md=256m) therefore sailed through listing and died on every entry open
+ * at the fixed 128 MiB cap both readers used.
+ *
+ * The ladder starts at that proven 128 MiB rung and, on
+ * [MemoryLimitException], retries the open at the next rung, jumping
+ * straight to the smallest rung that covers the exception's reported
+ * `memoryNeededKiB` when it names one. The ceiling is 512 MiB of ESTIMATE:
+ * the gate is not itself an allocation — the decoder allocates the
+ * dictionary the archive actually records (a 256 MiB dictionary allocates
+ * ~256 MiB, not 512) — and 512 MiB of estimate covers dictionaries up to
+ * roughly 384–448 MiB, beyond any desktop preset, while staying inside
+ * what a mid-range phone (8 GiB RAM class, e.g. the field device) can
+ * grant one foreground decode. Past the ceiling the retry stops and the
+ * caller's existing honest memory-limit message stands.
+ *
+ * Shared home: this object lives in :shared because BOTH 7z readers need
+ * it — the remote reader here and the local reader in :ui, whose module
+ * already depends on :shared. There is deliberately no second copy to
+ * keep in step.
+ */
+object SevenZMemoryLimitLadder {
+
+    /** The rungs, in KiB, ascending. First rung = the pre-vc200 fixed cap. */
+    val LIMITS_KIB: List<Int> = listOf(128 * 1024, 256 * 1024, 512 * 1024)
+
+    /** The first (default) rung, in KiB. */
+    val FIRST_LIMIT_KIB: Int get() = LIMITS_KIB.first()
+
+    /** The ceiling rung, in KiB: no open is ever attempted above this. */
+    val MAX_LIMIT_KIB: Int get() = LIMITS_KIB.last()
+
+    /**
+     * The next rung above [currentKiB] that also covers [memoryNeededKiB]
+     * (the failing gate's own estimate, 0 when unknown), or null when the
+     * ladder is exhausted — including when the reported need is above the
+     * ceiling, in which case no rung is wasted re-asking.
+     */
+    fun nextLimitKiB(currentKiB: Int, memoryNeededKiB: Long = 0L): Int? =
+        LIMITS_KIB.firstOrNull { it > currentKiB && it.toLong() >= memoryNeededKiB }
+
+    /** The [MemoryLimitException] in [failure]'s cause chain, or null when there is none. */
+    fun memoryLimitInChain(failure: Throwable): MemoryLimitException? =
+        generateSequence(failure) { it.cause }
+            .filterIsInstance<MemoryLimitException>()
+            .firstOrNull()
+
+    /**
+     * Runs [block] at the first rung; on a [MemoryLimitException] (direct
+     * or anywhere in the cause chain) retries at [nextLimitKiB] until a
+     * rung succeeds or the ladder is exhausted, when the last memory
+     * failure is rethrown. Every other failure — including
+     * [ArchiveException] and [CancellationException] — propagates
+     * immediately, unretried. Callers whose block has side effects (an
+     * extraction writing to a stream) must make a mid-stream memory
+     * failure non-retryable themselves before it reaches this helper (the
+     * readers convert it to [ArchiveException] once bytes have flowed).
+     */
+    suspend fun <T> withRetry(block: suspend (limitKiB: Int) -> T): T {
+        var limitKiB = FIRST_LIMIT_KIB
+        while (true) {
+            try {
+                return block(limitKiB)
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: ArchiveException) {
+                throw failure
+            } catch (failure: Exception) {
+                val memoryLimit = memoryLimitInChain(failure) ?: throw failure
+                limitKiB = nextLimitKiB(limitKiB, memoryLimit.memoryNeededInKb)
+                    ?: throw memoryLimit
+            }
+        }
+    }
+
+    /** The non-suspending twin of [withRetry], for the local reader's blocking API. */
+    fun <T> withRetryBlocking(block: (limitKiB: Int) -> T): T {
+        var limitKiB = FIRST_LIMIT_KIB
+        while (true) {
+            try {
+                return block(limitKiB)
+            } catch (failure: ArchiveException) {
+                throw failure
+            } catch (failure: Exception) {
+                val memoryLimit = memoryLimitInChain(failure) ?: throw failure
+                limitKiB = nextLimitKiB(limitKiB, memoryLimit.memoryNeededInKb)
+                    ?: throw memoryLimit
+            }
+        }
+    }
 }

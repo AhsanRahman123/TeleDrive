@@ -266,6 +266,41 @@ class ArchiveEntryThumbnailTest {
         )
     }
 
+    // ---- deliberate partial-fetch budget (vc200) ----
+
+    @Test
+    fun `deliberate partial budget is separate larger and still never whole-file`() {
+        // PLANTED FAILURE: reverting the deliberate action to the shared
+        // 32 MiB ledger (the vc194 field failure — Generate on a 1.3 GB
+        // zip ending PARTIAL_BUDGET with zero reads once earlier attempts
+        // had spent the shared budget) fails the deliberate pins below.
+        assertEquals(
+            32L * 1024 * 1024,
+            ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_FETCH_BUDGET_BYTES
+        )
+        assertEquals(
+            128L * 1024 * 1024,
+            ArchiveEntryThumbnailPolicy.DELIBERATE_PARTIAL_POSTER_FETCH_BUDGET_BYTES
+        )
+        // The mode decision: automatic/lazy attempts keep the 32 MiB
+        // discipline exactly; only the deliberate tap draws the larger cap.
+        assertEquals(
+            ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_FETCH_BUDGET_BYTES,
+            ArchiveEntryThumbnailPolicy.partialPosterBudgetBytes(deliberate = false)
+        )
+        assertEquals(
+            ArchiveEntryThumbnailPolicy.DELIBERATE_PARTIAL_POSTER_FETCH_BUDGET_BYTES,
+            ArchiveEntryThumbnailPolicy.partialPosterBudgetBytes(deliberate = true)
+        )
+        // His hard rule, pinned arithmetically: even the deliberate budget
+        // is far below the smallest partial-class entry (>500 MiB), so a
+        // deliberate fetch can never become a whole-file download.
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.DELIBERATE_PARTIAL_POSTER_FETCH_BUDGET_BYTES <
+                ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES
+        )
+    }
+
     // ---- audio cover art (vc189 Note 36) ----
 
     @Test

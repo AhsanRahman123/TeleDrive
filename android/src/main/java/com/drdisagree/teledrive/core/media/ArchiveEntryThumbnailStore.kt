@@ -285,12 +285,33 @@ class ArchiveEntryThumbnailStore private constructor(
 
     // vc191 (S12): the per-poster WIRE budget ledger, keyed by thumbnail
     // cache key. One budget per poster for the life of the process: wire
-    // bytes spent by every attempt accumulate in it, so a retry (including
-    // the SELECTION rescue, which clears failedKeys) can never reset the
-    // accounting and burn a fresh 32 MiB. An entry leaves the map only
-    // when its poster succeeds (the disk cache serves it forever after).
+    // bytes spent by every AUTOMATIC/LAZY attempt accumulate in it, so a
+    // retry can never reset the accounting and burn a fresh 32 MiB. An
+    // entry leaves the map only when its poster succeeds (the disk cache
+    // serves it forever after). vc200: the SELECTION rescue no longer
+    // draws from this ledger — it has its own deliberate ledger below —
+    // because sharing it is exactly what poisoned the deliberate Generate
+    // tap in the field (vc194: PARTIAL_BUDGET, zero reads, on a 1.3 GB zip).
     private val posterWireBudgets =
         ConcurrentHashMap<String, com.drdisagree.teledrive.core.media.PosterWireBudget>()
+
+    // vc200: the DELIBERATE (selection Generate) ledgers, kept SEPARATE
+    // from [posterWireBudgets]. The vc194 field failure: one shared 32 MiB
+    // ledger per key across every attempt and mode meant lazy/automatic
+    // attempts (and the retriever's seek-hop chunk re-pulls they pay for)
+    // poisoned the ledger, so Pranto's deliberate Generate tap on a 1.3 GB
+    // zip started from an exhausted budget and short-circuited to
+    // PARTIAL_BUDGET with zero reads. A deliberate attempt now draws only
+    // from this map, at the policy's larger deliberate cap; the automatic
+    // ledger and its 32 MiB discipline are untouched.
+    private val deliberatePosterWireBudgets =
+        ConcurrentHashMap<String, com.drdisagree.teledrive.core.media.PosterWireBudget>()
+
+    // vc200: keys whose in-flight fetch belongs to a SELECTION batch run.
+    // generateBatch marks them for the run's lifetime (the same lifetime
+    // as their forcedKeys pin); fetchPartialThumbnail reads the mark to
+    // pick the deliberate ledger. A lazy request() fetch never sets it.
+    private val deliberatePartialKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     // vc189 (Note 19): why each failed key failed — one short tag per key
     // (OVER_CAP, FREE_SPACE, TIMEOUT, DECODE_NULL, WRITE_FAILED,
@@ -538,6 +559,12 @@ class ArchiveEntryThumbnailStore private constructor(
                 }
             }
             forcedKeys += target.cacheKey
+            // vc200: a SELECTION run's partial fetches draw the deliberate
+            // budget ledger (see deliberatePosterWireBudgets); AUTO runs
+            // never mark, so the unprompted path keeps the shared ledger.
+            if (mode == ArchiveBatchMode.SELECTION) {
+                deliberatePartialKeys += target.cacheKey
+            }
         }
 
         generationState.value =
@@ -560,6 +587,7 @@ class ArchiveEntryThumbnailStore private constructor(
             } finally {
                 for (target in targets) {
                     forcedKeys -= target.cacheKey
+                    deliberatePartialKeys -= target.cacheKey
                 }
                 synchronized(batchLock) {
                     if (batchArchiveId == archiveFile.id) {
@@ -1004,9 +1032,19 @@ class ArchiveEntryThumbnailStore private constructor(
         // across attempts — a retry spends only what remains, never a
         // fresh budget. An already-exhausted budget settles the attempt
         // immediately as PARTIAL_BUDGET with zero reads.
-        val wireBudget = posterWireBudgets.computeIfAbsent(cacheKey) {
+        // vc200: WHICH ledger is per-mode. A deliberate SELECTION attempt
+        // draws its own ledger at the deliberate cap, so an automatic
+        // ledger exhausted by earlier lazy attempts can no longer
+        // short-circuit the deliberate tap (the vc194 1.3 GB zip failure);
+        // automatic/lazy attempts keep the shared 32 MiB ledger exactly
+        // as before. The deliberate ledger is itself shared across
+        // deliberate attempts of the same poster (never silently reset),
+        // and is dropped on success like the automatic one.
+        val deliberate = cacheKey in deliberatePartialKeys
+        val ledgers = if (deliberate) deliberatePosterWireBudgets else posterWireBudgets
+        val wireBudget = ledgers.computeIfAbsent(cacheKey) {
             com.drdisagree.teledrive.core.media.PosterWireBudget(
-                ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_FETCH_BUDGET_BYTES
+                ArchiveEntryThumbnailPolicy.partialPosterBudgetBytes(deliberate)
             )
         }
         wireBudget.beginAttempt()
@@ -1083,6 +1121,7 @@ class ArchiveEntryThumbnailStore private constructor(
         // Success: the poster is in the persistent disk cache and will
         // never be fetched again, so its wire-budget ledger can go.
         posterWireBudgets.remove(cacheKey)
+        deliberatePosterWireBudgets.remove(cacheKey)
         flow.value = ArchiveThumbState.Ready(target)
     }
 

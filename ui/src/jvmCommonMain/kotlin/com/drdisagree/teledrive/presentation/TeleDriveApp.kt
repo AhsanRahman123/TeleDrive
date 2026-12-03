@@ -264,6 +264,18 @@ private fun MainScaffold(
         } == true
         if (!graphReady) return@LaunchedEffect
 
+        // vc200 Item 8: "preview:<fileId>" (the mini-player's tap) opens
+        // the full player for that file; the plain destinations below are
+        // the notification routes, unchanged.
+        if (target.startsWith(NotificationDestinations.PREVIEW_PREFIX)) {
+            val fileId = target.removePrefix(NotificationDestinations.PREVIEW_PREFIX)
+            if (fileId.isNotEmpty()) {
+                navController.navigate(Route.Preview(fileId = fileId))
+            }
+            onDestinationHandled()
+            return@LaunchedEffect
+        }
+
         when (target) {
             NotificationDestinations.TRANSFERS -> navController.navigate(Route.Transfers)
             NotificationDestinations.FILES -> navController.navigate(Route.Files())

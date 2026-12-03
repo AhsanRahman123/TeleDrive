@@ -296,7 +296,165 @@ class SevenZRemoteArchiveReaderTest {
 
         override fun close() = Unit
 
-        private companion object {
+    
+    // ---- vc200: the memory-limit ladder + the 0 B listing investigation ----
+
+    @Test
+    fun `ladder rungs are pinned at 128 256 and 512 mib`() {
+        // PLANTED FAILURE: dropping the ceiling back to a single fixed
+        // 128 MiB rung (the pre-vc200 behaviour) fails every line here.
+        assertEquals(
+            listOf(128 * 1024, 256 * 1024, 512 * 1024),
+            SevenZMemoryLimitLadder.LIMITS_KIB
+        )
+        assertEquals(
+            SevenZRemoteArchiveReader.MAX_MEMORY_LIMIT_KIB,
+            SevenZMemoryLimitLadder.FIRST_LIMIT_KIB
+        )
+        assertEquals(512 * 1024, SevenZMemoryLimitLadder.MAX_LIMIT_KIB)
+    }
+
+    @Test
+    fun `ladder climbs one rung at a time when the need is unknown`() {
+        assertEquals(256 * 1024, SevenZMemoryLimitLadder.nextLimitKiB(128 * 1024))
+        assertEquals(512 * 1024, SevenZMemoryLimitLadder.nextLimitKiB(256 * 1024))
+        assertEquals(null, SevenZMemoryLimitLadder.nextLimitKiB(512 * 1024))
+    }
+
+    @Test
+    fun `ladder jumps straight to the rung covering the reported need`() {
+        // The decoder's MemoryLimitException names its estimate: a
+        // ~200 MiB need at the 128 rung lands on 256, a ~300 MiB need on
+        // 512 — no rung is wasted re-asking a question already answered.
+        assertEquals(
+            256 * 1024,
+            SevenZMemoryLimitLadder.nextLimitKiB(128 * 1024, memoryNeededKiB = 200L * 1024)
+        )
+        assertEquals(
+            512 * 1024,
+            SevenZMemoryLimitLadder.nextLimitKiB(128 * 1024, memoryNeededKiB = 300L * 1024)
+        )
+        // A need above the ceiling exhausts the ladder immediately.
+        assertEquals(
+            null,
+            SevenZMemoryLimitLadder.nextLimitKiB(128 * 1024, memoryNeededKiB = 600L * 1024)
+        )
+    }
+
+    @Test
+    fun `ladder retry opens at the next rung and succeeds - fake opener`() {
+        // Fixture note (stated plainly, per the vc200 brief): no 7z CLI
+        // exists in this harness and building a REAL archive whose LZMA
+        // dictionary exceeds 128 MiB would need the encoder to allocate a
+        // >128 MiB dictionary (plus its far larger encoder tables) in the
+        // test JVM, so the ladder is proven here against a fake opener
+        // that reproduces the library's exact failure shape — a
+        // MemoryLimitException naming its need, thrown before any output —
+        // which is the shape LZMA/LZMA2 decoder construction throws.
+        val attempted = mutableListOf<Int>()
+        val result = SevenZMemoryLimitLadder.withRetryBlocking { limitKiB ->
+            attempted += limitKiB
+            if (limitKiB < 256 * 1024) {
+                throw org.apache.commons.compress.MemoryLimitException(200L * 1024, limitKiB)
+            }
+            "opened"
+        }
+        assertEquals("opened", result)
+        assertEquals(listOf(128 * 1024, 256 * 1024), attempted)
+    }
+
+    @Test
+    fun `ladder retry rethrows the memory failure once the ceiling is reached`() {
+        val attempted = mutableListOf<Int>()
+        try {
+            SevenZMemoryLimitLadder.withRetryBlocking { limitKiB ->
+                attempted += limitKiB
+                throw org.apache.commons.compress.MemoryLimitException(900L * 1024, limitKiB)
+            }
+            fail("expected MemoryLimitException")
+        } catch (expected: org.apache.commons.compress.MemoryLimitException) {
+            // The reported need (900 MiB) is above the ceiling: the ladder
+            // must not burn rungs re-asking — one attempt, then the honest
+            // failure the callers map to the memory-limit message.
+            assertEquals(listOf(128 * 1024), attempted)
+        }
+    }
+
+    @Test
+    fun `ladder never retries archive exceptions or other failures`() {
+        var archiveAttempts = 0
+        try {
+            SevenZMemoryLimitLadder.withRetryBlocking {
+                archiveAttempts++
+                throw ArchiveException(ArchiveErrorKind.CORRUPT, "nope")
+            }
+            fail("expected ArchiveException")
+        } catch (expected: ArchiveException) {
+            assertEquals(1, archiveAttempts)
+        }
+        var ioAttempts = 0
+        try {
+            SevenZMemoryLimitLadder.withRetryBlocking {
+                ioAttempts++
+                throw java.io.IOException("disk gone")
+            }
+            fail("expected IOException")
+        } catch (expected: java.io.IOException) {
+            assertEquals(1, ioAttempts)
+        }
+    }
+
+    @Test
+    fun `suspending ladder retry climbs for the remote reader shape`() = runBlocking {
+        val attempted = mutableListOf<Int>()
+        val result = SevenZMemoryLimitLadder.withRetry { limitKiB ->
+            attempted += limitKiB
+            if (attempted.size == 1) {
+                throw java.io.IOException(
+                    "wrapped",
+                    org.apache.commons.compress.MemoryLimitException(400L * 1024, limitKiB)
+                )
+            }
+            attempted.size
+        }
+        // A WRAPPED MemoryLimitException is still found in the chain, and
+        // its 400 MiB need jumps the second attempt straight to 512.
+        assertEquals(2, result)
+        assertEquals(listOf(128 * 1024, 512 * 1024), attempted)
+    }
+
+    @Test
+    fun `empty-stream entries list as zero bytes while streamed entries keep real sizes`() =
+        runBlocking {
+            // The vc200 0 B investigation pin: Commons Compress assigns a
+            // size only to entries the header flags as having a stream —
+            // an empty file (empty-stream) is setSize(0) BY THE LIBRARY,
+            // and the reader's mapping faithfully carries both. A reader
+            // "fix" that invented sizes here would break extraction's
+            // produced-length check.
+            val bytes = build7z(
+                listOf("empty.lib" to ByteArray(0), "real.lib" to first),
+                method = SevenZMethod.COPY
+            )
+            val listing = SevenZRemoteArchiveReader(CountingSource(bytes)).entries()
+            assertEquals(listOf("empty.lib", "real.lib"), listing.map { it.name })
+            assertEquals(0L, listing[0].sizeBytes)
+            assertEquals(first.size.toLong(), listing[1].sizeBytes)
+            // And the streamed entry still extracts byte-identically.
+            val reader = SevenZRemoteArchiveReader(CountingSource(bytes))
+            assertArrayEquals(first, extract(reader, 1))
+        }
+
+    @Test
+    fun `solid fixture listing carries the real recorded sizes`() = runBlocking {
+        val listing = SevenZRemoteArchiveReader(CountingSource(solidFixture())).entries()
+        assertEquals(
+            listOf(0L, 18L, 5L, 6_000L, 3L),
+            listing.map { it.sizeBytes }
+        )
+    }
+
+    private companion object {
             const val SHORT_READ_CAP: Int = 997
         }
     }

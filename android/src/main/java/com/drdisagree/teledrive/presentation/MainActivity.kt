@@ -10,10 +10,43 @@ import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
+import com.drdisagree.teledrive.resources.Res
+import com.drdisagree.teledrive.resources.player_pause
+import com.drdisagree.teledrive.resources.player_play
+import com.drdisagree.teledrive.resources.player_stop_background_playback
+import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.IntentCompat
 import androidx.core.graphics.drawable.toDrawable
@@ -38,6 +71,11 @@ class MainActivity : FragmentActivity() {
 
     private val settingsRepository: SettingsRepository by inject()
     private val pipController: PipController by inject()
+
+    // vc200 Item 8: the background-playback controller holding the parked
+    // player; the mini-player bar below TeleDriveApp reads it.
+    private val backgroundPlaybackController:
+        com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController by inject()
 
 
     /**
@@ -138,6 +176,25 @@ class MainActivity : FragmentActivity() {
         ?.takeIf { it.action == AppNotifications.ACTION_OPEN_DESTINATION }
         ?.getStringExtra(AppNotifications.EXTRA_DESTINATION)
 
+    /**
+     * vc200 Item 8: the master switch is real in both directions — when
+     * Background playback is turned OFF (from Settings or from a player),
+     * any parked playback is stopped and released: OFF means no
+     * background audio at all, including an already-parked track.
+     */
+    private fun observeBackgroundPlaybackMasterSwitch() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                settingsRepository.preferences
+                    .map { it.backgroundPlayback }
+                    .distinctUntilChanged()
+                    .collect { enabled ->
+                        if (!enabled) backgroundPlaybackController.stopParked()
+                    }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -146,6 +203,7 @@ class MainActivity : FragmentActivity() {
         )
         applyWindowBackground()
         observeScreenshotProtection()
+        observeBackgroundPlaybackMasterSwitch()
         handleIntent(intent)
         setContent {
             CompositionLocalProvider(LocalAndroidLayout provides true) {
@@ -157,12 +215,113 @@ class MainActivity : FragmentActivity() {
                         destination.value = AppNotifications.DESTINATION_TRANSFERS
                     }
                 ) {
-                    TeleDriveApp(
-                        pendingShare = pendingShare,
-                        notificationDestination = destination.collectAsStateWithLifecycle().value,
-                        onDestinationHandled = { destination.value = null }
-                    )
+                    // vc200 Item 8: the mini-player bar is hosted HERE,
+                    // above the shared app UI (TeleDriveApp itself is
+                    // untouched), and exists only while the master toggle
+                    // is ON and a parked track exists with no full player
+                    // on screen (BackgroundPlaybackPolicy).
+                    val appPrefs by settingsRepository.preferences
+                        .collectAsStateWithLifecycle(
+                            initialValue = com.drdisagree.teledrive.domain.model.UserPreferences()
+                        )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Box(modifier = Modifier.weight(1f)) {
+                            TeleDriveApp(
+                                pendingShare = pendingShare,
+                                notificationDestination =
+                                    destination.collectAsStateWithLifecycle().value,
+                                onDestinationHandled = { destination.value = null }
+                            )
+                        }
+                        if (backgroundPlaybackController.miniPlayerVisible(
+                                toggleOn = appPrefs.backgroundPlayback
+                            )
+                        ) {
+                            MiniPlayerBar(
+                                controller = backgroundPlaybackController,
+                                onOpen = { fileId ->
+                                    destination.value =
+                                        com.drdisagree.teledrive.core.common
+                                            .NotificationDestinations.preview(fileId)
+                                }
+                            )
+                        }
+                    }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * vc200 Item 8: the persistent now-playing bar for a parked track —
+ * title, play/pause, and close (stop + release). Tapping the bar opens
+ * the full player for the parked file through TeleDriveApp's
+ * notification-destination seam ("preview:<fileId>", handled in
+ * TeleDriveApp), and MediaPlayer then reclaims the SAME parked player
+ * (position and play state preserved); reopening the file from
+ * Files/Gallery/Search reclaims it the same way.
+ */
+@Composable
+private fun MiniPlayerBar(
+    controller: com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController,
+    onOpen: (String) -> Unit
+) {
+    val parked = controller.parked ?: return
+    var playing by remember(parked) { mutableStateOf(parked.isPlaying()) }
+    LaunchedEffect(parked) {
+        while (true) {
+            playing = parked.isPlaying()
+            kotlinx.coroutines.delay(500L)
+        }
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { onOpen(parked.fileId) }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(imageVector = Icons.Filled.MusicNote, contentDescription = null)
+                Text(
+                    text = parked.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+            }
+            IconButton(
+                onClick = {
+                    if (parked.isPlaying()) parked.pause() else parked.play()
+                    playing = parked.isPlaying()
+                }
+            ) {
+                Icon(
+                    imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = stringResource(
+                        if (playing) Res.string.player_pause else Res.string.player_play
+                    )
+                )
+            }
+            IconButton(
+                onClick = { controller.stopParked() }
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(Res.string.player_stop_background_playback)
+                )
             }
         }
     }

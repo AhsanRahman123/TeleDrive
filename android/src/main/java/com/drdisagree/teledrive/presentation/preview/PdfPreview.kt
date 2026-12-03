@@ -49,6 +49,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalUriHandler
@@ -72,6 +73,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
+import kotlin.math.ln
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -118,6 +121,10 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     // coroutines per transform event to snapTo Animatable values.
     var scale by remember(path) { mutableFloatStateOf(1f) }
     var offset by remember(path) { mutableStateOf(Offset.Zero) }
+    // vc200 Item 4: true while a two-pointer gesture is in flight in
+    // the transform handler below; the LazyColumn's scroll is locked
+    // for exactly that window (see pdfGestureStep's doc).
+    var pinchActive by remember(path) { mutableStateOf(false) }
     var viewport by remember(path) { mutableStateOf(IntSize.Zero) }
     val rendererState = remember(path) { mutableStateOf<PdfRenderer?>(null) }
     val renderMutex = remember(path) { Mutex() }
@@ -327,15 +334,33 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
             // the offset into its clamp in one step: the "sticky pan".
             .pointerInput(path) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    // vc200 Item 4: Initial pass. Pointer events travel
+                    // root-to-leaf in the Initial pass and leaf-to-root
+                    // in the Main pass, and the LazyColumn's scrollable
+                    // spends drags in the Main pass — so in the old
+                    // Main-pass handler the column had ALREADY scrolled
+                    // (moving the content under the layer) before this
+                    // handler could consume a pinch event, which broke
+                    // the anchor formula's fixed point and built up the
+                    // scroll velocity whose release fling snapped the
+                    // view. In the Initial pass a spent pinch event is
+                    // consumed before the column ever sees it; an
+                    // unspent event is left unconsumed and reaches the
+                    // column / pager exactly as before (A8 arbitration).
+                    awaitFirstDown(
+                        requireUnconsumed = false,
+                        PointerEventPass.Initial
+                    )
                     // vc188 Note 11: the step math (transition guard,
                     // centroid anchoring, clamp, A8 spend rule) is the pure
                     // pdfGestureStep below; this loop only collects events
                     // and applies a step the transform actually spends.
                     var prevPressedCount = 0
-                    var event = awaitPointerEvent()
+                    try {
+                    var event = awaitPointerEvent(PointerEventPass.Initial)
                     while (event.changes.any { it.pressed }) {
                         val pressed = event.changes.filter { it.pressed }
+                        if (pressed.size >= 2) pinchActive = true
                         val rawCentroid = event.calculateCentroid(useCurrent = true)
                         val centroid = if (rawCentroid.isSpecified) {
                             rawCentroid
@@ -360,13 +385,22 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                             event.changes.forEach { it.consume() }
                         }
                         prevPressedCount = pressed.size
-                        event = awaitPointerEvent()
+                        event = awaitPointerEvent(PointerEventPass.Initial)
+                    }
+                    } finally {
+                        // Even on cancellation (pager arbitration stole
+                        // the gesture) the scroll lock must not stick.
+                        pinchActive = false
                     }
                 }
             }
     ) {
         LazyColumn(
             state = listState,
+            // vc200 Item 4: no column scroll while a pinch is active —
+            // the scroll is what moved content under the layer mid-pinch
+            // (broken anchor) and what flung the page away on release.
+            userScrollEnabled = !pinchActive,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -798,6 +832,23 @@ internal data class PdfGestureStep(
  * The spend rule itself is vc186 A8 verbatim: two or more pointers, or a
  * zoomed drag the transform really moves with — a scale-1 swipe and a pan
  * already clamped at the edge spend nothing and escape to the pager.
+ *
+ * vc200 Item 4: the event's zoom passes through [pdfEventZoom] first
+ * (deadband + per-event clamp — the raw-ratio race and the release
+ * snap), and the anchor formula's fixed point is stated in LAYER
+ * space: it holds only while the layer's content does not move under
+ * the layer mid-gesture. The LazyColumn's own scroll does exactly
+ * that, so the handler now runs in the Initial pointer pass (it sees
+ * — and, when the step spends, consumes — each event before the
+ * column's Main-pass scrollable can spend it) and locks the column's
+ * scroll while a pinch is active; with the column still, the layer
+ * point under the centroid is the content point under the centroid
+ * and the anchor holds. The column's scroll/fling was also the
+ * off-screen path: [clampPdfOffset]'s bound is exact for the layer
+ * (the layer IS viewport-sized; its overflow at scale s is
+ * viewport x (s-1)/2 per axis regardless of how tall the column's
+ * content is), but the column itself could scroll/fling the zoomed
+ * page away underneath the clamped layer.
  */
 internal fun pdfGestureStep(
     scale: Float,
@@ -808,7 +859,8 @@ internal fun pdfGestureStep(
     if (event.pressedCount != event.prevPressedCount) {
         return PdfGestureStep(scale = scale, offset = offset, spendsDrag = false)
     }
-    val target = pdfZoomTarget(scale, event.zoom)
+    val zoom = pdfEventZoom(event.zoom)
+    val target = pdfZoomTarget(scale, zoom)
     val moved = if (target > 1f) {
         val appliedZoom = if (scale > 0f) target / scale else 1f
         val centre = Offset(viewport.width / 2f, viewport.height / 2f)
@@ -821,13 +873,50 @@ internal fun pdfGestureStep(
         Offset.Zero
     }
     val spendsDrag = event.pressedCount >= 2 ||
-        (target > 1f && (event.zoom != 1f || moved != offset))
+        (target > 1f && (zoom != 1f || moved != offset))
     return PdfGestureStep(scale = target, offset = moved, spendsDrag = spendsDrag)
 }
 
 /** The scale one pinch step lands on, clamped to the viewer's range. */
 internal fun pdfZoomTarget(currentScale: Float, zoomChange: Float): Float =
     (currentScale * zoomChange).coerceIn(1f, MAX_SCALE)
+
+/**
+ * vc200 Item 4 — the zoom ratio ONE pinch event is allowed to spend,
+ * reduced from the raw `calculateZoom()` the handler collected.
+ *
+ * Two guards, both proven on the sibling text pinch / by the vc194
+ * frame analysis:
+ *  - DEADBAND: a ratio within [PINCH_ZOOM_DEADBAND_LOG] of 1.0 (log
+ *    space) spends no zoom. Raw calculateZoom() output was multiplied
+ *    in verbatim here while TextPinch.kt documents exactly that as
+ *    "the scale races mechanism": sub-percent span jitter at high
+ *    polling rates is zero-mean noise, but multiplying it in makes it
+ *    permanent, and the first event after a finger lands carries a
+ *    span baseline measured while that finger was still settling, so
+ *    its ratio is inflated — from fit-page the first pinch threw the
+ *    view to extreme magnification within a frame or two.
+ *  - PER-EVENT CLAMP: one event's ratio is clamped to
+ *    [1 / PDF_PINCH_MAX_EVENT_ZOOM, PDF_PINCH_MAX_EVENT_ZOOM]. A real
+ *    pinch sampled at 30 Hz or faster changes the finger span by at
+ *    most ~1.26x per event (a full span doubling inside 100 ms is
+ *    three events); a larger single-event ratio is a span artefact,
+ *    not finger motion — the lift-off artefact is the release snap:
+ *    as a finger starts to leave, its contact patch collapses, the
+ *    measured span plunges and the centroid teleports toward the
+ *    staying finger in the SAME event, so one event carried both a
+ *    huge zoom-out ratio and a huge pan and the view snapped most of
+ *    the way out and landed offset. Clamping bounds that event to one
+ *    plausible step; the following transition event is already a
+ *    no-op (vc188 guard), so release itself now changes nothing.
+ */
+internal fun pdfEventZoom(rawZoom: Float): Float {
+    if (rawZoom <= 0f || abs(ln(rawZoom)) < PINCH_ZOOM_DEADBAND_LOG) return 1f
+    return rawZoom.coerceIn(1f / PDF_PINCH_MAX_EVENT_ZOOM, PDF_PINCH_MAX_EVENT_ZOOM)
+}
+
+/** The largest zoom ratio a single pinch event may spend (see [pdfEventZoom]). */
+internal const val PDF_PINCH_MAX_EVENT_ZOOM = 1.5f
 
 internal fun clampPdfOffset(target: Offset, scale: Float, viewport: IntSize): Offset {
     // At (or below) 1x the layer cannot pan at all — return exact zero

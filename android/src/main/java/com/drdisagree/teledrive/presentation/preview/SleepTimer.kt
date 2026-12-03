@@ -31,3 +31,32 @@ fun parseSleepTimerMinutes(text: String): Int? {
 /** Deadline for a timer of [minutes] started at [nowMillis]. */
 fun sleepTimerDeadlineFor(nowMillis: Long, minutes: Int): Long =
     nowMillis + minutes * 60_000L
+
+/**
+ * vc200 Item 11: milliseconds left on a timer with deadline
+ * [deadlineMillis] at [nowMillis], clamped at 0 — a passed deadline (or
+ * the unset deadline 0) reads as no time left, never negative.
+ */
+fun sleepTimerRemainingMillis(deadlineMillis: Long, nowMillis: Long): Long =
+    (deadlineMillis - nowMillis).coerceAtLeast(0L)
+
+/**
+ * vc200 Item 11: the live countdown text for [remainingMillis] —
+ * `mm:ss` under an hour, `h:mm:ss` at an hour and beyond. A positive
+ * sub-second remainder still reads `0:01` (the timer is armed until it
+ * fires), so the display reaches `0:00` only at/past the deadline.
+ * Pure and unit-tested; the composable ticks it once per second from
+ * the deadline.
+ */
+fun formatSleepTimerRemaining(remainingMillis: Long): String {
+    if (remainingMillis <= 0L) return "0:00"
+    val totalSeconds = (remainingMillis + 999L) / 1_000L
+    val hours = totalSeconds / 3_600L
+    val minutes = (totalSeconds % 3_600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0L) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%02d:%02d".format(minutes, seconds)
+    }
+}

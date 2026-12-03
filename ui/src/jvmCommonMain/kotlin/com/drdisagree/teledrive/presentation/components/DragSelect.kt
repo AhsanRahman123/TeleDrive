@@ -596,6 +596,27 @@ internal fun endpointFillSelection(selected: Set<Int>, target: Int): Set<Int> {
     return selected + range.toSet()
 }
 
+/**
+ * The range-fill button's interval (vc200 Item 10a): the closed interval between
+ * the extremes of the committed [selected] index set — min..max — or null when
+ * fewer than two items are selected (a single item, or nothing, has no range to
+ * fill). This is [endpointFillSelection] generalised from a drag target to the
+ * committed selection itself: filling it is add-only and idempotent, so an
+ * already-contiguous selection is returned unchanged.
+ */
+internal fun selectionExtremesFillRange(selected: Set<Int>): IntRange? {
+    if (selected.size < 2) return null
+    val lower = selected.minOrNull() ?: return null
+    val upper = selected.maxOrNull() ?: return null
+    return lower..upper
+}
+
+/** [selected] with every index between its extremes added; never removes. */
+internal fun fillSelectionBetweenExtremes(selected: Set<Int>): Set<Int> {
+    val range = selectionExtremesFillRange(selected) ?: return selected
+    return selected + range.toSet()
+}
+
 /** The committed selection as a set of indices, probed through [isSelected]. */
 internal fun selectedIndicesSnapshot(totalItemCount: Int, isSelected: (Int) -> Boolean): Set<Int> =
     (0 until totalItemCount.coerceAtLeast(0)).filterTo(mutableSetOf()) { isSelected(it) }

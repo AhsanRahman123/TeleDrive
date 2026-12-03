@@ -31,6 +31,13 @@ package com.drdisagree.teledrive.presentation.preview
  * are the display transform the layout+layer composition implements,
  * and the tests prove pan-follows-finger and focal-fixedness for it
  * at every quarter turn.
+ *
+ * vc200 Item 7: the vc191 layout never delivered this frame on
+ * device — the transposed box was requested with Modifier.size,
+ * whose preferred size the viewport's constraints coerced to a
+ * square (see [coercedPreferredSize]). ZoomableImage requests the
+ * box with Modifier.requiredSize now, so the measured engine box is
+ * [engineViewportSize] exactly, as specified here.
  */
 
 /** [degrees] normalized into [0, 360). */
@@ -58,6 +65,30 @@ internal fun engineViewportSize(
     } else {
         viewportWidth to viewportHeight
     }
+
+/**
+ * vc200 Item 7 — what a PREFERRED size (Modifier.size) actually
+ * becomes inside a parent whose constraints cap it at
+ * ([maxWidth], [maxHeight]): each axis is coerced into the incoming
+ * constraints ("size is only respected when the incoming constraints
+ * allow it" — the requiredSize API doc). This is the rule that
+ * silently defeated vc191: the transposed engine box (H x W) asked
+ * for with Modifier.size inside the W x H viewport came out as
+ * (W x W) — the engine ran in a square frame, not the rotated one.
+ * Modelled purely so the defect, and the fix, are pinned by tests:
+ * ZoomableImage now requests the engine box with
+ * Modifier.requiredSize, whose measured size is exactly
+ * [engineViewportSize] (the parent is told a coerced size and the
+ * real content is centred on the assigned space, so the box stays
+ * concentric with the viewport).
+ */
+internal fun coercedPreferredSize(
+    preferredWidth: Float,
+    preferredHeight: Float,
+    maxWidth: Float,
+    maxHeight: Float
+): Pair<Float, Float> =
+    preferredWidth.coerceIn(0f, maxWidth) to preferredHeight.coerceIn(0f, maxHeight)
 
 /**
  * The display rotation R(rotation) applied to an engine-frame vector:

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,6 +39,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -123,6 +125,9 @@ fun MediaPlayer(
     onPlaybackFinished: () -> Unit = {},
     controlsVisible: Boolean = true,
     allowBackgroundPlayback: Boolean = false,
+    /** vc200 Item 8: writer for the in-player Background playback switch
+     * (the same UserPreferences value [allowBackgroundPlayback] reads). */
+    onBackgroundPlaybackChange: (Boolean) -> Unit = {},
     previewBackgroundMode: PreviewBackgroundMode = PreviewBackgroundMode.THEME,
     playerTheme: PlayerTheme = PlayerTheme.DARK,
     playerPillEnabled: Boolean = true,
@@ -143,6 +148,9 @@ fun MediaPlayer(
     val context = LocalContext.current
     val activePage by rememberUpdatedState(isActivePage)
     val notifyControls by rememberUpdatedState(onControlsVisibilityChanged)
+    // vc200 Item 8: declared before every effect that reads it (the old
+    // declaration sat below the dispose effect that now consults it).
+    val backgroundAllowed by rememberUpdatedState(allowBackgroundPlayback)
     val audioLanguage by rememberUpdatedState(preferredAudioLanguage)
     val subtitleLanguage by rememberUpdatedState(preferredSubtitleLanguage)
     val playbackFinished by rememberUpdatedState(onPlaybackFinished)
@@ -164,8 +172,21 @@ fun MediaPlayer(
     var resumeReady by remember(player) { mutableStateOf(player?.playbackState == Player.STATE_READY) }
     val resumeReadyForListener by rememberUpdatedState(resumeReady)
 
+    // vc200 Item 8: the app-level controller that can adopt this player
+    // when the user leaves with background playback ON (see the dispose
+    // effect below), and hand it back when this file's player reopens.
+    val backgroundController = koinInject<BackgroundPlaybackController>()
+
     LaunchedEffect(holder, isActivePage, rebuildTick) {
         if (!isActivePage || holder.value != null) return@LaunchedEffect
+        // vc200 Item 8: a parked player for THIS file is reclaimed, not
+        // rebuilt — same instance, position and play state preserved.
+        backgroundController.reclaim(fileId)?.let { parked ->
+            holder.value = parked.player as ExoPlayer
+            backgroundController.noteFullPlayerStarted(fileId)
+            return@LaunchedEffect
+        }
+        backgroundController.noteFullPlayerStarted(fileId)
         // vc191 S14: inventory + (for local files) format probe BEFORE the
         // player is built, so a Main-10 route is decided before prepare(),
         // not after a failure. Every line goes through SafeLog under
@@ -311,7 +332,35 @@ fun MediaPlayer(
                         activePlayer.duration
                     )
                 }
-                activePlayer.release()
+                // vc200 Item 8: leaving the player with the master toggle
+                // ON parks the player in the app-level controller instead
+                // of releasing it — playback continues while the user
+                // browses the app, the mini-player (MainActivity) controls
+                // it, and reopening this file reclaims the same instance.
+                // Toggle OFF (or a newer player already took over, e.g. a
+                // pager swipe) releases exactly as before.
+                val isAudioNow = when (content) {
+                    is PreviewContent.LocalMedia -> content.isAudio
+                    is PreviewContent.StreamedMedia -> content.isAudio
+                    else -> false
+                }
+                if (backgroundController.shouldParkOnLeave(fileId, backgroundAllowed)) {
+                    backgroundController.park(
+                        BackgroundPlaybackController.ParkedPlayback(
+                            fileId = fileId,
+                            title = title,
+                            isAudio = isAudioNow,
+                            player = activePlayer,
+                            isPlaying = { activePlayer.isPlaying },
+                            play = { activePlayer.play() },
+                            pause = { activePlayer.pause() },
+                            release = { activePlayer.release() }
+                        )
+                    )
+                } else {
+                    activePlayer.release()
+                }
+                backgroundController.noteFullPlayerGone(fileId)
             }
         }
     }
@@ -350,14 +399,24 @@ fun MediaPlayer(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    val backgroundAllowed by rememberUpdatedState(allowBackgroundPlayback)
+    // vc200 Item 8 (diagnosis A): this observer previously closed over the
+    // `player` value of the first composition — null, because the player
+    // is built in a LaunchedEffect afterwards — and DisposableEffect's
+    // only key was the lifecycle owner, so it NEVER re-ran with a real
+    // player: ON_STOP paused a null reference and the Settings toggle's
+    // OFF state never stopped background audio. It now reads the current
+    // player through rememberUpdatedState, like the other effects here.
+    val currentPlayer by rememberUpdatedState(player)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
-                if (resumeReadyForListener && player != null) {
-                    PlaybackResumeStore.save(context, fileId, player.currentPosition, player.duration)
+                val activePlayer = currentPlayer
+                if (resumeReadyForListener && activePlayer != null) {
+                    PlaybackResumeStore.save(
+                        context, fileId, activePlayer.currentPosition, activePlayer.duration
+                    )
                 }
-                if (!backgroundAllowed) player?.pause()
+                if (!backgroundAllowed) activePlayer?.pause()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -746,6 +805,7 @@ fun MediaPlayer(
                 fallbackTitle = title,
                 tokens = tokens,
                 playerTheme = playerTheme,
+                lyricsState = lyricsState,
                 // vc191 Note 8: the stage centres its cover+title block in
                 // the screen MINUS the controls' measured bottom band, so
                 // the block and the chips row own separate vertical space.
@@ -1041,6 +1101,8 @@ fun MediaPlayer(
                 iconColor = playerIconColor,
                 onSeekStepSecondsChange = onDoubleTapSeekSecondsChange,
                 lyricsState = lyricsState,
+                backgroundPlayback = allowBackgroundPlayback,
+                onBackgroundPlaybackChange = onBackgroundPlaybackChange,
                 onAudioControlsBandChanged = { audioControlsBand = it }
             )
         }
@@ -1085,7 +1147,9 @@ private fun AudioStage(
     modifier: Modifier = Modifier,
     /** vc191 Note 8: bottom band owned by the controls stack; the
      * cover+title block centres in the space above it, never inside it. */
-    bottomReserve: Dp = 0.dp
+    bottomReserve: Dp = 0.dp,
+    /** vc200 Item 9: lyrics state for the stage's inline lyrics region. */
+    lyricsState: LyricsState? = null
 ) {
     var metadata by remember(player) { mutableStateOf(player.mediaMetadata) }
 
@@ -1124,24 +1188,83 @@ private fun AudioStage(
         Brush.verticalGradient(listOf(tokens.stageBackground, tokens.stageBackground))
     }
 
+    // vc200 Item 9: the stage is the lyrics' home. When lyrics exist they
+    // render IN the stage's flexible space below the artwork block (the
+    // same LyricsLines rendering as the bottom sheet, which stays as the
+    // expanded view); when they do not, NO space is reserved — the
+    // artwork block centres in the full stage exactly as before, so a
+    // track without lyrics leaves no empty void.
+    val stageLyrics = stageLyricsContent(lyricsState)
+    var stagePositionMs by remember(player) {
+        mutableLongStateOf(player.currentPosition.coerceAtLeast(0L))
+    }
+    LaunchedEffect(player, stageLyrics) {
+        if (stageLyrics == null) return@LaunchedEffect
+        while (true) {
+            stagePositionMs = player.currentPosition.coerceAtLeast(0L)
+            delay(250L)
+        }
+    }
+
     Box(modifier = modifier.background(stageBrush)) {
-    // vc191 Note 8: ONE owned region for the cover+title block — the full
-    // stage minus the controls' measured bottom band. The block centres
-    // inside this region only, so its title/artist/album lines can never
-    // reach the chips row beneath it. This replaces the vc189 Note 20 patch
-    // (a blind -28.dp offset on a column centred in the FULL screen), which
-    // changed no structure: the centred block and the bottom-anchored
-    // controls stack were two independent overlays sharing unowned space,
-    // so the block's lower lines still landed across the chips row.
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(bottom = bottomReserve)
-    ) {
+        // vc191 Note 8: ONE owned region — the full stage minus the
+        // controls' measured bottom band, so the artwork block's
+        // title/artist/album lines can never reach the chips row beneath
+        // it (this replaced the vc189 Note 20 blind-offset patch, whose
+        // centred block and bottom-anchored controls were two independent
+        // overlays sharing unowned space).
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = bottomReserve)
+        ) {
+            if (stageLyrics != null) {
+                // vc200 Item 9: artwork block on top, lyrics region taking
+                // the stage's remaining flexible space below it.
+                AudioArtworkBlock(
+                    metadata = metadata,
+                    artwork = artwork,
+                    fallbackTitle = fallbackTitle,
+                    modifier = Modifier.padding(top = 24.dp)
+                )
+                LyricsLines(
+                    content = stageLyrics,
+                    positionMs = stagePositionMs,
+                    tokens = tokens,
+                    playerTheme = playerTheme,
+                    sourceLabel = (lyricsState as? LyricsState.Found)?.sourceLabel,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                // No lyrics: no reserved gap — the block centres in the
+                // full stage region exactly as before Item 9.
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    AudioArtworkBlock(
+                        metadata = metadata,
+                        artwork = artwork,
+                        fallbackTitle = fallbackTitle,
+                        modifier = Modifier.align(Alignment.Center)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** The audio stage's cover + title/artist/album block (Item 9 extraction). */
+@Composable
+private fun AudioArtworkBlock(
+    metadata: MediaMetadata,
+    artwork: androidx.compose.ui.graphics.ImageBitmap?,
+    fallbackTitle: String,
+    modifier: Modifier = Modifier
+) {
     Column(
-        modifier = Modifier
-            .align(Alignment.Center)
-            .padding(horizontal = 32.dp),
+        modifier = modifier.padding(horizontal = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Surface(
@@ -1199,8 +1322,6 @@ private fun AudioStage(
                 modifier = Modifier.padding(top = 2.dp)
             )
         }
-    }
-    }
     }
 }
 

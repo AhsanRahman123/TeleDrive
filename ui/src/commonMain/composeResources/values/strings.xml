@@ -152,6 +152,7 @@
     <string name="common_retry">Retry</string>
     <string name="common_save">Save</string>
     <string name="common_select_all">Select all</string>
+    <string name="common_select_range">Select everything between</string>
     <string name="common_open">Open</string>
     <string name="common_select">Select</string>
     <string name="common_selection_count">%1$d selected</string>
@@ -878,6 +879,7 @@
 
     <!-- Settings: playback -->
     <string name="settings_background_playback">Background playback</string>
+    <string name="player_stop_background_playback">Stop background playback</string>
     <string name="settings_play_videos_load_instead">Play videos while they load instead of downloading first</string>
     <string name="settings_stream_downloading">Stream before downloading</string>
 

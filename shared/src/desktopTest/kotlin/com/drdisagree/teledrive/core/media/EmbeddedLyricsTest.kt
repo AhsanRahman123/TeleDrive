@@ -79,6 +79,112 @@ class EmbeddedLyricsTest {
         assertEquals(-1, activeLyricIndex(listOf(LyricLine(null, "x")), 5000L))
     }
 
+    // ---- vc200 Item 3: tag identity (TIT2/TPE1, TITLE/ARTIST, ©nam/aART) ----
+
+    @Test
+    fun `id3v2 identity frames are read`() {
+        val bytes = id3v23Tag(
+            listOf(
+                "TIT2" to textFramePayload("Yellow"),
+                "TPE1" to textFramePayload("Coldplay"),
+                "USLT" to (byteArrayOf(3) + "eng".encodeToByteArray() + byteArrayOf(0) +
+                    "words".encodeToByteArray())
+            )
+        )
+        val identity = EmbeddedLyrics.parseTagIdentity(bytes)
+        assertEquals("Yellow", identity.title)
+        assertEquals("Coldplay", identity.artist)
+    }
+
+    @Test
+    fun `flac vorbis identity fields are read`() {
+        val bytes = flacWithFields(
+            listOf("TITLE=Yellow", "ARTIST=Coldplay", "LYRICS=Flac line")
+        )
+        val identity = EmbeddedLyrics.parseTagIdentity(bytes)
+        assertEquals("Yellow", identity.title)
+        assertEquals("Coldplay", identity.artist)
+        // The lyrics path shares the same field walk.
+        assertEquals("Flac line", EmbeddedLyrics.parse(bytes)?.plainText)
+    }
+
+    @Test
+    fun `opus tags identity and lyrics are read`() {
+        // His library is largely opus: the comment packet is "OpusTags" +
+        // the Vorbis comment layout, which the pre-vc200 reader missed.
+        val entry1 = "TITLE=Yellow".encodeToByteArray()
+        val entry2 = "ARTIST=Coldplay".encodeToByteArray()
+        val entry3 = "LYRICS=Opus line".encodeToByteArray()
+        val comment = le32(0) + le32(3) +
+            le32(entry1.size) + entry1 + le32(entry2.size) + entry2 +
+            le32(entry3.size) + entry3
+        val bytes = "OpusTags".encodeToByteArray() + comment
+        val identity = EmbeddedLyrics.parseTagIdentity(bytes)
+        assertEquals("Yellow", identity.title)
+        assertEquals("Coldplay", identity.artist)
+        assertEquals("Opus line", EmbeddedLyrics.parse(bytes)?.plainText)
+    }
+
+    @Test
+    fun `mp4 identity items are read`() {
+        val bytes = mp4WithItems(
+            listOf(
+                byteArrayOf(0xA9.toByte(), 'n'.code.toByte(), 'a'.code.toByte(), 'm'.code.toByte()) to "Yellow",
+                "aART".encodeToByteArray() to "Coldplay",
+                byteArrayOf(0xA9.toByte(), 'l'.code.toByte(), 'y'.code.toByte(), 'r'.code.toByte()) to "Mp4 line"
+            )
+        )
+        val identity = EmbeddedLyrics.parseTagIdentity(bytes)
+        assertEquals("Yellow", identity.title)
+        assertEquals("Coldplay", identity.artist)
+        assertEquals("Mp4 line", EmbeddedLyrics.parse(bytes)?.plainText)
+    }
+
+    @Test
+    fun `files without identity tags yield an empty identity`() {
+        assertTrue(EmbeddedLyrics.parseTagIdentity(ByteArray(64) { it.toByte() }).isEmpty)
+        assertTrue(EmbeddedLyrics.parseTagIdentity(id3v23Uslt("words")).isEmpty)
+    }
+
+    private fun textFramePayload(text: String): ByteArray =
+        byteArrayOf(3) + text.encodeToByteArray()
+
+    private fun id3v23Tag(frames: List<Pair<String, ByteArray>>): ByteArray {
+        var tag = ByteArray(0)
+        for ((id, payload) in frames) {
+            tag += id.encodeToByteArray() + be32(payload.size) + byteArrayOf(0, 0) + payload
+        }
+        return "ID3".encodeToByteArray() + byteArrayOf(3, 0, 0) + syncsafe(tag.size) + tag
+    }
+
+    private fun flacWithFields(fields: List<String>): ByteArray {
+        var comment = le32(0) + le32(fields.size)
+        for (field in fields) {
+            val entry = field.encodeToByteArray()
+            comment += le32(entry.size) + entry
+        }
+        val blockHeader = byteArrayOf(
+            4,
+            ((comment.size shr 16) and 0xFF).toByte(),
+            ((comment.size shr 8) and 0xFF).toByte(),
+            (comment.size and 0xFF).toByte()
+        )
+        return "fLaC".encodeToByteArray() + blockHeader + comment
+    }
+
+    private fun mp4WithItems(items: List<Pair<ByteArray, String>>): ByteArray {
+        var ilst = ByteArray(0)
+        for ((name, text) in items) {
+            val textBytes = text.encodeToByteArray()
+            val dataAtom = be32(textBytes.size + 16) + "data".encodeToByteArray() +
+                be32(1) + be32(0) + textBytes
+            ilst += be32(dataAtom.size + 8) + name + dataAtom
+        }
+        val ftyp = be32(24) + "ftyp".encodeToByteArray() + "M4A ".encodeToByteArray() +
+            ByteArray(12)
+        return ftyp + ilst
+    }
+
     // ---- fixture builders ---------------------------------------------------
 
     private fun syncsafe(size: Int): ByteArray = byteArrayOf(

@@ -77,6 +77,51 @@ object ArchiveEntryThumbnailPolicy {
     const val PARTIAL_POSTER_FETCH_BUDGET_BYTES: Long = 32L * 1024 * 1024
 
     /**
+     * The DELIBERATE (selection-based Generate) partial-fetch budget
+     * (vc200 — the fix for the vc194 field failure in which Generate on a
+     * 1.3 GB zip poster ended PARTIAL_BUDGET with "no image found within
+     * budget"). Two proven defects made the deliberate tap inherit the
+     * automatic path's fate: (1) the store kept ONE 32 MiB wire budget per
+     * cache key across ALL attempts and modes, so wire bytes burned by
+     * earlier lazy/automatic attempts — every seek hop of the retriever's
+     * index-at-end walk evicts the buffered source's one 512 KiB chunk and
+     * re-pulls it — left the deliberate attempt starting from an exhausted
+     * or nearly-exhausted ledger, short-circuiting to PARTIAL_BUDGET with
+     * zero reads; (2) 32 MiB is sized for an unprompted row, not for a
+     * deliberate tap on a 1–2 GiB container whose index alone (MKV cues /
+     * MP4 moov) plus seek-hop chunk waste can legitimately exceed it.
+     *
+     * The deliberate action therefore gets its OWN per-poster ledger at
+     * this larger cap, separate from the automatic ledger: automatic/lazy
+     * attempts can never poison it, and it can never be spent by anything
+     * but the deliberate tap. 128 MiB is 4× the automatic cap — wide
+     * headroom over a 2 GiB file's index (tens of MiB at the extreme) plus
+     * hundreds of seek-hop chunk re-pulls — while remaining hard-bounded
+     * and always far below the partial class's smallest entry (>500 MiB),
+     * so Pranto's rule holds unchanged: even a deliberate tap NEVER
+     * downloads the whole large file, and there is no whole-entry
+     * fallback. At his ~3 MB/s field speed the worst case is ~43 s of
+     * transfer for a tap he explicitly made, versus ~11 s for the
+     * unprompted cap.
+     */
+    const val DELIBERATE_PARTIAL_POSTER_FETCH_BUDGET_BYTES: Long = 128L * 1024 * 1024
+
+    /**
+     * Which partial-fetch wire budget a poster attempt draws from
+     * (vc200): the deliberate SELECTION Generate action draws the
+     * deliberate ledger ([DELIBERATE_PARTIAL_POSTER_FETCH_BUDGET_BYTES]);
+     * every automatic/lazy attempt draws the shared automatic ledger
+     * ([PARTIAL_POSTER_FETCH_BUDGET_BYTES]), whose 32 MiB discipline is
+     * unchanged. Pure, so the mode decision is host-testable.
+     */
+    fun partialPosterBudgetBytes(deliberate: Boolean): Long =
+        if (deliberate) {
+            DELIBERATE_PARTIAL_POSTER_FETCH_BUDGET_BYTES
+        } else {
+            PARTIAL_POSTER_FETCH_BUDGET_BYTES
+        }
+
+    /**
      * Per-entry size ceiling for the AUTOMATIC batch that runs unprompted
      * when an archive is opened (vc189, Note 34 guardrail): an entry larger
      * than this is never fetched by the automatic pass, even when it is

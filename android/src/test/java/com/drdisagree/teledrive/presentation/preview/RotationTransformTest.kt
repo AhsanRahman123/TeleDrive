@@ -185,6 +185,59 @@ class RotationTransformTest {
         }
     }
 
+    // ---- vc200 Item 7: the size-coercion defect and the requiredSize fix ----
+
+    @Test
+    fun `a preferred size request for the transposed box collapses to a square`() {
+        // THE vc191 DEFECT, stated in Compose's own sizing rule: the
+        // engine box was requested with Modifier.size (a preferred
+        // size) inside the W x H viewport, so each axis was coerced
+        // into the viewport's constraints — the "transposed" box the
+        // engine actually got was (W x W), never (H x W). Its fit,
+        // viewport and pan bounds were a square's, and rotating that
+        // square's geometry onto the screen is the vc194 verdict:
+        // pan axes/travel wrong at quarter turns, inside and outside
+        // zip (both routes share ZoomableImage).
+        // PLANTED FAILURE: if coercedPreferredSize stopped coercing
+        // (returned its input), this test goes red — and so would the
+        // premise of the requiredSize fix in ZoomableImage.
+        for (rotation in listOf(90, 270)) {
+            val (ew, eh) = engineSize(rotation)
+            assertEquals(screenW to screenW, coercedPreferredSize(ew, eh, screenW, screenH))
+        }
+        // At 0/180 the request already fits the constraints, so the
+        // coercion is a no-op — which is why only quarter turns broke
+        // and why the fix must (and does) leave 0/180 untouched.
+        for (rotation in listOf(0, 180)) {
+            val (ew, eh) = engineSize(rotation)
+            assertEquals(ew to eh, coercedPreferredSize(ew, eh, screenW, screenH))
+        }
+    }
+
+    @Test
+    fun `the required engine box is the transposed viewport at quarter turns`() {
+        // What Modifier.requiredSize measures, and what ZoomableImage
+        // now requests: exactly engineViewportSize, unconverged by the
+        // parent constraints — the frame every other test in this
+        // class specifies (corners, pan-follows-finger, focal
+        // fixedness). At 0/180 it is the viewport itself, identical
+        // to what Modifier.size produced there.
+        for (rotation in rotations) {
+            val (ew, eh) = engineSize(rotation)
+            if (isQuarterTurnRotation(rotation)) {
+                assertEquals(screenH to screenW, ew to eh)
+            } else {
+                assertEquals(screenW to screenH, ew to eh)
+            }
+        }
+        // A square viewport is the degenerate case: transpose and
+        // coercion agree there, so the defect could never show on one.
+        assertEquals(
+            1000f to 1000f,
+            coercedPreferredSize(1000f, 1000f, 1000f, 1000f)
+        )
+    }
+
     @Test
     fun `rotation round trip returns the original vector`() {
         for (rotation in rotations) {

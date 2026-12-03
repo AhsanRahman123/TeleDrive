@@ -82,10 +82,87 @@ internal fun holdZoomTargetFraction(
  * PC's linear fraction-to-scale map (DesktopPreviewScreen.kt:
  * zoomFactor = 1 + 3 * fraction at the desktop's 4x maximum).
  * Fraction 0 is the fitted scale (1x); fraction 1 is the maximum.
+ *
+ * vc200 Item 6: this map is the BASE-ZOOM = 1 SPECIAL CASE, and that
+ * is why the Android hold loop built on it was asymmetric. Telephoto's
+ * zoomTo() takes a FINAL zoom (a ratio of the content's original
+ * size: ZoomSpec's maximum is documented in ZoomSpec.kt as "a
+ * percentage of the content's unscaled/original size", and
+ * RealZoomableState.zoomTo converts through
+ * ContentZoomFactor.forFinalZoom(baseZoom, zoomFactor)), while
+ * zoomFraction lives in USER-zoom space (1 = fit, maxUserZoom =
+ * maximum / baseZoom). On the PC the content fills its layout bounds
+ * (Modifier.zoomable's SameAsLayoutBounds), so baseZoom is exactly 1
+ * and the two spaces coincide — the map is correct there. In the
+ * Android ZoomableImage the content location is the photo's intrinsic
+ * size, so baseZoom is the fit scale (about 0.13–0.35 for a camera
+ * photo) and the spaces diverge: zoomTo(1 + 5f) from fit (f = 0)
+ * already meant userZoom = 1.04 / baseZoom ≈ 3–8x in ONE tick, and
+ * each following tick re-read the jumped fraction and compounded —
+ * hold-in raced. Hold-out's targets landed at final zooms ABOVE the
+ * current one for most of the range (any target fraction below ~0.9
+ * maps to a final zoom over 1, deeper than a typical pinch position),
+ * so the view crept the wrong way or barely moved until the loop's
+ * target fraction finally reached 0 and resetZoom fired from wherever
+ * it sat — the snap. The functions below do the same linear-fraction
+ * travel in user-zoom space, which is base-zoom independent; the
+ * wiring drives them through zoomBy() ratios, the tap path's API.
  */
 internal fun holdZoomScaleForFraction(zoomFraction: Float, maxZoomFactor: Float): Float {
     val fraction = zoomFraction.coerceIn(0f, 1f)
     return 1f + (maxZoomFactor - 1f) * fraction
+}
+
+/**
+ * vc200 Item 6 — the engine's maximum USER zoom for a content whose
+ * fit (base) zoom is [baseZoom] and whose ZoomSpec maximum is
+ * [maxFinalZoom] in final-zoom space: userZoom tops out where
+ * baseZoom x userZoom = maxFinalZoom. A non-positive or degenerate
+ * base (content not laid out yet) yields 1 — no travel possible.
+ */
+internal fun holdZoomMaxUserZoom(baseZoom: Float, maxFinalZoom: Float): Float {
+    if (baseZoom <= 0f || maxFinalZoom <= 0f) return 1f
+    return (maxFinalZoom / baseZoom).coerceAtLeast(1f)
+}
+
+/**
+ * vc200 Item 6 — the zoomFraction of a USER zoom: fraction 0 at
+ * userZoom 1 (fit), fraction 1 at [maxUserZoom]. This is the same
+ * normalization Telephoto's own zoomFraction performs
+ * (RealZoomableState: (userZoom - min) / (max - min) with min = 1),
+ * stated purely so the hold loop's travel can be unit-tested.
+ */
+internal fun holdZoomFractionForUserZoom(userZoom: Float, maxUserZoom: Float): Float {
+    if (maxUserZoom <= 1f) return 0f
+    return ((userZoom - 1f) / (maxUserZoom - 1f)).coerceIn(0f, 1f)
+}
+
+/** vc200 Item 6 — the USER zoom at [zoomFraction]; inverse of [holdZoomFractionForUserZoom]. */
+internal fun holdZoomUserZoomForFraction(zoomFraction: Float, maxUserZoom: Float): Float {
+    val fraction = zoomFraction.coerceIn(0f, 1f)
+    return 1f + (maxUserZoom - 1f) * fraction
+}
+
+/**
+ * vc200 Item 6 — one hold tick in user-zoom space: the user zoom the
+ * engine should reach after one more [tickMs] tick from
+ * [currentUserZoom] in [direction], travelling linearly in fraction
+ * space at [HOLD_ZOOM_FRACTION_PER_SECOND] (the PC scroll rate). The
+ * wiring applies it as a zoomBy() ratio (target / current), so no
+ * base-zoom value ever enters the engine call. Holding in for N
+ * ticks then out for N ticks returns to the starting user zoom
+ * exactly (up to the clamps), and the full range takes the same
+ * ~2 s in both directions at any base zoom.
+ */
+internal fun holdZoomNextUserZoom(
+    currentUserZoom: Float,
+    maxUserZoom: Float,
+    direction: Int,
+    tickMs: Long = HOLD_ZOOM_TICK_MS
+): Float {
+    val currentFraction = holdZoomFractionForUserZoom(currentUserZoom, maxUserZoom)
+    val targetFraction = holdZoomTargetFraction(currentFraction, direction, tickMs)
+    return holdZoomUserZoomForFraction(targetFraction, maxUserZoom)
 }
 
 /**

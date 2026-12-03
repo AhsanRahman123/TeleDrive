@@ -549,6 +549,7 @@ fun PreviewScreen(
                     },
                     chromeVisible = chromeVisible,
                     allowBackgroundPlayback = backgroundPlayback,
+                    onBackgroundPlaybackChange = viewModel::setBackgroundPlayback,
                     preferredAudioLanguage = preferredAudioLanguage,
                     preferredSubtitleLanguage = preferredSubtitleLanguage,
                     onPreferredAudioLanguage = viewModel::setPreferredAudioLanguage,
@@ -871,6 +872,8 @@ fun PreviewScreen(
                     onDoubleTapSeekSecondsChange = viewModel::setDoubleTapSeekSeconds,
                     dataSourceFactory = dataSourceFactory,
                     onDismiss = stepBack,
+                    allowBackgroundPlayback = backgroundPlayback,
+                    onBackgroundPlaybackChange = viewModel::setBackgroundPlayback,
                     lyricsState = lyricsState,
                     // vc189 Note 37 glue (S17): the in-zip `.lrc` companion
                     // leg. The playing entry's identity — archive file from
@@ -1002,6 +1005,7 @@ private fun PreviewPage(
     onPlaybackFinished: () -> Unit,
     chromeVisible: Boolean,
     allowBackgroundPlayback: Boolean,
+    onBackgroundPlaybackChange: (Boolean) -> Unit = {},
     preferredAudioLanguage: String,
     preferredSubtitleLanguage: String,
     onPreferredAudioLanguage: (String) -> Unit,
@@ -1126,8 +1130,13 @@ private fun PreviewPage(
                 is PreviewContent.StreamedMedia -> content.isAudio
                 else -> false
             }
-            LaunchedEffect(file.id, isAudioContent) {
-                if (isAudioContent) onLoadLyrics(file)
+            // vc200 Item 3: gated to the ACTIVE page. Before this round an
+            // adjacent composed audio page also fired loadLyrics, and
+            // startLyricsLoad cancels the previous job on key change — a
+            // neighbouring page could cancel/replace the playing page's
+            // lyrics load before its online lookup ever settled.
+            LaunchedEffect(file.id, isAudioContent, isActivePage) {
+                if (isAudioContent && isActivePage) onLoadLyrics(file)
             }
             MediaPlayer(
                 content = content,
@@ -1145,6 +1154,7 @@ private fun PreviewPage(
                 onPlaybackFinished = onPlaybackFinished,
                 controlsVisible = chromeVisible,
                 allowBackgroundPlayback = allowBackgroundPlayback,
+                onBackgroundPlaybackChange = onBackgroundPlaybackChange,
                 previewBackgroundMode = previewBackgroundMode,
                 playerTheme = playerTheme,
                 playerPillEnabled = playerPillEnabled,
@@ -1375,6 +1385,11 @@ private fun ArchiveEntryPreviewOverlay(
     onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     dataSourceFactory: TelegramDataSourceFactory,
     onDismiss: () -> Unit,
+    /** vc200 Item 8: the same background-playback preference the main
+     * viewer passes — the in-zip player previously got the default
+     * (false) regardless of the Settings toggle. */
+    allowBackgroundPlayback: Boolean = false,
+    onBackgroundPlaybackChange: (Boolean) -> Unit = {},
     /** Note 37: lyrics state for the in-zip audio branch (null hides the chip). */
     lyricsState: LyricsState? = null,
     /**
@@ -1485,6 +1500,8 @@ private fun ArchiveEntryPreviewOverlay(
                             isActivePage = true,
                             controlsVisible = overlayControlsVisible,
                             onControlsVisibilityChanged = { overlayControlsVisible = it },
+                            allowBackgroundPlayback = allowBackgroundPlayback,
+                            onBackgroundPlaybackChange = onBackgroundPlaybackChange,
                             playerTheme = playerTheme,
                             playerPillEnabled = playerPillEnabled,
                             playerIconColor = playerIconColor,
@@ -1525,6 +1542,8 @@ private fun ArchiveEntryPreviewOverlay(
                         // change callback out (see overlayControlsVisible).
                         controlsVisible = overlayControlsVisible,
                         onControlsVisibilityChanged = { overlayControlsVisible = it },
+                        allowBackgroundPlayback = allowBackgroundPlayback,
+                        onBackgroundPlaybackChange = onBackgroundPlaybackChange,
                         playerTheme = playerTheme,
                         playerPillEnabled = playerPillEnabled,
                         playerIconColor = playerIconColor,

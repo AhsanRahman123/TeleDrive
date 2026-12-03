@@ -33,6 +33,8 @@ class StorageReconciliationTest {
     private val tdlibDb = File(dataDir, "files/tdlib/db").apply { mkdirs() }
     private val databases = File(dataDir, "databases").apply { mkdirs() }
     private val sharedPrefs = File(dataDir, "shared_prefs").apply { mkdirs() }
+    private val externalFiles = File(root, "sdcard/Android/data/pkg/files").apply { mkdirs() }
+    private val externalMedia = File(root, "sdcard/Android/media/pkg").apply { mkdirs() }
     private val apk = File(root, "app/base.apk")
 
     @After
@@ -155,6 +157,85 @@ class StorageReconciliationTest {
 
         val empty = snapshot()
         assertEquals(0L, reconcileStorage(empty, remainder).totalOnPhoneBytes)
+    }
+
+    @Test
+    fun `T-S13-6 vc200 a file under an external files root is counted once in the remainder`() {
+        // The vc194 shortfall: Android App info counts Android/data/<pkg>/files
+        // as app data, but the pre-vc200 remainder roots (dataDir + external
+        // cache dirs only) never walked it, so these bytes appeared nowhere.
+        write(externalFiles, "backed-up-copy.bin", 640)
+        write(tdlibDb, "db.sqlite", 500)
+
+        val snap = snapshot()
+        val remainder = measureStorageRemainder(
+            remainderRoots = listOf(dataDir, externalFiles),
+            appCodeFiles = emptyList(),
+            alreadyMeasuredPaths = snap.files.map { it.path }.toSet()
+        )
+
+        assertEquals(640L + 500L, remainder.appDataBytes)
+        assertEquals(2, remainder.appDataEntries)
+        assertEquals(0L, remainder.appItselfBytes)
+        assertEquals(
+            640L + 500L,
+            reconcileStorage(snap, remainder).totalOnPhoneBytes
+        )
+    }
+
+    @Test
+    fun `T-S13-7 vc200 a file reachable from two remainder roots is counted once`() {
+        // Overlapping roots are real on device (e.g. a root listed per volume
+        // plus its parent): the canonical-path dedupe must hold across roots,
+        // not just within one walk.
+        write(externalFiles, "shared.bin", 320)
+        val parent = externalFiles.parentFile // sdcard/Android/data/pkg
+
+        val remainder = measureStorageRemainder(
+            remainderRoots = listOf(externalFiles, parent, externalFiles),
+            appCodeFiles = emptyList(),
+            alreadyMeasuredPaths = emptySet()
+        )
+
+        assertEquals(320L, remainder.appDataBytes)
+        assertEquals(1, remainder.appDataEntries)
+    }
+
+    @Test
+    fun `T-S13-8 vc200 snapshot-measured paths under an external root stay excluded from the remainder`() {
+        // Per-pile honesty: a file the snapshot already measured must not be
+        // re-counted as remainder just because its root is now walked.
+        val measured = write(externalFiles, "already-in-a-pile.bin", 200)
+        write(externalFiles, "remainder-only.bin", 90)
+        val measuredPath = runCatching { measured.canonicalPath }
+            .getOrElse { measured.absolutePath }
+
+        val remainder = measureStorageRemainder(
+            remainderRoots = listOf(externalFiles, externalMedia),
+            appCodeFiles = emptyList(),
+            alreadyMeasuredPaths = setOf(measuredPath)
+        )
+
+        assertEquals(90L, remainder.appDataBytes)
+        assertEquals(1, remainder.appDataEntries)
+    }
+
+    @Test
+    fun `T-S13-9 vc200 app code files are unchanged by the new roots - app itself only, never app data`() {
+        write(File(root, "app").apply { mkdirs() }, "base.apk", 900)
+        write(externalFiles, "ext.bin", 110)
+        write(externalMedia, "media.bin", 70)
+
+        val remainder = measureStorageRemainder(
+            remainderRoots = listOf(dataDir, externalFiles, externalMedia),
+            appCodeFiles = listOf(apk, apk), // listed twice: still counted once
+            alreadyMeasuredPaths = emptySet()
+        )
+
+        assertEquals(900L, remainder.appItselfBytes)
+        assertEquals(110L + 70L, remainder.appDataBytes)
+        assertEquals(2, remainder.appDataEntries) // the APK is not an app-data entry
+        assertEquals(900L + 110L + 70L, remainder.totalBytes)
     }
 
     @Test

@@ -213,6 +213,7 @@ import com.drdisagree.teledrive.presentation.components.keyboardCollectionItem
 import com.drdisagree.teledrive.presentation.components.liftedTopAppBarColors
 import com.drdisagree.teledrive.presentation.components.pinchZoom
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
+import com.drdisagree.teledrive.presentation.components.selectionExtremesFillRange
 import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollection
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
@@ -471,6 +472,14 @@ fun GalleryScreen(
     val androidLayout = LocalAndroidLayout.current
     val selectionModeEnabled by viewModel.selectionModeEnabled.collectAsStateWithLifecycle()
     val selectionMode = state.selectionMode || selectionModeEnabled
+    // Mirrors FilesScreen's touchRangeSelection (and AlbumGrid's above): on
+    // touch platforms the container drag-select owns the long-press, so a media
+    // row's own long-click must NOT also toggle its item — the toggle races the
+    // drag's anchor read (DragSelect reads isSelected(anchor) after onStart) and
+    // can flip the anchor before the drag decides select vs unselect, inverting
+    // the gesture. Files rows and the album cards already guard this; the media
+    // rows were the one surface that did not (vc200 Item 10b audit).
+    val touchRangeSelection = LocalPlatformCapabilities.current.supportsTouchSelectionActionBar
     val media = viewModel.pagedMedia.collectAsLazyPagingItems()
     val shuffleScope = rememberCoroutineScope()
     // Note 37: Shuffle-all belongs to the audio contexts — the Audio tab, and
@@ -751,6 +760,70 @@ fun GalleryScreen(
                                 } else {
                                     stringResource(Res.string.common_select_all)
                                 }
+                            )
+                        }
+                        // vc200 Item 10a: range-fill button — the same header
+                        // pattern as Files. It fills the closed interval
+                        // between the committed selection's extremes through
+                        // the same range-session state the drag uses
+                        // (start -> extend -> end), with the index<->id
+                        // mapping of the surface that owns the selection:
+                        // the albums list when an album selection is active,
+                        // otherwise the media list/grid's mediaIdAt mapping
+                        // (day-header rows resolve to null and are skipped,
+                        // exactly as the drag's onRange skips them).
+                        // Disabled below two selected items.
+                        TooltipIconButton(
+                            tooltip = stringResource(Res.string.common_select_range),
+                            enabled = state.selectionCount >= 2,
+                            onClick = {
+                                if (state.albumSelection.isNotEmpty()) {
+                                    val selectedIndices = state.albums.indices.filterTo(
+                                        mutableSetOf()
+                                    ) { index ->
+                                        state.albums[index].folderId
+                                            ?.let(state.albumSelection::contains) == true
+                                    }
+                                    val fillRange =
+                                        selectionExtremesFillRange(selectedIndices)
+                                    if (fillRange != null) {
+                                        viewModel.startAlbumRangeSelection()
+                                        viewModel.extendAlbumRangeSelection(
+                                            fillRange.mapNotNull {
+                                                state.albums.getOrNull(it)?.folderId
+                                            },
+                                            shouldSelect = true
+                                        )
+                                        viewModel.endAlbumRangeSelection()
+                                    }
+                                } else {
+                                    val selectedIndices = mutableSetOf<Int>()
+                                    for (index in 0 until media.itemCount) {
+                                        val item = media.peek(index)
+                                            as? GalleryListItem.Media ?: continue
+                                        if (item.file.id in state.selection) {
+                                            selectedIndices += index
+                                        }
+                                    }
+                                    val fillRange =
+                                        selectionExtremesFillRange(selectedIndices)
+                                    if (fillRange != null) {
+                                        viewModel.startRangeSelection()
+                                        viewModel.extendRangeSelection(
+                                            fillRange.mapNotNull { index ->
+                                                (media.peek(index)
+                                                    as? GalleryListItem.Media)?.file?.id
+                                            },
+                                            shouldSelect = true
+                                        )
+                                        viewModel.endRangeSelection()
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                Icons.Filled.SelectAll,
+                                contentDescription = stringResource(Res.string.common_select_range)
                             )
                         }
                         // Note 12 (spec §5.4, Slice 6 mini-ledger): Download is a
@@ -1492,7 +1565,11 @@ fun GalleryScreen(
                                                 onOpenFile(file.id, previewSequence)
                                             }
                                         },
-                                        onLongClick = { viewModel.toggleSelection(file.id) },
+                                        onLongClick = {
+                                            if (!touchRangeSelection) {
+                                                viewModel.toggleSelection(file.id)
+                                            }
+                                        },
                                         onToggleSelection = { viewModel.toggleSelection(file.id) },
                                         modifier = Modifier
                                             .keyboardCollectionItem(listKeyboard, index)
@@ -1591,7 +1668,11 @@ fun GalleryScreen(
                                                 onOpenFile(file.id, previewSequence)
                                             }
                                         },
-                                        onLongClick = { viewModel.toggleSelection(file.id) },
+                                        onLongClick = {
+                                            if (!touchRangeSelection) {
+                                                viewModel.toggleSelection(file.id)
+                                            }
+                                        },
                                         modifier = Modifier
                                             .keyboardCollectionItem(gridKeyboard, index)
                                             .then(if (LocalAndroidLayout.current) Modifier else Modifier.animateItem())

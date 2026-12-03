@@ -24,6 +24,14 @@ interface AppStoragePaths {
     val externalCacheDirs: List<File>
         get() = listOfNotNull(externalCacheDir)
 
+    /**
+     * App-specific external media roots (`Android/media/<pkg>`) on all
+     * mounted volumes. Android's App info counts these as app data just
+     * like [externalFilesDirs]; empty where the platform has none.
+     */
+    val externalMediaDirs: List<File>
+        get() = emptyList()
+
     /** Runtime/code cache that Android can safely recreate. */
     val codeCacheDir: File?
         get() = null

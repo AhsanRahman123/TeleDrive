@@ -185,6 +185,47 @@ class DragSelectStateLogicTest {
         assertEquals(4, resolveAnchorIndex(anchorIndex = 4, anchorKey = null, visibleKeys = visible))
     }
 
+    // ------------------------------------------- range-fill button (vc200 10a)
+
+    @Test
+    fun `extremes fill - two endpoints only fill the whole closed interval between them`() {
+        assertEquals(2..8, selectionExtremesFillRange(setOf(2, 8)))
+        assertEquals(
+            setOf(2, 3, 4, 5, 6, 7, 8),
+            fillSelectionBetweenExtremes(setOf(2, 8))
+        )
+    }
+
+    @Test
+    fun `extremes fill - endpoints with a gap fill the gap and keep selections outside untouched`() {
+        // Interior selections do not narrow the interval: the extremes of the
+        // whole committed selection bound it.
+        assertEquals(2..11, selectionExtremesFillRange(setOf(2, 5, 11)))
+        assertEquals(
+            setOf(2, 3, 4, 5, 6, 7, 8, 9, 10, 11),
+            fillSelectionBetweenExtremes(setOf(2, 5, 11))
+        )
+    }
+
+    @Test
+    fun `extremes fill - an already contiguous selection is a no-op`() {
+        val before = setOf(3, 4, 5)
+        assertEquals(3..5, selectionExtremesFillRange(before))
+        assertEquals(before, fillSelectionBetweenExtremes(before))
+    }
+
+    @Test
+    fun `extremes fill - a single selected item has no range to fill`() {
+        assertNull(selectionExtremesFillRange(setOf(4)))
+        assertEquals(setOf(4), fillSelectionBetweenExtremes(setOf(4)))
+    }
+
+    @Test
+    fun `extremes fill - an empty selection has no range to fill`() {
+        assertNull(selectionExtremesFillRange(emptySet()))
+        assertEquals(emptySet<Int>(), fillSelectionBetweenExtremes(emptySet()))
+    }
+
     // -------------------------------------------------------------- snapshot
 
     @Test

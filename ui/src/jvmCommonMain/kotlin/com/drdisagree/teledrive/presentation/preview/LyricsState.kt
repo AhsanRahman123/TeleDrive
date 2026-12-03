@@ -37,3 +37,15 @@ sealed interface LyricsState {
     data object None : LyricsState
     data object Unavailable : LyricsState
 }
+
+/**
+ * vc200 Item 9: the audio player's stage is the lyrics' home — the
+ * content the stage renders inline, or null when the stage must show
+ * artwork/title only (and reserve NO space for lyrics, so a track with
+ * no lyrics leaves no empty void). Pure decision, unit-tested.
+ */
+fun stageLyricsContent(state: LyricsState?): LyricsContent? =
+    (state as? LyricsState.Found)?.content
+
+/** Whether the stage's inline lyrics region exists at all for [state]. */
+fun stageShowsLyrics(state: LyricsState?): Boolean = stageLyricsContent(state) != null

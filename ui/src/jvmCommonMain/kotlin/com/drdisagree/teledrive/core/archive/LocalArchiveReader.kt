@@ -67,21 +67,66 @@ fun localArchiveReader(format: LocalArchiveFormat): LocalArchiveReader = when (f
 
 object SevenZLocalArchiveReader : LocalArchiveReader {
 
-    override fun list(file: File): List<ArchiveEntry> = open(file).use { archive ->
-        archive.entries.map { header ->
-            ArchiveEntry(
-                name = header.name.orEmpty(),
-                sizeBytes = header.size.coerceAtLeast(0L),
-                // Commons Compress does not expose this 7z value publicly.
-                compressedBytes = 0L,
-                isDirectory = header.isDirectory
+    override fun list(file: File): List<ArchiveEntry> =
+        // vc200: the shared memory-limit ladder (see SevenZMemoryLimitLadder
+        // in :shared) — a header whose statistics estimate exceeds a rung
+        // retries at the next instead of failing the listing. Size mapping
+        // is the library's own: Commons Compress assigns 0 exactly to
+        // entries the header flags as empty-stream (see the remote
+        // reader's mapEntry note) — proven header data, not a reader bug.
+        SevenZMemoryLimitLadder.withRetryBlocking { limitKiB ->
+            open(file, limitKiB).use { archive ->
+                archive.entries.map { header ->
+                    ArchiveEntry(
+                        name = header.name.orEmpty(),
+                        sizeBytes = header.size.coerceAtLeast(0L),
+                        // Commons Compress does not expose this 7z value publicly.
+                        compressedBytes = 0L,
+                        isDirectory = header.isDirectory
+                    )
+                }
+            }
+        }
+
+    override fun extract(file: File, entryIndex: Int, output: OutputStream) {
+        try {
+            // vc200: same ladder as the remote reader. A memory failure is
+            // retried at the next rung ONLY while nothing has been written
+            // yet (the decoder gate fires at stream construction); once
+            // bytes have flowed it is converted to the typed failure below
+            // instead of retrying into duplicated output.
+            SevenZMemoryLimitLadder.withRetryBlocking { limitKiB ->
+                extractOnce(file, entryIndex, output, limitKiB)
+            }
+        } catch (failure: ArchiveException) {
+            throw failure
+        } catch (failure: kotlinx.coroutines.CancellationException) {
+            // vc183: cancellation is not corruption (see ZipArchiveReader).
+            throw failure
+        } catch (failure: Exception) {
+            // Header-encrypted archives fail at open, content-encrypted
+            // entries and unsupported codecs/filters fail here. vc200: the
+            // message is the remote reader's classifier (now shared), so a
+            // memory-limit refusal past the ladder's ceiling, an
+            // unsupported method and encryption each name their true cause
+            // instead of one generic guess.
+            throw ArchiveException(
+                ArchiveErrorKind.CORRUPT,
+                sevenZFailureMessage(failure, opening = false),
+                failure
             )
         }
     }
 
-    override fun extract(file: File, entryIndex: Int, output: OutputStream) {
+    private fun extractOnce(
+        file: File,
+        entryIndex: Int,
+        output: OutputStream,
+        limitKiB: Int
+    ) {
+        val counting = CountingOutputStream(output)
         try {
-            open(file).use { archive ->
+            open(file, limitKiB).use { archive ->
                 val entry = archive.entries.toList().getOrNull(entryIndex)
                     ?: throw ArchiveException(
                         ArchiveErrorKind.ENTRY_NOT_FOUND,
@@ -98,32 +143,47 @@ object SevenZLocalArchiveReader : LocalArchiveReader {
                         ArchiveErrorKind.CORRUPT,
                         "This 7z entry could not be read."
                     )
-                stream.use { it.copyTo(output) }
+                stream.use { it.copyTo(counting) }
             }
-        } catch (failure: ArchiveException) {
+        } catch (failure: org.apache.commons.compress.MemoryLimitException) {
+            if (counting.bytesWritten > 0L) {
+                throw ArchiveException(
+                    ArchiveErrorKind.CORRUPT,
+                    sevenZFailureMessage(failure, opening = false),
+                    failure
+                )
+            }
             throw failure
-        } catch (failure: kotlinx.coroutines.CancellationException) {
-            // vc183: cancellation is not corruption (see ZipArchiveReader).
-            throw failure
-        } catch (failure: Exception) {
-            // Header-encrypted archives fail at open, content-encrypted entries
-            // and unsupported codecs/filters fail here; none of them is helped
-            // by the generic archive-failed message.
-            throw ArchiveException(
-                ArchiveErrorKind.CORRUPT,
-                "This 7z entry could not be extracted. The archive may be " +
-                    "encrypted, or use a compression method this app cannot read.",
-                failure
-            )
         }
     }
 
-    private fun open(file: File): SevenZFile = SevenZFile.builder()
-        // Keep archive metadata parsing bounded on low-memory devices — the
-        // same discipline (and value) the listing path has always used; solid
-        // archives can make extraction decompress a whole block, so the cap
-        // matters there too.
-        .setMaxMemoryLimitKiB(128 * 1024)
+    /** Counts bytes written through to [delegate]; the ladder's produced-guard. */
+    private class CountingOutputStream(
+        private val delegate: OutputStream
+    ) : OutputStream() {
+        var bytesWritten: Long = 0L
+            private set
+
+        override fun write(b: Int) {
+            delegate.write(b)
+            bytesWritten++
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            delegate.write(b, off, len)
+            bytesWritten += len
+        }
+
+        override fun flush() = delegate.flush()
+    }
+
+    private fun open(file: File, limitKiB: Int): SevenZFile = SevenZFile.builder()
+        // vc200: the current rung of the shared ladder (128 MiB first —
+        // the value this reader has always used — climbing to the 512 MiB
+        // ceiling only when an archive's dictionary demands it). The
+        // ladder lives in :shared (SevenZMemoryLimitLadder); :ui depends
+        // on :shared, so there is no second copy to keep in step.
+        .setMaxMemoryLimitKiB(limitKiB)
         .setFile(file)
         .get()
 }

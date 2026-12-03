@@ -34,6 +34,31 @@ class SleepTimerTest {
         assertEquals(86_400_000L, sleepTimerDeadlineFor(0L, MAX_SLEEP_TIMER_MINUTES))
     }
 
+    // ---- vc200 Item 11: visible countdown ----
+
+    @Test fun remainingIsDeadlineMinusNowClampedAtZero() {
+        assertEquals(90_000L, sleepTimerRemainingMillis(190_000L, 100_000L))
+        assertEquals(0L, sleepTimerRemainingMillis(100_000L, 100_000L))
+        assertEquals(0L, sleepTimerRemainingMillis(50_000L, 100_000L)) // past deadline
+        assertEquals(0L, sleepTimerRemainingMillis(0L, 100_000L)) // unset deadline
+    }
+
+    @Test fun remainingFormatsAsMmSsUnderAnHour() {
+        assertEquals("0:00", formatSleepTimerRemaining(0L))
+        assertEquals("0:01", formatSleepTimerRemaining(1L)) // armed until it fires
+        assertEquals("0:01", formatSleepTimerRemaining(999L))
+        assertEquals("0:59", formatSleepTimerRemaining(59_000L))
+        assertEquals("01:00", formatSleepTimerRemaining(59_500L)) // rounds up, never early
+        assertEquals("01:30", formatSleepTimerRemaining(90_000L))
+        assertEquals("59:59", formatSleepTimerRemaining(3_599_000L))
+    }
+
+    @Test fun remainingFormatsAsHMmSsAtAnHourAndBeyond() {
+        assertEquals("1:00:00", formatSleepTimerRemaining(3_600_000L))
+        assertEquals("1:02:03", formatSleepTimerRemaining(3_723_000L))
+        assertEquals("24:00:00", formatSleepTimerRemaining(86_400_000L))
+    }
+
     @Test fun presetsUnchanged() {
         assertEquals(listOf(15, 30, 45, 60, 90, 120), SLEEP_TIMER_PRESET_MINUTES)
         assertTrue(SLEEP_TIMER_PRESET_MINUTES.all { parseSleepTimerMinutes(it.toString()) == it })

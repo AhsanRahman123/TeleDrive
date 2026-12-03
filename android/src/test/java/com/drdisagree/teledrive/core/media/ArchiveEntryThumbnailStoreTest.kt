@@ -1378,6 +1378,54 @@ class ArchiveEntryThumbnailStoreTest {
     }
 
     @Test
+    fun `selection generate on a partial-class video uses the deliberate partial path`() {
+        // vc200: the deliberate Generate tap on a >500 MiB entry must run
+        // the partial-fetch path under its own deliberate budget ledger —
+        // never PARTIAL_BUDGET from a ledger earlier attempts poisoned,
+        // never a whole-entry extraction. Host retriever stubs cannot
+        // grab a frame, so the run settles Failed/DECODE_NULL (a genuine
+        // grab attempt) having read only bounded ranges, exactly like the
+        // lazy partial pin above but through the SELECTION batch entry.
+        val cacheDir = Files.createTempDirectory("archive-thumbs-deliberate").toFile()
+        val zipFile = File.createTempFile("sparse-big-deliberate", ".zip")
+        try {
+            val entrySize = 600L * 1024 * 1024
+            sparseStoredZip(zipFile, "big.mp4", entrySize)
+            val telegram = FileBackedTelegram(zipFile)
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            val key = ArchiveEntryThumbnailPolicy.cacheKey("file-1", 0, entrySize, entrySize, 0)
+
+            val queued = store.generateBatch(
+                driveFile(),
+                listOf(ArchiveThumbnailEntryRef(0, "big.mp4", entrySize, entrySize, 0)),
+                ArchiveBatchMode.SELECTION
+            )
+            assertEquals(1, queued)
+            awaitGenerationDone(store)
+
+            assertEquals(ArchiveThumbState.Failed, store.state(key).value)
+            assertEquals(
+                "deliberate generate was budget-refused instead of grabbing",
+                "DECODE_NULL", store.failureReason(key)
+            )
+            assertTrue(
+                "deliberate partial fetch read ${telegram.bytesRead.get()} bytes",
+                telegram.bytesRead.get() <
+                    ArchiveEntryThumbnailPolicy.DELIBERATE_PARTIAL_POSTER_FETCH_BUDGET_BYTES
+            )
+            val thumbsDir = File(cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME)
+            val leftovers = thumbsDir.listFiles()?.map { it.name } ?: emptyList()
+            assertTrue(
+                "deliberate fetch left whole-entry artefacts behind: $leftovers",
+                leftovers.none { it.startsWith("extract-") }
+            )
+        } finally {
+            cacheDir.deleteRecursively()
+            zipFile.delete()
+        }
+    }
+
+    @Test
     fun `audio entry routes to partial-fetch cover art and records NO_ART when the grab finds none`() {
         // vc189 (Note 36): an in-zip audio entry is eligible via the
         // partial-fetch artwork path. Host retriever stubs cannot read

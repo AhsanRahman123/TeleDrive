@@ -178,6 +178,63 @@ class OnlineLyricsViewModelTest {
             assertEquals(0, source.calls.get())
         }
 
+    /**
+     * vc200 Item 3 (b): an embedded read that THROWS must not abort the
+     * whole lyrics load — before the fix, startLyricsLoad's runCatching
+     * settled the load as None and the online lookup never ran.
+     */
+    @Test
+    fun `embedded read failure still falls through to the online lookup`() = runVmTest {
+        val source = FakeSource { listOf(yellowCandidate) }
+        val viewModel = viewModel(source)
+        val throwingSource = object : com.drdisagree.teledrive.core.media.MediaByteSource {
+            override suspend fun size(): Long = throw IllegalStateException("planted: unreadable tag block")
+            override suspend fun read(position: Long, count: Int): ByteArray =
+                throw IllegalStateException("planted: unreadable tag block")
+            override fun close() = Unit
+        }
+        viewModel.loadLyricsFromSource(
+            "online-throw",
+            throwingSource,
+            query = LyricsQuery("Yellow", "Coldplay", 269)
+        )
+        val found = awaitLyrics(viewModel) as LyricsState.Found
+        assertEquals(LyricsOrigin.ONLINE, found.origin)
+        assertEquals("Lyrics from LRCLIB", found.sourceLabel)
+        assertEquals(1, source.calls.get())
+    }
+
+    /**
+     * vc200 Item 3 (d): the lookup identity comes from the file's own
+     * tags when they exist — this file's NAME derives a wrong query
+     * ("Random" / "Garbage Name"), its TIT2/TPE1 tags carry the truth.
+     */
+    @Test
+    fun `tag identity is preferred over the filename for the lookup`() = runVmTest {
+        val source = FakeSource { listOf(yellowCandidate) }
+        val viewModel = viewModel(source)
+        val audio = folder.newFile("Random - Garbage Name.mp3")
+            .apply { writeBytes(id3v23TaggedIdentity("Yellow", "Coldplay")) }
+        viewModel.loadLyricsForPath("online-tag", audio.absolutePath)
+        val found = awaitLyrics(viewModel) as LyricsState.Found
+        assertEquals(LyricsOrigin.ONLINE, found.origin)
+        assertEquals(
+            LyricsQuery("Yellow", "Coldplay", null),
+            source.queries.single()
+        )
+    }
+
+    /** ID3v2.3 tag carrying TIT2/TPE1 text frames and no lyrics frame. */
+    private fun id3v23TaggedIdentity(title: String, artist: String): ByteArray {
+        fun frame(id: String, text: String): ByteArray {
+            val payload = byteArrayOf(3) + text.encodeToByteArray()
+            return id.encodeToByteArray() + be32(payload.size) + byteArrayOf(0, 0) + payload
+        }
+        val frames = frame("TIT2", title) + frame("TPE1", artist)
+        return "ID3".encodeToByteArray() + byteArrayOf(3, 0, 0) +
+            syncsafe(frames.size) + frames + ByteArray(64)
+    }
+
     private fun be32(value: Int): ByteArray = byteArrayOf(
         (value ushr 24).toByte(), (value ushr 16).toByte(),
         (value ushr 8).toByte(), value.toByte()

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -96,6 +97,14 @@ import org.jetbrains.compose.resources.stringResource
  * vc191 Note 3: the hold now follows the PC viewer's scroll zoom —
  * linear in zoomFraction at 0.5 of the full range per second, applied
  * as SnapSpec zoomTo targets (see ZoomHold.kt for the PC numbers).
+ *
+ * vc200 Item 7: vc191's transposed engine box was requested with
+ * Modifier.size, a preferred size the parent constraints coerce —
+ * inside the W x H viewport the (H x W) box collapsed to (W x W), so
+ * the engine never actually ran in the transposed frame (see the
+ * requiredSize note at the box). vc200 Item 6: the hold loop's zoomTo
+ * targets were computed in the wrong zoom space (see ZoomHold.kt);
+ * the loop now travels in user-zoom space through zoomBy ratios.
  */
 @Composable
 fun ZoomableImage(
@@ -146,7 +155,26 @@ fun ZoomableImage(
         Box(
             modifier = Modifier
                 .align(Alignment.Center)
-                .size(engineWidth.dp, engineHeight.dp)
+                // vc200 Item 7: requiredSize, NOT size. Modifier.size is
+                // a PREFERRED size — it is coerced into the incoming
+                // constraints (the API doc for requiredSize: size "is
+                // only respected when the incoming constraints allow
+                // it"). Inside this W x H viewport the transposed
+                // (H x W) request was coerced per axis to (W x W), so
+                // the vc191 engine box was never the transposed
+                // viewport at all: Telephoto planned its fit, viewport
+                // and pan bounds for a SQUARE, and the layer rotated
+                // that square's geometry onto the screen — pan travel
+                // and fit were the square's on both axes, which is the
+                // vc194 "axes still wrong" verdict. requiredSize
+                // ignores the incoming constraints and centres the
+                // overflow on the assigned space, so the box really is
+                // H x W, concentric with the viewport, and the rotated
+                // frame vc191 designed (and RotationTransformTest pins)
+                // is the frame the engine actually gets. At 0/180 the
+                // requested size equals the viewport, so requiredSize
+                // and size agree exactly — behaviour there is unchanged.
+                .requiredSize(engineWidth.dp, engineHeight.dp)
                 .graphicsLayer {
                     rotationZ = rotationDegrees.toFloat()
                     scaleX = if (mirrorHorizontally) -1f else 1f
@@ -247,13 +275,17 @@ fun ZoomableImage(
  * applies exactly one [HOLD_ZOOM_TAP_FACTOR] step, as the old
  * IconButton onClick did. A press still down after that delay becomes
  * a hold: vc191 Note 3 — one tick per [HOLD_ZOOM_TICK_MS] advances
- * zoomFraction toward [holdZoomTargetFraction] and applies it as an
- * absolute zoomTo with SnapSpec(), the PC viewer's own scroll-zoom
- * mechanism (linear in fraction space, steps land instantly), until
- * the finger lifts or [holdZoomAtBound] reports the pinch engine's
- * min/max scale; reaching fraction 0 resets to the exact fit state,
- * as the PC slider does. The visuals match the IconButtons it
- * replaces (40 dp circle hit area, 24 dp icon, same row, same order).
+ * zoomFraction toward [holdZoomTargetFraction] (linear in fraction
+ * space, the PC viewer's own scroll-zoom rate), until the finger
+ * lifts or [holdZoomAtBound] reports the pinch engine's min/max
+ * scale; reaching fraction 0 resets to the exact fit state, as the
+ * PC slider does. vc200 Item 6: the tick is applied as a zoomBy()
+ * ratio computed in user-zoom space — vc191 applied it as an absolute
+ * zoomTo() through the PC's base-zoom = 1 fraction-to-scale map,
+ * which is the wrong zoom space on Android and made the two hold
+ * directions asymmetric (see ZoomHold.kt). The visuals match the
+ * IconButtons it replaces (40 dp circle hit area, 24 dp icon, same
+ * row, same order).
  */
 @Composable
 private fun ZoomHoldButton(
@@ -279,25 +311,57 @@ private fun ZoomHoldButton(
                         delay(HOLD_ZOOM_START_DELAY_MS)
                         held = true
                         while (isActive) {
-                            if (holdZoomAtBound(zoomableState.zoomFraction, direction)) break
-                            val currentFraction = zoomableState.zoomFraction
-                                ?: if (direction > 0) 0f else 1f
+                            // vc200 Item 6: the travel is computed in
+                            // USER-zoom space and applied as a zoomBy
+                            // RATIO — the tap path's own API. The old
+                            // loop fed holdZoomScaleForFraction (a
+                            // base-zoom = 1 map, correct only on the PC
+                            // where the content fills its layout bounds)
+                            // to zoomTo(), whose factor is a FINAL zoom
+                            // (ratio of the content's original size), so
+                            // on Android (base zoom = the photo's fit
+                            // scale, far below 1) hold-in compounded
+                            // tick over tick and hold-out's targets
+                            // landed deeper than the current zoom for
+                            // most of the range, ending in a resetZoom
+                            // snap. See ZoomHold.kt's vc200 note.
+                            val transformation = zoomableState.contentTransformation
+                            if (!transformation.isSpecified) {
+                                delay(HOLD_ZOOM_TICK_MS)
+                                continue
+                            }
+                            val maxUserZoom = holdZoomMaxUserZoom(
+                                baseZoom = transformation.scaleMetadata.initialScale.scaleX,
+                                maxFinalZoom = MAX_ZOOM
+                            )
+                            val currentUserZoom = transformation.scaleMetadata.userZoom
+                            val currentFraction = holdZoomFractionForUserZoom(
+                                currentUserZoom,
+                                maxUserZoom
+                            )
+                            if (holdZoomAtBound(currentFraction, direction)) break
                             val targetFraction = holdZoomTargetFraction(
                                 currentFraction = currentFraction,
                                 direction = direction
                             )
                             if (targetFraction <= 0f) {
+                                // Reachable only by travelling the same
+                                // per-tick steps down to fraction 0 —
+                                // the reset lands the exact fit state
+                                // (zero pan) from one step away, never
+                                // as a jump from a deeper zoom.
                                 zoomableState.resetZoom(animationSpec = SnapSpec())
                                 break
                             }
-                            zoomableState.zoomTo(
-                                zoomFactor = holdZoomScaleForFraction(
-                                    zoomFraction = targetFraction,
-                                    maxZoomFactor = MAX_ZOOM
-                                ),
+                            val targetUserZoom = holdZoomUserZoomForFraction(
+                                targetFraction,
+                                maxUserZoom
+                            )
+                            if (targetUserZoom == currentUserZoom) break
+                            zoomableState.zoomBy(
+                                zoomFactor = targetUserZoom / currentUserZoom,
                                 animationSpec = SnapSpec()
                             )
-                            if (targetFraction == currentFraction) break
                             delay(HOLD_ZOOM_TICK_MS)
                         }
                     }

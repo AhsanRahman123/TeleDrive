@@ -151,6 +151,73 @@ class EmbeddedLyricsParserTest {
         assertNull(EmbeddedLyricsParser.extractLyrics(readerFor(ByteArray(0))))
     }
 
+    // ---- vc200 Item 3: tag identity over the same ranged reads ----
+
+    private fun id3v4WithIdentity(title: String, artist: String): ByteArray {
+        fun textFrame(id: String, text: String): ByteArray {
+            val body = byteArrayOf(3) + text.toByteArray(Charsets.UTF_8)
+            return ByteArrayOutputStream().apply {
+                write(id.toByteArray(Charsets.US_ASCII))
+                write((body.size shr 21) and 0x7F); write((body.size shr 14) and 0x7F)
+                write((body.size shr 7) and 0x7F); write(body.size and 0x7F)
+                write(0); write(0)
+                write(body)
+            }.toByteArray()
+        }
+        val frames = textFrame("TIT2", title) + textFrame("TPE1", artist)
+        val header = ByteArrayOutputStream().apply {
+            write("ID3".toByteArray(Charsets.US_ASCII))
+            write(4); write(0); write(0)
+            write((frames.size shr 21) and 0x7F); write((frames.size shr 14) and 0x7F)
+            write((frames.size shr 7) and 0x7F); write(frames.size and 0x7F)
+        }.toByteArray()
+        return header + frames + ByteArray(64)
+    }
+
+    @Test
+    fun `id3 identity frames are extracted`() = runBlocking {
+        val identity = EmbeddedLyricsParser.extractTagIdentity(
+            readerFor(id3v4WithIdentity("Yellow", "Coldplay"))
+        )
+        assertEquals("Yellow", identity.title)
+        assertEquals("Coldplay", identity.artist)
+    }
+
+    @Test
+    fun `flac identity fields are extracted`() = runBlocking {
+        val identity = EmbeddedLyricsParser.extractTagIdentity(
+            readerFor(flacWithComment(listOf("TITLE=Yellow", "ARTIST=Coldplay")))
+        )
+        assertEquals("Yellow", identity.title)
+        assertEquals("Coldplay", identity.artist)
+    }
+
+    @Test
+    fun `mp4 identity items are extracted with moov at the tail`() = runBlocking {
+        val namData = box("data", ByteArray(8) + "Yellow".toByteArray(Charsets.UTF_8))
+        val artData = box("data", ByteArray(8) + "Coldplay".toByteArray(Charsets.UTF_8))
+        val ilst = box("ilst", box("©nam", namData) + box("aART", artData))
+        val meta = box("meta", ByteArray(4) + ilst)
+        val moov = box("moov", box("udta", meta))
+        val ftyp = box("ftyp", "isom".toByteArray(Charsets.US_ASCII) + ByteArray(12))
+        val bytes = ftyp + box("mdat", ByteArray(2048)) + moov
+        val identity = EmbeddedLyricsParser.extractTagIdentity(readerFor(bytes))
+        assertEquals("Yellow", identity.title)
+        assertEquals("Coldplay", identity.artist)
+    }
+
+    @Test
+    fun `identity is empty when the tags carry none`() = runBlocking {
+        assertTrue(
+            EmbeddedLyricsParser.extractTagIdentity(readerFor(ByteArray(256) { 7 })).isEmpty
+        )
+        assertTrue(
+            EmbeddedLyricsParser.extractTagIdentity(
+                readerFor(flacWithComment(listOf("LYRICS=only words")))
+            ).isEmpty
+        )
+    }
+
     private fun assertTrue(condition: Boolean) = org.junit.Assert.assertTrue(condition)
 
     // ---- .lrc companion finder ----

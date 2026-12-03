@@ -1,6 +1,7 @@
 package com.drdisagree.teledrive.core.media
 
 import androidx.media3.common.util.UnstableApi
+import com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController
 import coil3.ImageLoader
 import coil3.key.Keyer
 import coil3.request.Options
@@ -41,4 +42,8 @@ val mediaModule = module {
     factoryOf(::TelegramDataSourceFactory)
     single<ThumbnailMemoryCache> { CoilThumbnailMemoryCache(get()) }
     single { PipController(androidContext()) }
+    // vc200 Item 8: the app-level background-playback controller (parked
+    // player + mini-player state), adopted/released by MediaPlayer and
+    // read by MainActivity's mini-player bar.
+    singleOf(::BackgroundPlaybackController)
 }

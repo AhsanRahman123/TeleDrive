@@ -49,6 +49,21 @@ data class LyricsQuery(
 ) {
     val isBlank: Boolean get() = track.isBlank()
 
+    /**
+     * vc200 Item 3: prefer the file's own tag identity over the
+     * filename-derived one. A tagged title replaces the derived track and
+     * a tagged artist replaces the derived artist; a field the tags do
+     * not carry keeps the filename derivation, and the duration (which
+     * tags here do not supply) always survives.
+     */
+    fun withTagIdentity(identity: TagIdentity?): LyricsQuery {
+        if (identity == null || identity.isEmpty) return this
+        return copy(
+            track = identity.title?.trim()?.takeIf { it.isNotBlank() } ?: track,
+            artist = identity.artist?.trim()?.takeIf { it.isNotBlank() } ?: artist
+        )
+    }
+
     companion object {
         /**
          * Derives a query from a file/entry name — the only identity the
@@ -408,14 +423,33 @@ class OnlineLyricsLookup(
     private val sources: List<OnlineLyricsSource>
 ) {
     suspend fun lookup(query: LyricsQuery): OnlineLyricsOutcome {
-        if (query.isBlank) return OnlineLyricsOutcome.NoMatch
+        // vc200 Item 3 observability: before this round the lookup logged
+        // ONLY source failures, so a field log could not distinguish
+        // "lookup never ran" from "lookup ran and found nothing" — the
+        // vc194 log mine read as zero attempts in 9,099 lines. Every
+        // lookup now leaves a start line, a per-source candidate count
+        // and an outcome line under this TAG, so a future field log
+        // PROVES invocation.
+        SafeLog.w(
+            TAG,
+            "lookup start track='${query.track}' artist='${query.artist}' " +
+                "duration=${query.durationSeconds?.toString() ?: "unknown"}s sources=${sources.size}"
+        )
+        if (query.isBlank) {
+            SafeLog.w(TAG, "lookup outcome=NoMatch reason=blank-query")
+            return OnlineLyricsOutcome.NoMatch
+        }
         val key = OnlineLyricsCacheKey.of(query)
         cache.get(key)?.let { cached ->
             cached.toContent()?.let {
+                SafeLog.w(TAG, "lookup outcome=Found source=${cached.sourceLabel} via=cache")
                 return OnlineLyricsOutcome.Found(it, cached.sourceLabel)
             }
         }
-        if (sources.isEmpty()) return OnlineLyricsOutcome.NoMatch
+        if (sources.isEmpty()) {
+            SafeLog.w(TAG, "lookup outcome=NoMatch reason=no-sources")
+            return OnlineLyricsOutcome.NoMatch
+        }
         var anyError = false
         for (source in sources) {
             val candidates = try {
@@ -427,6 +461,7 @@ class OnlineLyricsLookup(
                 anyError = true
                 continue
             }
+            SafeLog.w(TAG, "source ${source.label} candidates=${candidates.size}")
             val match = LrcLibMatch.select(candidates, query) ?: continue
             val content = match.toContent() ?: continue
             cache.put(
@@ -437,9 +472,16 @@ class OnlineLyricsLookup(
                     plainText = match.plainLyrics
                 )
             )
+            SafeLog.w(
+                TAG,
+                "lookup outcome=Found source=${source.label} " +
+                    "matched='${match.trackName}' by '${match.artistName}' synced=${content.synced}"
+            )
             return OnlineLyricsOutcome.Found(content, source.label)
         }
-        return if (anyError) OnlineLyricsOutcome.Failed else OnlineLyricsOutcome.NoMatch
+        val outcome = if (anyError) OnlineLyricsOutcome.Failed else OnlineLyricsOutcome.NoMatch
+        SafeLog.w(TAG, "lookup outcome=$outcome")
+        return outcome
     }
 
     companion object {

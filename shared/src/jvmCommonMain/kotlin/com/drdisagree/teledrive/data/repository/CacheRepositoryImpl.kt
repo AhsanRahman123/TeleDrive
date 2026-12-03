@@ -199,7 +199,21 @@ class CacheRepositoryImpl(
         // and can reconcile with Android App info.
         val remainder = withContext(Dispatchers.IO) {
             measureStorageRemainder(
-                remainderRoots = listOf(storagePaths.dataDir) + storagePaths.externalCacheDirs,
+                // vc200: EVERY app-owned root Android App info counts, not
+                // just dataDir + external cache. The external FILES dirs
+                // (Android/data/<pkg>/files, all volumes) and external media
+                // dirs (Android/media/<pkg>) are app data to Android but were
+                // never walked here — the vc194 residual (~0.29 GB short of
+                // App info). They land in the remainder ("App & account
+                // data") only: no cache pile gains them and nothing here
+                // deletes them. Public shared storage (e.g. the MediaStore
+                // Download/TeleDrive folder) is deliberately NOT a root:
+                // Android does not attribute shared-storage files to the
+                // app, so counting them would overshoot App info.
+                remainderRoots = listOf(storagePaths.dataDir) +
+                    storagePaths.externalCacheDirs +
+                    storagePaths.externalFilesDirs +
+                    storagePaths.externalMediaDirs,
                 appCodeFiles = storagePaths.appCodeFiles,
                 alreadyMeasuredPaths = snapshot.files.map { it.path }.toSet()
             )

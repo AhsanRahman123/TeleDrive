@@ -135,6 +135,7 @@ import com.drdisagree.teledrive.resources.player_lyrics_none
 import com.drdisagree.teledrive.resources.player_lyrics_unavailable
 import com.drdisagree.teledrive.resources.player_lyrics_unsynced
 import com.drdisagree.teledrive.resources.preview_playback_speed
+import com.drdisagree.teledrive.resources.settings_background_playback
 import com.drdisagree.teledrive.core.media.LyricsContent
 import com.drdisagree.teledrive.core.media.activeLyricIndex
 import com.drdisagree.teledrive.domain.model.PlayerIconColor
@@ -178,6 +179,10 @@ fun PlayerControls(
     /** Note 37: embedded-lyrics state for the audio surface; null hides the
      * Lyrics chip entirely (video, local-preview and other non-wired paths). */
     lyricsState: LyricsState? = null,
+    /** vc200 Item 8: the Background playback master switch state + writer
+     * (the same UserPreferences value the Settings page toggles). */
+    backgroundPlayback: Boolean = false,
+    onBackgroundPlaybackChange: (Boolean) -> Unit = {},
     /** vc191 Note 8: reports the measured height of the audio bottom stack
      * (chips row + transport + seek) so the stage can reserve exactly that
      * band and centre its cover+title block in the space above it. Only
@@ -331,6 +336,29 @@ fun PlayerControls(
                 player.pause()
                 session.sleepTimerDeadlineMillis = 0L
             }
+        }
+    }
+    // vc200 Item 11: the visible countdown. A SEPARATE ticker from the
+    // fire-at-deadline effect above (which is untouched): once per
+    // second it re-derives the remaining time from the deadline, so the
+    // sleep-timer control itself shows the live mm:ss / h:mm:ss. When
+    // the timer fires or is cancelled the deadline clears and this text
+    // disappears with it.
+    var sleepTimerRemainingText by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(sleepTimerDeadlineMillis) {
+        val deadline = sleepTimerDeadlineMillis
+        if (deadline <= 0L) {
+            sleepTimerRemainingText = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            val remaining = sleepTimerRemainingMillis(deadline, System.currentTimeMillis())
+            if (remaining <= 0L) {
+                sleepTimerRemainingText = null
+                break
+            }
+            sleepTimerRemainingText = formatSleepTimerRemaining(remaining)
+            delay(1_000L)
         }
     }
     LaunchedEffect(showResizeHint) {
@@ -489,6 +517,8 @@ fun PlayerControls(
                     AudioActionRow(
                         speedValue = speedLabel(speed),
                         sleepTimerOn = sleepTimerDeadlineMillis > 0L,
+                        sleepTimerValue = sleepTimerRemainingText
+                            ?: if (sleepTimerDeadlineMillis > 0L) "On" else "Off",
                         queueValue = if (queueItems.isNotEmpty()) {
                             "${currentQueueIndex + 1} / ${queueItems.size}"
                         } else {
@@ -702,10 +732,24 @@ fun PlayerControls(
                 MoreRow(
                     icon = Icons.Filled.Timer,
                     label = "Sleep timer",
-                    value = if (sleepTimerDeadlineMillis > 0L) "On" else "Off",
+                    // vc200 Item 11: live remaining time while armed.
+                    value = sleepTimerRemainingText
+                        ?: if (sleepTimerDeadlineMillis > 0L) "On" else "Off",
                     onClick = {
                         showMore = false
                         showSleepTimer = true
+                    }
+                )
+                // vc200 Item 8: the Background playback master switch,
+                // inside the player too — it writes the same
+                // UserPreferences.backgroundPlayback as the Settings page.
+                MoreToggleRow(
+                    icon = Icons.Filled.Audiotrack,
+                    label = stringResource(Res.string.settings_background_playback),
+                    checked = backgroundPlayback,
+                    onCheckedChange = {
+                        onBackgroundPlaybackChange(it)
+                        onInteraction()
                     }
                 )
                 if (queueItems.isNotEmpty()) {
@@ -1272,6 +1316,10 @@ private fun AudioActionRow(
     speedValue: String,
     sleepTimerOn: Boolean,
     queueValue: String?,
+    /** vc200 Item 11: the sleep chip's value — the live countdown text
+     * while a timer is armed, "On"/"Off" otherwise. Defaults to the
+     * pre-Item-11 On/Off derivation from [sleepTimerOn]. */
+    sleepTimerValue: String = if (sleepTimerOn) "On" else "Off",
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
     onSpeed: () -> Unit,
@@ -1297,7 +1345,7 @@ private fun AudioActionRow(
         AudioActionButton(
             icon = Icons.Filled.Timer,
             label = "Sleep timer",
-            value = if (sleepTimerOn) "On" else "Off",
+            value = sleepTimerValue,
             tokens = tokens,
             playerTheme = playerTheme,
             onClick = onSleepTimer
@@ -1757,13 +1805,20 @@ private fun LyricsSheetContent(
     }
 }
 
+/**
+ * vc200 Item 9: shared by the lyrics bottom sheet and the audio stage's
+ * inline lyrics region (MediaPlayer's AudioStage) — one rendering for
+ * both surfaces, so the synced highlight/auto-scroll can never drift
+ * apart between them.
+ */
 @Composable
-private fun LyricsLines(
+internal fun LyricsLines(
     content: LyricsContent,
     positionMs: Long,
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
-    sourceLabel: String? = null
+    sourceLabel: String? = null,
+    modifier: Modifier = Modifier
 ) {
     // vc191 S8: fetched lyrics carry their honest source marker (e.g.
     // "Lyrics from LRCLIB"); embedded lyrics pass null and show none.
@@ -1794,7 +1849,7 @@ private fun LyricsLines(
     }
     LazyColumn(
         state = listState,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 24.dp, vertical = 8.dp)
     ) {

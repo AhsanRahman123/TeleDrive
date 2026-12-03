@@ -37,6 +37,7 @@ import com.drdisagree.teledrive.core.archive.LocalArchiveFormat
 import com.drdisagree.teledrive.core.archive.LocalArchiveService
 import com.drdisagree.teledrive.core.archive.RemoteArchiveService
 import com.drdisagree.teledrive.core.common.AppResult
+import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.core.media.EmbeddedLyrics
 import com.drdisagree.teledrive.core.media.LocalFileByteSource
 import com.drdisagree.teledrive.core.media.LyricsContent
@@ -405,32 +406,67 @@ class PreviewViewModel(
         }
     }
 
+    /**
+     * vc200 Item 3 seam (same pattern as [loadLyricsFromText]): a lyrics
+     * load over a caller-supplied byte source, so tests can drive
+     * [readLyrics] with a source whose embedded read fails and prove the
+     * online fallthrough still runs.
+     */
+    fun loadLyricsFromSource(
+        key: String,
+        source: MediaByteSource,
+        sidecarText: String? = null,
+        query: LyricsQuery
+    ) {
+        startLyricsLoad(key) { readLyrics(source, sidecarText, query) }
+    }
+
     private suspend fun readLyrics(
         source: MediaByteSource,
         sidecarText: String?,
         query: LyricsQuery? = null
     ): LyricsState {
-        val embedded = withContext(Dispatchers.IO) {
-            source.use { src ->
-                var head = src.read(0, LYRICS_HEAD_BYTES)
-                // An ID3 tag can extend past the first window (large cover
-                // art before the lyrics frame); its declared end bounds one
-                // wider ranged read — still partial, never the whole file.
-                val tagEnd = id3TagEnd(head)
-                if (tagEnd != null && tagEnd > head.size) {
-                    head = src.read(0, tagEnd.coerceAtMost(LYRICS_MAX_TAG_BYTES))
-                }
-                var parsed = EmbeddedLyrics.parse(head)
-                if (parsed == null && EmbeddedLyrics.looksLikeMp4(head)) {
-                    // MP4 metadata may sit in a moov atom at the file tail.
-                    val size = src.size()
-                    if (size > head.size) {
-                        val tailStart = size - minOf(size, LYRICS_HEAD_BYTES.toLong())
-                        parsed = EmbeddedLyrics.parse(src.read(tailStart, LYRICS_HEAD_BYTES))
+        // vc200 Item 3: the embedded read is ISOLATED. Before this round
+        // any exception inside the source.use block propagated out of
+        // readLyrics into startLyricsLoad's runCatching, which settled
+        // the whole load as LyricsState.None — the online fallthrough
+        // below never ran, so one bad tag read silently disabled online
+        // lyrics for that file. A failed embedded read now just means
+        // "no embedded lyrics": the sidecar and the online lookup still
+        // get their turn. Cancellation still propagates as cancellation.
+        val (embedded, tagIdentity) = try {
+            withContext(Dispatchers.IO) {
+                source.use { src ->
+                    var head = src.read(0, LYRICS_HEAD_BYTES)
+                    // An ID3 tag can extend past the first window (large cover
+                    // art before the lyrics frame); its declared end bounds one
+                    // wider ranged read — still partial, never the whole file.
+                    val tagEnd = id3TagEnd(head)
+                    if (tagEnd != null && tagEnd > head.size) {
+                        head = src.read(0, tagEnd.coerceAtMost(LYRICS_MAX_TAG_BYTES))
                     }
+                    var parsed = EmbeddedLyrics.parse(head)
+                    var identity = EmbeddedLyrics.parseTagIdentity(head)
+                    if ((parsed == null || identity.isEmpty) &&
+                        EmbeddedLyrics.looksLikeMp4(head)
+                    ) {
+                        // MP4 metadata may sit in a moov atom at the file tail.
+                        val size = src.size()
+                        if (size > head.size) {
+                            val tailStart = size - minOf(size, LYRICS_HEAD_BYTES.toLong())
+                            val tail = src.read(tailStart, LYRICS_HEAD_BYTES)
+                            if (parsed == null) parsed = EmbeddedLyrics.parse(tail)
+                            if (identity.isEmpty) identity = EmbeddedLyrics.parseTagIdentity(tail)
+                        }
+                    }
+                    parsed to identity
                 }
-                parsed
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            SafeLog.w("PreviewLyrics", "embedded lyrics read failed; falling through to online", failure)
+            null to null
         }
         val sidecar = sidecarText?.let { LyricsContent.fromText(it) }
         val best = when {
@@ -441,7 +477,12 @@ class PreviewViewModel(
         // Embedded (or sidecar/companion) lyrics always win: the online
         // lookup below is reachable only when this file yielded nothing.
         if (best != null) return LyricsState.Found(best)
-        return query?.let { onlineLyricsOrNone(it) } ?: LyricsState.None
+        // vc200 Item 3: the lookup identity prefers the file's own tags
+        // (read from the same head bytes above) over the filename-derived
+        // query — his files are tagged, their names often are not
+        // "Artist - Title".
+        val effectiveQuery = query?.withTagIdentity(tagIdentity)
+        return effectiveQuery?.let { onlineLyricsOrNone(it) } ?: LyricsState.None
     }
 
     /**
@@ -496,6 +537,17 @@ class PreviewViewModel(
     val backgroundPlayback: StateFlow<Boolean> = settingsRepository.preferences
         .map { it.backgroundPlayback }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
+    /**
+     * vc200 Item 8: the in-player Background playback switch writes the
+     * SAME [com.drdisagree.teledrive.domain.model.UserPreferences.backgroundPlayback]
+     * the Settings page writes — one source of truth, two surfaces.
+     */
+    fun setBackgroundPlayback(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(backgroundPlayback = enabled) }
+        }
+    }
 
     val previewBackgroundMode: StateFlow<PreviewBackgroundMode> = settingsRepository.preferences
         .map { it.previewBackgroundMode }

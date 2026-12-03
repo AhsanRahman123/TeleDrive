@@ -158,4 +158,120 @@ class ZoomHoldTest {
     fun `tap factor is the historical button step`() {
         assertEquals(1.2f, HOLD_ZOOM_TAP_FACTOR)
     }
+
+    // ---- vc200 Item 6: user-zoom space (the base-zoom fix) ----
+    //
+    // PLANTED FAILURE: if the hold loop again fed the base-zoom = 1
+    // map (holdZoomScaleForFraction) to Telephoto's zoomTo — whose
+    // factor is a FINAL zoom, a ratio of the content's original size —
+    // the "old map" test below shows the first tick alone overshooting
+    // the target fraction by more than 17x at a typical photo base
+    // zoom; if holdZoomNextUserZoom travelled in final-zoom space
+    // instead, the symmetric-travel tests would land on different
+    // user zooms for different base zooms and go red.
+
+    @Test
+    fun `max user zoom is the final-zoom maximum divided by the base zoom`() {
+        // A camera photo fitted into the viewport: base 0.25, max 6.
+        assertEquals(24f, holdZoomMaxUserZoom(baseZoom = 0.25f, maxFinalZoom = 6f), 0.001f)
+        // The PC viewer's case: content fills its bounds, base 1.
+        assertEquals(6f, holdZoomMaxUserZoom(baseZoom = 1f, maxFinalZoom = 6f), 0.001f)
+        // A small image upscaled by Fit: base 2 still leaves travel.
+        assertEquals(3f, holdZoomMaxUserZoom(baseZoom = 2f, maxFinalZoom = 6f), 0.001f)
+        // Degenerate bases report no travel instead of dividing by zero.
+        assertEquals(1f, holdZoomMaxUserZoom(baseZoom = 0f, maxFinalZoom = 6f), 0f)
+        assertEquals(1f, holdZoomMaxUserZoom(baseZoom = -1f, maxFinalZoom = 6f), 0f)
+    }
+
+    @Test
+    fun `fraction and user zoom are exact inverses at any max user zoom`() {
+        for (maxUser in listOf(3f, 6f, 24f, 44.4f)) {
+            for (fraction in listOf(0f, 0.25f, 0.5f, 0.9f, 1f)) {
+                val user = holdZoomUserZoomForFraction(fraction, maxUser)
+                assertEquals(fraction, holdZoomFractionForUserZoom(user, maxUser), 0.0001f)
+            }
+            // Fit is user zoom 1 (fraction 0); the maximum is fraction 1.
+            assertEquals(1f, holdZoomUserZoomForFraction(0f, maxUser), 0f)
+            assertEquals(maxUser, holdZoomUserZoomForFraction(1f, maxUser), 0.0001f)
+            assertEquals(0f, holdZoomFractionForUserZoom(1f, maxUser), 0f)
+            assertEquals(1f, holdZoomFractionForUserZoom(maxUser, maxUser), 0f)
+        }
+    }
+
+    @Test
+    fun `the old base-1 map overshoots the first tick at a photo base zoom`() {
+        // What vc191's loop did on its first hold-in tick from fit:
+        // target fraction 0.008 -> zoomTo(1 + 5 x 0.008) as a FINAL
+        // zoom. At base zoom 0.25 that final zoom is user zoom
+        // 1.04 / 0.25 = 4.16, whose fraction is ~0.137 — over 17x the
+        // intended step, in one tick. That is the hold-in race, stated
+        // in the engine's own numbers.
+        val baseZoom = 0.25f
+        val maxUser = holdZoomMaxUserZoom(baseZoom, maxFinalZoom = 6f)
+        val firstTickFinal = holdZoomScaleForFraction(0.008f, maxZoomFactor = 6f)
+        val landedFraction = holdZoomFractionForUserZoom(firstTickFinal / baseZoom, maxUser)
+        assertTrue(landedFraction > 0.1f)
+        // The user-zoom step lands on the intended fraction exactly.
+        val stepped = holdZoomNextUserZoom(1f, maxUser, direction = 1)
+        assertEquals(0.008f, holdZoomFractionForUserZoom(stepped, maxUser), 0.0001f)
+    }
+
+    @Test
+    fun `simulated hold travels the full range symmetrically at any base zoom`() {
+        // A fake engine whose user zoom is set by the loop's own math
+        // (zoomBy ratio target/current lands exactly on target): the
+        // full range must take the same 2 s in both directions and
+        // end exactly at the bounds, whatever the photo's base zoom.
+        for (baseZoom in listOf(1f, 0.3f, 0.135f)) {
+            val maxUser = holdZoomMaxUserZoom(baseZoom, maxFinalZoom = 6f)
+            var user = 1f
+            var elapsed = 0L
+            while (elapsed < 2000L) {
+                user = holdZoomNextUserZoom(user, maxUser, direction = 1)
+                elapsed += HOLD_ZOOM_TICK_MS
+            }
+            assertEquals("base $baseZoom in", maxUser, user, 0.001f)
+            elapsed = 0L
+            while (elapsed < 2000L) {
+                user = holdZoomNextUserZoom(user, maxUser, direction = -1)
+                elapsed += HOLD_ZOOM_TICK_MS
+            }
+            assertEquals("base $baseZoom out", 1f, user, 0.001f)
+        }
+    }
+
+    @Test
+    fun `simulated hold out from a pinch position reaches fit by travelled steps`() {
+        // The vc194 snap scenario: hold-out starting mid-range must
+        // pass through every intermediate fraction — the step before
+        // fit is one tick away from it, never a jump.
+        val maxUser = holdZoomMaxUserZoom(baseZoom = 0.25f, maxFinalZoom = 6f)
+        var user = holdZoomUserZoomForFraction(0.4f, maxUser)
+        var previousFraction = 0.4f
+        var ticks = 0
+        while (holdZoomFractionForUserZoom(user, maxUser) > 0f && ticks < 1000) {
+            user = holdZoomNextUserZoom(user, maxUser, direction = -1)
+            val fraction = holdZoomFractionForUserZoom(user, maxUser)
+            assertTrue(fraction < previousFraction)
+            assertTrue(previousFraction - fraction <= 0.0081f)
+            previousFraction = fraction
+            ticks++
+        }
+        assertEquals(1f, user, 0.001f)
+        // 0.4 of the range at 0.5 per second is 0.8 s of holding
+        // (50 ticks of 16 ms; one tick of slack for float dust).
+        assertTrue(ticks in 50..51)
+    }
+
+    @Test
+    fun `in and out user-zoom ticks cancel exactly`() {
+        val maxUser = 24f
+        val start = holdZoomUserZoomForFraction(0.4f, maxUser)
+        val roundTrip = holdZoomNextUserZoom(
+            holdZoomNextUserZoom(start, maxUser, direction = 1),
+            maxUser,
+            direction = -1
+        )
+        assertEquals(start, roundTrip, 0.0001f)
+    }
 }

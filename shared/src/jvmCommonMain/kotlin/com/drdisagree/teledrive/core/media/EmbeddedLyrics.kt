@@ -98,6 +98,21 @@ fun activeLyricIndex(lines: List<LyricLine>, positionMs: Long): Int {
 }
 
 /**
+ * vc200 Item 3: a track's identity as carried by its own tags — the title
+ * and artist the file itself declares. The online lyrics lookup used to
+ * derive its query from the FILE NAME only, so a tagged file whose name
+ * is not "Artist - Title" (his opus/mp3 library) was looked up under the
+ * wrong identity and LRCLIB honestly found nothing. Either field may be
+ * absent; a blank field is treated as absent by consumers.
+ */
+data class TagIdentity(
+    val title: String? = null,
+    val artist: String? = null
+) {
+    val isEmpty: Boolean get() = title.isNullOrBlank() && artist.isNullOrBlank()
+}
+
+/**
  * Note 37: embedded-lyrics reader. Pure byte-level parsing of an audio
  * file's tag block — the same place Note 36's cover art lives. The caller
  * supplies a bounded byte window obtained with partial ranged reads (the
@@ -118,6 +133,18 @@ object EmbeddedLyrics {
 
     fun parse(bytes: ByteArray): LyricsContent? =
         parseId3v2(bytes) ?: parseVorbisComment(bytes) ?: parseMp4Lyrics(bytes)
+
+    /**
+     * vc200 Item 3: the tag identity (title/artist) from the SAME head
+     * bytes [parse] already reads — ID3v2 TIT2/TPE1 (v2.2 TT2/TP1),
+     * Vorbis TITLE/ARTIST (FLAC blocks, Ogg Vorbis and Ogg Opus comment
+     * packets), MP4 ©nam / aART (©ART accepted as the older spelling).
+     * Malformed or absent tags yield an empty identity, never a guess.
+     */
+    fun parseTagIdentity(bytes: ByteArray): TagIdentity =
+        parseId3v2Identity(bytes).takeIf { !it.isEmpty }
+            ?: parseVorbisIdentity(bytes).takeIf { !it.isEmpty }
+            ?: parseMp4Identity(bytes)
 
     /** True when the window starts an MP4-family file (ftyp box), whose
      * metadata may live at the tail — the caller may retry with tail bytes. */
@@ -164,6 +191,56 @@ object EmbeddedLyrics {
             offset += headerSize + size
         }
         return uslt
+    }
+
+    /** ID3v2 identity frames: TIT2 (title) and TPE1 (artist), v2.2 TT2/TP1. */
+    private fun parseId3v2Identity(bytes: ByteArray): TagIdentity {
+        if (bytes.size < 10) return TagIdentity()
+        if (bytes[0] != 'I'.code.toByte() || bytes[1] != 'D'.code.toByte() ||
+            bytes[2] != '3'.code.toByte()
+        ) return TagIdentity()
+        val major = bytes[3].toInt() and 0xFF
+        if (major !in 2..4) return TagIdentity()
+        val tagEnd = (10 + syncsafe(bytes, 6)).coerceAtMost(bytes.size)
+        var title: String? = null
+        var artist: String? = null
+        var offset = 10
+        while (offset < tagEnd && (title == null || artist == null)) {
+            val headerSize: Int
+            val id: String
+            val size: Int
+            if (major == 2) {
+                if (offset + 6 > tagEnd) break
+                headerSize = 6
+                id = ascii(bytes, offset, 3)
+                size = be24(bytes, offset + 3)
+            } else {
+                if (offset + 10 > tagEnd) break
+                headerSize = 10
+                id = ascii(bytes, offset, 4)
+                size = if (major == 4) syncsafe(bytes, offset + 4) else be32(bytes, offset + 4)
+            }
+            if (size <= 0) break
+            when (id) {
+                "TIT2", "TT2" -> if (title == null) {
+                    title = parseTextFrame(bytes, offset + headerSize, size)
+                }
+                "TPE1", "TP1" -> if (artist == null) {
+                    artist = parseTextFrame(bytes, offset + headerSize, size)
+                }
+            }
+            offset += headerSize + size
+        }
+        return TagIdentity(title, artist)
+    }
+
+    /** A plain ID3 text frame: one encoding byte, then the text. */
+    private fun parseTextFrame(bytes: ByteArray, start: Int, size: Int): String? {
+        val end = (start + size).coerceAtMost(bytes.size)
+        if (start + 1 > end) return null
+        val encoding = bytes[start].toInt() and 0xFF
+        if (start + 1 >= end) return null
+        return decode(bytes.copyOfRange(start + 1, end), encoding).trim().ifBlank { null }
     }
 
     /** USLT payload: encoding byte, 3-byte language, terminated descriptor, text. */
@@ -248,6 +325,61 @@ object EmbeddedLyrics {
     // ---- Vorbis comments (FLAC / Ogg Vorbis) ------------------------------
 
     private fun parseVorbisComment(bytes: ByteArray): LyricsContent? {
+        val fields = parseVorbisCommentFields(bytes) ?: return null
+        val lyrics = fields["LYRICS"] ?: fields["UNSYNCEDLYRICS"] ?: return null
+        return lyrics.trim().ifBlank { null }?.let { LyricsContent.fromText(it) }
+    }
+
+    private fun parseVorbisIdentity(bytes: ByteArray): TagIdentity {
+        val fields = parseVorbisCommentFields(bytes) ?: return TagIdentity()
+        return TagIdentity(
+            title = fields["TITLE"]?.trim()?.ifBlank { null },
+            artist = fields["ARTIST"]?.trim()?.ifBlank { null }
+        )
+    }
+
+    /**
+     * All fields of the Vorbis comment block in [bytes] (first value per
+     * key wins, keys upper-cased per the spec's case-insensitivity).
+     * Sources: a FLAC metadata block, an Ogg Vorbis `\x03vorbis` packet,
+     * or an Ogg Opus `OpusTags` packet — the Opus layout after its magic
+     * is byte-identical to the Vorbis one, and his library is largely
+     * opus, whose tags the lyrics-only reader never reached before.
+     */
+    private fun parseVorbisCommentFields(bytes: ByteArray): Map<String, String>? {
+        val (start, length) = vorbisCommentBlockRange(bytes) ?: return null
+        val end = (start.toLong() + length).coerceAtMost(bytes.size.toLong()).toInt()
+        var cursor = start
+        val vendorLength = le32(bytes, cursor) ?: return null
+        cursor += 4 + vendorLength
+        val count = le32(bytes, cursor) ?: return null
+        cursor += 4
+        val fields = mutableMapOf<String, String>()
+        repeat(count.coerceAtMost(4096)) {
+            // A malformed TRAILING entry keeps the fields already read
+            // (the pre-vc200 reader returned on its first match without
+            // ever looking further); only a broken block header is a
+            // hard failure, handled above.
+            val entryLength = le32(bytes, cursor) ?: return fields.takeIf { it.isNotEmpty() }
+            cursor += 4
+            if (entryLength < 0 || cursor + entryLength > end) {
+                return fields.takeIf { it.isNotEmpty() }
+            }
+            val entry = runCatching {
+                String(bytes.copyOfRange(cursor, cursor + entryLength), Charsets.UTF_8)
+            }.getOrElse { return fields.takeIf { it.isNotEmpty() } }
+            cursor += entryLength
+            val equals = entry.indexOf('=')
+            if (equals > 0) {
+                val key = entry.substring(0, equals).uppercase()
+                if (key !in fields) fields[key] = entry.substring(equals + 1)
+            }
+        }
+        return fields
+    }
+
+    /** Locates the Vorbis comment block's data range inside [bytes]. */
+    private fun vorbisCommentBlockRange(bytes: ByteArray): Pair<Int, Int>? {
         if (bytes.size >= 4 && ascii(bytes, 0, 4) == "fLaC") {
             var offset = 4
             while (offset + 4 <= bytes.size) {
@@ -256,59 +388,52 @@ object EmbeddedLyrics {
                 val last = header and 0x80 != 0
                 val length = be24(bytes, offset + 1)
                 val dataStart = offset + 4
-                if (type == 4) {
-                    return parseVorbisCommentBlock(bytes, dataStart, length)
-                        ?.let { LyricsContent.fromText(it) }
-                }
+                if (type == 4) return dataStart to length
                 offset = dataStart + length
                 if (last) break
             }
             return null
         }
-        val signature = byteArrayOf(
+        val vorbisSignature = byteArrayOf(
             3, 'v'.code.toByte(), 'o'.code.toByte(), 'r'.code.toByte(),
             'b'.code.toByte(), 'i'.code.toByte(), 's'.code.toByte()
         )
-        val at = indexOf(bytes, signature)
-        if (at >= 0) {
-            return parseVorbisCommentBlock(bytes, at + signature.size, bytes.size)
-                ?.let { LyricsContent.fromText(it) }
+        val vorbisAt = indexOf(bytes, vorbisSignature)
+        if (vorbisAt >= 0) {
+            val start = vorbisAt + vorbisSignature.size
+            return start to (bytes.size - start)
         }
-        return null
-    }
-
-    private fun parseVorbisCommentBlock(bytes: ByteArray, start: Int, length: Int): String? {
-        val end = (start.toLong() + length).coerceAtMost(bytes.size.toLong()).toInt()
-        var cursor = start
-        val vendorLength = le32(bytes, cursor) ?: return null
-        cursor += 4 + vendorLength
-        val count = le32(bytes, cursor) ?: return null
-        cursor += 4
-        repeat(count.coerceAtMost(4096)) {
-            val entryLength = le32(bytes, cursor) ?: return null
-            cursor += 4
-            if (entryLength < 0 || cursor + entryLength > end) return null
-            val entry = runCatching {
-                String(bytes.copyOfRange(cursor, cursor + entryLength), Charsets.UTF_8)
-            }.getOrElse { return null }
-            cursor += entryLength
-            val equals = entry.indexOf('=')
-            if (equals > 0) {
-                val key = entry.substring(0, equals).uppercase()
-                if (key == "LYRICS" || key == "UNSYNCEDLYRICS") {
-                    return entry.substring(equals + 1).trim().ifBlank { null }
-                }
-            }
+        val opusSignature = "OpusTags".encodeToByteArray()
+        val opusAt = indexOf(bytes, opusSignature)
+        if (opusAt >= 0) {
+            val start = opusAt + opusSignature.size
+            return start to (bytes.size - start)
         }
         return null
     }
 
     // ---- MP4 / M4A ---------------------------------------------------------
 
+    private fun parseMp4Identity(bytes: ByteArray): TagIdentity {
+        val titleName = byteArrayOf(0xA9.toByte(), 'n'.code.toByte(), 'a'.code.toByte(), 'm'.code.toByte())
+        val albumArtistName = "aART".encodeToByteArray()
+        val artistName = byteArrayOf(0xA9.toByte(), 'A'.code.toByte(), 'R'.code.toByte(), 'T'.code.toByte())
+        return TagIdentity(
+            title = parseMp4ItemText(bytes, titleName),
+            artist = parseMp4ItemText(bytes, albumArtistName)
+                ?: parseMp4ItemText(bytes, artistName)
+        )
+    }
+
     private fun parseMp4Lyrics(bytes: ByteArray): LyricsContent? {
         // The ©lyr item: size(4) + 0xA9 'l' 'y' 'r', then a data atom:
         // size(4) + "data" + type(4) + locale(4) + text.
         val name = byteArrayOf(0xA9.toByte(), 'l'.code.toByte(), 'y'.code.toByte(), 'r'.code.toByte())
+        return parseMp4ItemText(bytes, name)?.let { LyricsContent.fromText(it) }
+    }
+
+    /** The text of one MP4 metadata item ([name] is its 4-byte item name). */
+    private fun parseMp4ItemText(bytes: ByteArray, name: ByteArray): String? {
         val nameAt = indexOf(bytes, name)
         if (nameAt < 0) return null
         val dataTag = byteArrayOf('d'.code.toByte(), 'a'.code.toByte(), 't'.code.toByte(), 'a'.code.toByte())
@@ -328,7 +453,7 @@ object EmbeddedLyrics {
                 val text = runCatching {
                     if (type == 2) String(raw, Charsets.UTF_16) else String(raw, Charsets.UTF_8)
                 }.getOrNull() ?: return null
-                return text.trim().ifBlank { null }?.let { LyricsContent.fromText(it) }
+                return text.trim().ifBlank { null }
             }
             cursor++
         }

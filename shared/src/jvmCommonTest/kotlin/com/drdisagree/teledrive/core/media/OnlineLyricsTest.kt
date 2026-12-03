@@ -180,6 +180,57 @@ class OnlineLyricsTest {
         )
     }
 
+    // ---- vc200 Item 3: tag identity preference ----
+
+    @Test
+    fun tagIdentityReplacesFilenameDerivedTrackAndArtist() {
+        val derived = LyricsQuery.fromFileName("01 - Wrong Name - Garbage Title.mp3", 269_000)
+        val preferred = derived.withTagIdentity(TagIdentity("Yellow", "Coldplay"))
+        assertEquals(LyricsQuery("Yellow", "Coldplay", 269), preferred)
+    }
+
+    @Test
+    fun tagIdentityFillsOnlyTheFieldsItCarries() {
+        val derived = LyricsQuery("Filename Title", "Filename Artist", 100)
+        assertEquals(
+            LyricsQuery("Tag Title", "Filename Artist", 100),
+            derived.withTagIdentity(TagIdentity(title = "Tag Title"))
+        )
+        assertEquals(
+            LyricsQuery("Filename Title", "Tag Artist", 100),
+            derived.withTagIdentity(TagIdentity(artist = "Tag Artist"))
+        )
+        assertEquals(derived, derived.withTagIdentity(TagIdentity()))
+        assertEquals(derived, derived.withTagIdentity(null))
+        assertEquals(derived, derived.withTagIdentity(TagIdentity("  ", "")))
+    }
+
+    // ---- vc200 Item 3: lookup observability (a field log must prove invocation) ----
+
+    @Test
+    fun lookupLogsStartCandidateCountsAndOutcome() = runBlocking {
+        val lines = mutableListOf<String>()
+        val previousSink = com.drdisagree.teledrive.core.common.SafeLog.sink
+        com.drdisagree.teledrive.core.common.SafeLog.sink =
+            com.drdisagree.teledrive.core.common.LogSink { _, tag, message, _ ->
+                if (tag == OnlineLyricsLookup.TAG) lines += message
+            }
+        try {
+            val source = FakeSource { LrcLibLyricsParser.parseSearchResponse(searchJson) }
+            OnlineLyricsLookup(InMemoryOnlineLyricsCache(), listOf(source))
+                .lookup(LyricsQuery("Yellow", "Coldplay", 270))
+            val noMatchSource = FakeSource { emptyList() }
+            OnlineLyricsLookup(InMemoryOnlineLyricsCache(), listOf(noMatchSource))
+                .lookup(LyricsQuery("Nope", "Nobody"))
+        } finally {
+            com.drdisagree.teledrive.core.common.SafeLog.sink = previousSink
+        }
+        assertTrue(lines.any { it.startsWith("lookup start") && it.contains("track='Yellow'") })
+        assertTrue(lines.any { it.contains("candidates=2") })
+        assertTrue(lines.any { it.startsWith("lookup outcome=Found") && it.contains("LRCLIB") })
+        assertTrue(lines.any { it == "lookup outcome=NoMatch" })
+    }
+
     // ---- cache key + hit logic ----
 
     @Test

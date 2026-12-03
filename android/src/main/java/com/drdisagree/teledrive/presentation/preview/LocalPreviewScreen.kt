@@ -190,6 +190,17 @@ fun LocalPreviewScreen(
                             }
                         }
                     },
+                    // vc200 Item 8: this route previously called
+                    // MediaPlayer with the default allowBackgroundPlayback
+                    // = false — the Settings toggle never reached it.
+                    allowBackgroundPlayback = localPrefs.backgroundPlayback,
+                    onBackgroundPlaybackChange = { enabled ->
+                        localScope.launch {
+                            settingsRepository.update {
+                                it.copy(backgroundPlayback = enabled)
+                            }
+                        }
+                    },
                     session = playerSession
                 )
 

@@ -1,5 +1,7 @@
 package com.drdisagree.teledrive.core.archive
 
+import com.drdisagree.teledrive.core.media.TagIdentity
+
 /**
  * Reads the EMBEDDED LYRICS of one audio entry through a [ZipEntryRangeReader]
  * (vc189, Note 37 lyrics leg, on the Note 36 tag-read path): the lyrics live
@@ -40,6 +42,26 @@ object EmbeddedLyricsParser {
             head.contentEquals(FLAC_MAGIC) -> flacLyrics(reader)
             head.size >= 4 -> mp4Lyrics(reader)
             else -> null
+        }
+    }
+
+    /**
+     * vc200 Item 3: the tag identity (ID3v2 TIT2/TPE1, Vorbis TITLE/ARTIST,
+     * MP4 ©nam/aART) from the same ranged tag reads as [extractLyrics] —
+     * the online lookup's query identity for an in-zip audio entry, so a
+     * tagged entry is no longer looked up under its entry name alone.
+     * An identity with both fields absent comes back as an empty
+     * [TagIdentity], never a fabricated one.
+     */
+    suspend fun extractTagIdentity(reader: ZipEntryRangeReader): TagIdentity {
+        val head = readRange(reader, 0, 4) ?: return TagIdentity()
+        return when {
+            head.size >= 3 && head[0] == 'I'.code.toByte() &&
+                head[1] == 'D'.code.toByte() && head[2] == '3'.code.toByte() ->
+                id3Identity(reader)
+            head.contentEquals(FLAC_MAGIC) -> flacIdentity(reader)
+            head.size >= 4 -> mp4Identity(reader)
+            else -> TagIdentity()
         }
     }
 
@@ -112,6 +134,54 @@ object EmbeddedLyricsParser {
         return null
     }
 
+    /** ID3 identity walk: the TIT2/TPE1 frames of the same tag [id3Lyrics] reads. */
+    private suspend fun id3Identity(reader: ZipEntryRangeReader): TagIdentity {
+        val header = readRange(reader, 0, 10) ?: return TagIdentity()
+        val major = header[3].toInt()
+        if (major != 3 && major != 4) return TagIdentity()
+        val tagSize = ((header[6].toInt() and 0x7F) shl 21) or
+            ((header[7].toInt() and 0x7F) shl 14) or
+            ((header[8].toInt() and 0x7F) shl 7) or
+            (header[9].toInt() and 0x7F)
+        if (tagSize <= 0 || tagSize > MAX_TAG_BYTES) return TagIdentity()
+        val tag = readRange(reader, 10, tagSize) ?: return TagIdentity()
+        var title: String? = null
+        var artist: String? = null
+        var pos = 0
+        while (pos + 10 <= tag.size && (title == null || artist == null)) {
+            val frameId = String(tag, pos, 4, Charsets.ISO_8859_1)
+            if (frameId.all { it == '\u0000' }) break
+            val frameSize = if (major == 4) {
+                ((tag[pos + 4].toInt() and 0x7F) shl 21) or
+                    ((tag[pos + 5].toInt() and 0x7F) shl 14) or
+                    ((tag[pos + 6].toInt() and 0x7F) shl 7) or
+                    (tag[pos + 7].toInt() and 0x7F)
+            } else {
+                u32be(tag, pos + 4).toInt()
+            }
+            if (frameSize < 0 || pos + 10 + frameSize > tag.size) break
+            when (frameId) {
+                "TIT2" -> if (title == null) title = decodePlainTextFrame(tag, pos + 10, frameSize)
+                "TPE1" -> if (artist == null) artist = decodePlainTextFrame(tag, pos + 10, frameSize)
+            }
+            pos += 10 + frameSize
+        }
+        return TagIdentity(title, artist)
+    }
+
+    /** A plain ID3 text frame (TIT2/TPE1): encoding byte, then the text. */
+    private fun decodePlainTextFrame(tag: ByteArray, offset: Int, size: Int): String? {
+        if (size < 2 || offset + size > tag.size) return null
+        val encoding = tag[offset].toInt()
+        val text = when (encoding) {
+            0 -> String(tag, offset + 1, size - 1, Charsets.ISO_8859_1)
+            1 -> String(tag, offset + 1, size - 1, Charsets.UTF_16)
+            2 -> String(tag, offset + 1, size - 1, Charsets.UTF_16BE)
+            else -> String(tag, offset + 1, size - 1, Charsets.UTF_8)
+        }
+        return text.trimEnd('\u0000').trim().ifBlank { null }
+    }
+
     /** USLT body: encoding(1) + language(3) + descriptor(null-terminated) + text. */
     private fun decodeId3TextFrame(tag: ByteArray, offset: Int, size: Int): String? {
         val encoding = tag[offset].toInt()
@@ -162,8 +232,39 @@ object EmbeddedLyricsParser {
         return null
     }
 
+    /** FLAC identity: TITLE/ARTIST of the same comment block [flacLyrics] reads. */
+    private suspend fun flacIdentity(reader: ZipEntryRangeReader): TagIdentity {
+        var position = 4L // past "fLaC"
+        repeat(MAX_BOXES_PER_LEVEL) {
+            val blockHeader = readRange(reader, position, 4) ?: return TagIdentity()
+            val isLast = blockHeader[0].toInt() and 0x80 != 0
+            val type = blockHeader[0].toInt() and 0x7F
+            val length = ((blockHeader[1].toInt() and 0xFF) shl 16) or
+                ((blockHeader[2].toInt() and 0xFF) shl 8) or
+                (blockHeader[3].toInt() and 0xFF)
+            if (length < 0 || length > MAX_TAG_BYTES) return TagIdentity()
+            if (type == 4) {
+                val block = readRange(reader, position + 4, length) ?: return TagIdentity()
+                val fields = vorbisCommentFields(block) ?: return TagIdentity()
+                return TagIdentity(
+                    title = fields["TITLE"]?.trim()?.ifBlank { null },
+                    artist = fields["ARTIST"]?.trim()?.ifBlank { null }
+                )
+            }
+            position += 4L + length
+            if (isLast) return TagIdentity()
+        }
+        return TagIdentity()
+    }
+
     /** Vorbis comment block: vendor length + vendor, count, then length-prefixed "KEY=value". */
     private fun vorbisCommentLyrics(block: ByteArray): String? {
+        val fields = vorbisCommentFields(block) ?: return null
+        return fields["LYRICS"]?.ifBlank { null }
+    }
+
+    /** All fields of a Vorbis comment block (first value per upper-cased key wins). */
+    private fun vorbisCommentFields(block: ByteArray): Map<String, String>? {
         var cursor = 0
         fun nextLengthPrefixed(): ByteArray? {
             if (cursor + 4 > block.size) return null
@@ -178,17 +279,21 @@ object EmbeddedLyricsParser {
         if (cursor + 4 > block.size) return null
         val count = u32le(block, cursor)
         cursor += 4
+        val fields = mutableMapOf<String, String>()
         var index = 0L
         while (index < count) {
-            val entry = nextLengthPrefixed() ?: return null
+            // A malformed trailing entry keeps the fields already read;
+            // only a broken block header (above) is a hard failure.
+            val entry = nextLengthPrefixed() ?: return fields.takeIf { it.isNotEmpty() }
             val text = String(entry, Charsets.UTF_8)
             val equals = text.indexOf('=')
-            if (equals > 0 && text.substring(0, equals).equals("LYRICS", ignoreCase = true)) {
-                return text.substring(equals + 1).ifBlank { null }
+            if (equals > 0) {
+                val key = text.substring(0, equals).uppercase()
+                if (key !in fields) fields[key] = text.substring(equals + 1)
             }
             index++
         }
-        return null
+        return fields
     }
 
     // ---- MP4 ©lyr ----
@@ -232,6 +337,39 @@ object EmbeddedLyricsParser {
             if (position >= limit) return null
         }
         return null
+    }
+
+    /** MP4 identity: the ©nam / aART items beside the ©lyr item [mp4Lyrics] reads. */
+    private suspend fun mp4Identity(reader: ZipEntryRangeReader): TagIdentity {
+        val moov = findChild(reader, 0, reader.sizeBytes, "moov") ?: return TagIdentity()
+        val udta = findChild(reader, moov.contentStart, moov.contentSize, "udta")
+            ?: return TagIdentity()
+        val meta = findChild(reader, udta.contentStart, udta.contentSize, "meta")
+            ?: return TagIdentity()
+        val ilst = findChild(reader, meta.contentStart + 4, meta.contentSize - 4, "ilst")
+            ?: return TagIdentity()
+        var title: String? = null
+        var artist: String? = null
+        var position = ilst.contentStart
+        val limit = ilst.contentStart + ilst.contentSize
+        repeat(MAX_BOXES_PER_LEVEL) {
+            if (title != null && artist != null) return TagIdentity(title, artist)
+            val box = readBox(reader, position, limit) ?: return TagIdentity(title, artist)
+            if (box.type == "©nam" || box.type == "aART") {
+                val data = findChild(reader, box.contentStart, box.contentSize, "data")
+                if (data != null && data.contentSize > 8 && data.contentSize <= MAX_TAG_BYTES) {
+                    val payload = readRange(
+                        reader, data.contentStart + 8, (data.contentSize - 8).toInt()
+                    )
+                    val text = payload?.let { String(it, Charsets.UTF_8) }
+                        ?.trimEnd('\u0000')?.trim()?.ifBlank { null }
+                    if (box.type == "©nam") title = text else artist = text
+                }
+            }
+            position = box.contentStart + box.contentSize
+            if (position >= limit) return TagIdentity(title, artist)
+        }
+        return TagIdentity(title, artist)
     }
 
     private suspend fun mp4Lyrics(reader: ZipEntryRangeReader): String? {

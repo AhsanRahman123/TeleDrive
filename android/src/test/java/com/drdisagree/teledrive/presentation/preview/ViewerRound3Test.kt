@@ -202,18 +202,225 @@ class ViewerRound3Test {
         // Pinching x2 with the fingers at (750, 1000) must move the offset
         // by exactly what the double-tap handler computes for the same
         // focus: (centre - tap) x (target - 1), clamped.
-        val step = pdfGestureStep(
+        // vc200 Item 4: this used to be ONE event with zoom = 2f. A
+        // single event may now spend at most PDF_PINCH_MAX_EVENT_ZOOM
+        // (a larger one-event ratio is a span artefact, not finger
+        // motion — see pdfEventZoom), so the x2 pinch arrives as the
+        // two-event stream a real pinch produces (1.5 x 4/3). Anchored
+        // steps about a fixed centroid compose multiplicatively, so
+        // the landed offset must still equal the double-tap formula
+        // exactly — the property this test exists to pin is unchanged.
+        val centroid = Offset(750f, 1000f)
+        val first = pdfGestureStep(
             scale = 1f,
             offset = Offset.Zero,
-            event = pdfEvent(pressed = 2, prev = 2, zoom = 2f, centroid = Offset(750f, 1000f)),
+            event = pdfEvent(pressed = 2, prev = 2, zoom = 1.5f, centroid = centroid),
             viewport = pdfViewport
         )
-        assertEquals(2f, step.scale, 0f)
+        assertTrue(first.spendsDrag)
+        val step = pdfGestureStep(
+            scale = first.scale,
+            offset = first.offset,
+            event = pdfEvent(pressed = 2, prev = 2, zoom = 4f / 3f, centroid = centroid),
+            viewport = pdfViewport
+        )
+        assertEquals(2f, step.scale, 0.0001f)
         assertEquals(
             clampPdfOffset(Offset((500f - 750f) * (2f - 1f), 0f), 2f, pdfViewport),
             step.offset
         )
         assertTrue(step.spendsDrag)
+    }
+
+    // ---- vc200 Item 4: pdfEventZoom (deadband + per-event clamp) ----
+
+    @Test
+    fun `pdf event zoom deadbands span jitter and clamps artefacts`() {
+        // Sub-deadband jitter spends no zoom at all.
+        assertEquals(1f, pdfEventZoom(1.002f), 0f)
+        assertEquals(1f, pdfEventZoom(0.998f), 0f)
+        assertEquals(1f, pdfEventZoom(1f), 0f)
+        // Genuine per-event ratios pass through untouched.
+        assertEquals(1.2f, pdfEventZoom(1.2f), 0.0001f)
+        assertEquals(0.85f, pdfEventZoom(0.85f), 0.0001f)
+        // One-event artefacts are bounded to one plausible step.
+        assertEquals(PDF_PINCH_MAX_EVENT_ZOOM, pdfEventZoom(6f), 0f)
+        assertEquals(1f / PDF_PINCH_MAX_EVENT_ZOOM, pdfEventZoom(0.1f), 0.0001f)
+        // Degenerate ratios spend nothing instead of poisoning the scale.
+        assertEquals(1f, pdfEventZoom(0f), 0f)
+        assertEquals(1f, pdfEventZoom(-2f), 0f)
+    }
+
+    @Test
+    fun `pdf pinch gain is proportional over a synthetic event stream`() {
+        // Forty honest events of 1.03 must land on 1.03^40 — the span
+        // ratio the fingers actually travelled, never a multiple of it
+        // (the vc194 race multiplied raw per-event ratios, artefacts
+        // included, straight into the scale).
+        var scale = 1f
+        var offset = Offset.Zero
+        repeat(40) {
+            val step = pdfGestureStep(
+                scale = scale,
+                offset = offset,
+                event = pdfEvent(pressed = 2, prev = 2, zoom = 1.03f),
+                viewport = pdfViewport
+            )
+            scale = step.scale
+            offset = step.offset
+        }
+        val expected = Math.pow(1.03, 40.0).toFloat()
+        assertEquals(expected, scale, 0.01f)
+        assertTrue(scale < expected * 1.5f)
+        // Centroid never moved and started at the centre: no drift.
+        assertEquals(Offset.Zero, offset)
+    }
+
+    @Test
+    fun `pdf pinch jitter stream never accumulates scale`() {
+        // High-polling-rate span jitter is zero-mean; with the deadband
+        // it must leave the scale at exactly 1 forever (before vc200
+        // each 1.002 was multiplied in permanently — the slow race).
+        var scale = 1f
+        var offset = Offset.Zero
+        repeat(200) { i ->
+            val step = pdfGestureStep(
+                scale = scale,
+                offset = offset,
+                event = pdfEvent(
+                    pressed = 2,
+                    prev = 2,
+                    zoom = if (i % 2 == 0) 1.002f else 0.998f
+                ),
+                viewport = pdfViewport
+            )
+            scale = step.scale
+            offset = step.offset
+        }
+        assertEquals(1f, scale, 0f)
+        assertEquals(Offset.Zero, offset)
+    }
+
+    @Test
+    fun `pdf single artefact event cannot throw the scale`() {
+        // One 6x span artefact amid an honest 1.05 stream contributes
+        // at most the per-event clamp, not its own ratio.
+        var scale = 1f
+        var offset = Offset.Zero
+        fun stream(zoom: Float) {
+            val step = pdfGestureStep(
+                scale = scale,
+                offset = offset,
+                event = pdfEvent(pressed = 2, prev = 2, zoom = zoom),
+                viewport = pdfViewport
+            )
+            scale = step.scale
+            offset = step.offset
+        }
+        repeat(12) { stream(1.05f) }
+        stream(6f)
+        repeat(12) { stream(1.05f) }
+        val honest = Math.pow(1.05, 24.0).toFloat()
+        assertEquals(honest * PDF_PINCH_MAX_EVENT_ZOOM, scale, 0.05f)
+        assertTrue(scale < honest * 2f)
+    }
+
+    @Test
+    fun `pdf centroid fixed point holds across a moving pinch stream`() {
+        // The layer transform model (as in TextPinchTest): the content
+        // point under the centroid before each event must land on
+        // centroid + pan after it, event after event — the vc194
+        // "visible region migrates while the fingers stay put" fault
+        // is this property failing (there, via the column scrolling
+        // under the layer; the handler now locks that out, and this
+        // pins the step-level half of the property).
+        fun contentAt(screen: Offset, scale: Float, offset: Offset): Offset =
+            pdfCentre + (screen - pdfCentre - offset) / scale
+        fun screenOf(content: Offset, scale: Float, offset: Offset): Offset =
+            pdfCentre + (content - pdfCentre) * scale + offset
+
+        var scale = 1.2f
+        var offset = Offset(30f, -40f)
+        var centroid = Offset(620f, 880f)
+        val zooms = listOf(1.05f, 1.08f, 0.97f, 1.12f, 1.04f, 0.95f, 1.1f, 1.06f)
+        for (zoom in zooms) {
+            val pan = Offset(14f, -9f)
+            val before = contentAt(centroid, scale, offset)
+            val step = pdfGestureStep(
+                scale = scale,
+                offset = offset,
+                event = pdfEvent(
+                    pressed = 2,
+                    prev = 2,
+                    zoom = zoom,
+                    pan = pan,
+                    centroid = centroid
+                ),
+                viewport = pdfViewport
+            )
+            val after = screenOf(before, step.scale, step.offset)
+            assertEquals(centroid.x + pan.x, after.x, 0.5f)
+            assertEquals(centroid.y + pan.y, after.y, 0.5f)
+            scale = step.scale
+            offset = step.offset
+            centroid += pan
+        }
+    }
+
+    @Test
+    fun `pdf no event stream can push the offset past the clamp bound`() {
+        var scale = 3f
+        var offset = Offset.Zero
+        val maxX = pdfViewport.width * (3f - 1f) / 2f
+        val maxY = pdfViewport.height * (3f - 1f) / 2f
+        val pans = listOf(
+            Offset(10000f, 0f), Offset(0f, 10000f), Offset(-10000f, -10000f),
+            Offset(5000f, -8000f), Offset(-9999f, 12345f)
+        )
+        for (pan in pans) {
+            val step = pdfGestureStep(
+                scale = scale,
+                offset = offset,
+                event = pdfEvent(pressed = 2, prev = 2, pan = pan),
+                viewport = pdfViewport
+            )
+            assertTrue(kotlin.math.abs(step.offset.x) <= maxX)
+            assertTrue(kotlin.math.abs(step.offset.y) <= maxY)
+            offset = step.offset
+        }
+    }
+
+    @Test
+    fun `pdf release events change nothing by themselves`() {
+        // The lift-off artefact (vc194 snap on release): the last
+        // two-finger event's span collapse is bounded by pdfEventZoom,
+        // and the 2-to-1 transition itself — even carrying a huge
+        // artefact zoom and pan — is a pure no-op, so ending the
+        // gesture cannot move the view.
+        val start = pdfGestureStep(
+            scale = 4f,
+            offset = Offset(120f, -300f),
+            event = pdfEvent(
+                pressed = 1,
+                prev = 2,
+                zoom = 0.2f,
+                pan = Offset(-450f, 300f),
+                centroid = Offset(900f, 1900f)
+            ),
+            viewport = pdfViewport
+        )
+        assertEquals(4f, start.scale, 0f)
+        assertEquals(Offset(120f, -300f), start.offset)
+        assertFalse(start.spendsDrag)
+        // And a bounded final two-finger event moves at most one
+        // plausible step out, never "most of the way back to fit".
+        val last = pdfGestureStep(
+            scale = 4f,
+            offset = Offset(120f, -300f),
+            event = pdfEvent(pressed = 2, prev = 2, zoom = 0.2f),
+            viewport = pdfViewport
+        )
+        assertEquals(4f / PDF_PINCH_MAX_EVENT_ZOOM, last.scale, 0.001f)
     }
 
     @Test

@@ -832,6 +832,65 @@ class DragSelectPointerTest {
     }
 
     @Test
+    fun `touch long press on a selected bottom row then drag up paints rows OFF symmetrically`() {
+        // vc200 Item 10b: reverse drag-unselect in the upward direction — the
+        // anchor is the BOTTOM row and the finger drags up. Mechanics must be
+        // identical to the select case and to the downward erase case: every
+        // crossed row paints OFF, rows never crossed stay selected. The
+        // harness rows carry the touch-guarded (no-op) long-click that Files
+        // rows, Gallery album cards and — after the vc200 fix — Gallery media
+        // rows use on touch platforms, so the row's own click handling cannot
+        // flip the anchor before the drag reads isSelected(anchor).
+        val selectedState = mutableStateOf(setOf(0, 1, 2, 3))
+        val paintHistory = mutableListOf<Set<Int>>()
+        touchGridHarness("touch-erase-up-grid", selectedState, paintHistory)
+
+        rule.onNodeWithTag("touch-erase-up-grid").performTouchInput {
+            // Anchor on row 3 (centre y=210, selected -> shouldSelect=false).
+            down(Offset(90f, 210f))
+            advanceEventTime(1_000)
+            // Drag up over rows 2 and 1 (row 1 centre y=90): range 1..3 erases,
+            // row 0 was never crossed and stays selected.
+            moveBy(Offset(0f, -120f))
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals(setOf(0), selectedState.value)
+    }
+
+    @Test
+    fun `touch erase drag reversal mid-drag restores rows that leave the range to their snapshot state`() {
+        // vc200 Item 10b: direction reversal during an UNSELECT drag. Rows are
+        // painted from snapshot - provisionalRange (the VMs' extendRangeSelection
+        // over the start-of-gesture base), never toggled, so a row that leaves
+        // the range on retreat returns to its snapshot state — here, selected.
+        val selectedState = mutableStateOf(setOf(0, 1, 2, 3))
+        val paintHistory = mutableListOf<Set<Int>>()
+        touchGridHarness("touch-erase-reversal-grid", selectedState, paintHistory)
+
+        rule.onNodeWithTag("touch-erase-reversal-grid").performTouchInput {
+            // Anchor on row 0 (centre y=30, selected -> erase drag).
+            down(Offset(90f, 30f))
+            advanceEventTime(1_000)
+            // Drag down to row 3 (y=210): the whole block paints OFF.
+            moveBy(Offset(0f, 180f))
+            // Reverse back up to row 1 (y=90): rows 2 and 3 leave the range and
+            // must be RESTORED to selected, not left toggled off.
+            moveBy(Offset(0f, -120f))
+            up()
+        }
+        rule.waitForIdle()
+        val sequence = paintHistory.fold(listOf<Set<Int>>()) { acc, value ->
+            if (acc.lastOrNull() == value) acc else acc + listOf(value)
+        }
+        assertEquals(
+            listOf(setOf(1, 2, 3), emptySet(), setOf(2, 3)),
+            sequence
+        )
+        assertEquals(setOf(2, 3), selectedState.value)
+    }
+
+    @Test
     fun `touch long press on an unselected row fills to the nearest selected neighbour`() {
         // Endpoint fill: row 0 is already selected; a long-press (no slide) on
         // row 2 fills the closed interval 0..2 in one gesture.
