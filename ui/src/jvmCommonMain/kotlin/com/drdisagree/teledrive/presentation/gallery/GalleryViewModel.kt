@@ -46,6 +46,7 @@ import com.drdisagree.teledrive.domain.usecase.MakeAvailableOfflineUseCase
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.common.ListPosition
 import com.drdisagree.teledrive.presentation.components.GridZoomLevel
+import com.drdisagree.teledrive.presentation.components.extremesFillIds
 import com.drdisagree.teledrive.presentation.components.MAX_GRID_COLUMNS
 import com.drdisagree.teledrive.presentation.components.MIN_GRID_COLUMNS
 import com.drdisagree.teledrive.presentation.components.SelectionCapabilities
@@ -899,6 +900,39 @@ class GalleryViewModel(
 
     fun endRangeSelection() {
         rangeBase = null
+    }
+
+    /**
+     * The range-fill button for media (vc202 W5): the complete closed range
+     * between the selection's extremes over the repository's full ordered id
+     * list for the current spec — the same fix as Files. The vc200 button
+     * resolved ids through `media.peek`, which returns null for items in
+     * never-loaded pages (and for the day-header rows interleaved in the
+     * paging list), so a fill could skip items. Id space has no loading
+     * state: the fill is deterministic, add-only and idempotent, committed
+     * through the same range-session state as a drag fill.
+     */
+    fun fillSelectionBetweenExtremes() {
+        viewModelScope.launch {
+            val fill = extremesFillIds(
+                orderedIds = fileRepository.fileIds(spec.first()),
+                selectedIds = selection.value
+            ) ?: return@launch
+            startRangeSelection()
+            extendRangeSelection(fill, shouldSelect = true)
+            endRangeSelection()
+        }
+    }
+
+    /** The range-fill button for the albums list: same contract, album ids. */
+    fun fillAlbumSelectionBetweenExtremes() {
+        val fill = extremesFillIds(
+            orderedIds = uiState.value.albums.mapNotNull { it.folderId },
+            selectedIds = albumSelection.value
+        ) ?: return
+        startAlbumRangeSelection()
+        extendAlbumRangeSelection(fill, shouldSelect = true)
+        endAlbumRangeSelection()
     }
 
     suspend fun childFolders(parentId: String?): List<DriveFolder> =

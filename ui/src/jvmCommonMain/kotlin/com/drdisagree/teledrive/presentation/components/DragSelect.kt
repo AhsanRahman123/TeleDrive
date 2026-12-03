@@ -234,6 +234,27 @@ private fun dragSelect(
 
             var selectionStarted = false
             var gestureCompleted = false
+            // vc202 W5: snapshot restore (the cancel path in the finally block)
+            // may fire ONLY on a genuine cancel — the gesture coroutine itself
+            // being cancelled. That is the ONLY cancel signal this project's
+            // Compose offers: PointerEventType (Compose Multiplatform 1.12.0 /
+            // AndroidX BOM 2026.09.00) has no Cancel member (its members are
+            // Unknown, Press, Release, Move, Enter, Exit, Scroll), and a
+            // system cancel — Android ACTION_CANCEL, the node leaving the
+            // composition, focus loss — reaches pointerInput code as
+            // PointerInputModifierNode.onCancelPointerInput(), which for the
+            // suspending node behind pointerInput/awaitEachGesture cancels
+            // the handler coroutine, so awaitPointerEvent below throws
+            // CancellationException into the catch that sets this flag. The vc200
+            // loop treated ANY exit without a seen release as a cancel: an
+            // event batch that did not contain the drag pointer broke the loop
+            // and the finally block restored the drag-start snapshot, so on
+            // device a whole slide-paint (select OR unselect) visibly painted
+            // during the hold and then reverted on lift — the anchor row
+            // toggled back and the count bounced. A vanished pointer (an event
+            // batch with nothing pressed and no change for our pointer) now
+            // COMMITS the painted state, exactly like a release.
+            var gestureCancelled = false
             try {
                 var anchor = currentIndexAt(down.position)
                 currentOnStart()
@@ -328,6 +349,12 @@ private fun dragSelect(
 
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
+                    // No cancel check belongs here: a genuine system cancel
+                    // (call overlay, gesture navigation, window focus loss)
+                    // never arrives as an event — it cancels this coroutine
+                    // and lands in the CancellationException catch below,
+                    // which is the one mid-drag exit that restores the
+                    // snapshot; see gestureCancelled's note above.
                     // Scroll ownership + multi-touch rule: once a drag is running,
                     // every OTHER pointer's changes are fully consumed and ignored.
                     // A second finger can therefore never reach a row's click
@@ -336,7 +363,20 @@ private fun dragSelect(
                     event.changes.forEach { change ->
                         if (change.id != down.id) change.consume()
                     }
-                    val change = event.changes.fastFirstOrNull { it.id == down.id } ?: break
+                    val change = event.changes.fastFirstOrNull { it.id == down.id }
+                    if (change == null) {
+                        // An event batch without our pointer (another pointer's
+                        // move, a hover/stylus batch) must not end the drag —
+                        // vc200 broke out here and the finally block mistook it
+                        // for a cancel. Only when NOTHING is pressed anymore has
+                        // our pointer vanished without a release event; that
+                        // commits the painted state like a release does.
+                        if (event.changes.none { it.pressed }) {
+                            gestureCompleted = true
+                            break
+                        }
+                        continue
+                    }
                     val released = !change.pressed
                     // The release position is painted only for callers that opt in via
                     // processReleasePosition (picker list, Storage Explorer, Trash).
@@ -386,14 +426,20 @@ private fun dragSelect(
                     }
                     autoScroll = edgeScrollAmount(change.position.y, size.height, maxScrollPx)
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                gestureCancelled = true
+                throw e
             } finally {
                 // Always release the selection/auto-scroll state if the pointer gesture is
-                // cancelled by focus changes, recomposition, or navigation. A gesture
-                // that did NOT complete normally (no release seen) is a CANCEL: the
-                // provisional range is discarded by re-applying an empty range onto
-                // the drag-start snapshot base the call sites hold, which restores
-                // the snapshot exactly, before the session is ended.
-                if (selectionStarted && !gestureCompleted) {
+                // cancelled by focus changes, recomposition, or navigation. ONLY a
+                // genuine cancel (this gesture's coroutine being cancelled — the
+                // onCancelPointerInput signal described at gestureCancelled)
+                // discards the provisional range: it is re-applied as an
+                // empty range onto the drag-start snapshot base the call sites hold,
+                // which restores the snapshot exactly, before the session is ended.
+                // Every other exit — release seen, or the pointer vanishing without
+                // one — commits the painted state (vc202 W5; see gestureCancelled).
+                if (selectionStarted && !gestureCompleted && gestureCancelled) {
                     currentOnRange(IntRange.EMPTY, activeShouldSelect)
                 }
                 autoScroll = 0f
@@ -528,17 +574,22 @@ private suspend fun AwaitPointerEventScope.awaitMouseDragStart(
 private suspend fun AwaitPointerEventScope.awaitLongPress(down: PointerInputChange): Boolean =
     try {
         withTimeout(viewConfiguration.longPressTimeoutMillis) {
-            var held = true
-            while (held) {
+            while (true) {
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 event.changes.forEach { change ->
                     if (change.id != down.id && change.type == PointerType.Touch) {
                         change.consume()
                     }
                 }
-                val change = event.changes.fastFirstOrNull { it.id == down.id }
-                held = change != null && change.pressed &&
+                // Only OUR pointer can end the wait: an event batch without it
+                // (another pointer landing, a hover batch) says nothing about
+                // this hold. vc200 ended the wait on any such batch
+                // (change == null -> held = false) and the gesture silently
+                // never started (vc202 W5).
+                val change = event.changes.fastFirstOrNull { it.id == down.id } ?: continue
+                val stillHeld = change.pressed &&
                         (change.position - down.position).getDistance() <= viewConfiguration.touchSlop
+                if (!stillHeld) break
             }
             false
         }
@@ -615,6 +666,55 @@ internal fun selectionExtremesFillRange(selected: Set<Int>): IntRange? {
 internal fun fillSelectionBetweenExtremes(selected: Set<Int>): Set<Int> {
     val range = selectionExtremesFillRange(selected) ?: return selected
     return selected + range.toSet()
+}
+
+/**
+ * The range-fill button's commit plan, in ID space (vc202 W5): the ids of the
+ * closed range between the extremes of [selectedIds] within [orderedIds] —
+ * every id from the lowest selected position to the highest, in list order,
+ * with NO skips — or null when fewer than two selected ids are present in the
+ * list (no range to fill). This is [selectionExtremesFillRange] over the
+ * surface's FULL ordered id list (the repository order the drag's index space
+ * is built from), NOT over the paging items currently loaded: the vc200
+ * button resolved ids through `LazyPagingItems.peek`, which returns null for
+ * items in pages that were never loaded, so a fill over an unloaded page
+ * silently dropped those items from the range — the middle item stayed
+ * unselected between two selected neighbours. Id space has no loading state,
+ * so the fill is deterministic: applying it is add-only, and applying it a
+ * second time plans exactly the already-filled range (idempotent).
+ */
+internal fun extremesFillIds(orderedIds: List<String>, selectedIds: Set<String>): List<String>? {
+    var lower = Int.MAX_VALUE
+    var upper = Int.MIN_VALUE
+    orderedIds.forEachIndexed { index, id ->
+        if (id in selectedIds) {
+            if (index < lower) lower = index
+            if (index > upper) upper = index
+        }
+    }
+    if (lower == Int.MAX_VALUE || lower == upper) return null
+    return orderedIds.subList(lower, upper + 1)
+}
+
+/**
+ * The Files range-fill commit plan: [extremesFillIds] generalised to Files'
+ * combined index space (folders first, then files offset by the folder
+ * count — the exact mapping FilesContent's drag onRange uses). Returns the
+ * (folderIds, fileIds) of the closed range between the selection's extremes,
+ * or null when the combined selection has fewer than two items. Add-only and
+ * idempotent for the same reasons as [extremesFillIds].
+ */
+internal fun extremesFillSelection(
+    orderedFolderIds: List<String>,
+    orderedFileIds: List<String>,
+    selectedFolderIds: Set<String>,
+    selectedFileIds: Set<String>
+): Pair<List<String>, List<String>>? {
+    val ordered = orderedFolderIds + orderedFileIds
+    val selected = selectedFolderIds + selectedFileIds
+    val fill = extremesFillIds(ordered, selected) ?: return null
+    val folderIdSet = orderedFolderIds.toSet()
+    return fill.filter { it in folderIdSet } to fill.filter { it !in folderIdSet }
 }
 
 /** The committed selection as a set of indices, probed through [isSelected]. */

@@ -226,6 +226,83 @@ class DragSelectStateLogicTest {
         assertEquals(emptySet<Int>(), fillSelectionBetweenExtremes(emptySet()))
     }
 
+    // ------------------------------------- range-fill button, ID space (vc202)
+
+    @Test
+    fun `extremes fill ids - closed range between the extremes has no skips`() {
+        // The vc200 failure shape: endpoints selected, a middle item left
+        // unselected. In ID space the plan is the full ordered slice between
+        // the extremes — every id in between, including ones a paging list
+        // has not loaded (peek-based planning dropped exactly those).
+        val ordered = listOf("a", "b", "c", "d", "e")
+        assertEquals(listOf("a", "b", "c", "d"), extremesFillIds(ordered, setOf("a", "d")))
+        assertEquals(listOf("b", "c", "d", "e"), extremesFillIds(ordered, setOf("b", "e")))
+    }
+
+    @Test
+    fun `extremes fill ids - idempotent, a filled range plans itself`() {
+        val ordered = listOf("a", "b", "c", "d", "e")
+        val first = extremesFillIds(ordered, setOf("a", "d"))!!
+        // After committing the first fill the selection is the filled set;
+        // planning again must return the identical slice (tapping the button
+        // twice changes nothing the second time).
+        val second = extremesFillIds(ordered, first.toSet())
+        assertEquals(first, second)
+        assertEquals(setOf("a", "b", "c", "d"), first.toSet())
+    }
+
+    @Test
+    fun `extremes fill ids - fewer than two selected in the list has no range`() {
+        val ordered = listOf("a", "b", "c")
+        assertNull(extremesFillIds(ordered, emptySet()))
+        assertNull(extremesFillIds(ordered, setOf("b")))
+        // A selected id that is not in this list at all cannot bound a range.
+        assertNull(extremesFillIds(ordered, setOf("b", "elsewhere")))
+    }
+
+    @Test
+    fun `extremes fill ids - interior selections do not narrow the extremes`() {
+        val ordered = listOf("a", "b", "c", "d", "e", "f")
+        assertEquals(
+            listOf("a", "b", "c", "d", "e"),
+            extremesFillIds(ordered, setOf("a", "c", "e"))
+        )
+    }
+
+    @Test
+    fun `extremes fill selection - files combined space splits folders and files`() {
+        // Files index space: folders first, then files. Extremes can sit in
+        // either list; the plan returns each side's ids in order.
+        val plan = extremesFillSelection(
+            orderedFolderIds = listOf("folder-0", "folder-1"),
+            orderedFileIds = listOf("file-0", "file-1", "file-2"),
+            selectedFolderIds = setOf("folder-1"),
+            selectedFileIds = setOf("file-1")
+        )
+        assertEquals(listOf("folder-1") to listOf("file-0", "file-1"), plan)
+    }
+
+    @Test
+    fun `extremes fill selection - fill inside one side only, and no range below two`() {
+        assertEquals(
+            emptyList<String>() to listOf("file-0", "file-1", "file-2"),
+            extremesFillSelection(
+                orderedFolderIds = listOf("folder-0"),
+                orderedFileIds = listOf("file-0", "file-1", "file-2"),
+                selectedFolderIds = emptySet(),
+                selectedFileIds = setOf("file-0", "file-2")
+            )
+        )
+        assertNull(
+            extremesFillSelection(
+                orderedFolderIds = listOf("folder-0"),
+                orderedFileIds = listOf("file-0"),
+                selectedFolderIds = setOf("folder-0"),
+                selectedFileIds = emptySet()
+            )
+        )
+    }
+
     // -------------------------------------------------------------- snapshot
 
     @Test

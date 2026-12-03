@@ -214,7 +214,6 @@ import com.drdisagree.teledrive.presentation.components.keyboardCollectionItem
 import com.drdisagree.teledrive.presentation.components.liftedTopAppBarColors
 import com.drdisagree.teledrive.presentation.components.pinchZoom
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
-import com.drdisagree.teledrive.presentation.components.selectionExtremesFillRange
 import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollection
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
@@ -763,62 +762,26 @@ fun GalleryScreen(
                                 }
                             )
                         }
-                        // vc200 Item 10a: range-fill button — the same header
-                        // pattern as Files. It fills the closed interval
-                        // between the committed selection's extremes through
-                        // the same range-session state the drag uses
-                        // (start -> extend -> end), with the index<->id
-                        // mapping of the surface that owns the selection:
-                        // the albums list when an album selection is active,
-                        // otherwise the media list/grid's mediaIdAt mapping
-                        // (day-header rows resolve to null and are skipped,
-                        // exactly as the drag's onRange skips them).
+                        // Range-fill button — the same header pattern as
+                        // Files. The commit lives in the VM (vc202 W5): the
+                        // fill is planned in ID space over the full ordered
+                        // id list of the surface that owns the selection
+                        // (the albums list when an album selection is
+                        // active, otherwise the media query's ids) and
+                        // committed through the same range-session state
+                        // the drag uses — complete, no skips, add-only,
+                        // idempotent. (vc200 planned it here over
+                        // `media.peek`, which silently dropped items in
+                        // never-loaded paging pages from the range.)
                         // Disabled below two selected items.
                         TooltipIconButton(
                             tooltip = stringResource(Res.string.common_select_range),
                             enabled = state.selectionCount >= 2,
                             onClick = {
                                 if (state.albumSelection.isNotEmpty()) {
-                                    val selectedIndices = state.albums.indices.filterTo(
-                                        mutableSetOf()
-                                    ) { index ->
-                                        state.albums[index].folderId
-                                            ?.let(state.albumSelection::contains) == true
-                                    }
-                                    val fillRange =
-                                        selectionExtremesFillRange(selectedIndices)
-                                    if (fillRange != null) {
-                                        viewModel.startAlbumRangeSelection()
-                                        viewModel.extendAlbumRangeSelection(
-                                            fillRange.mapNotNull {
-                                                state.albums.getOrNull(it)?.folderId
-                                            },
-                                            shouldSelect = true
-                                        )
-                                        viewModel.endAlbumRangeSelection()
-                                    }
+                                    viewModel.fillAlbumSelectionBetweenExtremes()
                                 } else {
-                                    val selectedIndices = mutableSetOf<Int>()
-                                    for (index in 0 until media.itemCount) {
-                                        val item = media.peek(index)
-                                            as? GalleryListItem.Media ?: continue
-                                        if (item.file.id in state.selection) {
-                                            selectedIndices += index
-                                        }
-                                    }
-                                    val fillRange =
-                                        selectionExtremesFillRange(selectedIndices)
-                                    if (fillRange != null) {
-                                        viewModel.startRangeSelection()
-                                        viewModel.extendRangeSelection(
-                                            fillRange.mapNotNull { index ->
-                                                (media.peek(index)
-                                                    as? GalleryListItem.Media)?.file?.id
-                                            },
-                                            shouldSelect = true
-                                        )
-                                        viewModel.endRangeSelection()
-                                    }
+                                    viewModel.fillSelectionBetweenExtremes()
                                 }
                             }
                         ) {
