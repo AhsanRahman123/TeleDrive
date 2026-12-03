@@ -51,6 +51,17 @@ package com.drdisagree.teledrive.presentation.preview
  * base-zoom independent in SPEED as well. 2x per second sits a
  * little above the old slow case (~1.5x/s) and five times below the
  * old fast case (~10x/s): the neutral middle Pranto asked for.
+ *
+ * vc203 Note 9 (supersedes the RATE VALUE above; the law and the
+ * plumbing are unchanged): on device, the uniform 2.0x/s still read
+ * as TOO SLOW — uniformly, on every picture. Pranto's spec is
+ * unchanged (one consistent, smooth, middle speed for every
+ * picture), so only the constant moves up: the geometric middle of
+ * the old slow case (~1.5x/s) and the old fast case (~10x/s) is
+ * sqrt(1.5 x 10) ≈ 3.87x/s, so the rate is now 3.9x/s — the middle
+ * in the multiplicative space this law lives in (the arithmetic
+ * middle, ~5.75x/s, would sit far closer in feel to the too-fast
+ * case, because perceived zoom speed is multiplicative).
  * The fraction helpers stay for the bound checks and the tests
  * that pin the vc200 space; the hold loop's travel itself is
  * [buttonZoomTargetUserZoom]. The vc191 fraction-linear travel
@@ -138,12 +149,14 @@ internal fun holdZoomUserZoomForFraction(zoomFraction: Float, maxUserZoom: Float
  * vc202 Note 13 — the button-zoom rate in screen terms: one second
  * of holding multiplies the user zoom by this factor (or divides,
  * zooming out), for every picture regardless of shape or size.
- * Chosen as the neutral middle of the old picture-dependent range
- * (~1.5x/s for portrait screenshots up to ~10x/s for landscape
- * wallpapers): a little faster than the slow case, nowhere near
- * the fast case.
+ * vc203 Note 9: the value is the geometric middle of the old
+ * picture-dependent range (~1.5x/s for portrait screenshots up to
+ * ~10x/s for landscape wallpapers), sqrt(1.5 x 10) ≈ 3.87 — the
+ * 2.0x/s vc202 shipped sat below that middle and read as uniformly
+ * too slow on device. Only this constant changed; the
+ * multiplicative law, the tick and the tap step are untouched.
  */
-internal const val HOLD_ZOOM_FACTOR_PER_SECOND = 2.0f
+internal const val HOLD_ZOOM_FACTOR_PER_SECOND = 3.9f
 
 /** vc202 Note 13 — the multiplicative user-zoom step of one [tickMs] hold tick. */
 internal fun buttonZoomStepFactor(tickMs: Long = HOLD_ZOOM_TICK_MS): Float {

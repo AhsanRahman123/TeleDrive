@@ -50,7 +50,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Replay
-import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MyLocation
@@ -131,8 +132,6 @@ import com.drdisagree.teledrive.resources.player_subtitles
 import com.drdisagree.teledrive.resources.player_subtitles_off
 import com.drdisagree.teledrive.resources.player_track
 import com.drdisagree.teledrive.resources.player_unmute
-import com.drdisagree.teledrive.resources.preview_back_10_seconds
-import com.drdisagree.teledrive.resources.preview_forward_10_seconds
 import com.drdisagree.teledrive.resources.player_lyrics
 import com.drdisagree.teledrive.resources.player_lyrics_back_to_current_line
 import com.drdisagree.teledrive.resources.player_lyrics_loading
@@ -617,6 +616,7 @@ fun PlayerControls(
                     playing = playing,
                     ended = ended,
                     waiting = waitingForData,
+                    seekStepSeconds = seekStepSeconds,
                     onInteraction = onInteraction,
                     onPreviousFile = onPreviousFile,
                     onNextFile = onNextFile,
@@ -1882,6 +1882,27 @@ private fun AudioActionButton(
     }
 }
 
+/**
+ * vc203 Note 12 addendum: a transport seek button's face — the
+ * rewind / fast-forward arrow with the SET interval as a number
+ * under it. Material's numbered glyphs (Replay10, Forward10, ...)
+ * exist only for a few preset values and are exactly how the static
+ * "10" shipped; drawing the number as text makes every value —
+ * preset 5, preset 10, any custom value — show what it jumps.
+ */
+@Composable
+private fun SeekStepGlyph(forward: Boolean, seconds: Int) {
+    val label = seekStepLabel(seconds)
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(
+            imageVector = if (forward) Icons.Filled.FastForward else Icons.Filled.FastRewind,
+            contentDescription = if (forward) "Forward $label seconds" else "Back $label seconds",
+            modifier = Modifier.size(20.dp)
+        )
+        Text(text = label, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun TransportRow(
@@ -1892,6 +1913,7 @@ private fun TransportRow(
     playing: Boolean,
     ended: Boolean,
     waiting: Boolean,
+    seekStepSeconds: Int,
     onInteraction: () -> Unit,
     onPreviousFile: () -> Unit,
     onNextFile: () -> Unit,
@@ -1936,17 +1958,21 @@ private fun TransportRow(
         IconButton(
             onClick = {
                 onInteraction()
-                player.seekTo((player.currentPosition - SEEK_STEP_MS).coerceAtLeast(0))
+                player.seekTo(
+                    (player.currentPosition - seekStepMillis(seekStepSeconds)).coerceAtLeast(0)
+                )
             },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
                 containerColor = buttonContainer,
                 contentColor = playerContentColor(tokens, playerTheme)
             )
         ) {
-            Icon(
-                Icons.Filled.Replay10,
-                contentDescription = stringResource(Res.string.preview_back_10_seconds)
-            )
+            // vc203 Note 12 addendum: the number shown is the set
+            // interval itself (seekStepLabel), and the jump above
+            // uses that same value — the old Replay10 glyph and the
+            // fixed 10 s step showed and jumped 10 while the setting
+            // said 5.
+            SeekStepGlyph(forward = false, seconds = seekStepSeconds)
         }
         FilledIconButton(
             onClick = {
@@ -1992,17 +2018,16 @@ private fun TransportRow(
             onClick = {
                 onInteraction()
                 val limit = player.duration.coerceAtLeast(0)
-                player.seekTo((player.currentPosition + SEEK_STEP_MS).coerceAtMost(limit))
+                player.seekTo(
+                    (player.currentPosition + seekStepMillis(seekStepSeconds)).coerceAtMost(limit)
+                )
             },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
                 containerColor = buttonContainer,
                 contentColor = playerContentColor(tokens, playerTheme)
             )
         ) {
-            Icon(
-                Icons.Filled.Forward10,
-                contentDescription = stringResource(Res.string.preview_forward_10_seconds)
-            )
+            SeekStepGlyph(forward = true, seconds = seekStepSeconds)
         }
         IconButton(
             enabled = hasNextFile,
@@ -2204,7 +2229,9 @@ private fun playerSecondaryColor(tokens: PlayerTokens, playerTheme: PlayerTheme)
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-private const val SEEK_STEP_MS = 10_000L
+// vc203 Note 12 addendum: the old fixed SEEK_STEP_MS = 10_000L is
+// gone — the transport seek step is the player's double-tap seek
+// interval setting (seekStepMillis in PlayerDoubleTap.kt).
 private const val PROGRESS_INTERVAL_MS = 250L
 private const val SEEK_TOLERANCE_MS = 500L
 // Scrim/secondary alphas now live in PlayerTokens (Slice 10a); SURFACE_ALPHA

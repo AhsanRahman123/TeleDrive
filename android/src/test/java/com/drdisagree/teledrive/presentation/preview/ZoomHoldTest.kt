@@ -26,6 +26,16 @@ import org.junit.Test
  * tests below land on a different user zoom for every base zoom and
  * go red; if the step were defined in final-zoom space, the depth
  * invariance test goes red.
+ *
+ * vc203 Note 9 DECLARED RE-PINS: HOLD_ZOOM_FACTOR_PER_SECOND moves
+ * 2.0 -> 3.9 (the geometric middle of the old ~1.5x/s..~10x/s range;
+ * vc202's 2.0 was uniformly too slow on device). The one-second
+ * invariance tests read the constant itself, so they re-pin
+ * automatically; the two places that hard-coded consequences of
+ * 2.0 — the hold-out tick count from fraction 0.4 (~209 ticks at
+ * 2.0x/s, ~107 at 3.9x/s) — are re-pinned below with the arithmetic
+ * stated. No other pin changes: the law, the space and the tap
+ * factor are untouched.
  */
 class ZoomHoldTest {
 
@@ -129,13 +139,16 @@ class ZoomHoldTest {
         assertTrue(holdZoomFractionForUserZoom(stepped, maxUser) < 0.001f)
     }
 
-    // ---- vc202 Note 13: the multiplicative rate (screen-term speed) ----
+    // ---- vc202 Note 13 / vc203 Note 9: the multiplicative rate ----
     //
     // The old fraction-linear law's one-second travel from fit, for
     // comparison: userZoom = 1 + (maxUser - 1) x 0.5 — 11.2 for a
     // landscape wallpaper (base 0.281), 2.5 for a portrait screenshot
     // (base 1.5). The tests below pin the replacement: one second of
-    // holding lands on x2 (or /2) for EVERY base zoom.
+    // holding lands on xHOLD_ZOOM_FACTOR_PER_SECOND (or its
+    // reciprocal) for EVERY base zoom. vc203: that factor is 3.9,
+    // the geometric middle of the old 1.5..10 range — pinned here
+    // directly so a silent drift back toward either end goes red.
 
     /** Simulates [millis] of hold ticks from [start] and returns the user zoom reached. */
     private fun simulateHold(start: Float, maxUser: Float, direction: Int, millis: Long): Float {
@@ -149,23 +162,50 @@ class ZoomHoldTest {
     }
 
     @Test
-    fun `one second of holding in doubles the user zoom at any base zoom`() {
+    fun `the rate constant is the geometric middle of the old slow and fast cases`() {
+        // sqrt(1.5 x 10) = 3.873 — vc203 Note 9's declared middle.
+        assertEquals(3.9f, HOLD_ZOOM_FACTOR_PER_SECOND, 0.0001f)
+        assertEquals(
+            kotlin.math.sqrt(1.5 * 10.0).toFloat(),
+            HOLD_ZOOM_FACTOR_PER_SECOND,
+            0.05f
+        )
+    }
+
+    @Test
+    fun `one second of holding in multiplies the user zoom by the rate at any base zoom`() {
         // Base zooms: huge landscape wallpaper (0.135, 0.281), camera
         // portrait (0.36), exact-fit screenshot (1.0), upscaled small
         // portrait (1.5, 2.16). The old law landed each of these
         // somewhere different; the screen-term law must not.
+        // vc203 tolerance note: the simulated second is 63 ticks =
+        // 1008 ms, so the landed factor is rate^1.008 (3.943 at 3.9),
+        // one tick past the exact second — the 0.06 tolerance is that
+        // one-tick overshoot, not slack in the law.
         for (baseZoom in listOf(0.135f, 0.281f, 0.36f, 1.0f, 1.5f, 2.16f)) {
             val maxUser = holdZoomMaxUserZoom(baseZoom, maxFinalZoom = 6f)
             val after = simulateHold(1f, maxUser, direction = 1, millis = 1000L)
-            assertEquals("base $baseZoom", HOLD_ZOOM_FACTOR_PER_SECOND, after, 0.03f)
+            // vc203 re-pin: at base 2.16 the engine's own max user
+            // zoom is 6 / 2.16 = 2.78 — BELOW one second's travel at
+            // 3.9x/s — so that case lands on the max and stays (the
+            // clamp deciding is correct there; at vc202's 2.0x/s the
+            // range was never exhausted inside a second).
+            val expected = minOf(HOLD_ZOOM_FACTOR_PER_SECOND, maxUser)
+            assertEquals("base $baseZoom", expected, after, 0.06f)
         }
     }
 
     @Test
-    fun `one second of holding out halves the user zoom at any depth and base zoom`() {
+    fun `one second of holding out divides the user zoom by the rate at any depth and base zoom`() {
         for (baseZoom in listOf(0.135f, 0.281f, 1.0f, 1.5f)) {
             val maxUser = holdZoomMaxUserZoom(baseZoom, maxFinalZoom = 6f)
-            val start = 3.6f.coerceAtMost(maxUser)
+            // vc203 re-pin: the start must sit more than one rate-step
+            // above fit — at 3.9x/s, one second out from vc202's 3.6
+            // start lands BELOW fit (3.6 / 3.94 < 1) and the clamp to
+            // fit, not the rate, decides the result. Starting at
+            // 2 x the rate keeps the whole second inside the range at
+            // every base zoom (or at the max where the range is small).
+            val start = (HOLD_ZOOM_FACTOR_PER_SECOND * 2f).coerceAtMost(maxUser)
             val after = simulateHold(start, maxUser, direction = -1, millis = 1000L)
             assertEquals("base $baseZoom", start / HOLD_ZOOM_FACTOR_PER_SECOND, after, 0.05f)
         }
@@ -240,9 +280,12 @@ class ZoomHoldTest {
             ticks++
         }
         assertEquals(1f, user, 0f)
-        // log_step(10.2) ~ 209 ticks of 16 ms (~3.3 s from fraction
-        // 0.4 of this range): the travel time follows from the fixed
-        // rate, it is not a separate per-picture number.
-        assertTrue(ticks in 200..220)
+        // vc203 re-pin (declared in the class header): at 3.9x/s the
+        // per-tick step is 3.9^(16/1000) ~ 1.0220, so log_step(10.2)
+        // ~ 107 ticks of 16 ms (~1.7 s from fraction 0.4 of this
+        // range; at vc202's 2.0x/s it was ~209 ticks / ~3.3 s). The
+        // travel time follows from the fixed rate, it is not a
+        // separate per-picture number.
+        assertTrue(ticks in 100..115)
     }
 }
