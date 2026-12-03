@@ -320,11 +320,23 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
             }
     }
 
-    if (layout == null) {
-        LoadingState(modifier = modifier)
-        return
-    }
-    val contentSize = IntSize(layout.contentWidth, layout.contentHeight)
+    // vc203 REPAIR (report 82 note 3 — vc202 opened NO pdf on device):
+    // the vc202 body returned LoadingState here whenever layout was
+    // null, but layout requires viewport.width > 0 and viewport was
+    // ONLY ever written by the onSizeChanged of the Box BELOW that
+    // early return — a box that was therefore never composed. The
+    // state could never become non-zero: layout stayed null forever
+    // and every PDF sat on the spinner permanently (deterministic,
+    // every file, every device; the vc202 unit pins never composed
+    // this function, they only fed explicit viewports to the pure
+    // helpers). vc201 rendered because its Box/LazyColumn composed
+    // unconditionally and pageSizes only fed placeholders.
+    // Fix: the measuring Box is composed UNCONDITIONALLY (it owns
+    // onSizeChanged), the loading state lives INSIDE it while the
+    // layout is unknown, and the gesture/page Box exists only once
+    // a layout exists. No transform math changed.
+    val contentSize = layout?.let { IntSize(it.contentWidth, it.contentHeight) }
+        ?: IntSize.Zero
     var flingJob by remember(path) { mutableStateOf<Job?>(null) }
 
     Box(
@@ -332,6 +344,13 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
             .fillMaxSize()
             .onSizeChanged { viewport = it }
             .clipToBounds()
+    ) {
+    if (layout == null) {
+        LoadingState(modifier = Modifier.fillMaxSize())
+    } else {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
             .pointerInput(path) {
                 detectTapGestures(
                     onDoubleTap = { tapOffset ->
@@ -571,6 +590,8 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                     }
             )
         }
+    }
+    }
     }
 }
 
