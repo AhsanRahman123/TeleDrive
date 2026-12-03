@@ -8,9 +8,8 @@ import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
-import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
@@ -477,13 +476,12 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                     ) {
                         val startOffset = offset
                         flingJob = scope.launch {
-                            val state = AnimationState(
-                                typeConverter = Offset.VectorConverter,
-                                initialValue = startOffset,
-                                initialVelocityValue = Offset(velocity.x, velocity.y)
-                            )
+                            val anim = Animatable(startOffset, Offset.VectorConverter)
                             var last = startOffset
-                            state.animateDecay(exponentialDecay()) {
+                            anim.animateDecay(
+                                initialVelocity = Offset(velocity.x, velocity.y),
+                                animationSpec = exponentialDecay()
+                            ) {
                                 val clamped = pdfClampViewportOffset(
                                     value, scale, contentSize, viewport
                                 )
@@ -1164,6 +1162,89 @@ internal fun pdfVisibleRegionViewport(
         right = right.coerceIn(0f, 1f),
         bottom = bottom.coerceIn(0f, 1f)
     )
+}
+
+/** The scale one pinch step lands on, clamped to the viewer's range. */
+internal fun pdfZoomTarget(currentScale: Float, zoomChange: Float): Float =
+    (currentScale * zoomChange).coerceIn(1f, MAX_SCALE)
+
+/**
+ * vc201 — the zoom ratio ONE pinch event spends: the raw
+ * `calculateZoom()` ratio, sanitized only against degenerate values.
+ *
+ * vc200 Item 4 put two guards here (a log-space deadband and a 1.5x
+ * per-event clamp), and his vc200 field test showed the cost: HUGE
+ * zoom lag, the page trailing the fingers. The mechanism, proven from
+ * how `calculateZoom()` is defined: each event's ratio is measured
+ * against the PREVIOUS DELIVERED event's span, so an increment a
+ * guard drops is gone permanently — the next event's ratio starts
+ * from the new span and never repays it. A pinch's slow phases (the
+ * start, the end, a deliberate careful zoom on a book page) produce
+ * per-event ratios of ~0.1–0.3% at 60–120 delivered events a second —
+ * exactly the deadband's range — so a large share of the fingers'
+ * travel was discarded and the view stopped short and late. The
+ * clamp bit the same way whenever the main thread was loaded and
+ * Android coalesced touch samples into fewer, larger events: under
+ * load the zoom fell further behind, which is when he felt it most.
+ *
+ * Both guards are therefore REMOVED. What the guards were protecting
+ * against is covered elsewhere, without taxing genuine travel:
+ *  - the first-event span inflation and the land/lift teleports are
+ *    transition events, no-ops since vc188 (pressedCount guard in
+ *    [pdfViewportStep]);
+ *  - symmetric span jitter under raw accumulation is a bounded
+ *    random walk around the true scale, not the vc194 race (that
+ *    race was the transition artefacts above);
+ *  - the lift-off span plunge in the last two-finger event is held
+ *    back by [PdfStepHoldback] and discarded at the transition, so
+ *    release still cannot move the view — exactly, not boundedly.
+ *
+ * Only a degenerate ratio (zero/negative — a broken span report)
+ * still spends nothing instead of poisoning the scale.
+ */
+internal fun pdfEventZoom(rawZoom: Float): Float {
+    if (rawZoom <= 0f) return 1f
+    return rawZoom
+}
+
+/**
+ * vc201 — the one-event holdback the PDF gesture handler applies its
+ * steps through. A computed step is not applied when it is computed;
+ * it is applied when the NEXT non-transition event arrives (that
+ * event's arrival proves the step was genuine finger travel, and the
+ * next step is then computed from the held step's absolute result,
+ * so the composition is exact). A transition event (a finger landing
+ * or leaving) or the end of the gesture discards the held step
+ * unapplied.
+ *
+ * This is what lets [pdfEventZoom] spend raw ratios safely: the one
+ * event whose ratio cannot be trusted is the last two-finger event
+ * before a lift-off, whose measured span can plunge as the leaving
+ * finger's contact patch collapses (the vc194 release snap). vc200
+ * bounded that event with a per-event clamp — and bounded every
+ * genuine fast event with it. The holdback instead identifies the
+ * event by its position (it is the one immediately followed by a
+ * transition or by the gesture's end) and drops exactly it. Cost: a
+ * fixed one-event latency (one delivered event, ~a frame) instead of
+ * a cumulative travel loss — the transform still follows the fingers
+ * step for step, and release itself now changes nothing at all.
+ */
+internal class PdfStepHoldback {
+    /** The held step, computed but not yet applied. */
+    var pending: PdfGestureStep? = null
+        private set
+
+    /** Hold [step]; returns the previously held step, now safe to apply. */
+    fun rotate(step: PdfGestureStep): PdfGestureStep? {
+        val released = pending
+        pending = step
+        return released
+    }
+
+    /** Drop the held step unapplied (transition event / gesture end). */
+    fun discard() {
+        pending = null
+    }
 }
 
 /**
