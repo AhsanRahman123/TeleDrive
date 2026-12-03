@@ -75,6 +75,7 @@ object PreferenceKeys {
 
     val BACKGROUND_PLAYBACK = booleanPreferencesKey("background_playback")
     val PICTURE_IN_PICTURE = booleanPreferencesKey("picture_in_picture")
+    val SHOW_LYRICS = booleanPreferencesKey("show_lyrics")
     val STREAM_BEFORE_DOWNLOAD = booleanPreferencesKey("stream_before_download")
     val PREFERRED_AUDIO_LANGUAGE = stringPreferencesKey("preferred_audio_language")
     val PREFERRED_SUBTITLE_LANGUAGE = stringPreferencesKey("preferred_subtitle_language")

@@ -262,6 +262,7 @@ fun PreviewScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
+    val showLyrics by viewModel.showLyrics.collectAsStateWithLifecycle()
     val infoTarget by viewModel.infoTarget.collectAsStateWithLifecycle()
     val infoFolderPath by viewModel.infoFolderPath.collectAsStateWithLifecycle()
     val archiveInfoTarget by viewModel.archiveInfoTarget.collectAsStateWithLifecycle()
@@ -574,7 +575,9 @@ fun PreviewScreen(
                     onArchiveSortChange = viewModel::setArchiveSort,
                     onRegisterArchiveBackStep = { handler -> archiveBackHandler = handler },
                     lyricsState = lyricsState,
-                    onLoadLyrics = viewModel::loadLyrics
+                    onLoadLyrics = viewModel::loadLyrics,
+                    lyricsVisible = showLyrics,
+                    onLyricsVisibleChange = viewModel::setShowLyrics
                 )
             }
 
@@ -879,6 +882,8 @@ fun PreviewScreen(
                     onBackgroundPlaybackChange = viewModel::setBackgroundPlayback,
                     allowPictureInPicture = pictureInPicture,
                     onPictureInPictureChange = viewModel::setPictureInPicture,
+                    lyricsVisible = showLyrics,
+                    onLyricsVisibleChange = viewModel::setShowLyrics,
                     lyricsState = lyricsState,
                     // vc189 Note 37 glue (S17): the in-zip `.lrc` companion
                     // leg. The playing entry's identity — archive file from
@@ -1037,7 +1042,10 @@ private fun PreviewPage(
     onRegisterArchiveBackStep: ((() -> Boolean)?) -> Unit = {},
     /** Note 37: embedded-lyrics state + loader for this page's audio file. */
     lyricsState: LyricsState? = null,
-    onLoadLyrics: (DriveFile) -> Unit = {}
+    onLoadLyrics: (DriveFile) -> Unit = {},
+    /** vc202 W2 note 3(d): the persisted show/hide lyrics choice + writer. */
+    lyricsVisible: Boolean = true,
+    onLyricsVisibleChange: (Boolean) -> Unit = {}
 ) {
     // One state for the screen's life: re-creating it on save would leave the gesture writing to a
     // state nothing renders.
@@ -1177,7 +1185,9 @@ private fun PreviewPage(
                 onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
                 onDownload = onDownload,
                 session = playerSession,
-                lyricsState = if (isAudioContent) lyricsState else null
+                lyricsState = if (isAudioContent) lyricsState else null,
+                lyricsVisible = lyricsVisible,
+                onLyricsVisibleChange = onLyricsVisibleChange
             )
         }
 
@@ -1401,6 +1411,9 @@ private fun ArchiveEntryPreviewOverlay(
     onBackgroundPlaybackChange: (Boolean) -> Unit = {},
     allowPictureInPicture: Boolean = true,
     onPictureInPictureChange: (Boolean) -> Unit = {},
+    /** vc202 W2 note 3(d): the persisted show/hide lyrics choice + writer. */
+    lyricsVisible: Boolean = true,
+    onLyricsVisibleChange: (Boolean) -> Unit = {},
     /** Note 37: lyrics state for the in-zip audio branch (null hides the chip). */
     lyricsState: LyricsState? = null,
     /**
@@ -1522,7 +1535,9 @@ private fun ArchiveEntryPreviewOverlay(
                             onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
                             onDownload = onDownload,
                             session = overlaySession,
-                            lyricsState = lyricsState
+                            lyricsState = lyricsState,
+                            lyricsVisible = lyricsVisible,
+                            onLyricsVisibleChange = onLyricsVisibleChange
                         )
                     }
 

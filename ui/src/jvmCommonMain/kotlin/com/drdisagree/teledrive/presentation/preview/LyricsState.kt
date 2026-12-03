@@ -49,3 +49,65 @@ fun stageLyricsContent(state: LyricsState?): LyricsContent? =
 
 /** Whether the stage's inline lyrics region exists at all for [state]. */
 fun stageShowsLyrics(state: LyricsState?): Boolean = stageLyricsContent(state) != null
+
+/**
+ * vc202 W2 note 3(d): the same stage decision with the user's persisted
+ * show/hide lyrics choice applied. Hidden lyrics reserve NO stage space,
+ * exactly like a track with no lyrics — the artwork block centres in the
+ * full stage again. The lyrics themselves are untouched: showing them
+ * again brings the same content back.
+ */
+fun stageLyricsContent(state: LyricsState?, lyricsVisible: Boolean): LyricsContent? =
+    if (lyricsVisible) stageLyricsContent(state) else null
+
+/** Whether the stage's inline lyrics region exists, honouring [lyricsVisible]. */
+fun stageShowsLyrics(state: LyricsState?, lyricsVisible: Boolean): Boolean =
+    stageLyricsContent(state, lyricsVisible) != null
+
+/**
+ * vc202 W2 note 3(a): the seek target for tapping lyric line [index], or
+ * null when the tap must not seek. Only synced lyrics seek, to the tapped
+ * line's own real timestamp — untimed lyrics have no timestamps and
+ * timings are never estimated (Note 37 hard rule), so their taps return
+ * null and do nothing.
+ */
+fun lyricSeekTargetMs(content: LyricsContent, index: Int): Long? {
+    if (!content.synced) return null
+    return content.lines.getOrNull(index)?.timeMs
+}
+
+/**
+ * vc202 W2 note 3(b): whether the lyrics view is currently following the
+ * playback position (auto-scroll) or the user has taken control of the
+ * scroll. State: just [suspended]. Transitions: a genuine user scroll
+ * suspends following; an explicit tap on the return-to-current-line
+ * affordance, a tap on a line to seek, or a new track/content resumes
+ * it. Invariant: an advancing active line NEVER clears a suspension —
+ * auto-scroll must not fight a user who is reading ahead or behind.
+ * Liveness: while not suspended and a synced active line exists, the
+ * view scrolls to that line.
+ */
+data class LyricsFollowState(val suspended: Boolean = false)
+
+/** A genuine user scroll of the lyrics list: following suspends. */
+fun lyricsFollowOnUserScroll(state: LyricsFollowState): LyricsFollowState =
+    state.copy(suspended = true)
+
+/** The user tapped the return-to-current-line affordance: following resumes. */
+fun lyricsFollowOnReturnToCurrentLine(state: LyricsFollowState): LyricsFollowState =
+    state.copy(suspended = false)
+
+/** The user tapped a line to seek: that line becomes current, following resumes. */
+fun lyricsFollowOnLineSeek(state: LyricsFollowState): LyricsFollowState =
+    state.copy(suspended = false)
+
+/** Whether auto-scroll to the active line may run right now. */
+fun lyricsShouldAutoScroll(state: LyricsFollowState, synced: Boolean, activeIndex: Int): Boolean =
+    synced && !state.suspended && activeIndex >= 0
+
+/** Whether the return-to-current-line affordance should be offered. */
+fun lyricsShouldShowReturnToCurrentLine(
+    state: LyricsFollowState,
+    synced: Boolean,
+    activeIndex: Int
+): Boolean = synced && state.suspended && activeIndex >= 0

@@ -213,6 +213,8 @@ class SettingsRepositoryImpl(
                 ?: defaults.backgroundPlayback,
             pictureInPicture = this[PreferenceKeys.PICTURE_IN_PICTURE]
                 ?: defaults.pictureInPicture,
+            showLyrics = this[PreferenceKeys.SHOW_LYRICS]
+                ?: defaults.showLyrics,
             streamBeforeDownload = this[PreferenceKeys.STREAM_BEFORE_DOWNLOAD]
                 ?: defaults.streamBeforeDownload,
             preferredAudioLanguage = this[PreferenceKeys.PREFERRED_AUDIO_LANGUAGE]
@@ -297,6 +299,7 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.ARCHIVE_SORT_DIRECTION] = prefs.archiveSortDirection.name
         this[PreferenceKeys.BACKGROUND_PLAYBACK] = prefs.backgroundPlayback
         this[PreferenceKeys.PICTURE_IN_PICTURE] = prefs.pictureInPicture
+        this[PreferenceKeys.SHOW_LYRICS] = prefs.showLyrics
         this[PreferenceKeys.STREAM_BEFORE_DOWNLOAD] = prefs.streamBeforeDownload
         this[PreferenceKeys.PREFERRED_AUDIO_LANGUAGE] = prefs.preferredAudioLanguage
         this[PreferenceKeys.PREFERRED_SUBTITLE_LANGUAGE] = prefs.preferredSubtitleLanguage

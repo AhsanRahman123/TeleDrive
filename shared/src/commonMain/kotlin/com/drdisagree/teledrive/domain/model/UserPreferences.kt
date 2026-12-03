@@ -74,6 +74,8 @@ data class UserPreferences(
      * PiP already exists and is used; the toggle must not change
      * behaviour for anyone who never touches it. */
     val pictureInPicture: Boolean = true,
+    /** vc202 W2 note 3(d): show lyrics on the audio stage; persisted like the other player preferences. */
+    val showLyrics: Boolean = true,
     val streamBeforeDownload: Boolean = true,
     val preferredAudioLanguage: String = "",
     val preferredSubtitleLanguage: String = "",
