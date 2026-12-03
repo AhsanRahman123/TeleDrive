@@ -167,8 +167,37 @@ object ArchiveEntryThumbnailPolicy {
      * head), never the entry's size. A tail-index DEFLATE entry whose
      * first frame sits beyond the prefix fails DECODE_NULL honestly
      * instead of inflating ~the whole entry into PARTIAL_BUDGET.
+     * vc203: the serve is now head + TAIL windows in one sparse file
+     * (see [PARTIAL_POSTER_TAIL_BYTES]), so the common tail-index shape
+     * (moov at the end, first frame near the head) decodes; the shapes
+     * that still fail are named there.
      */
     const val PARTIAL_POSTER_PREFIX_BYTES: Long = 64L * 1024 * 1024
+
+    /**
+     * The TAIL window bound for partial-fetch posters (vc203 — the fix
+     * for the vc202 residual above): the DEFLATE serve now assembles a
+     * sparse local file from TWO windows of the entry — the head prefix
+     * ([PARTIAL_POSTER_PREFIX_BYTES]) plus at most this many
+     * UNCOMPRESSED tail bytes, written at their true offsets — so a
+     * container whose index sits at the END of the entry (MP4 moov at
+     * tail, the layout the vc202 head-only serve could never decode)
+     * parses exactly like the real file, and the first frame's samples
+     * (near the head in that layout) come from the head window. 32 MiB
+     * of tail covers the index of every realistic file in the partial
+     * class (a 2 GiB MP4's moov is typically well under 10 MiB, tens of
+     * MiB at the extreme); an index larger than the tail window still
+     * fails DECODE_NULL honestly. Bounds, all hard: memory is one
+     * inflate scratch chunk plus the caller's file writes (the windows
+     * live on disk, sparsely — only window blocks are allocated); the
+     * WIRE cost for STORED entries is just the two window spans; for
+     * DEFLATE entries the tail is produced by one forward inflate whose
+     * every pull is charged to the same wire budget as before, so a
+     * DEFLATE entry whose compressed size exceeds the remaining budget
+     * (32 MiB automatic / 128 MiB deliberate) still fails — with
+     * PARTIAL_BUDGET, the true reason — instead of DECODE_NULL.
+     */
+    const val PARTIAL_POSTER_TAIL_BYTES: Long = 32L * 1024 * 1024
 
     /**
      * Per-entry size ceiling for the AUTOMATIC batch that runs unprompted

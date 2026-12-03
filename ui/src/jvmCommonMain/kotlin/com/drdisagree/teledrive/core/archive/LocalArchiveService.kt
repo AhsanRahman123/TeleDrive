@@ -43,7 +43,11 @@ class LocalArchiveService(
                 }
                 localArchiveReader(format).extract(File(localPath), entryIndex, target)
             }
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
+            // vc203: Throwable, not Exception — temp cleanup on ANY
+            // failure kind, decoder Errors included (the readers convert
+            // them to typed ArchiveExceptions; anything else is rethrown
+            // untouched).
             temp.delete()
             throw failure
         }

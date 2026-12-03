@@ -260,6 +260,11 @@ internal fun planArchiveBatchTargets(
  * retriever's random-access pattern, which for a tail-index DEFLATE
  * entry costs ~the whole entry in pulled bytes and died at any honest
  * budget — the vc200 deliberate-budget fix's proven residual.
+ * vc203: rule (2)'s serve is now head + TAIL windows in one sparse
+ * local file ([fetchPartialPosterFromWindows]): the vc202 head-only
+ * prefix could never decode a tail-index (moov-at-end) entry — that
+ * was the second 1.3 GB zip failure — while the two-window assembly
+ * parses like the real file within the same wire budget.
  *
  * vc189 (Note 19): the video cap is 200 MiB uncompressed-only (policy), and
  * the 30 s deadline now wraps ONLY the frame grab — a local operation — never
@@ -1130,11 +1135,13 @@ class ArchiveEntryThumbnailStore private constructor(
         if (!audio && info.method == ArchiveEntryThumbnailPolicy.METHOD_DEFLATE) {
             // vc202: a DEFLATE partial-class VIDEO is served from a bounded
             // head prefix instead of the retriever's random-access pattern
-            // (see fetchPartialPosterFromPrefix for the full reasoning —
+            // (see fetchPartialPosterFromWindows for the full reasoning —
             // the vc200 deliberate-budget fix could not cure this class,
             // because serving a tail index through a forward-only inflate
-            // costs ~the whole entry in pulled bytes).
-            fetchPartialPosterFromPrefix(cacheKey, flow, reader, info)
+            // costs ~the whole entry in pulled bytes). vc203: the serve
+            // assembles head + tail windows into one sparse file, so a
+            // tail-index (moov-at-end) entry — the vc202 residual — parses.
+            fetchPartialPosterFromWindows(cacheKey, flow, reader, info)
             return
         }
         val dataSource = ArchiveEntryMediaDataSource(reader)
@@ -1201,11 +1208,15 @@ class ArchiveEntryThumbnailStore private constructor(
     /**
      * The DEFLATE partial-poster serve (vc202 — the real fix for the
      * 1.3 GB zip Generate failure that vc200's deliberate budget did not
-     * cure): the entry's HEAD PREFIX — at most
+     * cure; vc203 — extended from a head-only prefix to head + tail
+     * windows): the entry's HEAD window — at most
      * [ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_PREFIX_BYTES]
-     * uncompressed bytes — is inflated forward with early stop into a
-     * local temp, and the frame grab then runs on that LOCAL FILE through
-     * the ordinary whole-entry decode ([decodeVideoThumbnail]).
+     * uncompressed bytes — and its TAIL window — at most
+     * [ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_TAIL_BYTES] — are
+     * inflated in ONE forward pass and written AT THEIR TRUE OFFSETS
+     * into a SPARSE local temp of the entry's full length, and the frame
+     * grab then runs on that LOCAL FILE through the ordinary whole-entry
+     * decode ([decodeVideoThumbnail]).
      *
      * Why the random-access path cannot serve this class: the retriever
      * reads a container the way players do — header, then the index
@@ -1223,13 +1234,32 @@ class ArchiveEntryThumbnailStore private constructor(
      * head: container headers and the first cluster/GOP live there in
      * every layout a poster can honestly be made from, and a truncated
      * local file is a file the retriever already knows how to fail
-     * softly on. The prefix inflate is a network extraction, so — per
-     * the vc189 Note 19 discipline — it is NOT under the frame-grab
-     * deadline; only the local decode is. A budget refusal mid-inflate
-     * keeps its PARTIAL_BUDGET tag; a prefix with no decodable frame is
-     * DECODE_NULL; the temp is always deleted.
+     * softly on.
+     *
+     * vc203 — why windows, and why the vc202 head-only serve was not
+     * enough: a head-only file can never carry a tail index, so a
+     * moov-at-end MP4 (the standard layout ffmpeg and most muxers
+     * write) failed DECODE_NULL by design (proven on a synthetic
+     * 97 MiB moov-at-tail DEFLATE entry: the prefix file's frame grab
+     * dies with "moov atom not found", while the two-window sparse
+     * file yields the identical frame to the full entry). Assembling
+     * head + tail at true offsets in a sparse file of the entry's true
+     * length makes the container walk exactly like the real file: the
+     * parser skips the (zero-filled) middle by the head boxes' own
+     * declared sizes and lands on the real index bytes in the tail
+     * window; the first frame's samples sit in the head window in this
+     * layout. Still honestly excluded, by bound not by oversight: a
+     * DEFLATE entry whose compressed size exceeds the poster's wire
+     * budget (the inflate pass is charged per pulled byte, as before)
+     * fails PARTIAL_BUDGET; an index larger than the tail window, or a
+     * first frame whose samples sit in NEITHER window (deep-mid-entry
+     * first frame), fails DECODE_NULL. The window inflate is a network
+     * extraction, so — per the vc189 Note 19 discipline — it is NOT
+     * under the frame-grab deadline; only the local decode is. The temp
+     * is always deleted; on disk it allocates only its window blocks
+     * (sparse), never the entry's full size.
      */
-    private suspend fun fetchPartialPosterFromPrefix(
+    private suspend fun fetchPartialPosterFromWindows(
         cacheKey: String,
         flow: MutableStateFlow<ArchiveThumbState>,
         reader: com.drdisagree.teledrive.core.archive.ZipEntryRangeReader,
@@ -1242,10 +1272,19 @@ class ArchiveEntryThumbnailStore private constructor(
         )
         try {
             val written = try {
-                temp.outputStream().buffered().use { output ->
-                    reader.copyPrefixTo(
-                        ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_PREFIX_BYTES
-                    ) { bytes, count -> output.write(bytes, 0, count) }
+                java.io.RandomAccessFile(temp, "rw").use { sparse ->
+                    // Sparse assembly: the file's LENGTH is the entry's
+                    // true size, but only the window spans are ever
+                    // written — the middle stays unallocated holes that
+                    // read back as zeros.
+                    sparse.setLength(info.sizeBytes)
+                    reader.copyHeadAndTailTo(
+                        ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_PREFIX_BYTES,
+                        ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_TAIL_BYTES
+                    ) { offset, bytes, start, count ->
+                        sparse.seek(offset)
+                        sparse.write(bytes, start, count)
+                    }
                 }
             } catch (refusal: com.drdisagree.teledrive.core.archive.PartialFetchException) {
                 markFailed(

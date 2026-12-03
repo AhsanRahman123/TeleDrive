@@ -115,6 +115,15 @@ object SevenZLocalArchiveReader : LocalArchiveReader {
                 sevenZFailureMessage(failure, opening = false),
                 failure
             )
+        } catch (failure: Error) {
+            // vc203: the local twin of the remote reader's containment —
+            // a decoder Error (large-dictionary OutOfMemoryError) becomes
+            // this entry's typed failure, never a process kill.
+            throw ArchiveException(
+                ArchiveErrorKind.CORRUPT,
+                sevenZFailureMessage(failure, opening = false),
+                failure
+            )
         }
     }
 

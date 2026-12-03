@@ -310,4 +310,134 @@ class ZipEntryRangeReaderTest {
         assertTrue(readPositions.isNotEmpty())
         assertTrue(readPositions.all { it in 1000 until 1000 + 1500L * 1024 })
     }
+
+    // ---- vc203: head + tail window copy (the moov-at-tail DEFLATE fix) ----
+
+    /** Collects window writes into a sparse array of [size] filled with a sentinel. */
+    private class SparseCollect(private val size: Int) {
+        val bytes = ByteArray(size) { SENTINEL }
+        var writeCalls = 0
+
+        fun write(offset: Long, chunk: ByteArray, start: Int, count: Int) {
+            writeCalls++
+            chunk.copyInto(bytes, offset.toInt(), start, start + count)
+        }
+
+        companion object { const val SENTINEL: Byte = 0x5A }
+    }
+
+    @Test
+    fun `deflate head and tail windows land at true offsets and the middle is never written`() =
+        runBlocking {
+            // 6 MiB patterned entry; head 1 MiB + tail 1 MiB windows.
+            val data = ByteArray(6 * 1024 * 1024) { patternByte(it.toLong()) }
+            val (reader, compressed) = deflateReader(data)
+            val sparse = SparseCollect(data.size)
+            val written = reader.copyHeadAndTailTo(
+                headMaxBytes = 1024L * 1024,
+                tailMaxBytes = 1024L * 1024,
+                writeAt = sparse::write
+            )
+            assertEquals(2L * 1024 * 1024, written)
+            // Head window: exact entry bytes at offset 0.
+            assertArrayEquals(
+                data.copyOf(1024 * 1024),
+                sparse.bytes.copyOf(1024 * 1024)
+            )
+            // Tail window: exact entry bytes at the true tail offsets.
+            assertArrayEquals(
+                data.copyOfRange(data.size - 1024 * 1024, data.size),
+                sparse.bytes.copyOfRange(data.size - 1024 * 1024, data.size)
+            )
+            // The middle was discarded as it streamed past: still sentinel.
+            assertTrue(
+                sparse.bytes.copyOfRange(1024 * 1024, data.size - 1024 * 1024)
+                    .all { it == SparseCollect.SENTINEL }
+            )
+            // One forward pass: pulled exactly the compressed stream, once.
+            assertEquals(compressed.size.toLong(), reader.fetchedBytes)
+        }
+
+    @Test
+    fun `stored head and tail windows pull only the two window spans`() = runBlocking {
+        val entrySize = 10L * 1024 * 1024
+        val reader = storedReader(entrySize)
+        val sparse = SparseCollect(entrySize.toInt())
+        val written = reader.copyHeadAndTailTo(
+            headMaxBytes = 2L * 1024 * 1024,
+            tailMaxBytes = 3L * 1024 * 1024,
+            writeAt = sparse::write
+        )
+        assertEquals(5L * 1024 * 1024, written)
+        // Only the window spans were pulled — the middle cost nothing.
+        assertEquals(5L * 1024 * 1024, reader.fetchedBytes)
+        // storedReader's source patterns by ARCHIVE position (dataStart = 1000).
+        assertArrayEquals(
+            pattern(1000, 2 * 1024 * 1024),
+            sparse.bytes.copyOf(2 * 1024 * 1024)
+        )
+        assertArrayEquals(
+            pattern(1000 + entrySize - 3L * 1024 * 1024, 3 * 1024 * 1024),
+            sparse.bytes.copyOfRange((entrySize - 3L * 1024 * 1024).toInt(), entrySize.toInt())
+        )
+        assertTrue(
+            sparse.bytes.copyOfRange(2 * 1024 * 1024, (entrySize - 3L * 1024 * 1024).toInt())
+                .all { it == SparseCollect.SENTINEL }
+        )
+    }
+
+    @Test
+    fun `windows that meet cover the whole entry exactly once`() = runBlocking {
+        // 1.5 MiB entry, 1 MiB head + 1 MiB tail: windows overlap in
+        // intent but must write every byte exactly once (written == size).
+        val data = ByteArray(1536 * 1024) { patternByte(it.toLong()) }
+        val (reader, _) = deflateReader(data)
+        val sparse = SparseCollect(data.size)
+        val written = reader.copyHeadAndTailTo(
+            headMaxBytes = 1024L * 1024,
+            tailMaxBytes = 1024L * 1024,
+            writeAt = sparse::write
+        )
+        assertEquals(data.size.toLong(), written)
+        assertArrayEquals(data, sparse.bytes)
+    }
+
+    @Test
+    fun `zero tail window is exactly the old head-only serve`() = runBlocking {
+        // PLANTED-FAILURE twin of the moov-at-tail fix: with the tail
+        // window disabled the copy degenerates to the vc202 prefix —
+        // the tail bytes (where a tail index lives) are never written.
+        val data = ByteArray(4 * 1024 * 1024) { patternByte(it.toLong()) }
+        val (reader, _) = deflateReader(data)
+        val sparse = SparseCollect(data.size)
+        val written = reader.copyHeadAndTailTo(
+            headMaxBytes = 1024L * 1024,
+            tailMaxBytes = 0L,
+            writeAt = sparse::write
+        )
+        assertEquals(1024L * 1024, written)
+        assertArrayEquals(data.copyOf(1024 * 1024), sparse.bytes.copyOf(1024 * 1024))
+        assertTrue(
+            sparse.bytes.copyOfRange(1024 * 1024, data.size)
+                .all { it == SparseCollect.SENTINEL }
+        )
+    }
+
+    @Test
+    fun `deflate window copy is refused by the budget instead of overrunning it`() =
+        runBlocking {
+            // PLANTED FAILURE for the excluded shape: a tail-index DEFLATE
+            // entry whose compressed stream exceeds the budget cannot be
+            // served — the pass must die BUDGET, never pull past the cap.
+            val random = java.util.Random(7)
+            val data = ByteArray(2 * 1024 * 1024) { random.nextInt(256).toByte() }
+            val (reader, _) = deflateReader(data, budget = 8192)
+            try {
+                reader.copyHeadAndTailTo(1024L * 1024, 1024L * 1024) { _, _, _, _ -> }
+                fail("window copy overran its budget")
+            } catch (expected: PartialFetchException) {
+                assertEquals(PartialFetchFailure.BUDGET, expected.failure)
+            }
+            assertTrue(reader.fetchedBytes <= 8192)
+        }
 }

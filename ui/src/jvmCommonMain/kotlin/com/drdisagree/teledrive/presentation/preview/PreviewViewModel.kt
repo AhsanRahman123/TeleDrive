@@ -287,6 +287,8 @@ class PreviewViewModel(
     // tag read lands — loadLyricsFromText with the entry's cached metadata.
 
     private companion object {
+        /** vc203: archive-entry text preview cap (see loadArchivePreview's PREVIEW_TEXT branch). */
+        const val ARCHIVE_TEXT_PREVIEW_LIMIT = 10 * 1024 * 1024
         const val LYRICS_HEAD_BYTES = 1_048_576
         const val LYRICS_MAX_TAG_BYTES = 16_777_216
         const val LYRICS_MAX_SIDECAR_BYTES = 524_288
@@ -1195,6 +1197,12 @@ class PreviewViewModel(
         } catch (failure: Exception) {
             archiveDownloadReporter.fail(recordId, null)
             _messages.tryEmit(UiText.Resource(Res.string.preview_archive_failed))
+        } catch (failure: Error) {
+            // vc203: per-entry isolation for Errors too (see
+            // loadArchivePreview) — a decoder OutOfMemoryError fails
+            // THIS download with a message, never the queue processor.
+            archiveDownloadReporter.fail(recordId, null)
+            _messages.tryEmit(UiText.Resource(Res.string.preview_archive_failed))
         } finally {
             // vc189 Note 28: if the record never got flipped to RUNNING
             // (the start write itself failed), it is still QUEUED here and
@@ -1610,8 +1618,32 @@ class PreviewViewModel(
                     ArchiveEntryTapAction.PREVIEW_TEXT -> {
                         val entryMime =
                             com.drdisagree.teledrive.core.files.MimeTypes.fromFileName(entry.name)
+                        // vc203: bounded read, mirroring
+                        // PreviewContentResolver.readTextBytes — the
+                        // pre-fix temp.readBytes() loaded the WHOLE
+                        // entry into the heap (plus a second full copy
+                        // as a String), so a large text entry inside a
+                        // 7z could OutOfMemoryError on this line, an
+                        // Error no catch on this path contained (the
+                        // vc202 entry-open force-close class). The cap
+                        // matches the resolver's HTML budget (10 MiB);
+                        // past it the viewer shows the truncated
+                        // notice, like every other text preview.
+                        val truncated = temp.length() > ARCHIVE_TEXT_PREVIEW_LIMIT
+                        val rawText = temp.inputStream().use { stream ->
+                            val buffer = ByteArray(ARCHIVE_TEXT_PREVIEW_LIMIT)
+                            var read = 0
+                            while (read < ARCHIVE_TEXT_PREVIEW_LIMIT) {
+                                val count = stream.read(
+                                    buffer, read, ARCHIVE_TEXT_PREVIEW_LIMIT - read
+                                )
+                                if (count <= 0) break
+                                read += count
+                            }
+                            buffer.copyOf(read).toString(Charsets.UTF_8)
+                        }
                         val text = com.drdisagree.teledrive.core.files.formatPreviewText(
-                            temp.readBytes().toString(Charsets.UTF_8),
+                            rawText,
                             entryMime
                         )
                         temp.delete()
@@ -1622,7 +1654,8 @@ class PreviewViewModel(
                             isMarkdown = com.drdisagree.teledrive.core.files.MimeTypes
                                 .isMarkdown(entryMime),
                             isHtml = com.drdisagree.teledrive.core.files.MimeTypes
-                                .isHtml(entryMime)
+                                .isHtml(entryMime),
+                            truncated = truncated
                         )
                     }
                     ArchiveEntryTapAction.DOWNLOAD -> error("unreachable")
@@ -1663,6 +1696,21 @@ class PreviewViewModel(
                     _messages.tryEmit(UiText.Plain(failure.message ?: "Could not extract this file."))
                 }
             } catch (failure: Exception) {
+                if (isCurrentLoad()) {
+                    _uiState.update { it.withArchivePreviewStepFailure() }
+                    _messages.tryEmit(UiText.Resource(Res.string.preview_archive_failed))
+                }
+            } catch (failure: Error) {
+                // vc203: the last line of defence for entry open — an
+                // Error (OutOfMemoryError from a decoder allocation or a
+                // large entry's preview build, StackOverflowError from a
+                // pathological document) is not an Exception and escaped
+                // every catch above, killing the process (the vc202 7z
+                // entry-open force-close). It now lands exactly like an
+                // extraction failure: this entry shows an error, the
+                // archive stays open, the app lives. (CancellationException
+                // is an Exception and is rethrown by the first catch, so
+                // nothing cancellable is swallowed here.)
                 if (isCurrentLoad()) {
                     _uiState.update { it.withArchivePreviewStepFailure() }
                     _messages.tryEmit(UiText.Resource(Res.string.preview_archive_failed))
@@ -2048,6 +2096,17 @@ class PreviewViewModel(
                         )
                     )
                 } catch (failure: Exception) {
+                    archiveDownloadReporter.fail(recordId, null)
+                    _messages.tryEmit(
+                        UiText.Resource(
+                            Res.string.preview_archive_entry_failed,
+                            archiveEntryDisplayName(listing[step.entryIndex]),
+                            "unknown error"
+                        )
+                    )
+                } catch (failure: Error) {
+                    // vc203: per-entry isolation for Errors too — this
+                    // step fails, the batch continues, the app lives.
                     archiveDownloadReporter.fail(recordId, null)
                     _messages.tryEmit(
                         UiText.Resource(

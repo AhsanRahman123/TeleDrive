@@ -100,6 +100,18 @@ class SevenZRemoteArchiveReader(
                 sevenZFailureMessage(failure, opening = true),
                 failure
             )
+        } catch (failure: Error) {
+            // vc203: an Error (above all OutOfMemoryError from a
+            // large-dictionary decoder allocation on the DELIBERATE
+            // ladder) is not an Exception and escaped every catch on
+            // this path — the vc202 entry-open force-close. Convert it
+            // to the same typed failure so the caller shows an error
+            // for THIS entry and the process lives.
+            throw ArchiveException(
+                ArchiveErrorKind.CORRUPT,
+                sevenZFailureMessage(failure, opening = true),
+                failure
+            )
         }
     }
 
@@ -137,6 +149,17 @@ class SevenZRemoteArchiveReader(
             // vc183 rule: cancellation is not corruption.
             throw failure
         } catch (failure: Exception) {
+            throw ArchiveException(
+                ArchiveErrorKind.CORRUPT,
+                sevenZFailureMessage(failure, opening = false),
+                failure
+            )
+        } catch (failure: Error) {
+            // vc203: see entries() — an Error from the decoder (a
+            // large-dictionary OutOfMemoryError above all) must land as
+            // THIS entry's typed failure, never as a process kill. This
+            // is the deliberate-open twin of the vc202 thumbnail fix,
+            // which contained OOM only inside the thumbnail batch.
             throw ArchiveException(
                 ArchiveErrorKind.CORRUPT,
                 sevenZFailureMessage(failure, opening = false),
@@ -310,6 +333,15 @@ fun sevenZFailureMessage(failure: Throwable, opening: Boolean): String {
         return "This 7z archive was compressed with settings that need more memory " +
             "than this app can use to open it. Download the whole file and open it " +
             "with a full archiver instead."
+    }
+    if (chain.any { it is OutOfMemoryError }) {
+        // vc203: the decoder's dictionary allocation itself ran the
+        // process out of memory (the ladder's estimate gate passed, the
+        // real allocation did not fit this device's heap). Same honest
+        // remedy as the estimate-gate refusal above.
+        return "This 7z archive needs more memory to open than this device can " +
+            "give the app. Download the whole file and open it with a full " +
+            "archiver instead."
     }
     val unsupported = messages.firstOrNull {
         it.contains("Unsupported compression method", ignoreCase = true)

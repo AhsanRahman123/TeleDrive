@@ -167,7 +167,12 @@ class RemoteArchiveService(
                         reader.extract(entry, CountingOutputStream(output, onProgress))
                     }
                 }
-            } catch (failure: Exception) {
+            } catch (failure: Throwable) {
+                // vc203: Throwable, not Exception — a decoder Error
+                // (OutOfMemoryError) must still delete its partial temp
+                // on the way out; the reader has already converted it
+                // to a typed ArchiveException by here, and anything
+                // else is rethrown untouched.
                 temp.delete()
                 throw failure
             }
@@ -215,7 +220,9 @@ class RemoteArchiveService(
                         reader.extract(entryIndex, CountingOutputStream(output, onProgress))
                     }
                 }
-            } catch (failure: Exception) {
+            } catch (failure: Throwable) {
+                // vc203: see extractEntryToTempFile — temp cleanup on
+                // ANY failure kind, Errors included.
                 temp.delete()
                 throw failure
             }

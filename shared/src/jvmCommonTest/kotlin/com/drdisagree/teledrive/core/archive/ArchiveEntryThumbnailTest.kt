@@ -286,6 +286,20 @@ class ArchiveEntryThumbnailTest {
             ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_PREFIX_BYTES <
                 ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES
         )
+        // vc203: the tail window is pinned the same way — a real window
+        // (a moov for the partial class fits in it), and head + tail
+        // together still never reach the smallest partial-class entry,
+        // so the two-window serve can never become a whole-entry pull
+        // wearing a window name.
+        assertEquals(
+            32L * 1024 * 1024,
+            ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_TAIL_BYTES
+        )
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_PREFIX_BYTES +
+                ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_TAIL_BYTES <
+                ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES
+        )
     }
 
     // ---- deliberate partial-fetch budget (vc200) ----

@@ -175,6 +175,118 @@ class ZipEntryRangeReader internal constructor(
         return producedTotal
     }
 
+    /**
+     * Copies the entry's HEAD window and TAIL window — at most
+     * [headMaxBytes] uncompressed bytes from position 0 and at most
+     * [tailMaxBytes] uncompressed bytes ending at the entry's end — to
+     * [writeAt] AT THEIR TRUE ENTRY OFFSETS, and returns how many bytes
+     * were written. The caller assembles the windows into a sparse file
+     * of the entry's full length (holes read back as zeros), which a
+     * container parser can then walk exactly like the real entry: box /
+     * chunk headers near the head, the index (MP4 moov / MKV cues) in
+     * the tail window, and the first frame's samples — which sit near
+     * the head in every layout that carries its index at the tail —
+     * served from the head window (vc203, the fix for the vc202 residual
+     * in which a head-prefix-only serve of a tail-index DEFLATE entry
+     * failed DECODE_NULL by design: the parser never saw its moov).
+     *
+     * Cost discipline (the vc189 hard rule is unchanged — never a
+     * whole-entry pull beyond the budget):
+     * - STORED: exactly two ranged reads spans are pulled — the head
+     *   span and the tail span, nothing between them.
+     * - DEFLATE: the tail's uncompressed bytes exist only by inflating
+     *   forward from the head, so ONE forward pass produces every byte
+     *   in order; chunks overlapping a window are handed to [writeAt],
+     *   chunks between the windows are discarded as they are produced
+     *   (memory stays at one scratch chunk — the entry is never held).
+     *   Every compressed pull still goes through [budgetedRead], so the
+     *   fetched-bytes budget (and, on a live session, the wire budget
+     *   behind it) caps the pass exactly like any other read: a DEFLATE
+     *   entry whose compressed stream is larger than the remaining
+     *   budget dies mid-pass with [PartialFetchFailure.BUDGET] instead
+     *   of completing — that shape (tail-index DEFLATE, compressed size
+     *   above the deliberate 128 MiB ledger) remains honestly excluded,
+     *   now with the true reason tag instead of DECODE_NULL.
+     *
+     * When the two windows overlap or meet (entry no larger than
+     * head + tail) the whole entry is written, once, with no gap.
+     * [writeAt] is invoked synchronously with the reader's internal
+     * scratch buffer for DEFLATE entries: the callback must consume (or
+     * copy) the [count] bytes starting at [start] before returning,
+     * never retain the array. STORED entries hand over freshly read
+     * chunks (start = 0). One reader serves one poster; the copy
+     * advances the DEFLATE cursor like any forward read.
+     */
+    suspend fun copyHeadAndTailTo(
+        headMaxBytes: Long,
+        tailMaxBytes: Long,
+        writeAt: (offset: Long, bytes: ByteArray, start: Int, count: Int) -> Unit
+    ): Long {
+        require(headMaxBytes > 0) { "Head window size must be positive." }
+        require(tailMaxBytes >= 0) { "Tail window size must not be negative." }
+        if (entrySizeBytes <= 0L) return 0L
+        val headSpan = minOf(headMaxBytes, entrySizeBytes)
+        val tailStart = if (tailMaxBytes > 0L) {
+            maxOf(headSpan, entrySizeBytes - tailMaxBytes)
+        } else {
+            entrySizeBytes
+        }
+        var written = 0L
+        if (inflater == null) {
+            // STORED: two independent ranged spans, head then tail.
+            var position = 0L
+            while (position < headSpan) {
+                val want = minOf(INPUT_CHUNK_BYTES.toLong(), headSpan - position).toInt()
+                val chunk = budgetedRead(dataStart + position, want)
+                if (chunk.isEmpty()) return written
+                val take = minOf(chunk.size, want)
+                writeAt(position, chunk, 0, take)
+                written += take
+                position += take
+                if (chunk.size < want) return written
+            }
+            var tailPosition = tailStart
+            while (tailPosition < entrySizeBytes) {
+                val want = minOf(
+                    INPUT_CHUNK_BYTES.toLong(), entrySizeBytes - tailPosition
+                ).toInt()
+                val chunk = budgetedRead(dataStart + tailPosition, want)
+                if (chunk.isEmpty()) return written
+                val take = minOf(chunk.size, want)
+                writeAt(tailPosition, chunk, 0, take)
+                written += take
+                tailPosition += take
+                if (chunk.size < want) return written
+            }
+            return written
+        }
+        // DEFLATE: one forward pass; write only the spans that overlap a
+        // window, discard the middle as it streams past.
+        while (true) {
+            val produced = produceNext() ?: break
+            val chunkStart = producedPosition - produced
+            val chunkEnd = chunkStart + produced
+            // Head overlap: [chunkStart, min(chunkEnd, headSpan)).
+            if (chunkStart < headSpan) {
+                val take = (minOf(chunkEnd, headSpan) - chunkStart).toInt()
+                if (take > 0) {
+                    writeAt(chunkStart, scratch, 0, take)
+                    written += take
+                }
+            }
+            // Tail overlap: [max(chunkStart, tailStart), chunkEnd).
+            if (chunkEnd > tailStart) {
+                val from = maxOf(chunkStart, tailStart)
+                val take = (chunkEnd - from).toInt()
+                if (take > 0) {
+                    writeAt(from, scratch, (from - chunkStart).toInt(), take)
+                    written += take
+                }
+            }
+        }
+        return written
+    }
+
     private suspend fun readDeflated(
         position: Long,
         buffer: ByteArray,
