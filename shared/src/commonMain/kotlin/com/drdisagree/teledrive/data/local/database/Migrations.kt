@@ -4,6 +4,13 @@ import androidx.room.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 
+/** vc199: durable publish park (see FileEntity.publishParked). */
+val MIGRATION_21_22 = object : Migration(21, 22) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL("ALTER TABLE `files` ADD COLUMN `publishParked` INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
 /** vc189 Note 1: per-row publish-failure state for dead-lettering poison rows. */
 val MIGRATION_20_21 = object : Migration(20, 21) {
     override fun migrate(connection: SQLiteConnection) {

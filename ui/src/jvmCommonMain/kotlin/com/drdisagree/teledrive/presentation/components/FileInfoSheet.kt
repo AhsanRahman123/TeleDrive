@@ -38,6 +38,11 @@ import com.drdisagree.teledrive.resources.info_path
 import com.drdisagree.teledrive.resources.info_resolution
 import com.drdisagree.teledrive.resources.info_sha256
 import com.drdisagree.teledrive.resources.info_size
+import com.drdisagree.teledrive.resources.info_sync_parked_error
+import com.drdisagree.teledrive.resources.info_sync_parked_status
+import com.drdisagree.teledrive.resources.info_sync_remove_file
+import com.drdisagree.teledrive.resources.info_sync_replace_local
+import com.drdisagree.teledrive.resources.info_sync_retry_now
 import com.drdisagree.teledrive.resources.info_type
 import com.drdisagree.teledrive.resources.info_yes
 import com.drdisagree.teledrive.domain.model.BackupState
@@ -52,7 +57,13 @@ import java.util.Locale
 fun FileInfoSheet(
     file: DriveFile,
     onDismiss: () -> Unit,
-    folderPath: String? = null
+    folderPath: String? = null,
+    // vc199: resolution actions for a durably parked publish. Supplied by
+    // the Files surface; other surfaces (Gallery) pass none and the
+    // parked state still shows — the actions live where files are managed.
+    onRetryParked: (() -> Unit)? = null,
+    onReplaceParked: (() -> Unit)? = null,
+    onRemoveParked: (() -> Unit)? = null
 ) {
     val fileRevealer = LocalFileRevealer.current
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -142,6 +153,40 @@ fun FileInfoSheet(
                     it,
                     monospace = true
                 )
+            }
+
+            // vc199: a durably parked publish is stated plainly on the
+            // file itself, with the user's three ways out. The section
+            // renders wherever this sheet is shown; the action buttons
+            // render only where the host supplied them (Files).
+            if (file.publishParked) {
+                HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                Text("SYNC NEEDS ATTENTION", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    text = stringResource(Res.string.info_sync_parked_status),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error
+                )
+                file.lastPublishError?.takeIf { it.isNotBlank() }?.let {
+                    InfoRow(stringResource(Res.string.info_sync_parked_error), it)
+                }
+                onRetryParked?.let { action ->
+                    TextButton(onClick = action) {
+                        Text(stringResource(Res.string.info_sync_retry_now))
+                    }
+                }
+                if (file.hasLocalCopy) {
+                    onReplaceParked?.let { action ->
+                        TextButton(onClick = action) {
+                            Text(stringResource(Res.string.info_sync_replace_local))
+                        }
+                    }
+                }
+                onRemoveParked?.let { action ->
+                    TextButton(onClick = action) {
+                        Text(stringResource(Res.string.info_sync_remove_file))
+                    }
+                }
             }
 
             Spacer(Modifier.height(24.dp))

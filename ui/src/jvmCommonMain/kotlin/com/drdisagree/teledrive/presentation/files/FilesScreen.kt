@@ -209,6 +209,9 @@ import com.drdisagree.teledrive.resources.common_back
 import com.drdisagree.teledrive.resources.common_cancel
 import com.drdisagree.teledrive.resources.common_clear_selection
 import com.drdisagree.teledrive.resources.common_confirm_trash_count_title
+import com.drdisagree.teledrive.resources.info_sync_remove_confirm_message
+import com.drdisagree.teledrive.resources.info_sync_remove_confirm_title
+import com.drdisagree.teledrive.resources.info_sync_remove_file
 import com.drdisagree.teledrive.resources.common_create
 import com.drdisagree.teledrive.resources.common_deselect_all
 import com.drdisagree.teledrive.resources.common_download
@@ -335,6 +338,9 @@ fun FilesScreen(
     var showCopyPicker by remember { mutableStateOf(false) }
     var showSelectionOverflow by remember { mutableStateOf(false) }
     var confirmTrash by remember { mutableStateOf(false) }
+    // vc199: the parked file awaiting a Remove confirmation (see the
+    // FileInfoSheet parked section).
+    var removeParkedTarget by remember { mutableStateOf<DriveFile?>(null) }
     var showDuplicateManager by remember { mutableStateOf(false) }
     var showEmptyItems by remember { mutableStateOf(false) }
     var selectingAllFromShortcut by remember { mutableStateOf(false) }
@@ -1568,7 +1574,31 @@ fun FilesScreen(
         FileInfoSheet(
             file = file,
             onDismiss = viewModel::dismissInfo,
-            folderPath = infoFolderPath
+            folderPath = infoFolderPath,
+            // vc199: the parked file's resolution actions.
+            onRetryParked = {
+                viewModel.dismissInfo()
+                viewModel.retryParkedFile(file.id)
+            },
+            onReplaceParked = {
+                viewModel.dismissInfo()
+                viewModel.replaceParkedFile(file.id)
+            },
+            onRemoveParked = { removeParkedTarget = file }
+        )
+    }
+    removeParkedTarget?.let { file ->
+        ConfirmDialog(
+            title = stringResource(Res.string.info_sync_remove_confirm_title),
+            message = stringResource(Res.string.info_sync_remove_confirm_message),
+            confirmLabel = stringResource(Res.string.info_sync_remove_file),
+            destructive = true,
+            onConfirm = {
+                removeParkedTarget = null
+                viewModel.dismissInfo()
+                viewModel.removeParkedFile(file.id)
+            },
+            onDismiss = { removeParkedTarget = null }
         )
     }
 }

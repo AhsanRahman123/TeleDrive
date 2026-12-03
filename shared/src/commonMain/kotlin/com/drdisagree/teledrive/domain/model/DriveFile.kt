@@ -26,7 +26,15 @@ data class DriveFile(
     val iconFileId: String? = null,
     val createdAt: Long,
     val modifiedAt: Long,
-    val addedAt: Long
+    val addedAt: Long,
+    /**
+     * vc199: this file's publish is durably parked after a terminal
+     * failure — sync skips it until the user resolves it from the file's
+     * details (Retry now / Replace from local copy / Remove).
+     */
+    val publishParked: Boolean = false,
+    /** vc199: the recorded reason the parked publish stopped, when any. */
+    val lastPublishError: String? = null
 ) {
     val hasLocalCopy: Boolean get() = localPath != null
     val hasRemoteCopy: Boolean get() = messageId != null && chatId != null

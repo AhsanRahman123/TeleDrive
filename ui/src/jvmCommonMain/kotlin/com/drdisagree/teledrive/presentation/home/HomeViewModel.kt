@@ -233,6 +233,10 @@ class HomeViewModel(
      * kick alone fetched nothing once every row was dead-lettered, so Sync
      * now looked like a no-op. The failed-items surface and its Retry failed
      * button are unchanged; this reset is additive.
+     * vc199: the reset no longer touches PARKED rows — a durable park is a
+     * terminal verdict that only the file's own Retry now (or a fresh edit
+     * of that file) may lift. Sync now still revives capped, unparked rows
+     * exactly as before.
      */
     fun syncNow() {
         viewModelScope.launch {
@@ -241,7 +245,10 @@ class HomeViewModel(
         }
     }
 
-    /** Manual retry for dead-lettered rows: reset their counters and re-kick. */
+    /**
+     * Manual retry for dead-lettered rows: reset their counters and re-kick.
+     * vc199: parked rows are excluded (see [syncNow]); they resolve per file.
+     */
     fun retryFailedSync() {
         viewModelScope.launch {
             fileDao.resetFailedPublishAttempts()

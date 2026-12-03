@@ -738,6 +738,13 @@ private fun PendingSyncCard(
             // of each other — the failed-count row was drawn OVER the title
             // row. Layout only; no size or spacing values changed.
             Column(modifier = Modifier.fillMaxWidth()) {
+            // vc199: the "Saving changes" header row renders only while
+            // something is still awaiting automatic publishing. When the
+            // only remainder is failed/parked files, the card is just the
+            // attention row below — sync has honestly finished, and the
+            // parked files wait visibly instead of the card claiming
+            // forever that changes are still being saved.
+            if (pending.files > 0 || pending.folders) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -772,6 +779,7 @@ private fun PendingSyncCard(
                 TextButton(onClick = onSyncNow, shapes = ButtonDefaults.shapes()) {
                     Text(stringResource(Res.string.home_sync_now))
                 }
+            }
             }
             // vc189 Note 1: dead-lettered rows get a distinct line + manual
             // retry in this same card — never hidden, never a new screen.

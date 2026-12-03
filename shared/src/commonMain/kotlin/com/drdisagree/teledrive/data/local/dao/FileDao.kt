@@ -51,9 +51,12 @@ interface FileDao {
     /**
      * A fresh user edit is a new publish attempt: any dead-letter state from an
      * earlier, different change is reset so the row is at full priority again.
+     * vc199: a fresh edit also lifts a durable park — the publish payload the
+     * park was judging no longer exists once the user changes the file.
      */
     @Query(
-        "UPDATE files SET pendingPublish = 1, publishAttempts = 0, lastPublishError = NULL " +
+        "UPDATE files SET pendingPublish = 1, publishAttempts = 0, lastPublishError = NULL, " +
+            "publishParked = 0 " +
             "WHERE id IN (:ids)"
     )
     suspend fun markPendingPublish(ids: List<String>)
@@ -65,10 +68,50 @@ interface FileDao {
     suspend fun setPartCount(id: String, partCount: Int)
 
     @Query(
-        "UPDATE files SET pendingPublish = 0, publishAttempts = 0, lastPublishError = NULL " +
+        "UPDATE files SET pendingPublish = 0, publishAttempts = 0, lastPublishError = NULL, " +
+            "publishParked = 0 " +
             "WHERE id = :id"
     )
     suspend fun clearPendingPublish(id: String)
+
+    /**
+     * vc199: park a row durably after a terminal publish failure. The row
+     * stays pending and visible (it keeps counting in the Home failed-items
+     * surface via [failedPublishCount]); only its fetchability changes —
+     * [pendingPublish] and every automatic revival skip parked rows. The
+     * attempt counter is deliberately NOT touched: the caller owns it (the
+     * drainer records the failure that earned the park exactly as before).
+     */
+    @Query(
+        "UPDATE files SET publishParked = 1, lastPublishError = :error " +
+            "WHERE id = :id"
+    )
+    suspend fun parkPublish(id: String, error: String)
+
+    /**
+     * vc199: the explicit per-file "Retry now" — lift ONE row's park and
+     * put it exactly one recorded failure away from the cap (attempts =
+     * MAX_PUBLISH_ATTEMPTS - 1, kept in sync with
+     * PublishOutboxDrainer.MAX_PUBLISH_ATTEMPTS), so the next drain gives
+     * it exactly one fresh attempt through the normal path: success seals
+     * and un-parks it, a terminal failure re-parks it in the same drain.
+     * Returns the number of rows updated (0 when the row was not parked).
+     */
+    @Query(
+        "UPDATE files SET publishParked = 0, publishAttempts = 2, lastPublishError = NULL " +
+            "WHERE id = :id AND pendingPublish = 1 AND publishParked = 1"
+    )
+    suspend fun unparkPublish(id: String): Int
+
+    @Query(
+        "SELECT COUNT(*) FROM files WHERE pendingPublish = 1 AND publishParked = 1"
+    )
+    suspend fun parkedPublishCount(): Int
+
+    @Query(
+        "SELECT COUNT(*) FROM files WHERE pendingPublish = 1 AND publishParked = 1"
+    )
+    fun observeParkedPublishCount(): Flow<Int>
 
     /** vc189 Note 1: record one permanent publish failure; the row stays pending. */
     @Query(
@@ -102,32 +145,56 @@ interface FileDao {
      * Rows at the attempt cap (3, kept in sync with
      * PublishOutboxDrainer.MAX_PUBLISH_ATTEMPTS) are dead-lettered: still
      * pending and counted, but no longer fetched for automatic publishing.
+     * vc199: parked rows count here too, whatever their attempt counter —
+     * this is the Home "needs attention" surface, and a parked file must
+     * never become invisible just because it parked below the cap.
      */
     @Query(
-        "SELECT COUNT(*) FROM files WHERE pendingPublish = 1 AND publishAttempts >= 3"
+        "SELECT COUNT(*) FROM files WHERE pendingPublish = 1 " +
+            "AND (publishAttempts >= 3 OR publishParked = 1)"
     )
     suspend fun failedPublishCount(): Int
 
     @Query(
-        "SELECT COUNT(*) FROM files WHERE pendingPublish = 1 AND publishAttempts >= 3"
+        "SELECT COUNT(*) FROM files WHERE pendingPublish = 1 " +
+            "AND (publishAttempts >= 3 OR publishParked = 1)"
     )
     fun observeFailedPublishCount(): Flow<Int>
 
     @Query(
-        "SELECT * FROM files WHERE pendingPublish = 1 AND publishAttempts >= 3 " +
+        "SELECT * FROM files WHERE pendingPublish = 1 " +
+            "AND (publishAttempts >= 3 OR publishParked = 1) " +
             "ORDER BY addedAt ASC, id ASC"
     )
     suspend fun failedPublish(): List<FileEntity>
 
-    /** Manual retry from the Home failed-items surface: back to full priority. */
+    /**
+     * Manual retry from the Home failed-items surface: back to full priority.
+     * vc199: parked rows are EXCLUDED — a durable park is lifted only by the
+     * per-file Retry now (or a fresh edit), never by this bulk reset, which
+     * is also what Sync now and the drainer's revival fallback call.
+     */
     @Query(
         "UPDATE files SET publishAttempts = 0, lastPublishError = NULL " +
-            "WHERE pendingPublish = 1 AND publishAttempts >= 3"
+            "WHERE pendingPublish = 1 AND publishAttempts >= 3 AND publishParked = 0"
     )
     suspend fun resetFailedPublishAttempts()
 
-    @Query("SELECT COUNT(*) FROM files WHERE pendingPublish = 1")
+    /**
+     * vc199: rows still awaiting AUTOMATIC publishing. Parked rows are
+     * excluded — they await a user decision, not a drain — so the Home
+     * banner and the scheduler-kick gates reach their end state while
+     * parked files wait, visibly, in the failed-items surface.
+     */
+    @Query("SELECT COUNT(*) FROM files WHERE pendingPublish = 1 AND publishParked = 0")
     suspend fun pendingPublishCount(): Int
+
+    /** vc199: rows the next automatic fetch would actually return. */
+    @Query(
+        "SELECT COUNT(*) FROM files WHERE pendingPublish = 1 AND publishAttempts < 3 " +
+            "AND publishParked = 0"
+    )
+    suspend fun fetchablePublishCount(): Int
 
     @Query("UPDATE files SET folderId = :to WHERE folderId = :from")
     suspend fun moveAllBetweenFolders(from: String, to: String)
@@ -139,16 +206,19 @@ interface FileDao {
     @Query("SELECT * FROM files WHERE folderId = :folderId OR preTrashFolderId = :folderId")
     suspend fun rowsReferencingFolder(folderId: String): List<FileEntity>
 
-    @Query("SELECT COUNT(*) FROM files WHERE pendingPublish = 1")
+    @Query("SELECT COUNT(*) FROM files WHERE pendingPublish = 1 AND publishParked = 0")
     fun observePendingPublishCount(): Flow<Int>
 
     /**
      * Deterministic, deprioritised order (vc189 Note 1): dead-lettered rows
      * (attempts at the cap) are skipped entirely, fresher failures sort after
      * never-failed rows, and `addedAt, id` makes retries monotonic.
+     * vc199: parked rows are skipped entirely too — the durable park is the
+     * one fetch exclusion no automatic path may undo.
      */
     @Query(
         "SELECT * FROM files WHERE pendingPublish = 1 AND publishAttempts < 3 " +
+            "AND publishParked = 0 " +
             "ORDER BY publishAttempts ASC, addedAt ASC, id ASC LIMIT :limit"
     )
     suspend fun pendingPublish(limit: Int): List<FileEntity>

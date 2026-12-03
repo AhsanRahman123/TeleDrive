@@ -42,7 +42,9 @@ fun FileEntity.toDomain(): DriveFile {
         iconFileId = iconFileId,
         createdAt = createdAt,
         modifiedAt = modifiedAt,
-        addedAt = addedAt
+        addedAt = addedAt,
+        publishParked = publishParked,
+        lastPublishError = lastPublishError
     )
 }
 

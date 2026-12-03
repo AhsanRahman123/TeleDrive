@@ -91,13 +91,21 @@ class PublishOutboxDrainer(
         // so logging only the pending total made "129 pending / 0 fetchable"
         // invisible in logs. Fetchable = pending - failed (the attempt cap
         // partitions the pending set exactly).
+        // vc199: pendingPublishCount() now excludes parked rows and
+        // failedPublishCount() includes them, so the vc190 arithmetic no
+        // longer holds — the fetchable and parked counts are read
+        // explicitly, and a parked file is accounted for by name in the
+        // log, never silently invisible.
         val pendingAtStart = fileDao.pendingPublishCount()
         val failedAtStart = fileDao.failedPublishCount()
+        val fetchableAtStart = fileDao.fetchablePublishCount()
+        val parkedAtStart = fileDao.parkedPublishCount()
         SafeLog.d(
             TAG,
             "Drain started: $pendingAtStart files pending " +
-                "(${pendingAtStart - failedAtStart} fetchable, " +
-                "$failedAtStart failed/dead-lettered) and " +
+                "($fetchableAtStart fetchable, " +
+                "$failedAtStart failed/dead-lettered, " +
+                "$parkedAtStart parked) and " +
                 "${folderDao.pendingPublishCount()} folders pending"
         )
         val result = drainOutbox(
@@ -428,6 +436,12 @@ class PublishOutboxDrainer(
                                     // when no chat carries the manifest (or
                                     // the healed retry also fails) does the
                                     // row fall through to failure recording.
+                                    // vc199: set when the heal/repair corridor
+                                    // was actually entered (a healer is wired)
+                                    // and returned its Failed verdict for this
+                                    // drain — the corridor-judged class the
+                                    // cap park below keys on.
+                                    var corridorFailed = false
                                     if (error is AppError.TelegramError &&
                                         ChatHealDecision.isHealableFailure(
                                             error.code, error.message
@@ -447,7 +461,9 @@ class PublishOutboxDrainer(
                                                 deadLettered.incrementAndGet()
                                                 return@withPermit
                                             }
-                                            HealAttemptOutcome.Failed -> Unit
+                                            HealAttemptOutcome.Failed -> {
+                                                corridorFailed = chatHealer != null
+                                            }
                                         }
                                     }
                                     // vc189 Note 1 fix 1+3: isolate the failure
@@ -465,6 +481,41 @@ class PublishOutboxDrainer(
                                     )
                                     fileDao.recordPublishFailure(entity.id, error.toString())
                                     permanentFailures.incrementAndGet()
+                                    // vc199 Trigger A: the attempt cap reached
+                                    // on a corridor-judged failure (the
+                                    // heal/repair corridor was entered with
+                                    // a wired healer and returned Failed in
+                                    // this same drain — e.g. a verification
+                                    // mismatch class) parks the row durably
+                                    // instead of leaving it to the revival
+                                    // fallback. Plain permanent rejections
+                                    // that never entered the corridor keep
+                                    // the exact vc198 behaviour, and a
+                                    // healer-less drainer never parks.
+                                    if (corridorFailed) {
+                                        val row = fileDao.byId(entity.id)
+                                        if (row != null && row.pendingPublish &&
+                                            !row.publishParked &&
+                                            row.publishAttempts >= MAX_PUBLISH_ATTEMPTS
+                                        ) {
+                                            fileDao.parkPublish(
+                                                entity.id,
+                                                "vc199: parked — publish failed terminally " +
+                                                    "through the heal/repair corridor " +
+                                                    "($MAX_PUBLISH_ATTEMPTS attempts)"
+                                            )
+                                            SafeLog.w(
+                                                TAG,
+                                                "Caption publish parked '${entity.name}' " +
+                                                    "(${entity.id}): the attempt cap was " +
+                                                    "reached on a corridor-judged failure; " +
+                                                    "automatic publishing will not retry " +
+                                                    "this file — it waits for a per-file " +
+                                                    "user action (Retry now, Replace from " +
+                                                    "a local copy, or Remove)"
+                                            )
+                                        }
+                                    }
                                     return@withPermit
                                 } else {
                                     aborted.set(true)
@@ -701,7 +752,41 @@ class PublishOutboxDrainer(
                     "Empty-caption repair dead-lettered '${entity.name}' " +
                         "(${entity.id}); counted separately in the drain summary"
                 )
+                // vc199: dead-lettering is a terminal verdict — park the
+                // row durably in the same pass so neither the drainer's
+                // revival fallback nor Sync now can resurrect it; only a
+                // per-file user action (or a fresh edit) lifts the park.
+                fileDao.parkPublish(
+                    entity.id,
+                    "vc199: parked — the file's bytes exist nowhere the app can " +
+                        "reach (no post at its address, no usable local copy)"
+                )
                 HealAttemptOutcome.DeadLettered
+            }
+            ReplacePostResult.DownloadProducedNothing -> {
+                // vc199 Trigger B (the EP26 shape, reports 73–75): a post
+                // IS at the row's address but its bytes could not be
+                // obtained on managed, direct or clear-and-retry, and no
+                // byte ever moved. Park durably in this same pass; the
+                // outcome still maps to Failed so the caller records the
+                // failure exactly as vc198 did (attempt +1, counted as a
+                // permanent failure) — only the row's future fetchability
+                // changes, starting with the very next drain.
+                fileDao.parkPublish(
+                    entity.id,
+                    "vc199: parked — the post at this file's address could not " +
+                        "be downloaded on any route (no bytes ever arrived); " +
+                        "the server-side copy is not deliverable"
+                )
+                SafeLog.w(
+                    TAG,
+                    "Empty-caption repair parked '${entity.name}' (${entity.id}): " +
+                        "the verification download produced nothing and no byte " +
+                        "ever moved on any route; automatic publishing will not " +
+                        "retry this file — it waits for a per-file user action " +
+                        "(Retry now, Replace from a local copy, or Remove)"
+                )
+                HealAttemptOutcome.Failed
             }
             ReplacePostResult.SkippedMultiPart -> HealAttemptOutcome.Failed
             ReplacePostResult.Failed -> HealAttemptOutcome.Failed
@@ -750,9 +835,11 @@ class PublishOutboxDrainer(
             }
             ReplacePostResult.SkippedMultiPart -> false
             ReplacePostResult.Failed -> false
-            // Only repairEmptyCaption can return DeadLettered; replace()
-            // never does. Mapped to false defensively.
+            // Only repairEmptyCaption can return DeadLettered /
+            // DownloadProducedNothing; replace() never does. Mapped to
+            // false defensively.
             ReplacePostResult.DeadLettered -> false
+            ReplacePostResult.DownloadProducedNothing -> false
         }
     }
 

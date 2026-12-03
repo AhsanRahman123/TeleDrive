@@ -88,6 +88,21 @@ sealed interface ReplacePostResult {
      * separately in the drain summary); it is never silently dropped.
      */
     data object DeadLettered : ReplacePostResult
+
+    /**
+     * vc199 empty-caption repair only: a document post IS at the row's
+     * address and passed the size/name gates, but its bytes could not be
+     * obtained on ANY route the verification corridor has — managed,
+     * direct, and (when the zero-byte gate earned it) the clear-and-retry
+     * — and no byte of it ever moved. That is the proven-terminal class
+     * (the EP26 shape, reports 73–75): the caller parks the row durably
+     * for a user decision instead of letting every future drain re-burn
+     * the full corridor on it. Any other verification stop (a mismatch, a
+     * thrown download, byte progress before a stall) stays [Failed]:
+     * bytes moving, or a post that is provably a different file, are not
+     * this class.
+     */
+    data object DownloadProducedNothing : ReplacePostResult
 }
 
 class ManifestPostReplacer(
@@ -296,8 +311,16 @@ class ManifestPostReplacer(
                 return ReplacePostResult.Failed
             }
             // Step 2: verify the bytes at the address before anything moves.
-            val verified = verifyProbedPost(entity, probed, chatId, messageId, onStopReason)
-                ?: return ReplacePostResult.Failed
+            val verified = when (
+                val verification = verifyProbedPost(entity, probed, chatId, messageId, onStopReason)
+            ) {
+                is VerifyOutcome.Verified -> verification.post
+                // vc199: the post's bytes could not be obtained on any
+                // route and no byte ever moved — the proven-terminal
+                // class; the caller parks the row for a user decision.
+                VerifyOutcome.ProducedNothing -> return ReplacePostResult.DownloadProducedNothing
+                VerifyOutcome.Failed -> return ReplacePostResult.Failed
+            }
             // vc195 hash-less heal: when verification computed the file's
             // hash from the downloaded bytes, the replacement post's
             // manifest/caption must be rebuilt from the healed copy so
@@ -418,6 +441,77 @@ class ManifestPostReplacer(
     }
 
     /**
+     * vc199 user action "Replace from a local copy": the parked row's
+     * local copy is re-uploaded as a fresh manifested post through the
+     * exact [finishReplacement] machinery [replace] and
+     * [repairEmptyCaption] already use — upload, read-back caption
+     * verification, re-point, seal, and only then delete the old post
+     * (here: the dead one the park was judging). No new upload machinery.
+     *
+     * The local copy must pass the same strict verification as the
+     * repair corridor's step 3 ([verifiedLocalCopy]: unencrypted only,
+     * present on disk, and size + SHA-256 matching when the row carries
+     * a hash) — a copy that is not provably this file never reaches an
+     * upload. Any other stop is [ReplacePostResult.Failed] with the row
+     * untouched and still parked; the user keeps the Retry now / Remove
+     * options.
+     */
+    suspend fun replaceFromLocalCopy(
+        entity: FileEntity,
+        onStopReason: (String) -> Unit = {},
+        seal: suspend (FileEntity) -> Unit
+    ): ReplacePostResult {
+        try {
+            val chatId = entity.chatId
+            if (chatId == null) {
+                SafeLog.w(
+                    TAG,
+                    "Replace-from-local-copy refused for '${entity.name}' (${entity.id}): " +
+                        "the row has no Telegram chat address to publish into"
+                )
+                onStopReason(REASON_REPLACE_POST_FAILED)
+                return ReplacePostResult.Failed
+            }
+            val manifest = ManifestCodec.buildManifest(
+                id = entity.id,
+                contentHash = entity.contentHash,
+                sizeBytes = entity.sizeBytes,
+                width = entity.width,
+                height = entity.height,
+                durationMs = entity.durationMs
+            )
+            if (isMultiPartSkipped(entity, manifest, onStopReason)) {
+                return ReplacePostResult.Failed
+            }
+            val localPath = verifiedLocalCopy(entity)
+            if (localPath == null) {
+                SafeLog.w(
+                    TAG,
+                    "Replace-from-local-copy failed for '${entity.name}' (${entity.id}): " +
+                        "no verified local copy exists (unencrypted, present, and " +
+                        "size/hash-matching) — row and post untouched, row stays parked"
+                )
+                onStopReason(REASON_REPLACE_POST_FAILED)
+                return ReplacePostResult.Failed
+            }
+            return finishReplacement(
+                entity = entity,
+                chatId = chatId,
+                localPath = localPath,
+                caption = codec.encode(manifest),
+                oldMessageId = entity.messageId,
+                seal = seal
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SafeLog.e(TAG, "Replace-from-local-copy failed for '${entity.name}' (${entity.id})", e)
+            onStopReason(REASON_REPLACE_POST_FAILED)
+            return ReplacePostResult.Failed
+        }
+    }
+
+    /**
      * The vc193 multi-part exclusion, shared by [replace] and
      * [repairEmptyCaption]: the publisher's own part computation decides,
      * and the skip is logged by file name/id. Returns true when the row
@@ -446,6 +540,28 @@ class ManifestPostReplacer(
         /** vc195: the SHA-256 computed from the downloaded bytes for a hash-less row; null on the hashed path. */
         val computedHash: String?
     )
+
+    /**
+     * vc199: [verifyProbedPost]'s verdict, split so the caller can tell
+     * the one proven-terminal stop from every other stop without reading
+     * stop-reason strings (a thrown download records the same
+     * REASON_DOWNLOAD_FAILED as a produced-nothing one, so the reason
+     * channel cannot carry this distinction).
+     */
+    private sealed interface VerifyOutcome {
+        /** The post is this file; [post] carries the verified bytes. */
+        data class Verified(val post: VerifiedProbedPost) : VerifyOutcome
+
+        /**
+         * The verification download produced nothing AND no byte of the
+         * post ever moved on any route — the terminal class the caller
+         * reports as [ReplacePostResult.DownloadProducedNothing].
+         */
+        data object ProducedNothing : VerifyOutcome
+
+        /** Every other stop: a mismatch, a refusal, a thrown download. */
+        data object Failed : VerifyOutcome
+    }
 
     /**
      * Step 2 of [repairEmptyCaption]: proves the post actually sitting at
@@ -482,7 +598,7 @@ class ManifestPostReplacer(
         chatId: Long,
         messageId: Long,
         onStopReason: (String) -> Unit = {}
-    ): VerifiedProbedPost? {
+    ): VerifyOutcome {
         if (probed.sizeBytes != entity.sizeBytes) {
             SafeLog.w(
                 TAG,
@@ -492,7 +608,7 @@ class ManifestPostReplacer(
                     "${entity.sizeBytes}; not this file — row and post untouched"
             )
             onStopReason(REASON_SIZE_MISMATCH)
-            return null
+            return VerifyOutcome.Failed
         }
         val expectedHash = entity.contentHash
         if (expectedHash == null) {
@@ -507,7 +623,7 @@ class ManifestPostReplacer(
                         "address+size+name can never verify it — row and post untouched"
                 )
                 onStopReason(REASON_ENCRYPTED_HASHLESS)
-                return null
+                return VerifyOutcome.Failed
             }
             if (probed.fileName.isBlank() || probed.fileName != entity.name) {
                 SafeLog.w(
@@ -519,19 +635,25 @@ class ManifestPostReplacer(
                         "post untouched, nothing downloaded"
                 )
                 onStopReason(REASON_NAME_MISMATCH)
-                return null
+                return VerifyOutcome.Failed
             }
         }
+        // vc199: whether the download's produced-nothing was the
+        // no-byte-ever-moved class (see VerificationDownload.ProducedNothing).
+        var producedNothingNoBytes = false
         val downloadedPath = when (
             val download = downloadForVerification(entity, probed, chatId, messageId, onStopReason)
         ) {
             is VerificationDownload.Downloaded -> download.path
             // Already logged and reported by the download helper; the
             // row and the post stay untouched, exactly as a throw did.
-            VerificationDownload.HandledFailure -> return null
+            VerificationDownload.HandledFailure -> return VerifyOutcome.Failed
             // Nothing arrived: the "produced nothing" handling below
             // logs and reports it, unchanged from vc194/vc195.
-            VerificationDownload.ProducedNothing -> null
+            is VerificationDownload.ProducedNothing -> {
+                producedNothingNoBytes = download.noBytesEverMoved
+                null
+            }
         }
         val downloaded = downloadedPath?.let { File(it) }?.takeIf { it.isFile } ?: run {
             SafeLog.w(
@@ -541,7 +663,11 @@ class ManifestPostReplacer(
                     "message $messageId produced nothing; row and post untouched"
             )
             onStopReason(REASON_DOWNLOAD_FAILED)
-            return null
+            return if (producedNothingNoBytes) {
+                VerifyOutcome.ProducedNothing
+            } else {
+                VerifyOutcome.Failed
+            }
         }
         if (downloaded.length() != entity.sizeBytes) {
             SafeLog.w(
@@ -552,7 +678,7 @@ class ManifestPostReplacer(
                     "${entity.sizeBytes}; row and post untouched"
             )
             onStopReason(REASON_DOWNLOADED_LENGTH_MISMATCH)
-            return null
+            return VerifyOutcome.Failed
         }
         if (expectedHash != null) {
             val actualHash = Hashing.sha256(downloaded)
@@ -565,7 +691,7 @@ class ManifestPostReplacer(
                         "this file — row and post untouched"
                 )
                 onStopReason(REASON_HASH_MISMATCH)
-                return null
+                return VerifyOutcome.Failed
             }
             SafeLog.w(
                 TAG,
@@ -573,7 +699,9 @@ class ManifestPostReplacer(
                     "the post at chat $chatId, message $messageId matches the row's " +
                     "size and SHA-256; replacing it with a manifested fresh post"
             )
-            return VerifiedProbedPost(downloaded.absolutePath, computedHash = null)
+            return VerifyOutcome.Verified(
+                VerifiedProbedPost(downloaded.absolutePath, computedHash = null)
+            )
         }
         // Hash-less path, triple complete: the computed hash heals the row.
         val computedHash = Hashing.sha256(downloaded) ?: run {
@@ -585,7 +713,7 @@ class ManifestPostReplacer(
                     "row and post untouched"
             )
             onStopReason(REASON_HASH_COMPUTATION_FAILED)
-            return null
+            return VerifyOutcome.Failed
         }
         SafeLog.w(
             TAG,
@@ -596,7 +724,9 @@ class ManifestPostReplacer(
                 "downloaded bytes — it will be sealed into the replacement " +
                 "manifest and persisted on the row"
         )
-        return VerifiedProbedPost(downloaded.absolutePath, computedHash = computedHash)
+        return VerifyOutcome.Verified(
+            VerifiedProbedPost(downloaded.absolutePath, computedHash = computedHash)
+        )
     }
 
     /** The outcome of the vc196 stall-bounded verification download (see [downloadForVerification]). */
@@ -613,8 +743,13 @@ class ManifestPostReplacer(
         /**
          * The download produced nothing usable; the caller runs its
          * long-standing "produced nothing" handling (log + reason + null).
+         * vc199: [noBytesEverMoved] is true only when every attempt the
+         * corridor ran ended with a highest downloaded size of at most 0
+         * — no byte of the post ever moved on any route. That precision
+         * is what separates the proven-terminal class (park) from a
+         * download that was merely interrupted after real progress.
          */
-        data object ProducedNothing : VerificationDownload
+        data class ProducedNothing(val noBytesEverMoved: Boolean) : VerificationDownload
     }
 
     /** One stall-bounded download attempt's outcome (see [attemptDownload]). */
@@ -635,8 +770,14 @@ class ManifestPostReplacer(
         /** The flow threw; the throw is already logged. */
         data object Threw : DownloadAttempt
 
-        /** The flow ended without ever emitting a Completed event. */
-        data object EndedWithoutCompletion : DownloadAttempt
+        /**
+         * The flow ended without ever emitting a Completed event.
+         * [highestBytes] is the highest downloaded size seen before it
+         * ended (-1 when no event ever arrived): vc199 keys the durable
+         * park on "no byte ever moved", so this outcome must carry it
+         * just like [Stalled] does.
+         */
+        data class EndedWithoutCompletion(val highestBytes: Long) : DownloadAttempt
     }
 
     /**
@@ -697,7 +838,9 @@ class ManifestPostReplacer(
                 onStopReason(REASON_DOWNLOAD_FAILED)
                 return VerificationDownload.HandledFailure
             }
-            DownloadAttempt.EndedWithoutCompletion -> return VerificationDownload.ProducedNothing
+            is DownloadAttempt.EndedWithoutCompletion -> return VerificationDownload.ProducedNothing(
+                noBytesEverMoved = managed.highestBytes <= 0
+            )
             is DownloadAttempt.Stalled -> managedHighestBytes = managed.highestBytes
         }
         SafeLog.w(
@@ -714,7 +857,9 @@ class ManifestPostReplacer(
                 onStopReason(REASON_DOWNLOAD_FAILED)
                 return VerificationDownload.HandledFailure
             }
-            DownloadAttempt.EndedWithoutCompletion -> return VerificationDownload.ProducedNothing
+            is DownloadAttempt.EndedWithoutCompletion -> return VerificationDownload.ProducedNothing(
+                noBytesEverMoved = managedHighestBytes <= 0 && direct.highestBytes <= 0
+            )
             is DownloadAttempt.Stalled -> directHighestBytes = direct.highestBytes
         }
         // vc198 clear-and-retry gate: BOTH routes stalled (the only
@@ -728,7 +873,9 @@ class ManifestPostReplacer(
         // a different unknown than a proven zero-byte wedge) — no
         // clear, no retry, the plain ProducedNothing outcome.
         if (managedHighestBytes != 0L || directHighestBytes != 0L) {
-            return VerificationDownload.ProducedNothing
+            return VerificationDownload.ProducedNothing(
+                noBytesEverMoved = managedHighestBytes <= 0 && directHighestBytes <= 0
+            )
         }
         SafeLog.w(
             TAG,
@@ -752,7 +899,9 @@ class ManifestPostReplacer(
             )
             false
         }
-        if (!cleared) return VerificationDownload.ProducedNothing
+        // The gate above already proved both routes sat at exactly 0
+        // bytes, so a failed clear is still the no-byte-ever-moved class.
+        if (!cleared) return VerificationDownload.ProducedNothing(noBytesEverMoved = true)
         SafeLog.d(
             TAG,
             "Empty-caption verification download for '${entity.name}' (${entity.id}): " +
@@ -765,8 +914,12 @@ class ManifestPostReplacer(
                 onStopReason(REASON_DOWNLOAD_FAILED)
                 VerificationDownload.HandledFailure
             }
-            DownloadAttempt.EndedWithoutCompletion -> VerificationDownload.ProducedNothing
-            is DownloadAttempt.Stalled -> VerificationDownload.ProducedNothing
+            is DownloadAttempt.EndedWithoutCompletion -> VerificationDownload.ProducedNothing(
+                noBytesEverMoved = retry.highestBytes <= 0
+            )
+            is DownloadAttempt.Stalled -> VerificationDownload.ProducedNothing(
+                noBytesEverMoved = retry.highestBytes <= 0
+            )
         }
     }
 
@@ -819,9 +972,11 @@ class ManifestPostReplacer(
             chatId = chatId,
             messageId = messageId
         ).produceIn(this)
-        var outcome: DownloadAttempt = DownloadAttempt.EndedWithoutCompletion
+        var outcome: DownloadAttempt = DownloadAttempt.EndedWithoutCompletion(-1)
+        // vc199: hoisted out of the try so the ended-without-completion
+        // outcome can carry it (see DownloadAttempt.EndedWithoutCompletion).
+        var highestBytes = -1L
         try {
-            var highestBytes = -1L
             var totalBytes = 0L
             var lastByteProgressAtMs = System.currentTimeMillis()
             var lastProgressLogAtMs = 0L
@@ -880,7 +1035,7 @@ class ManifestPostReplacer(
         } catch (e: CancellationException) {
             throw e
         } catch (e: ClosedReceiveChannelException) {
-            outcome = DownloadAttempt.EndedWithoutCompletion
+            outcome = DownloadAttempt.EndedWithoutCompletion(highestBytes)
         } catch (e: Exception) {
             SafeLog.w(
                 TAG,

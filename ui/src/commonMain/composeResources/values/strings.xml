@@ -312,6 +312,17 @@
     <string name="home_sync_now">Sync now</string>
     <string name="home_saving_changes_failed">%1$d changes could not be saved</string>
     <string name="home_retry_failed">Retry failed</string>
+    <string name="info_sync_parked_status">Could not be saved to Telegram — sync is paused for this file only. Everything else keeps syncing.</string>
+    <string name="info_sync_parked_error">Last error</string>
+    <string name="info_sync_retry_now">Retry now</string>
+    <string name="info_sync_replace_local">Replace from local copy</string>
+    <string name="info_sync_remove_file">Remove file</string>
+    <string name="info_sync_remove_confirm_title">Remove this file?</string>
+    <string name="info_sync_remove_confirm_message">The file and its Telegram copy will be deleted permanently, and sync will be clean again. This cannot be undone.</string>
+    <string name="info_sync_retry_started">Retrying this file now</string>
+    <string name="info_sync_replaced">File replaced from your local copy and saved</string>
+    <string name="info_sync_replace_failed">This file could not be replaced from a local copy</string>
+    <string name="info_sync_removed">File removed</string>
     <string name="home_section_favorites">Favorites</string>
     <string name="home_section_recent">Recent</string>
     <string name="home_section_storage">Storage</string>

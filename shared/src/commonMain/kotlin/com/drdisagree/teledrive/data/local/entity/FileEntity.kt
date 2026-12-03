@@ -63,5 +63,15 @@ data class FileEntity(
     val remoteBase: String? = null,
     /** vc189 Note 1: permanent publish failures are counted, never silently dropped. */
     val publishAttempts: Int = 0,
-    val lastPublishError: String? = null
+    val lastPublishError: String? = null,
+    /**
+     * vc199: durable park. A row whose publish failed terminally (the
+     * heal/repair corridor's verdict, or the attempt cap reached on a
+     * corridor-judged failure, or a vc194 dead-letter) is parked: it stays
+     * pending and visible, but automatic drains, the drainer's dead-letter
+     * revival fallback and Sync now all skip it. Only an explicit per-file
+     * user action (Retry now / Replace from local copy / Remove) or a fresh
+     * user edit of the file lifts the park.
+     */
+    val publishParked: Boolean = false
 )

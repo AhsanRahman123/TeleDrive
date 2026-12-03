@@ -7,6 +7,10 @@ import androidx.navigation.toRoute
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import com.drdisagree.teledrive.core.common.AppResult
+import com.drdisagree.teledrive.core.publish.ParkedPublishActions
+import com.drdisagree.teledrive.core.publish.PublishScheduler
+import com.drdisagree.teledrive.core.publish.ReplacePostResult
+import com.drdisagree.teledrive.data.local.dao.FileDao
 import com.drdisagree.teledrive.core.files.AppStoragePaths
 import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.files.DeleteConsentRequest
@@ -38,6 +42,10 @@ import com.drdisagree.teledrive.presentation.components.zoomedIn
 import com.drdisagree.teledrive.presentation.components.zoomedOut
 import com.drdisagree.teledrive.presentation.navigation.Route
 import com.drdisagree.teledrive.resources.Res
+import com.drdisagree.teledrive.resources.info_sync_removed
+import com.drdisagree.teledrive.resources.info_sync_replace_failed
+import com.drdisagree.teledrive.resources.info_sync_replaced
+import com.drdisagree.teledrive.resources.info_sync_retry_started
 import com.drdisagree.teledrive.resources.files_copied_all
 import com.drdisagree.teledrive.resources.files_copied_partial
 import com.drdisagree.teledrive.resources.files_cut_count
@@ -125,7 +133,14 @@ class FilesViewModel(
     private val makeAvailableOffline: MakeAvailableOfflineUseCase,
     private val clipboard: FileClipboard,
     private val storagePaths: AppStoragePaths,
-    private val telegramClient: TelegramClient
+    private val telegramClient: TelegramClient,
+    // vc199: per-file resolution of a durably parked publish (see
+    // FileInfoSheet's parked section): the DAO owns the park state, the
+    // scheduler re-runs the drain after an unpark, and
+    // ParkedPublishActions owns the replace-from-local-copy machinery.
+    private val fileDao: FileDao,
+    private val publishScheduler: PublishScheduler,
+    private val parkedPublishActions: ParkedPublishActions
 ) : ViewModel() {
 
     /**
@@ -1419,6 +1434,59 @@ class FilesViewModel(
     fun dismissInfo() {
         _infoTarget.update { null }
         _infoFolderPath.update { null }
+    }
+
+    /**
+     * vc199 "Retry now" on a parked file: lift exactly this row's park
+     * (the DAO leaves it one recorded failure below the cap) and kick the
+     * scheduler — the next drain gives it exactly one fresh attempt
+     * through the normal publish path. Success seals and un-parks it; a
+     * terminal failure re-parks it in that same drain.
+     */
+    fun retryParkedFile(id: String) {
+        viewModelScope.launch {
+            if (fileDao.unparkPublish(id) > 0) {
+                publishScheduler.kick()
+                _messages.tryEmit(UiText.Resource(Res.string.info_sync_retry_started))
+            }
+        }
+    }
+
+    /**
+     * vc199 "Replace from a local copy" on a parked file: re-upload the
+     * verified local copy as a fresh manifested post through the tested
+     * replace machinery; the dead post is deleted only after the new one
+     * verifies. A failure leaves the row parked, with the other actions
+     * still available.
+     */
+    fun replaceParkedFile(id: String) {
+        viewModelScope.launch {
+            val result = parkedPublishActions.replaceFromLocalCopy(id)
+            _messages.tryEmit(
+                if (result is ReplacePostResult.Replaced) {
+                    UiText.Resource(Res.string.info_sync_replaced)
+                } else {
+                    UiText.Resource(Res.string.info_sync_replace_failed)
+                }
+            )
+        }
+    }
+
+    /**
+     * vc199 "Remove file" on a parked file: the existing permanent-delete
+     * flow (row, Telegram post, staged copies) — sync is clean again and
+     * nothing remains pending on this file.
+     */
+    fun removeParkedFile(id: String) {
+        viewModelScope.launch {
+            val result = trashRepository.deleteFilesPermanently(listOf(id))
+            _messages.tryEmit(
+                when (result) {
+                    is AppResult.Success -> UiText.Resource(Res.string.info_sync_removed)
+                    is AppResult.Failure -> result.error.toUiText()
+                }
+            )
+        }
     }
 
     private fun updatePrefs(transform: (UserPreferences) -> UserPreferences) {

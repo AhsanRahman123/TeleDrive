@@ -40,7 +40,15 @@ class PublishOutboxWorker(
                 onProgress = { published, total ->
                     lastPublished = published
                     lastTotal = total
-                    if (total >= FOREGROUND_MIN_FILES) show(foregroundInfo(published, total))
+                    // vc199: every active drain posts its real progress,
+                    // even a single-file one — the notification is the
+                    // user's truthful working/not-working window (report
+                    // 76). The old FOREGROUND_MIN_FILES >= 10 gate hid
+                    // exactly the drains that mattered most: one file
+                    // syncing, or one file stuck. The finally block below
+                    // still clears it the moment the run ends, and a drain
+                    // whose only pending rows are parked ends as drained.
+                    show(foregroundInfo(published, total))
                 },
                 onWaiting = { secondsLeft ->
                     show(foregroundInfo(lastPublished, lastTotal, secondsLeft))
@@ -117,7 +125,6 @@ class PublishOutboxWorker(
     companion object {
         const val UNIQUE_NAME = "publish-outbox"
         private const val TAG = "PublishOutbox"
-        private const val FOREGROUND_MIN_FILES = 10
         private const val REQUEST_CODE = 6
     }
 }
