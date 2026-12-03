@@ -108,6 +108,14 @@ class ManifestPostReplacer(
     var downloadStallWindowMs: Long = DOWNLOAD_STALL_WINDOW_MS
 
     /**
+     * vc197: minimum interval between verification-download progress
+     * log lines (see [attemptDownload]). A property for the same DI
+     * reason as [downloadStallWindowMs]; production uses
+     * [DOWNLOAD_PROGRESS_LOG_INTERVAL_MS].
+     */
+    var downloadProgressLogIntervalMs: Long = DOWNLOAD_PROGRESS_LOG_INTERVAL_MS
+
+    /**
      * Replaces [entity]'s manifest post in place-value: [entity] must be
      * the HEALED row (its chatId/messageId are the verified home of its
      * manifest). [seal] is the drainer's normal publish seal, invoked
@@ -614,7 +622,7 @@ class ManifestPostReplacer(
         /** The flow emitted Completed with the downloaded file's [path]. */
         data class Completed(val path: String) : DownloadAttempt
 
-        /** No event — neither progress nor completion — arrived within the stall window. */
+        /** No byte progress (vc197: strictly increasing downloaded size) within the stall window. */
         data object Stalled : DownloadAttempt
 
         /** The flow threw; the throw is already logged. */
@@ -681,13 +689,34 @@ class ManifestPostReplacer(
 
     /**
      * One download attempt watched for stalls: the flow's events are
-     * received one at a time through a channel, each receive bounded by
-     * [downloadStallWindowMs], so progress traffic keeps the attempt
-     * alive (the window restarts on every event) while a silent flow is
-     * abandoned as [DownloadAttempt.Stalled] instead of hanging the
-     * drain. A flow that throws is [DownloadAttempt.Threw] (logged here,
-     * with the pre-vc196 message); a flow that ends without a Completed
-     * event is [DownloadAttempt.EndedWithoutCompletion].
+     * received one at a time through a channel.
+     *
+     * vc196 bounded each receive by [downloadStallWindowMs], so ANY
+     * event restarted the window. The vc196 device run
+     * (teledrive-log_8_a5ql.txt) proved that defeats the watchdog on
+     * the direct path: TdLibTelegramClient's direct branch re-issues
+     * DownloadFile from a 15 s resumer whenever the file is not
+     * actively downloading, and each re-issue / GetFile cycle can
+     * produce an UpdateFile that the client forwards as a Progress
+     * event even when no new bytes arrived — so a wedged direct
+     * download emitted Progress traffic for 7+ minutes, the window
+     * restarted forever, and no outcome was ever recorded.
+     *
+     * vc197: the window is a BYTE-progress window. It restarts only
+     * when a Progress event's transferredBytes is strictly greater
+     * than the highest size seen so far in this attempt; events with
+     * an equal or smaller size are consumed without extending the
+     * deadline, which is computed from the last byte-progress moment
+     * rather than from the last event. A silent flow behaves exactly
+     * as in vc196. A flow that throws is [DownloadAttempt.Threw]
+     * (logged here, with the pre-vc196 message); a flow that ends
+     * without a Completed event is
+     * [DownloadAttempt.EndedWithoutCompletion].
+     *
+     * Byte progress is also logged (throttled by
+     * [downloadProgressLogIntervalMs]) so a device log can tell
+     * "slow but moving" from "wedged at N bytes" — vc196 logged no
+     * progress at all, which made its direct attempt undiagnosable.
      */
     private suspend fun attemptDownload(
         entity: FileEntity,
@@ -700,11 +729,23 @@ class ManifestPostReplacer(
             chatId = chatId,
             messageId = messageId
         ).produceIn(this)
+        val route = if (chatId != null && messageId != null) "managed" else "direct"
         var outcome: DownloadAttempt = DownloadAttempt.EndedWithoutCompletion
         try {
+            var highestBytes = -1L
+            var totalBytes = 0L
+            var lastByteProgressAtMs = System.currentTimeMillis()
+            var lastProgressLogAtMs = 0L
             var awaitingEvent = true
             while (awaitingEvent) {
-                val event = withTimeoutOrNull(downloadStallWindowMs) { events.receive() }
+                val remainingMs = downloadStallWindowMs -
+                    (System.currentTimeMillis() - lastByteProgressAtMs)
+                if (remainingMs <= 0) {
+                    outcome = DownloadAttempt.Stalled
+                    awaitingEvent = false
+                    continue
+                }
+                val event = withTimeoutOrNull(remainingMs) { events.receive() }
                 when {
                     event == null -> {
                         outcome = DownloadAttempt.Stalled
@@ -714,8 +755,38 @@ class ManifestPostReplacer(
                         outcome = DownloadAttempt.Completed(event.localPath)
                         awaitingEvent = false
                     }
-                    else -> Unit // progress traffic: the stall window restarts on the next receive
+                    event is TelegramDownloadEvent.Progress -> {
+                        if (event.totalBytes > 0) totalBytes = event.totalBytes
+                        if (event.transferredBytes > highestBytes) {
+                            // Real byte progress: the ONLY event that
+                            // restarts the stall window.
+                            highestBytes = event.transferredBytes
+                            val nowMs = System.currentTimeMillis()
+                            lastByteProgressAtMs = nowMs
+                            if (nowMs - lastProgressLogAtMs >= downloadProgressLogIntervalMs) {
+                                lastProgressLogAtMs = nowMs
+                                SafeLog.d(
+                                    TAG,
+                                    "Empty-caption verification download progress for " +
+                                        "'${entity.name}' (${entity.id}): $highestBytes of " +
+                                        "$totalBytes bytes via the $route path"
+                                )
+                            }
+                        }
+                        // Equal/smaller size: resumer-poke traffic, not
+                        // progress — the deadline above is unchanged.
+                    }
+                    else -> Unit
                 }
+            }
+            if (outcome == DownloadAttempt.Stalled) {
+                SafeLog.w(
+                    TAG,
+                    "Empty-caption verification download for '${entity.name}' " +
+                        "(${entity.id}): no byte progress for $downloadStallWindowMs ms " +
+                        "via the $route path; last downloaded size $highestBytes of " +
+                        "$totalBytes bytes"
+                )
             }
         } catch (e: CancellationException) {
             throw e
@@ -1006,5 +1077,8 @@ class ManifestPostReplacer(
 
         /** vc196: production stall window for the verification download (see [downloadStallWindowMs]). */
         const val DOWNLOAD_STALL_WINDOW_MS = 120_000L
+
+        /** vc197: production progress-log throttle for the verification download (see [downloadProgressLogIntervalMs]). */
+        const val DOWNLOAD_PROGRESS_LOG_INTERVAL_MS = 30_000L
     }
 }
