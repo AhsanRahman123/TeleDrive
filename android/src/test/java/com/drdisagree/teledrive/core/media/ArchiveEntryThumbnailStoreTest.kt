@@ -1486,21 +1486,27 @@ class ArchiveEntryThumbnailStoreTest {
     }
 
     @Test
-    fun `selection generate on a deflated partial-class video inflates a bounded head prefix`() {
+    fun `selection generate on a deflated partial-class video inflates bounded head and tail windows`() {
         // vc202 (1.3 GB zip Generate still failing on vc200): a DEFLATE
         // partial-class entry served through the retriever's random-access
         // pattern must inflate from the head to wherever the container
         // index sits — for a tail-index container that is ~the whole
         // entry, far past even the deliberate budget (PARTIAL_BUDGET), or
-        // die on a seek behind the 2 MiB window (PARTIAL_SEEK). The fix
-        // serves DEFLATE posters from a bounded HEAD PREFIX inflated with
-        // early stop, decoded locally. Host retriever stubs cannot grab a
-        // frame, so the run must settle Failed/DECODE_NULL — but only
-        // AFTER the prefix was genuinely inflated from the entry's head:
-        // the byte source must have served the deflate stream (tens of
-        // KiB for the 64 MiB zero prefix), which the old random-access
-        // path never pulls on a stub retriever (zero data reads).
-        val cacheDir = Files.createTempDirectory("archive-thumbs-deflate-prefix").toFile()
+        // die on a seek behind the 2 MiB window (PARTIAL_SEEK). The vc202
+        // fix served DEFLATE posters from a bounded HEAD PREFIX inflated
+        // with early stop, decoded locally — which vc203 showed can
+        // never decode a tail-index (moov-at-end) entry, so the serve is
+        // now head + TAIL windows assembled at true offsets into a
+        // sparse local file (the inflate pass runs to the tail, but
+        // every pull is still charged to the same wire budget, and this
+        // fixture's zero entry compresses to ~600 KiB, far under it).
+        // Host retriever stubs cannot grab a frame, so the run must
+        // settle Failed/DECODE_NULL — but only AFTER the windows were
+        // genuinely inflated from the entry: the byte source must have
+        // served the deflate stream (hundreds of KiB for this fixture),
+        // which the old random-access path never pulls on a stub
+        // retriever (zero data reads).
+        val cacheDir = Files.createTempDirectory("archive-thumbs-deflate-windows").toFile()
         val zipFile = File.createTempFile("sparse-big-deflated", ".zip")
         try {
             val entrySize = 600L * 1024 * 1024
@@ -1519,22 +1525,22 @@ class ArchiveEntryThumbnailStoreTest {
 
             assertEquals(ArchiveThumbState.Failed, store.state(key).value)
             assertEquals(
-                "deflated partial poster was refused instead of prefix-served",
+                "deflated partial poster was refused instead of window-served",
                 "DECODE_NULL", store.failureReason(key)
             )
             assertTrue(
-                "prefix fetch never pulled the deflate stream (${telegram.bytesRead.get()} bytes)",
+                "window fetch never pulled the deflate stream (${telegram.bytesRead.get()} bytes)",
                 telegram.bytesRead.get() > 20_000L
             )
             assertTrue(
-                "prefix fetch read ${telegram.bytesRead.get()} bytes, over the deliberate budget",
+                "window fetch read ${telegram.bytesRead.get()} bytes, over the deliberate budget",
                 telegram.bytesRead.get() <
                     ArchiveEntryThumbnailPolicy.DELIBERATE_PARTIAL_POSTER_FETCH_BUDGET_BYTES
             )
             val thumbsDir = File(cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME)
             val leftovers = thumbsDir.listFiles()?.map { it.name } ?: emptyList()
             assertTrue(
-                "prefix fetch left its temp behind: $leftovers",
+                "window fetch left its temp behind: $leftovers",
                 leftovers.none { it.startsWith("extract-") }
             )
         } finally {

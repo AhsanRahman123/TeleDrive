@@ -626,6 +626,57 @@ class SevenZRemoteArchiveReaderTest {
             }
         }
 
+    // ---- vc203: entry-open Error containment (the vc202 force-close) ----
+
+    /**
+     * A byte source whose every read dies with [OutOfMemoryError] — the
+     * shape of a large-dictionary decoder allocation failing on a phone
+     * heap. OutOfMemoryError is an Error, NOT an Exception: pre-vc203
+     * every catch on the entry-open path (reader, ladder, service, view
+     * model) caught only Exception, so this escaped as a process kill.
+     * These tests are the planted failure: against the pre-fix reader
+     * they fail with the raw OutOfMemoryError escaping; with the fix the
+     * failure lands as a typed ArchiveException naming memory.
+     */
+    private class OomSource : MediaByteSource {
+        override suspend fun size(): Long = 1024L * 1024
+        override suspend fun read(position: Long, count: Int): ByteArray =
+            throw OutOfMemoryError("simulated: dictionary allocation failed")
+        override fun close() = Unit
+    }
+
+    @Test
+    fun `listing converts a decoder OutOfMemoryError into a typed failure`() {
+        expectKind(ArchiveErrorKind.CORRUPT) {
+            SevenZRemoteArchiveReader(OomSource()).entries()
+        }
+        val message = runBlocking {
+            try {
+                SevenZRemoteArchiveReader(OomSource()).entries()
+                ""
+            } catch (failure: ArchiveException) {
+                failure.message ?: ""
+            }
+        }
+        assertTrue("message should name memory: $message", message.contains("more memory"))
+    }
+
+    @Test
+    fun `entry extract converts a decoder OutOfMemoryError into a typed failure`() {
+        expectKind(ArchiveErrorKind.CORRUPT) {
+            SevenZRemoteArchiveReader(OomSource()).extract(0, ByteArrayOutputStream())
+        }
+    }
+
+    @Test
+    fun `failure classifier names OutOfMemoryError as a memory failure`() {
+        val message = sevenZFailureMessage(
+            OutOfMemoryError("Failed to allocate a 268435472 byte allocation"),
+            opening = false
+        )
+        assertTrue(message.contains("more memory"))
+    }
+
     private companion object {
         // `7zz a -m0=LZMA2` over a.txt/dir/dup.txt/c.txt — Solid = +, Blocks = 1.
         const val SOLID_LZMA2_BASE64: String =
