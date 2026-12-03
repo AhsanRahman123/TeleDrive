@@ -394,7 +394,11 @@ class ArchiveThumbnailSession internal constructor(
      * (the store passes the exact instance [entries] returned), then equality —
      * because the 7z backend extracts by index, not by record.
      */
-    suspend fun extractEntry(info: ZipEntryInfo, out: java.io.File) {
+    suspend fun extractEntry(
+        info: ZipEntryInfo,
+        out: java.io.File,
+        sevenZMaxMemoryLimitKiB: Int? = null
+    ) {
         mutex.withLock {
             check(!closed) { "Archive thumbnail session is closed." }
             if (isSevenZ) {
@@ -403,7 +407,7 @@ class ArchiveThumbnailSession internal constructor(
                     ?: entries.indexOf(info)
                 check(index >= 0) { "Entry is not part of this thumbnail session's listing." }
                 out.outputStream().buffered().use { output ->
-                    sevenZReader.extract(index, output)
+                    sevenZReader.extract(index, output, sevenZMaxMemoryLimitKiB)
                 }
             } else {
                 out.outputStream().buffered().use { output -> reader.extract(info, output) }

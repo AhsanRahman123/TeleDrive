@@ -206,4 +206,108 @@ class ZipEntryRangeReaderTest {
             assertEquals(PartialFetchFailure.SEEK_BACK, expected.failure)
         }
     }
+
+    // ---- vc202: bounded head-prefix copy (the DEFLATE partial-poster fix) ----
+
+    private fun deflateReader(
+        data: ByteArray,
+        budget: Long = ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_FETCH_BUDGET_BYTES
+    ): Pair<ZipEntryRangeReader, ByteArray> {
+        val compressed = deflateRaw(data)
+        val reader = ZipEntryRangeReader(
+            entrySizeBytes = data.size.toLong(),
+            entryCompressedBytes = compressed.size.toLong(),
+            method = ArchiveEntryThumbnailPolicy.METHOD_DEFLATE,
+            dataStart = 0,
+            fetchBudgetBytes = budget,
+            rangeRead = { position, count ->
+                if (position >= compressed.size) ByteArray(0)
+                else compressed.copyOfRange(
+                    position.toInt(),
+                    minOf(position + count, compressed.size.toLong()).toInt()
+                )
+            }
+        )
+        return reader to compressed
+    }
+
+    @Test
+    fun `prefix copy stops at the cap without pulling the whole compressed stream`() =
+        runBlocking {
+            // 8 MiB of near-incompressible data (a fixed-seed random span:
+            // DEFLATE's 32 KiB window finds almost nothing to reference, so
+            // compressed ≈ uncompressed and "pulled" is measurable); ask
+            // for a 1 MiB prefix. The copy must stop at the cap and must
+            // NOT have pulled the compressed bytes that produce the
+            // remaining 7 MiB (early stop is the whole point: a poster
+            // needs only the head of the stream).
+            val data = ByteArray(8 * 1024 * 1024)
+            java.util.Random(2026).nextBytes(data)
+            val (reader, compressed) = deflateReader(data)
+            val out = ByteArrayOutputStream()
+            val written = reader.copyPrefixTo(1024L * 1024) { bytes, count ->
+                out.write(bytes, 0, count)
+            }
+            assertEquals(1024L * 1024, written)
+            assertArrayEquals(data.copyOf(1024 * 1024), out.toByteArray())
+            assertTrue(
+                "prefix pulled ${reader.fetchedBytes} of ${compressed.size} compressed bytes",
+                reader.fetchedBytes < compressed.size.toLong()
+            )
+        }
+
+    @Test
+    fun `prefix copy shorter than the cap ends at the entry end`() = runBlocking {
+        val data = ByteArray(300_000) { patternByte(it.toLong()) }
+        val (reader, _) = deflateReader(data)
+        val out = ByteArrayOutputStream()
+        val written = reader.copyPrefixTo(1024L * 1024) { bytes, count ->
+            out.write(bytes, 0, count)
+        }
+        assertEquals(data.size.toLong(), written)
+        assertArrayEquals(data, out.toByteArray())
+    }
+
+    @Test
+    fun `prefix copy is refused by the budget instead of overrunning it`() = runBlocking {
+        // Incompressible-ish data under a tiny budget: producing the prefix
+        // needs more compressed input than the budget allows, so the copy
+        // must surface BUDGET (never silently pull past the ceiling).
+        val random = java.util.Random(42)
+        val data = ByteArray(1024 * 1024) { random.nextInt(256).toByte() }
+        val (reader, _) = deflateReader(data, budget = 4096)
+        try {
+            reader.copyPrefixTo(512L * 1024) { _, _ -> }
+            fail("prefix copy overran its budget")
+        } catch (expected: PartialFetchException) {
+            assertEquals(PartialFetchFailure.BUDGET, expected.failure)
+        }
+        assertTrue(reader.fetchedBytes <= 4096)
+    }
+
+    @Test
+    fun `stored prefix copy reads sequentially from the entry head only`() = runBlocking {
+        val entrySize = 5L * 1024 * 1024
+        val readPositions = mutableListOf<Long>()
+        val reader = ZipEntryRangeReader(
+            entrySizeBytes = entrySize,
+            entryCompressedBytes = entrySize,
+            method = ArchiveEntryThumbnailPolicy.METHOD_STORED,
+            dataStart = 1000,
+            fetchBudgetBytes = ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_FETCH_BUDGET_BYTES,
+            rangeRead = { position, count ->
+                readPositions += position
+                pattern(position - 1000, count)
+            }
+        )
+        val out = ByteArrayOutputStream()
+        val written = reader.copyPrefixTo(1500L * 1024) { bytes, count ->
+            out.write(bytes, 0, count)
+        }
+        assertEquals(1500L * 1024, written)
+        assertArrayEquals(pattern(0, 1500 * 1024), out.toByteArray())
+        // Every read starts inside the prefix span — no tail reads at all.
+        assertTrue(readPositions.isNotEmpty())
+        assertTrue(readPositions.all { it in 1000 until 1000 + 1500L * 1024 })
+    }
 }

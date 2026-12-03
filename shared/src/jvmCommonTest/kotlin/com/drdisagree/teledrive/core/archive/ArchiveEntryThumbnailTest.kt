@@ -266,6 +266,28 @@ class ArchiveEntryThumbnailTest {
         )
     }
 
+    // ---- vc202 bounds: thumbnail 7z cap + DEFLATE poster prefix ----
+
+    @Test
+    fun `thumbnail sevenz cap is the ladder first rung and the poster prefix is a head never the entry`() {
+        // PLANTED FAILURE: letting thumbnails climb the ladder (the vc200
+        // shape) breaks the first pin; letting the prefix reach the
+        // smallest partial-class entry size breaks the second — a prefix
+        // that big would be a whole-entry download wearing a prefix name.
+        assertEquals(
+            SevenZMemoryLimitLadder.FIRST_LIMIT_KIB,
+            ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB
+        )
+        assertEquals(
+            64L * 1024 * 1024,
+            ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_PREFIX_BYTES
+        )
+        assertTrue(
+            ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_PREFIX_BYTES <
+                ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES
+        )
+    }
+
     // ---- deliberate partial-fetch budget (vc200) ----
 
     @Test

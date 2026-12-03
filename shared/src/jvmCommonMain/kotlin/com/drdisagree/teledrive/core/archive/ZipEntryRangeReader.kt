@@ -119,6 +119,62 @@ class ZipEntryRangeReader internal constructor(
         }
     }
 
+    /**
+     * Copies the entry's HEAD — at most [maxBytes] uncompressed bytes
+     * starting at position 0 — to [write], sequentially, and returns how
+     * many bytes were produced (less than [maxBytes] only when the entry
+     * itself ends first). This is the DEFLATE partial-poster serve
+     * (vc202): a frame grab over the random-access [readAt] path must
+     * inflate forward to wherever the container index lives, which for a
+     * tail-index DEFLATE entry means inflating ~the whole entry into the
+     * budget refusal — while a poster only ever needs the head of the
+     * stream (container header + first cluster/GOP). The prefix copy
+     * therefore inflates FORWARD FROM THE HEAD WITH EARLY STOP: it ends
+     * the moment the prefix is complete and never pulls a compressed
+     * byte beyond that point. Every pull still goes through
+     * [budgetedRead], so the fetched-bytes budget (and, on a live
+     * session, the wire budget behind it) caps the copy exactly like any
+     * other read: exhausting it surfaces [PartialFetchFailure.BUDGET]
+     * mid-copy and the caller discards the partial prefix.
+     *
+     * [write] is invoked synchronously with the reader's internal
+     * scratch buffer for DEFLATE entries: the callback must consume (or
+     * copy) the [Int] count of bytes before returning, never retain the
+     * array. STORED entries hand over freshly read chunks instead. One
+     * reader serves one poster; the copy advances the DEFLATE cursor
+     * like any forward read.
+     */
+    suspend fun copyPrefixTo(maxBytes: Long, write: (ByteArray, Int) -> Unit): Long {
+        require(maxBytes > 0) { "Prefix size must be positive." }
+        var producedTotal = 0L
+        if (inflater == null) {
+            // STORED: sequential ranged reads over the head span only.
+            while (producedTotal < maxBytes && producedTotal < entrySizeBytes) {
+                val want = minOf(
+                    INPUT_CHUNK_BYTES.toLong(),
+                    maxBytes - producedTotal,
+                    entrySizeBytes - producedTotal
+                ).toInt()
+                val chunk = budgetedRead(dataStart + producedTotal, want)
+                if (chunk.isEmpty()) break
+                val take = minOf(chunk.size, want)
+                write(chunk, take)
+                producedTotal += take
+                if (chunk.size < want) break
+            }
+            return producedTotal
+        }
+        while (producedTotal < maxBytes) {
+            val produced = produceNext() ?: break
+            val take = minOf(produced.toLong(), maxBytes - producedTotal).toInt()
+            if (take > 0) {
+                write(scratch, take)
+                producedTotal += take
+            }
+        }
+        return producedTotal
+    }
+
     private suspend fun readDeflated(
         position: Long,
         buffer: ByteArray,
