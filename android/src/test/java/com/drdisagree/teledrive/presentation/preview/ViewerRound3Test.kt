@@ -121,36 +121,70 @@ class ViewerRound3Test {
         assertEquals(6f, pdfZoomTarget(4f, 4f), 0f)
     }
 
+    // vc202 re-pin (declared reason): clampPdfOffset's contract was
+    // "locked at zero while unzoomed" because the old layer could not
+    // pan at 1x — the LazyColumn owned scrolling. In the viewport
+    // model the offset IS the scroll at 1x: X stays locked (content
+    // is exactly viewport-wide) and Y clamps to the content range.
     @Test
-    fun `pdf offset is locked at zero while unzoomed`() {
-        val viewport = IntSize(1000, 2000)
-        assertEquals(Offset.Zero, clampPdfOffset(Offset(300f, -500f), 1f, viewport))
-        assertEquals(Offset.Zero, clampPdfOffset(Offset(-9999f, 9999f), 1f, viewport))
+    fun `pdf offset at scale 1 locks x and clamps y to the content`() {
+        assertEquals(
+            Offset(0f, -500f),
+            pdfClampViewportOffset(Offset(300f, -500f), 1f, pdfContent, pdfViewport)
+        )
+        assertEquals(
+            Offset(0f, 0f),
+            pdfClampViewportOffset(Offset(-9999f, 9999f), 1f, pdfContent, pdfViewport)
+        )
+        assertEquals(
+            Offset(0f, -18000f),
+            pdfClampViewportOffset(Offset(0f, -99999f), 1f, pdfContent, pdfViewport)
+        )
     }
 
     @Test
-    fun `pdf offset clamps at the zoomed page edge`() {
-        val viewport = IntSize(1000, 2000)
-        // At scale 2 the layer may move at most half the viewport per axis.
+    fun `pdf offset centres an axis whose content fits the viewport`() {
+        // vc202 NEW pin: an axis where the scaled content is smaller
+        // than the viewport is centred, never free to drift — the
+        // other half of "the page can never be lost".
+        val short = IntSize(1000, 500)
         assertEquals(
-            Offset(500f, -1000f),
-            clampPdfOffset(Offset(900f, -4000f), 2f, viewport)
+            Offset(0f, 750f),
+            pdfClampViewportOffset(Offset(300f, -500f), 1f, short, pdfViewport)
+        )
+    }
+
+    // vc202 re-pin (declared reason): same edge property, new bounds —
+    // at scale 2 the content is 2000x40000 on screen, so X may range
+    // over [-1000, 0] and Y over [-38000, 0].
+    @Test
+    fun `pdf offset clamps at the zoomed page edge`() {
+        assertEquals(
+            Offset(0f, -4000f),
+            pdfClampViewportOffset(Offset(900f, -4000f), 2f, pdfContent, pdfViewport)
         )
         // Inside the range the offset passes through untouched — this is
-        // what makes a zoomed pan "spend" the drag in the A8 handler, while
+        // what makes a zoomed pan spend the drag in the A8 handler, while
         // a pan already at the edge returns the current offset unchanged
         // and the handler leaves that drag for the pager.
         assertEquals(
-            Offset(120f, -80f),
-            clampPdfOffset(Offset(120f, -80f), 2f, viewport)
+            Offset(-120f, -80f),
+            pdfClampViewportOffset(Offset(-120f, -80f), 2f, pdfContent, pdfViewport)
         )
-        val atEdge = clampPdfOffset(Offset(500f, 0f), 2f, viewport)
-        assertEquals(atEdge, clampPdfOffset(atEdge + Offset(50f, 0f), 2f, viewport))
+        val atEdge = pdfClampViewportOffset(Offset(-1000f, 0f), 2f, pdfContent, pdfViewport)
+        assertEquals(
+            atEdge,
+            pdfClampViewportOffset(atEdge + Offset(-50f, 0f), 2f, pdfContent, pdfViewport)
+        )
     }
 
-    // ---- vc188 Note 11: pdfGestureStep (transition guard + anchoring) ----
+    // ---- vc188 Note 11 / vc202: pdfViewportStep (transition guard + anchoring) ----
 
     private val pdfViewport = IntSize(1000, 2000)
+
+    // vc202: the step's content — a document exactly viewport-wide
+    // (pages are fillMaxWidth) and far taller than the viewport.
+    private val pdfContent = IntSize(1000, 20000)
     private val pdfCentre = Offset(500f, 1000f)
 
     private fun pdfEvent(
@@ -173,11 +207,12 @@ class ViewerRound3Test {
         // to the remaining finger and calculatePan reports a huge pan.
         // The step must ignore the event entirely — no offset change, and
         // nothing spent (it falls through like an unspent drag).
-        val step = pdfGestureStep(
+        val step = pdfViewportStep(
             scale = 2f,
             offset = Offset(100f, -50f),
             event = pdfEvent(pressed = 1, prev = 2, pan = Offset(-450f, 300f)),
-            viewport = pdfViewport
+            viewport = pdfViewport,
+        contentSize = pdfContent
         )
         assertEquals(2f, step.scale, 0f)
         assertEquals(Offset(100f, -50f), step.offset)
@@ -186,11 +221,12 @@ class ViewerRound3Test {
 
     @Test
     fun `pdf 1-to-2 transition event contributes no zoom`() {
-        val step = pdfGestureStep(
+        val step = pdfViewportStep(
             scale = 1f,
             offset = Offset.Zero,
             event = pdfEvent(pressed = 2, prev = 1, zoom = 2.5f),
-            viewport = pdfViewport
+            viewport = pdfViewport,
+        contentSize = pdfContent
         )
         assertEquals(1f, step.scale, 0f)
         assertEquals(Offset.Zero, step.offset)
@@ -208,7 +244,7 @@ class ViewerRound3Test {
         // clamp (it discarded genuine travel — see pdfEventZoom), so a
         // single event spends its full ratio again and the anchor
         // property is pinned in its original single-event form.
-        val step = pdfGestureStep(
+        val step = pdfViewportStep(
             scale = 1f,
             offset = Offset.Zero,
             event = pdfEvent(
@@ -217,15 +253,17 @@ class ViewerRound3Test {
                 zoom = 2f,
                 centroid = Offset(750f, 1000f)
             ),
-            viewport = pdfViewport
+            viewport = pdfViewport,
+        contentSize = pdfContent
         )
         assertEquals(2f, step.scale, 0.0001f)
-        // The offset equals the double-tap formula to float precision,
-        // so the components are compared with a tolerance, not exactly.
-        val expectedOffset =
-            clampPdfOffset(Offset((500f - 750f) * (2f - 1f), 0f), 2f, pdfViewport)
-        assertEquals(expectedOffset.x, step.offset.x, 0.01f)
-        assertEquals(expectedOffset.y, step.offset.y, 0.01f)
+        // vc202 re-pin (declared reason): the anchor equation is now
+        // the content-space one — offset' = centroid - centroid x 2
+        // = (-750, -1000), inside the scale-2 content bounds, so no
+        // clamp applies. Same fixed-point property the old double-tap
+        // formula pinned, stated in the new coordinates.
+        assertEquals(-750f, step.offset.x, 0.01f)
+        assertEquals(-1000f, step.offset.y, 0.01f)
         assertTrue(step.spendsDrag)
     }
 
@@ -262,17 +300,22 @@ class ViewerRound3Test {
         var scale = 1f
         var offset = Offset.Zero
         repeat(200) {
-            val step = pdfGestureStep(
+            val step = pdfViewportStep(
                 scale = scale,
                 offset = offset,
                 event = pdfEvent(pressed = 2, prev = 2, zoom = 1.001f),
-                viewport = pdfViewport
+                viewport = pdfViewport,
+            contentSize = pdfContent
             )
             scale = step.scale
             offset = step.offset
         }
         assertEquals(Math.pow(1.001, 200.0).toFloat(), scale, 0.005f)
-        assertEquals(Offset.Zero, offset)
+        // vc202: with the centroid parked at the viewport centre and
+        // no pan, the anchored offset is centre x (1 - scale) on each
+        // axis — the content point under the fingers never moved.
+        assertEquals(500f * (1f - scale), offset.x, 1f)
+        assertEquals(1000f * (1f - scale), offset.y, 1f)
     }
 
     @Test
@@ -284,11 +327,12 @@ class ViewerRound3Test {
         var scale = 1f
         var offset = Offset.Zero
         repeat(40) {
-            val step = pdfGestureStep(
+            val step = pdfViewportStep(
                 scale = scale,
                 offset = offset,
                 event = pdfEvent(pressed = 2, prev = 2, zoom = 1.03f),
-                viewport = pdfViewport
+                viewport = pdfViewport,
+            contentSize = pdfContent
             )
             scale = step.scale
             offset = step.offset
@@ -296,8 +340,10 @@ class ViewerRound3Test {
         val expected = Math.pow(1.03, 40.0).toFloat()
         assertEquals(expected, scale, 0.01f)
         assertTrue(scale < expected * 1.5f)
-        // Centroid never moved and started at the centre: no drift.
-        assertEquals(Offset.Zero, offset)
+        // Centroid never moved: the offset is exactly the anchored
+        // centre x (1 - scale) — no drift beyond the anchor equation.
+        assertEquals(500f * (1f - expected), offset.x, 2f)
+        assertEquals(1000f * (1f - expected), offset.y, 2f)
     }
 
     @Test
@@ -311,7 +357,7 @@ class ViewerRound3Test {
         var scale = 1f
         var offset = Offset.Zero
         repeat(200) { i ->
-            val step = pdfGestureStep(
+            val step = pdfViewportStep(
                 scale = scale,
                 offset = offset,
                 event = pdfEvent(
@@ -319,13 +365,15 @@ class ViewerRound3Test {
                     prev = 2,
                     zoom = if (i % 2 == 0) 1.002f else 0.998f
                 ),
-                viewport = pdfViewport
+                viewport = pdfViewport,
+            contentSize = pdfContent
             )
             scale = step.scale
             offset = step.offset
         }
         assertEquals(1f, scale, 0.01f)
-        assertEquals(Offset.Zero, offset)
+        // Scale back at ~1 means the anchored offset is back at ~0.
+        assertTrue(offset.getDistance() < 25f)
     }
 
     @Test
@@ -337,11 +385,12 @@ class ViewerRound3Test {
         var scale = 1f
         var offset = Offset.Zero
         fun stream(zoom: Float) {
-            val step = pdfGestureStep(
+            val step = pdfViewportStep(
                 scale = scale,
                 offset = offset,
                 event = pdfEvent(pressed = 2, prev = 2, zoom = zoom),
-                viewport = pdfViewport
+                viewport = pdfViewport,
+            contentSize = pdfContent
             )
             scale = step.scale
             offset = step.offset
@@ -370,11 +419,12 @@ class ViewerRound3Test {
         var offset = Offset.Zero
         fun drive(zoom: Float) {
             val held = holdback.pending
-            val step = pdfGestureStep(
+            val step = pdfViewportStep(
                 scale = held?.scale ?: scale,
                 offset = held?.offset ?: offset,
                 event = pdfEvent(pressed = 2, prev = 2, zoom = zoom),
-                viewport = pdfViewport
+                viewport = pdfViewport,
+            contentSize = pdfContent
             )
             holdback.rotate(step)?.let {
                 scale = it.scale
@@ -385,7 +435,8 @@ class ViewerRound3Test {
         assertEquals(Math.pow(1.03, 39.0).toFloat(), scale, 0.01f)
         drive(1f)
         assertEquals(Math.pow(1.03, 40.0).toFloat(), scale, 0.01f)
-        assertEquals(Offset.Zero, offset)
+        assertEquals(500f * (1f - scale), offset.x, 2f)
+        assertEquals(1000f * (1f - scale), offset.y, 2f)
     }
 
     @Test
@@ -402,11 +453,12 @@ class ViewerRound3Test {
         var offset = Offset.Zero
         fun drive(zoom: Float) {
             val held = holdback.pending
-            val step = pdfGestureStep(
+            val step = pdfViewportStep(
                 scale = held?.scale ?: scale,
                 offset = held?.offset ?: offset,
                 event = pdfEvent(pressed = 2, prev = 2, zoom = zoom),
-                viewport = pdfViewport
+                viewport = pdfViewport,
+            contentSize = pdfContent
             )
             holdback.rotate(step)?.let {
                 scale = it.scale
@@ -421,11 +473,12 @@ class ViewerRound3Test {
         assertEquals(null, holdback.pending)
         // The next genuine step computes from the APPLIED state, not
         // from the discarded step's result.
-        val step = pdfGestureStep(
+        val step = pdfViewportStep(
             scale = scale,
             offset = offset,
             event = pdfEvent(pressed = 2, prev = 2, zoom = 1.1f),
-            viewport = pdfViewport
+            viewport = pdfViewport,
+        contentSize = pdfContent
         )
         assertEquals(appliedBefore * 1.1f, step.scale, 0.001f)
     }
@@ -439,19 +492,22 @@ class ViewerRound3Test {
         // is this property failing (there, via the column scrolling
         // under the layer; the handler now locks that out, and this
         // pins the step-level half of the property).
+        // vc202: the transform model is screen = content x scale +
+        // offset (content origin, no centre term — the old model's
+        // centre term was the LazyColumn layer's transform origin).
         fun contentAt(screen: Offset, scale: Float, offset: Offset): Offset =
-            pdfCentre + (screen - pdfCentre - offset) / scale
+            (screen - offset) / scale
         fun screenOf(content: Offset, scale: Float, offset: Offset): Offset =
-            pdfCentre + (content - pdfCentre) * scale + offset
+            content * scale + offset
 
         var scale = 1.2f
-        var offset = Offset(30f, -40f)
+        var offset = Offset(-100f, -400f)
         var centroid = Offset(620f, 880f)
         val zooms = listOf(1.05f, 1.08f, 0.97f, 1.12f, 1.04f, 0.95f, 1.1f, 1.06f)
         for (zoom in zooms) {
             val pan = Offset(14f, -9f)
             val before = contentAt(centroid, scale, offset)
-            val step = pdfGestureStep(
+            val step = pdfViewportStep(
                 scale = scale,
                 offset = offset,
                 event = pdfEvent(
@@ -461,7 +517,8 @@ class ViewerRound3Test {
                     pan = pan,
                     centroid = centroid
                 ),
-                viewport = pdfViewport
+                viewport = pdfViewport,
+            contentSize = pdfContent
             )
             val after = screenOf(before, step.scale, step.offset)
             assertEquals(centroid.x + pan.x, after.x, 0.5f)
@@ -474,23 +531,32 @@ class ViewerRound3Test {
 
     @Test
     fun `pdf no event stream can push the offset past the clamp bound`() {
+        // vc202 re-pin (declared reason): the bound is now the
+        // content bound — at scale 3 the scaled content is
+        // 3000x60000, so X must stay in [-2000, 0] and Y in
+        // [-58000, 0] after ANY event stream. This is the "page can
+        // never be lost" invariant, checked per step.
         var scale = 3f
         var offset = Offset.Zero
-        val maxX = pdfViewport.width * (3f - 1f) / 2f
-        val maxY = pdfViewport.height * (3f - 1f) / 2f
         val pans = listOf(
             Offset(10000f, 0f), Offset(0f, 10000f), Offset(-10000f, -10000f),
             Offset(5000f, -8000f), Offset(-9999f, 12345f)
         )
         for (pan in pans) {
-            val step = pdfGestureStep(
+            val step = pdfViewportStep(
                 scale = scale,
                 offset = offset,
                 event = pdfEvent(pressed = 2, prev = 2, pan = pan),
-                viewport = pdfViewport
+                viewport = pdfViewport,
+                contentSize = pdfContent
             )
-            assertTrue(kotlin.math.abs(step.offset.x) <= maxX)
-            assertTrue(kotlin.math.abs(step.offset.y) <= maxY)
+            assertTrue(step.offset.x in -2000f..0f)
+            assertTrue(step.offset.y in -58000f..0f)
+            // And the clamp is a fixed point of the step's output.
+            assertEquals(
+                step.offset,
+                pdfClampViewportOffset(step.offset, step.scale, pdfContent, pdfViewport)
+            )
             offset = step.offset
         }
     }
@@ -505,7 +571,7 @@ class ViewerRound3Test {
         // `pdf holdback discards the held step on a transition`). So
         // ending the gesture cannot move the view — in vc201 exactly,
         // where vc200 could only bound the artefact's step to 1.5x.
-        val start = pdfGestureStep(
+        val start = pdfViewportStep(
             scale = 4f,
             offset = Offset(120f, -300f),
             event = pdfEvent(
@@ -515,7 +581,8 @@ class ViewerRound3Test {
                 pan = Offset(-450f, 300f),
                 centroid = Offset(900f, 1900f)
             ),
-            viewport = pdfViewport
+            viewport = pdfViewport,
+        contentSize = pdfContent
         )
         assertEquals(4f, start.scale, 0f)
         assertEquals(Offset(120f, -300f), start.offset)
@@ -524,34 +591,141 @@ class ViewerRound3Test {
 
     @Test
     fun `pdf A8 spend rule is unchanged by the step extraction`() {
-        // Scale 1, one finger: a swipe spends nothing and escapes.
-        val swipe = pdfGestureStep(
+        // Scale 1, one finger, horizontal swipe: X is locked (content
+        // exactly viewport-wide), nothing moves, nothing is spent —
+        // the swipe escapes to the pager.
+        val swipe = pdfViewportStep(
             scale = 1f,
             offset = Offset.Zero,
             event = pdfEvent(pressed = 1, prev = 1, pan = Offset(120f, 0f)),
-            viewport = pdfViewport
+            viewport = pdfViewport,
+            contentSize = pdfContent
         )
         assertFalse(swipe.spendsDrag)
         assertEquals(Offset.Zero, swipe.offset)
-        // Zoomed, one finger, pan inside the range: the transform spends it.
-        val pan = pdfGestureStep(
-            scale = 2f,
+        // vc202 NEW half: scale 1, one finger, VERTICAL drag is the
+        // scroll now — the transform moves, so it spends.
+        val scroll = pdfViewportStep(
+            scale = 1f,
             offset = Offset.Zero,
+            event = pdfEvent(pressed = 1, prev = 1, pan = Offset(0f, -120f)),
+            viewport = pdfViewport,
+            contentSize = pdfContent
+        )
+        assertTrue(scroll.spendsDrag)
+        assertEquals(Offset(0f, -120f), scroll.offset)
+        // Zoomed, one finger, pan inside the range: the transform spends it.
+        val pan = pdfViewportStep(
+            scale = 2f,
+            offset = Offset(-500f, -100f),
             event = pdfEvent(pressed = 1, prev = 1, pan = Offset(50f, 0f)),
-            viewport = pdfViewport
+            viewport = pdfViewport,
+            contentSize = pdfContent
         )
         assertTrue(pan.spendsDrag)
-        assertEquals(Offset(50f, 0f), pan.offset)
+        assertEquals(Offset(-450f, -100f), pan.offset)
         // Zoomed but already clamped at the edge: the same pan spends
         // nothing, so the swipe still escapes to the pager.
-        val atEdge = pdfGestureStep(
+        val atEdge = pdfViewportStep(
             scale = 2f,
-            offset = Offset(500f, 0f),
-            event = pdfEvent(pressed = 1, prev = 1, pan = Offset(50f, 0f)),
-            viewport = pdfViewport
+            offset = Offset(-1000f, 0f),
+            event = pdfEvent(pressed = 1, prev = 1, pan = Offset(-50f, 0f)),
+            viewport = pdfViewport,
+            contentSize = pdfContent
         )
         assertFalse(atEdge.spendsDrag)
-        assertEquals(Offset(500f, 0f), atEdge.offset)
+        assertEquals(Offset(-1000f, 0f), atEdge.offset)
+    }
+
+    @Test
+    fun `pdf double tap cycles min mid max and back`() {
+        // vc202 NEW pin: the three-level cycle (see pdfDoubleTapTarget).
+        assertEquals(2.5f, pdfDoubleTapTarget(1f), 0f)
+        assertEquals(6f, pdfDoubleTapTarget(2.5f), 0f)
+        assertEquals(1f, pdfDoubleTapTarget(6f), 0f)
+        // Between levels the cycle goes to the NEXT level up.
+        assertEquals(2.5f, pdfDoubleTapTarget(1.8f), 0f)
+        assertEquals(6f, pdfDoubleTapTarget(3.2f), 0f)
+    }
+
+    // ---- vc202: content layout + visible window + region ----
+
+    @Test
+    fun `pdf content layout stacks pages at content width with spacing`() {
+        // vc202 NEW pin: page rects are content-space, stacked from
+        // the top pad with spacing between pages only.
+        val layout = pdfContentLayout(
+            pageSizes = listOf(IntSize(500, 1000), IntSize(500, 500), IntSize(1000, 1000)),
+            contentWidth = 1000,
+            topPadPx = 100,
+            spacingPx = 10,
+            bottomPadPx = 20
+        )
+        assertEquals(listOf(2000, 1000, 1000), layout.heights)
+        assertEquals(listOf(100, 2110, 3120), layout.tops)
+        assertEquals(4140, layout.contentHeight)
+        assertEquals(1000, layout.contentWidth)
+    }
+
+    @Test
+    fun `pdf visible pages are the window plus overscan`() {
+        // vc202 NEW pin: windowed composition composes exactly the
+        // intersecting pages plus the overscan margin.
+        val layout = pdfContentLayout(
+            pageSizes = List(10) { IntSize(1000, 1000) },
+            contentWidth = 1000,
+            topPadPx = 0,
+            spacingPx = 0,
+            bottomPadPx = 0
+        )
+        // Viewport 1000x2000 at offset 0 shows pages 0 and 1.
+        assertEquals(
+            listOf(0, 1),
+            pdfVisiblePageIndices(layout, 1f, Offset.Zero, pdfViewport, overscan = 0)
+        )
+        assertEquals(
+            listOf(0, 1, 2),
+            pdfVisiblePageIndices(layout, 1f, Offset.Zero, pdfViewport, overscan = 1)
+        )
+        // Scrolled to content y 5500: the 2000px window covers
+        // content 5500..7500, intersecting pages 5, 6 and 7.
+        assertEquals(
+            listOf(5, 6, 7),
+            pdfVisiblePageIndices(layout, 1f, Offset(0f, -5500f), pdfViewport, overscan = 0)
+        )
+        // At the document end the window clamps to the last page.
+        assertEquals(
+            listOf(9),
+            pdfVisiblePageIndices(layout, 1f, Offset(0f, -9500f), pdfViewport, overscan = 0)
+        )
+    }
+
+    @Test
+    fun `pdf visible region viewport maps the window back to page fractions`() {
+        // vc202 NEW pin: at scale 2 with the page's top-left quadrant
+        // on screen, the region is exactly that quadrant (already on
+        // a half-page step, so quantization changes nothing).
+        val region = pdfVisibleRegionViewport(
+            viewport = pdfViewport,
+            scale = 2f,
+            offset = Offset(0f, 0f),
+            pageLeft = 0,
+            pageTop = 0,
+            pageWidth = 1000,
+            pageHeight = 2000
+        )
+        assertEquals(PdfRegionSpec(0f, 0f, 0.5f, 0.5f), region)
+        // A page fully on screen yields the full page.
+        val full = pdfVisibleRegionViewport(
+            viewport = pdfViewport,
+            scale = 1f,
+            offset = Offset(0f, -3000f),
+            pageLeft = 0,
+            pageTop = 3000,
+            pageWidth = 1000,
+            pageHeight = 1000
+        )
+        assertEquals(PdfRegionSpec(0f, 0f, 1f, 1f), full)
     }
 
     // ---- vc188 Note 11: placeholder ratio (cold scroll) ----
