@@ -549,6 +549,18 @@ class PreviewViewModel(
         }
     }
 
+    /** vc202 W2 note 3(d): the persisted show/hide lyrics choice. */
+    val showLyrics: StateFlow<Boolean> = settingsRepository.preferences
+        .map { it.showLyrics }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    /** The in-player Lyrics switch writes the SAME UserPreferences value. */
+    fun setShowLyrics(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(showLyrics = enabled) }
+        }
+    }
+
     val previewBackgroundMode: StateFlow<PreviewBackgroundMode> = settingsRepository.preferences
         .map { it.previewBackgroundMode }
         .stateIn(

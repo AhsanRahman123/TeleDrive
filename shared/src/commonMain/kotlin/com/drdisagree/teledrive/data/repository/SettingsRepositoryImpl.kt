@@ -211,6 +211,8 @@ class SettingsRepositoryImpl(
             ),
             backgroundPlayback = this[PreferenceKeys.BACKGROUND_PLAYBACK]
                 ?: defaults.backgroundPlayback,
+            showLyrics = this[PreferenceKeys.SHOW_LYRICS]
+                ?: defaults.showLyrics,
             streamBeforeDownload = this[PreferenceKeys.STREAM_BEFORE_DOWNLOAD]
                 ?: defaults.streamBeforeDownload,
             preferredAudioLanguage = this[PreferenceKeys.PREFERRED_AUDIO_LANGUAGE]
@@ -294,6 +296,7 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.ARCHIVE_SORT_FIELD] = prefs.archiveSortField.name
         this[PreferenceKeys.ARCHIVE_SORT_DIRECTION] = prefs.archiveSortDirection.name
         this[PreferenceKeys.BACKGROUND_PLAYBACK] = prefs.backgroundPlayback
+        this[PreferenceKeys.SHOW_LYRICS] = prefs.showLyrics
         this[PreferenceKeys.STREAM_BEFORE_DOWNLOAD] = prefs.streamBeforeDownload
         this[PreferenceKeys.PREFERRED_AUDIO_LANGUAGE] = prefs.preferredAudioLanguage
         this[PreferenceKeys.PREFERRED_SUBTITLE_LANGUAGE] = prefs.preferredSubtitleLanguage

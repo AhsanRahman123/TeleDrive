@@ -70,6 +70,8 @@ data class UserPreferences(
     val archiveThumbnailSize: ThumbnailSize = ThumbnailSize.MEDIUM,
 
     val backgroundPlayback: Boolean = false,
+    /** vc202 W2 note 3(d): show lyrics on the audio stage; persisted like the other player preferences. */
+    val showLyrics: Boolean = true,
     val streamBeforeDownload: Boolean = true,
     val preferredAudioLanguage: String = "",
     val preferredSubtitleLanguage: String = "",

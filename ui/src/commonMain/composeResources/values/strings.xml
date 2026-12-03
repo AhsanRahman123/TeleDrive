@@ -493,6 +493,7 @@
     <string name="player_lyrics_none">No lyrics found for this file</string>
     <string name="player_lyrics_unavailable">Lyrics can\'t be read for this copy</string>
     <string name="player_lyrics_unsynced">Unsynced lyrics</string>
+    <string name="player_lyrics_back_to_current_line">Back to current line</string>
     <string name="gallery_title">Gallery</string>
     <string name="gallery_new_album">New album</string>
     <string name="gallery_filter_backed_up">Backed up</string>

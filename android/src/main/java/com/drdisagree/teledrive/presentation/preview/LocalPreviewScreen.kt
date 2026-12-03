@@ -201,6 +201,17 @@ fun LocalPreviewScreen(
                             }
                         }
                     },
+                    // vc202 W2 note 3(d): the same persisted lyrics choice
+                    // reaches this route too (it has no lyricsState, so
+                    // this only keeps the player contract uniform).
+                    lyricsVisible = localPrefs.showLyrics,
+                    onLyricsVisibleChange = { enabled ->
+                        localScope.launch {
+                            settingsRepository.update {
+                                it.copy(showLyrics = enabled)
+                            }
+                        }
+                    },
                     session = playerSession
                 )
 

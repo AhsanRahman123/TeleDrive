@@ -143,6 +143,9 @@ fun MediaPlayer(
     session: PlayerSession = remember { PlayerSession() },
     /** Note 37: embedded-lyrics state for the audio surface; null = no chip. */
     lyricsState: LyricsState? = null,
+    /** vc202 W2 note 3(d): the persisted show/hide lyrics choice + writer. */
+    lyricsVisible: Boolean = true,
+    onLyricsVisibleChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -806,6 +809,7 @@ fun MediaPlayer(
                 tokens = tokens,
                 playerTheme = playerTheme,
                 lyricsState = lyricsState,
+                lyricsVisible = lyricsVisible,
                 // vc191 Note 8: the stage centres its cover+title block in
                 // the screen MINUS the controls' measured bottom band, so
                 // the block and the chips row own separate vertical space.
@@ -1103,6 +1107,8 @@ fun MediaPlayer(
                 lyricsState = lyricsState,
                 backgroundPlayback = allowBackgroundPlayback,
                 onBackgroundPlaybackChange = onBackgroundPlaybackChange,
+                lyricsVisible = lyricsVisible,
+                onLyricsVisibleChange = onLyricsVisibleChange,
                 onAudioControlsBandChanged = { audioControlsBand = it }
             )
         }
@@ -1149,7 +1155,9 @@ private fun AudioStage(
      * cover+title block centres in the space above it, never inside it. */
     bottomReserve: Dp = 0.dp,
     /** vc200 Item 9: lyrics state for the stage's inline lyrics region. */
-    lyricsState: LyricsState? = null
+    lyricsState: LyricsState? = null,
+    /** vc202 W2 note 3(d): the persisted show/hide lyrics choice. */
+    lyricsVisible: Boolean = true
 ) {
     var metadata by remember(player) { mutableStateOf(player.mediaMetadata) }
 
@@ -1194,7 +1202,9 @@ private fun AudioStage(
     // expanded view); when they do not, NO space is reserved — the
     // artwork block centres in the full stage exactly as before, so a
     // track without lyrics leaves no empty void.
-    val stageLyrics = stageLyricsContent(lyricsState)
+    // vc202 W2 note 3(d): hidden lyrics reserve no stage space, exactly
+    // like a track with no lyrics (predicate in LyricsState.kt).
+    val stageLyrics = stageLyricsContent(lyricsState, lyricsVisible)
     var stagePositionMs by remember(player) {
         mutableLongStateOf(player.currentPosition.coerceAtLeast(0L))
     }
@@ -1233,7 +1243,13 @@ private fun AudioStage(
                     tokens = tokens,
                     playerTheme = playerTheme,
                     sourceLabel = (lyricsState as? LyricsState.Found)?.sourceLabel,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    // vc202 W2 note 3(a): tap a synced line on the stage —
+                    // seek the stage's own player there and play from there.
+                    onSeekToLine = { targetMs ->
+                        player.seekTo(targetMs)
+                        player.play()
+                    }
                 )
             } else {
                 // No lyrics: no reserved gap — the block centres in the

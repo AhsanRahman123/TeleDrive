@@ -31,6 +31,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -51,6 +53,7 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Timer
@@ -130,6 +133,7 @@ import com.drdisagree.teledrive.resources.player_unmute
 import com.drdisagree.teledrive.resources.preview_back_10_seconds
 import com.drdisagree.teledrive.resources.preview_forward_10_seconds
 import com.drdisagree.teledrive.resources.player_lyrics
+import com.drdisagree.teledrive.resources.player_lyrics_back_to_current_line
 import com.drdisagree.teledrive.resources.player_lyrics_loading
 import com.drdisagree.teledrive.resources.player_lyrics_none
 import com.drdisagree.teledrive.resources.player_lyrics_unavailable
@@ -183,6 +187,10 @@ fun PlayerControls(
      * (the same UserPreferences value the Settings page toggles). */
     backgroundPlayback: Boolean = false,
     onBackgroundPlaybackChange: (Boolean) -> Unit = {},
+    /** vc202 W2 note 3(d): the persisted show/hide lyrics choice + writer
+     * (the same UserPreferences value on every player route). */
+    lyricsVisible: Boolean = true,
+    onLyricsVisibleChange: (Boolean) -> Unit = {},
     /** vc191 Note 8: reports the measured height of the audio bottom stack
      * (chips row + transport + seek) so the stage can reserve exactly that
      * band and centre its cover+title block in the space above it. Only
@@ -752,6 +760,23 @@ fun PlayerControls(
                         onInteraction()
                     }
                 )
+                // vc202 W2 note 3(d): hide/show the stage lyrics, beside
+                // the other player switches in the More sheet — where a
+                // player user looks for it. Persisted, so the choice
+                // survives the track and the app restart alike. The
+                // lyrics sheet itself stays reachable from the Lyrics
+                // chip even while the stage region is hidden.
+                if (lyricsState != null) {
+                    MoreToggleRow(
+                        icon = Icons.Filled.Lyrics,
+                        label = stringResource(Res.string.player_lyrics),
+                        checked = lyricsVisible,
+                        onCheckedChange = {
+                            onLyricsVisibleChange(it)
+                            onInteraction()
+                        }
+                    )
+                }
                 if (queueItems.isNotEmpty()) {
                     MoreRow(
                         icon = Icons.Filled.QueueMusic,
@@ -982,7 +1007,17 @@ fun PlayerControls(
                 state = lyricsState,
                 positionMs = position,
                 tokens = tokens,
-                playerTheme = playerTheme
+                playerTheme = playerTheme,
+                onSeekToLine = { targetMs ->
+                    // vc202 W2 note 3(a): tap a synced line — seek there
+                    // and play from there, through the same player the
+                    // transport controls drive.
+                    player.seekTo(targetMs)
+                    player.play()
+                    position = targetMs
+                    pendingSeek = targetMs
+                    onInteraction()
+                }
             )
         }
     }
@@ -1758,7 +1793,8 @@ private fun LyricsSheetContent(
     state: LyricsState,
     positionMs: Long,
     tokens: PlayerTokens,
-    playerTheme: PlayerTheme
+    playerTheme: PlayerTheme,
+    onSeekToLine: ((Long) -> Unit)? = null
 ) {
     Column(
         modifier = Modifier
@@ -1799,7 +1835,8 @@ private fun LyricsSheetContent(
                 positionMs = positionMs,
                 tokens = tokens,
                 playerTheme = playerTheme,
-                sourceLabel = state.sourceLabel
+                sourceLabel = state.sourceLabel,
+                onSeekToLine = onSeekToLine
             )
         }
     }
@@ -1818,57 +1855,138 @@ internal fun LyricsLines(
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
     sourceLabel: String? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** vc202 W2 note 3(a): tap-to-seek for synced lines; null = no seek
+     * wired (the line taps then do nothing, as for unsynced lyrics). */
+    onSeekToLine: ((Long) -> Unit)? = null
 ) {
-    // vc191 S8: fetched lyrics carry their honest source marker (e.g.
-    // "Lyrics from LRCLIB"); embedded lyrics pass null and show none.
-    if (sourceLabel != null) {
-        Text(
-            text = sourceLabel,
-            style = MaterialTheme.typography.labelMedium,
-            color = playerSecondaryColor(tokens, playerTheme),
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
-        )
-    }
-    if (!content.synced) {
-        Text(
-            text = stringResource(Res.string.player_lyrics_unsynced),
-            style = MaterialTheme.typography.labelMedium,
-            color = playerSecondaryColor(tokens, playerTheme),
-            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
-        )
-    }
-    val listState = rememberLazyListState()
-    val activeIndex = if (content.synced) {
-        activeLyricIndex(content.lines, positionMs)
-    } else {
-        -1
-    }
-    LaunchedEffect(activeIndex) {
-        if (activeIndex >= 0) listState.animateScrollToItem(activeIndex)
-    }
-    LazyColumn(
-        state = listState,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 8.dp)
-    ) {
-        itemsIndexed(content.lines) { index, line ->
-            val active = index == activeIndex
-            Text(
-                text = line.text,
-                style = if (active) {
-                    MaterialTheme.typography.bodyLarge.copy(
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
-                    )
-                } else {
-                    MaterialTheme.typography.bodyLarge
-                },
-                color = if (active) tokens.accent else playerContentColor(tokens, playerTheme),
+    // vc202 W2 note 3(c): ONE self-contained, bounded region. Before this
+    // the caller's sizing modifier landed only on the inner LazyColumn
+    // while the source/unsynced labels were emitted as loose siblings in
+    // the caller's column and the list had no bottom content padding, so
+    // the region's true extent was never the space the stage reserved
+    // for it and a line could render flush against — visually behind —
+    // the controls chips row. Now [modifier] bounds the whole region
+    // (labels + list) exactly once, and the list pads its own content.
+    Box(modifier = modifier) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // vc191 S8: fetched lyrics carry their honest source marker
+            // (e.g. "Lyrics from LRCLIB"); embedded lyrics pass null.
+            if (sourceLabel != null) {
+                Text(
+                    text = sourceLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = playerSecondaryColor(tokens, playerTheme),
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+                )
+            }
+            if (!content.synced) {
+                Text(
+                    text = stringResource(Res.string.player_lyrics_unsynced),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = playerSecondaryColor(tokens, playerTheme),
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+                )
+            }
+            val listState = rememberLazyListState()
+            val activeIndex = if (content.synced) {
+                activeLyricIndex(content.lines, positionMs)
+            } else {
+                -1
+            }
+            // vc202 W2 note 3(b): free scrolling, modelled on the
+            // reference players (Spotify-style take-control; Cantus /
+            // CueWee lyrics views). A genuine user drag suspends
+            // auto-scroll — programmatic scrolls emit no DragInteraction,
+            // so only the user's own drags suspend — and following stays
+            // suspended while the song plays on, until the user taps
+            // the return pill below or taps a line to seek. No timer
+            // ever yanks the view back.
+            var follow by remember(content) { mutableStateOf(LyricsFollowState()) }
+            LaunchedEffect(listState) {
+                listState.interactionSource.interactions.collect { interaction ->
+                    if (interaction is DragInteraction.Start) {
+                        follow = lyricsFollowOnUserScroll(follow)
+                    }
+                }
+            }
+            LaunchedEffect(activeIndex, follow) {
+                if (lyricsShouldAutoScroll(follow, content.synced, activeIndex)) {
+                    listState.animateScrollToItem(activeIndex)
+                }
+            }
+            LazyColumn(
+                state = listState,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 6.dp)
-            )
+                    .weight(1f)
+                    .fillMaxWidth(),
+                // Bottom padding inside the scroll area: the last lines
+                // can scroll fully into the region, never under its edge.
+                contentPadding = PaddingValues(
+                    start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp
+                )
+            ) {
+                itemsIndexed(content.lines) { index, line ->
+                    val active = index == activeIndex
+                    // vc202 W2 note 3(a): only a synced line has a seek
+                    // target; unsynced lines get no click action at all
+                    // (their timings are never estimated).
+                    val seekTarget = lyricSeekTargetMs(content, index)
+                    Text(
+                        text = line.text,
+                        style = if (active) {
+                            MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                            )
+                        } else {
+                            MaterialTheme.typography.bodyLarge
+                        },
+                        color = if (active) tokens.accent else playerContentColor(tokens, playerTheme),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (seekTarget != null && onSeekToLine != null) {
+                                    Modifier.clickable {
+                                        follow = lyricsFollowOnLineSeek(follow)
+                                        onSeekToLine(seekTarget)
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .padding(vertical = 6.dp)
+                    )
+                }
+            }
+        }
+        // The return affordance: shown only while the user holds the
+        // scroll (pure predicate in LyricsState.kt, unit-tested).
+        if (lyricsShouldShowReturnToCurrentLine(follow, content.synced, activeIndex)) {
+            Surface(
+                onClick = { follow = lyricsFollowOnReturnToCurrentLine(follow) },
+                shape = MaterialTheme.shapes.extraLarge,
+                color = playerSurfaceColor(tokens, playerTheme),
+                contentColor = playerContentColor(tokens, playerTheme),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MyLocation,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(Res.string.player_lyrics_back_to_current_line),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
         }
     }
 }
