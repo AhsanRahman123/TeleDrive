@@ -622,8 +622,15 @@ class ManifestPostReplacer(
         /** The flow emitted Completed with the downloaded file's [path]. */
         data class Completed(val path: String) : DownloadAttempt
 
-        /** No byte progress (vc197: strictly increasing downloaded size) within the stall window. */
-        data object Stalled : DownloadAttempt
+        /**
+         * No byte progress (vc197: strictly increasing downloaded size)
+         * within the stall window. [highestBytes] is the highest
+         * downloaded size seen in this attempt: exactly 0 when a
+         * Progress event reported 0 and no byte ever followed (the
+         * vc198 clear-and-retry gate's shape), -1 when no event ever
+         * arrived.
+         */
+        data class Stalled(val highestBytes: Long) : DownloadAttempt
 
         /** The flow threw; the throw is already logged. */
         data object Threw : DownloadAttempt
@@ -646,12 +653,35 @@ class ManifestPostReplacer(
      * ONLY a stall — never a hard failure — earns attempt 2: the direct
      * path (no chat/message), whose TdLib client branch drives
      * DownloadFile with its own resumer loop instead of waiting on the
-     * managed queue. Attempt 2's outcome is final and keeps the exact
-     * pre-vc196 failure semantics: a throw is logged as before and
-     * reported as [REASON_DOWNLOAD_FAILED]; a stall or a flow that ends
-     * with nothing hands back [VerificationDownload.ProducedNothing] so
-     * the caller's existing "produced nothing" handling logs, reports
-     * and returns null.
+     * managed queue. Attempt 2 keeps the exact pre-vc196 failure
+     * semantics: a throw is logged as before and reported as
+     * [REASON_DOWNLOAD_FAILED]; a flow that ends with nothing hands
+     * back [VerificationDownload.ProducedNothing] so the caller's
+     * existing "produced nothing" handling logs, reports and returns
+     * null.
+     *
+     * vc198: the vc197 device run (teledrive-log_10/11) proved EP26's
+     * post downloads ZERO bytes on BOTH routes — the stall is not a
+     * slow download, the file's TDLib download state never starts
+     * moving, and it survives drains and app restarts because the
+     * managed path only ever re-attaches to the same entry (report 73
+     * §1). So when BOTH attempts have stalled AND the highest
+     * downloaded size seen on each is exactly 0 bytes (a Progress
+     * event reported 0 and no byte ever followed — no partial copy
+     * exists anywhere, so nothing of value can be lost) — the file's
+     * local download state is cleared ONCE through the client's
+     * existing source-aware clear
+     * ([com.drdisagree.teledrive.core.telegram.TelegramClient.removeManagedDownload]:
+     * RemoveFileFromDownloads + DeleteFile, verified by a GetFile
+     * re-check) and the managed download is retried ONCE from the
+     * clean entry. The clear touches only TDLib's local state for
+     * this one file — never the remote post, never the row, never
+     * any other file. ANY byte progress on either route forbids the
+     * clear entirely (a stalled-after-progress download is resumable
+     * and its partial copy is valuable). A clear that itself fails
+     * is logged and falls through to the same ProducedNothing outcome
+     * as a plain double stall — no new failure mode. The retry's
+     * outcome is final and maps exactly like attempt 2's.
      */
     private suspend fun downloadForVerification(
         entity: FileEntity,
@@ -660,6 +690,7 @@ class ManifestPostReplacer(
         messageId: Long,
         onStopReason: (String) -> Unit
     ): VerificationDownload {
+        val managedHighestBytes: Long
         when (val managed = attemptDownload(entity, probed.remoteFileId, chatId, messageId)) {
             is DownloadAttempt.Completed -> return VerificationDownload.Downloaded(managed.path)
             DownloadAttempt.Threw -> {
@@ -667,7 +698,7 @@ class ManifestPostReplacer(
                 return VerificationDownload.HandledFailure
             }
             DownloadAttempt.EndedWithoutCompletion -> return VerificationDownload.ProducedNothing
-            DownloadAttempt.Stalled -> Unit // fall through to the direct path below
+            is DownloadAttempt.Stalled -> managedHighestBytes = managed.highestBytes
         }
         SafeLog.w(
             TAG,
@@ -676,14 +707,66 @@ class ManifestPostReplacer(
                 "stalled with no progress for $downloadStallWindowMs ms; trying the " +
                 "direct download path"
         )
-        return when (val direct = attemptDownload(entity, probed.remoteFileId, null, null)) {
-            is DownloadAttempt.Completed -> VerificationDownload.Downloaded(direct.path)
+        val directHighestBytes: Long
+        when (val direct = attemptDownload(entity, probed.remoteFileId, null, null)) {
+            is DownloadAttempt.Completed -> return VerificationDownload.Downloaded(direct.path)
+            DownloadAttempt.Threw -> {
+                onStopReason(REASON_DOWNLOAD_FAILED)
+                return VerificationDownload.HandledFailure
+            }
+            DownloadAttempt.EndedWithoutCompletion -> return VerificationDownload.ProducedNothing
+            is DownloadAttempt.Stalled -> directHighestBytes = direct.highestBytes
+        }
+        // vc198 clear-and-retry gate: BOTH routes stalled (the only
+        // way to reach here) AND the highest size seen on EACH is
+        // exactly 0 bytes — a Progress event reported 0 and no byte
+        // ever followed (the vc197 device shape: "0 of 143168804
+        // bytes" on both routes). Any byte progress at all keeps
+        // vc197 behaviour exactly (that partial copy is resumable),
+        // and so does an attempt that never emitted anything
+        // (highest -1: the download never even reported an attach,
+        // a different unknown than a proven zero-byte wedge) — no
+        // clear, no retry, the plain ProducedNothing outcome.
+        if (managedHighestBytes != 0L || directHighestBytes != 0L) {
+            return VerificationDownload.ProducedNothing
+        }
+        SafeLog.w(
+            TAG,
+            "Empty-caption verification download for '${entity.name}' (${entity.id}): " +
+                "both download routes stalled with 0 bytes downloaded for the post " +
+                "at chat $chatId, message $messageId; clearing that file's local " +
+                "download state once and retrying the managed download"
+        )
+        val cleared = try {
+            telegramClient.removeManagedDownload(probed.remoteFileId, chatId, messageId)
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SafeLog.w(
+                TAG,
+                "Empty-caption verification download for '${entity.name}' (${entity.id}): " +
+                    "clearing the local download state of the post at chat $chatId, " +
+                    "message $messageId failed; giving up without a retry",
+                e
+            )
+            false
+        }
+        if (!cleared) return VerificationDownload.ProducedNothing
+        SafeLog.d(
+            TAG,
+            "Empty-caption verification download for '${entity.name}' (${entity.id}): " +
+                "local download state cleared for the post at chat $chatId, message " +
+                "$messageId; retrying the managed download once"
+        )
+        return when (val retry = attemptDownload(entity, probed.remoteFileId, chatId, messageId)) {
+            is DownloadAttempt.Completed -> VerificationDownload.Downloaded(retry.path)
             DownloadAttempt.Threw -> {
                 onStopReason(REASON_DOWNLOAD_FAILED)
                 VerificationDownload.HandledFailure
             }
             DownloadAttempt.EndedWithoutCompletion -> VerificationDownload.ProducedNothing
-            DownloadAttempt.Stalled -> VerificationDownload.ProducedNothing
+            is DownloadAttempt.Stalled -> VerificationDownload.ProducedNothing
         }
     }
 
@@ -724,12 +807,18 @@ class ManifestPostReplacer(
         chatId: Long?,
         messageId: Long?
     ): DownloadAttempt = coroutineScope {
+        val route = if (chatId != null && messageId != null) "managed" else "direct"
+        // vc198: log the attach-time file state once per attempt — the
+        // state report 73 §1 showed the client resolves at attach and
+        // then discards (active? completed? prefix size?), which is
+        // exactly what distinguishes a wedged downloads-list entry
+        // from a live one in a device log.
+        logDownloadAttachState(entity, remoteFileId, chatId, messageId, route)
         val events = telegramClient.downloadDocument(
             remoteFileId = remoteFileId,
             chatId = chatId,
             messageId = messageId
         ).produceIn(this)
-        val route = if (chatId != null && messageId != null) "managed" else "direct"
         var outcome: DownloadAttempt = DownloadAttempt.EndedWithoutCompletion
         try {
             var highestBytes = -1L
@@ -741,14 +830,14 @@ class ManifestPostReplacer(
                 val remainingMs = downloadStallWindowMs -
                     (System.currentTimeMillis() - lastByteProgressAtMs)
                 if (remainingMs <= 0) {
-                    outcome = DownloadAttempt.Stalled
+                    outcome = DownloadAttempt.Stalled(highestBytes)
                     awaitingEvent = false
                     continue
                 }
                 val event = withTimeoutOrNull(remainingMs) { events.receive() }
                 when {
                     event == null -> {
-                        outcome = DownloadAttempt.Stalled
+                        outcome = DownloadAttempt.Stalled(highestBytes)
                         awaitingEvent = false
                     }
                     event is TelegramDownloadEvent.Completed -> {
@@ -779,7 +868,7 @@ class ManifestPostReplacer(
                     else -> Unit
                 }
             }
-            if (outcome == DownloadAttempt.Stalled) {
+            if (outcome is DownloadAttempt.Stalled) {
                 SafeLog.w(
                     TAG,
                     "Empty-caption verification download for '${entity.name}' " +
@@ -803,6 +892,55 @@ class ManifestPostReplacer(
             events.cancel()
         }
         outcome
+    }
+
+    /**
+     * vc198 (report 73 §1/§5 option 3): logs the file state the client
+     * resolves when a verification-download attempt attaches — whether
+     * TDLib considers the file actively downloading or completed, how
+     * much of its prefix it already holds, and whether a local path is
+     * present. The TDLib file id and the remote file id are logged
+     * too: the library holds several same-name duplicate posts of the
+     * same file (EP26 has at least two), and a device log can then
+     * establish whether two posts resolve to the SAME TDLib file —
+     * i.e. whether the wedge is shared across duplicates or is
+     * per-post. Resolved the same way the attempt itself resolves
+     * (source-aware for the managed route, by remote id for the
+     * direct route), once per attempt. Purely diagnostic: a resolve
+     * failure is logged and the attempt proceeds exactly as before —
+     * this line can never change an attempt's outcome.
+     */
+    private suspend fun logDownloadAttachState(
+        entity: FileEntity,
+        remoteFileId: String,
+        chatId: Long?,
+        messageId: Long?,
+        route: String
+    ) {
+        val info = try {
+            telegramClient.resolveFile(remoteFileId, chatId, messageId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SafeLog.w(
+                TAG,
+                "Empty-caption verification download attach state for '${entity.name}' " +
+                    "(${entity.id}) via the $route path could not be read: ${e.message}"
+            )
+            return
+        }
+        SafeLog.d(
+            TAG,
+            "Empty-caption verification download attach state for '${entity.name}' " +
+                "(${entity.id}) via the $route path: fileId=${info.fileId}, " +
+                "remoteFileId=$remoteFileId, sizeBytes=${info.sizeBytes}, " +
+                "isDownloadingActive=${info.isDownloadingActive}, " +
+                "isDownloadingCompleted=${info.isDownloadingCompleted}, " +
+                "downloadedPrefixSize=${info.downloadedPrefixSize}, " +
+                "downloadOffset=${info.downloadOffset}, " +
+                "localPathPresent=${!info.localPath.isNullOrEmpty()}, " +
+                "canBeDeleted=${info.canBeDeleted}"
+        )
     }
 
     /**
