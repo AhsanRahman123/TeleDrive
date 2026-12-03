@@ -14,6 +14,10 @@ import com.drdisagree.teledrive.data.repository.FileManifestPublisher
 import com.drdisagree.teledrive.domain.model.BackupState
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.ClosedReceiveChannelException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * vc193 replace-post escalation: the last resort for a publish the vc192
@@ -94,6 +98,16 @@ class ManifestPostReplacer(
 ) {
 
     /**
+     * vc196: how long the empty-caption verification download may go
+     * without ANY event (neither progress nor completion) before the
+     * attempt is treated as stalled and abandoned. Tests shrink it;
+     * production uses [DOWNLOAD_STALL_WINDOW_MS]. A property, not a
+     * constructor parameter: production DI builds this class with
+     * `singleOf(::ManifestPostReplacer)`.
+     */
+    var downloadStallWindowMs: Long = DOWNLOAD_STALL_WINDOW_MS
+
+    /**
      * Replaces [entity]'s manifest post in place-value: [entity] must be
      * the HEALED row (its chatId/messageId are the verified home of its
      * manifest). [seal] is the drainer's normal publish seal, invoked
@@ -162,7 +176,12 @@ class ManifestPostReplacer(
      *  1. Probe the row's OWN address for a document post
      *     ([TelegramClient.probeDocumentPost] — any media post, whatever
      *     its caption; the caption is precisely what is broken here).
-     *  2. A post exists there → verify it is this file, then proceed
+     *  2. A post exists there → first the vc196 eligibility gate: this
+     *     corridor is only for posts whose caption does NOT decode to a
+     *     manifest — a post carrying any file's decodable manifest at
+     *     the row's address is refused untouched (reason
+     *     [REASON_POST_CARRIES_MANIFEST]) before any download is
+     *     attempted. Then verify it is this file, and proceed
      *     through the unchanged vc193 tail ([finishReplacement]): fresh
      *     upload with the current manifest, read-back verify, re-point +
      *     seal, ONLY THEN delete the old post. No caption edit is ever
@@ -249,6 +268,25 @@ class ManifestPostReplacer(
             null
         }
         if (probed != null) {
+            // Step 2 gate (vc196): the empty-caption corridor is only for
+            // posts whose caption does NOT decode to a manifest. Until
+            // vc196 eligibility was only implicit (via the heal ending
+            // NotFound); a post carrying ANY file's decodable manifest at
+            // the row's address is not an empty-caption post and must
+            // never be replaced through this corridor.
+            val probedManifest = manifestCodec.decode(probed.caption)
+            if (probedManifest != null) {
+                SafeLog.w(
+                    TAG,
+                    "Empty-caption repair refused for '${entity.name}' (${entity.id}): " +
+                        "the post at chat $chatId, message $messageId carries a " +
+                        "decodable manifest for file ${probedManifest.fileId}; this " +
+                        "corridor only replaces posts whose caption carries no " +
+                        "manifest — row and post untouched, nothing downloaded"
+                )
+                onStopReason(REASON_POST_CARRIES_MANIFEST)
+                return ReplacePostResult.Failed
+            }
             // Step 2: verify the bytes at the address before anything moves.
             val verified = verifyProbedPost(entity, probed, chatId, messageId, onStopReason)
                 ?: return ReplacePostResult.Failed
@@ -423,6 +461,12 @@ class ManifestPostReplacer(
      * and the post stay untouched. On success returns the downloaded
      * file's path: those verified bytes are what the replacement post
      * will carry.
+     *
+     * vc196: the download itself is stall-bounded with one direct-path
+     * fallback (see [downloadForVerification]) — a download that goes
+     * silent (no event, no completion, no throw: the vc195 EP26 shape)
+     * is abandoned instead of hanging this verification, and with it
+     * the whole drain, forever.
      */
     private suspend fun verifyProbedPost(
         entity: FileEntity,
@@ -470,27 +514,16 @@ class ManifestPostReplacer(
                 return null
             }
         }
-        var downloadedPath: String? = null
-        try {
-            telegramClient.downloadDocument(
-                remoteFileId = probed.remoteFileId,
-                chatId = chatId,
-                messageId = messageId
-            ).collect { event ->
-                if (event is TelegramDownloadEvent.Completed) {
-                    downloadedPath = event.localPath
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            SafeLog.w(
-                TAG,
-                "Empty-caption download threw for '${entity.name}' (${entity.id})",
-                e
-            )
-            onStopReason(REASON_DOWNLOAD_FAILED)
-            return null
+        val downloadedPath = when (
+            val download = downloadForVerification(entity, probed, chatId, messageId, onStopReason)
+        ) {
+            is VerificationDownload.Downloaded -> download.path
+            // Already logged and reported by the download helper; the
+            // row and the post stay untouched, exactly as a throw did.
+            VerificationDownload.HandledFailure -> return null
+            // Nothing arrived: the "produced nothing" handling below
+            // logs and reports it, unchanged from vc194/vc195.
+            VerificationDownload.ProducedNothing -> null
         }
         val downloaded = downloadedPath?.let { File(it) }?.takeIf { it.isFile } ?: run {
             SafeLog.w(
@@ -556,6 +589,149 @@ class ManifestPostReplacer(
                 "manifest and persisted on the row"
         )
         return VerifiedProbedPost(downloaded.absolutePath, computedHash = computedHash)
+    }
+
+    /** The outcome of the vc196 stall-bounded verification download (see [downloadForVerification]). */
+    private sealed interface VerificationDownload {
+        /** The download completed; [path] is the downloaded file. */
+        data class Downloaded(val path: String) : VerificationDownload
+
+        /**
+         * The download failed in a way that is already fully logged and
+         * reported through onStopReason; the caller just returns null.
+         */
+        data object HandledFailure : VerificationDownload
+
+        /**
+         * The download produced nothing usable; the caller runs its
+         * long-standing "produced nothing" handling (log + reason + null).
+         */
+        data object ProducedNothing : VerificationDownload
+    }
+
+    /** One stall-bounded download attempt's outcome (see [attemptDownload]). */
+    private sealed interface DownloadAttempt {
+        /** The flow emitted Completed with the downloaded file's [path]. */
+        data class Completed(val path: String) : DownloadAttempt
+
+        /** No event — neither progress nor completion — arrived within the stall window. */
+        data object Stalled : DownloadAttempt
+
+        /** The flow threw; the throw is already logged. */
+        data object Threw : DownloadAttempt
+
+        /** The flow ended without ever emitting a Completed event. */
+        data object EndedWithoutCompletion : DownloadAttempt
+    }
+
+    /**
+     * vc196: the verification download for [verifyProbedPost], bounded
+     * against the EP26 stall (vc195 field log teledrive-log_5_t74c.txt).
+     * The managed-queue download of that post starts — the TdLib log
+     * shows the download resolved from the source message — and then
+     * never emits another event: no Completed, no error, no traffic,
+     * because no UpdateFile for the downloads-list entry ever arrives.
+     * vc195 collected that flow with no timeout, so the drain job hung
+     * forever and no drain containing the file ever finished.
+     *
+     * Attempt 1 is the existing managed call (chat + message given).
+     * ONLY a stall — never a hard failure — earns attempt 2: the direct
+     * path (no chat/message), whose TdLib client branch drives
+     * DownloadFile with its own resumer loop instead of waiting on the
+     * managed queue. Attempt 2's outcome is final and keeps the exact
+     * pre-vc196 failure semantics: a throw is logged as before and
+     * reported as [REASON_DOWNLOAD_FAILED]; a stall or a flow that ends
+     * with nothing hands back [VerificationDownload.ProducedNothing] so
+     * the caller's existing "produced nothing" handling logs, reports
+     * and returns null.
+     */
+    private suspend fun downloadForVerification(
+        entity: FileEntity,
+        probed: RemoteDocument,
+        chatId: Long,
+        messageId: Long,
+        onStopReason: (String) -> Unit
+    ): VerificationDownload {
+        when (val managed = attemptDownload(entity, probed.remoteFileId, chatId, messageId)) {
+            is DownloadAttempt.Completed -> return VerificationDownload.Downloaded(managed.path)
+            DownloadAttempt.Threw -> {
+                onStopReason(REASON_DOWNLOAD_FAILED)
+                return VerificationDownload.HandledFailure
+            }
+            DownloadAttempt.EndedWithoutCompletion -> return VerificationDownload.ProducedNothing
+            DownloadAttempt.Stalled -> Unit // fall through to the direct path below
+        }
+        SafeLog.w(
+            TAG,
+            "Empty-caption verification download for '${entity.name}' (${entity.id}): " +
+                "the managed download of the post at chat $chatId, message $messageId " +
+                "stalled with no progress for $downloadStallWindowMs ms; trying the " +
+                "direct download path"
+        )
+        return when (val direct = attemptDownload(entity, probed.remoteFileId, null, null)) {
+            is DownloadAttempt.Completed -> VerificationDownload.Downloaded(direct.path)
+            DownloadAttempt.Threw -> {
+                onStopReason(REASON_DOWNLOAD_FAILED)
+                VerificationDownload.HandledFailure
+            }
+            DownloadAttempt.EndedWithoutCompletion -> VerificationDownload.ProducedNothing
+            DownloadAttempt.Stalled -> VerificationDownload.ProducedNothing
+        }
+    }
+
+    /**
+     * One download attempt watched for stalls: the flow's events are
+     * received one at a time through a channel, each receive bounded by
+     * [downloadStallWindowMs], so progress traffic keeps the attempt
+     * alive (the window restarts on every event) while a silent flow is
+     * abandoned as [DownloadAttempt.Stalled] instead of hanging the
+     * drain. A flow that throws is [DownloadAttempt.Threw] (logged here,
+     * with the pre-vc196 message); a flow that ends without a Completed
+     * event is [DownloadAttempt.EndedWithoutCompletion].
+     */
+    private suspend fun attemptDownload(
+        entity: FileEntity,
+        remoteFileId: String,
+        chatId: Long?,
+        messageId: Long?
+    ): DownloadAttempt = coroutineScope {
+        val events = telegramClient.downloadDocument(
+            remoteFileId = remoteFileId,
+            chatId = chatId,
+            messageId = messageId
+        ).produceIn(this)
+        var outcome: DownloadAttempt = DownloadAttempt.EndedWithoutCompletion
+        try {
+            var awaitingEvent = true
+            while (awaitingEvent) {
+                val event = withTimeoutOrNull(downloadStallWindowMs) { events.receive() }
+                when {
+                    event == null -> {
+                        outcome = DownloadAttempt.Stalled
+                        awaitingEvent = false
+                    }
+                    event is TelegramDownloadEvent.Completed -> {
+                        outcome = DownloadAttempt.Completed(event.localPath)
+                        awaitingEvent = false
+                    }
+                    else -> Unit // progress traffic: the stall window restarts on the next receive
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ClosedReceiveChannelException) {
+            outcome = DownloadAttempt.EndedWithoutCompletion
+        } catch (e: Exception) {
+            SafeLog.w(
+                TAG,
+                "Empty-caption download threw for '${entity.name}' (${entity.id})",
+                e
+            )
+            outcome = DownloadAttempt.Threw
+        } finally {
+            events.cancel()
+        }
+        outcome
     }
 
     /**
@@ -824,5 +1000,11 @@ class ManifestPostReplacer(
         const val REASON_PROBE_FAILED = "probe failed"
         const val REASON_REPLACE_POST_FAILED = "replace-post failure"
         const val REASON_MULTI_PART_SKIPPED = "multi-part skip"
+
+        /** vc196: the probed post's caption DOES decode to a manifest (see the repairEmptyCaption gate). */
+        const val REASON_POST_CARRIES_MANIFEST = "post carries a manifest"
+
+        /** vc196: production stall window for the verification download (see [downloadStallWindowMs]). */
+        const val DOWNLOAD_STALL_WINDOW_MS = 120_000L
     }
 }
