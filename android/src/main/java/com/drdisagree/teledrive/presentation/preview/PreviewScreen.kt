@@ -266,6 +266,7 @@ fun PreviewScreen(
     val infoFolderPath by viewModel.infoFolderPath.collectAsStateWithLifecycle()
     val archiveInfoTarget by viewModel.archiveInfoTarget.collectAsStateWithLifecycle()
     val backgroundPlayback by viewModel.backgroundPlayback.collectAsStateWithLifecycle()
+    val pictureInPicture by viewModel.pictureInPicture.collectAsStateWithLifecycle()
     val preferredAudioLanguage by viewModel.preferredAudioLanguage.collectAsStateWithLifecycle()
     val preferredSubtitleLanguage by
     viewModel.preferredSubtitleLanguage.collectAsStateWithLifecycle()
@@ -550,6 +551,8 @@ fun PreviewScreen(
                     chromeVisible = chromeVisible,
                     allowBackgroundPlayback = backgroundPlayback,
                     onBackgroundPlaybackChange = viewModel::setBackgroundPlayback,
+                    allowPictureInPicture = pictureInPicture,
+                    onPictureInPictureChange = viewModel::setPictureInPicture,
                     preferredAudioLanguage = preferredAudioLanguage,
                     preferredSubtitleLanguage = preferredSubtitleLanguage,
                     onPreferredAudioLanguage = viewModel::setPreferredAudioLanguage,
@@ -874,6 +877,8 @@ fun PreviewScreen(
                     onDismiss = stepBack,
                     allowBackgroundPlayback = backgroundPlayback,
                     onBackgroundPlaybackChange = viewModel::setBackgroundPlayback,
+                    allowPictureInPicture = pictureInPicture,
+                    onPictureInPictureChange = viewModel::setPictureInPicture,
                     lyricsState = lyricsState,
                     // vc189 Note 37 glue (S17): the in-zip `.lrc` companion
                     // leg. The playing entry's identity — archive file from
@@ -1006,6 +1011,8 @@ private fun PreviewPage(
     chromeVisible: Boolean,
     allowBackgroundPlayback: Boolean,
     onBackgroundPlaybackChange: (Boolean) -> Unit = {},
+    allowPictureInPicture: Boolean = true,
+    onPictureInPictureChange: (Boolean) -> Unit = {},
     preferredAudioLanguage: String,
     preferredSubtitleLanguage: String,
     onPreferredAudioLanguage: (String) -> Unit,
@@ -1155,6 +1162,8 @@ private fun PreviewPage(
                 controlsVisible = chromeVisible,
                 allowBackgroundPlayback = allowBackgroundPlayback,
                 onBackgroundPlaybackChange = onBackgroundPlaybackChange,
+                allowPictureInPicture = allowPictureInPicture,
+                onPictureInPictureChange = onPictureInPictureChange,
                 previewBackgroundMode = previewBackgroundMode,
                 playerTheme = playerTheme,
                 playerPillEnabled = playerPillEnabled,
@@ -1390,6 +1399,8 @@ private fun ArchiveEntryPreviewOverlay(
      * (false) regardless of the Settings toggle. */
     allowBackgroundPlayback: Boolean = false,
     onBackgroundPlaybackChange: (Boolean) -> Unit = {},
+    allowPictureInPicture: Boolean = true,
+    onPictureInPictureChange: (Boolean) -> Unit = {},
     /** Note 37: lyrics state for the in-zip audio branch (null hides the chip). */
     lyricsState: LyricsState? = null,
     /**
@@ -1502,6 +1513,8 @@ private fun ArchiveEntryPreviewOverlay(
                             onControlsVisibilityChanged = { overlayControlsVisible = it },
                             allowBackgroundPlayback = allowBackgroundPlayback,
                             onBackgroundPlaybackChange = onBackgroundPlaybackChange,
+                            allowPictureInPicture = allowPictureInPicture,
+                            onPictureInPictureChange = onPictureInPictureChange,
                             playerTheme = playerTheme,
                             playerPillEnabled = playerPillEnabled,
                             playerIconColor = playerIconColor,
@@ -1544,6 +1557,8 @@ private fun ArchiveEntryPreviewOverlay(
                         onControlsVisibilityChanged = { overlayControlsVisible = it },
                         allowBackgroundPlayback = allowBackgroundPlayback,
                         onBackgroundPlaybackChange = onBackgroundPlaybackChange,
+                        allowPictureInPicture = allowPictureInPicture,
+                        onPictureInPictureChange = onPictureInPictureChange,
                         playerTheme = playerTheme,
                         playerPillEnabled = playerPillEnabled,
                         playerIconColor = playerIconColor,
