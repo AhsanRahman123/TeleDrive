@@ -296,7 +296,11 @@ class SevenZRemoteArchiveReaderTest {
 
         override fun close() = Unit
 
-    
+        private companion object {
+            const val SHORT_READ_CAP: Int = 997
+        }
+    }
+
     // ---- vc200: the memory-limit ladder + the 0 B listing investigation ----
 
     @Test
@@ -452,11 +456,6 @@ class SevenZRemoteArchiveReaderTest {
             listOf(0L, 18L, 5L, 6_000L, 3L),
             listing.map { it.sizeBytes }
         )
-    }
-
-    private companion object {
-            const val SHORT_READ_CAP: Int = 997
-        }
     }
 
     /**
