@@ -7,12 +7,10 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -27,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -61,9 +59,11 @@ import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
 import me.saket.telephoto.zoomable.rememberZoomableImageState
 import me.saket.telephoto.zoomable.rememberZoomableState
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -76,35 +76,34 @@ import org.jetbrains.compose.resources.stringResource
  * transforms are for viewing only and the ZIP stays untouched. Pinch zoom
  * is NOT re-added — telephoto's configuration is unchanged.
  *
- * vc191 Note 11: the rotation now lives in the coordinate layer AROUND
- * the engine, not as a layer over its output. At a quarter turn the
- * engine is laid out in the transposed viewport (see
- * [engineViewportSize]) and that box carries the graphicsLayer rotation
- * and mirror flags, so the engine's fit, pan bounds and focal math are
- * computed in the rotated frame itself. Before, the engine planned for
- * the unrotated footprint inside the full viewport and a fit-scale
- * graphicsLayer rotated its output — in a non-square viewport the pan
- * travel and focal geometry of the two frames disagreed by (H - W) and
- * a rotated image fought the finger. The displayed fit at quarter
- * turns is unchanged: the engine's native fit in the transposed
- * viewport is min(W / imageH, H / imageW), exactly what the old
- * fit-scale compensation produced. At 0/180 degrees the layout, layer
- * values and engine configuration are exactly as before.
+ * vc202 Note 14 (supersedes the vc191/vc200 coordinate layer): the edit
+ * is no longer applied around the engine at all. vc191 laid the engine
+ * out in a transposed box under a rotating graphicsLayer and vc200
+ * fixed that box's sizing, but on device pan-while-zoomed stayed
+ * broken in EVERY transformed mode — quarter turns, 180, and both
+ * mirrors (Pranto's verdicts 23:17 and note 14) — because the engine
+ * always planned its fit, pan bounds and focal math for one image
+ * while a layer showed it another. Following Pranto's prescribed
+ * principle — the edited image IS the normal image — the edit is now
+ * baked into the content the engine sees (EditedImageBaker.kt: an
+ * EXIF orientation on a cache copy of the file, which Telephoto's
+ * EXIF-aware tile decoder renders as the image's own orientation;
+ * pixels themselves for models without a file). The graphicsLayer,
+ * the transposed box and the engine's transform state are all gone:
+ * the engine only ever sees an ordinary image, so pinch, pan,
+ * double-tap and hold-zoom run the unedited code path in every mode.
+ * Returning the edit to identity swaps the original model back.
  *
  * vc189 Note 10 (the single amendment to this frozen viewer): the zoom
  * in/out buttons also zoom continuously while pressed-and-held, for
  * one-hand use; taps and everything else are behaviour-identical.
- * vc191 Note 3: the hold now follows the PC viewer's scroll zoom —
- * linear in zoomFraction at 0.5 of the full range per second, applied
- * as SnapSpec zoomTo targets (see ZoomHold.kt for the PC numbers).
- *
- * vc200 Item 7: vc191's transposed engine box was requested with
- * Modifier.size, a preferred size the parent constraints coerce —
- * inside the W x H viewport the (H x W) box collapsed to (W x W), so
- * the engine never actually ran in the transposed frame (see the
- * requiredSize note at the box). vc200 Item 6: the hold loop's zoomTo
- * targets were computed in the wrong zoom space (see ZoomHold.kt);
- * the loop now travels in user-zoom space through zoomBy ratios.
+ * vc191 Note 3: the hold follows the PC viewer's scroll zoom.
+ * vc200 Item 6: the hold loop travels in user-zoom space through
+ * zoomBy ratios (see ZoomHold.kt).
+ * vc202 Note 13: the hold's RATE is now a fixed multiplicative
+ * 2x per second in user-zoom space — the same screen speed for every
+ * picture (see ZoomHold.kt for why the fraction-linear rate raced on
+ * landscape wallpapers and crawled on portrait pictures).
  */
 @Composable
 fun ZoomableImage(
@@ -130,74 +129,78 @@ fun ZoomableImage(
     var rotationDegrees by remember(model) { mutableIntStateOf(0) }
     var mirrorHorizontally by remember(model) { mutableStateOf(false) }
     var mirrorVertically by remember(model) { mutableStateOf(false) }
-    val request = remember(model) {
+
+    // vc202 Note 14: the model the engine actually shows. An identity
+    // edit shows the original model — the exact pre-vc202 path. Any
+    // edit shows the baked model once the bake lands; until then (and
+    // if a bake ever fails) the previous model stays on screen, so
+    // the viewer never blanks or breaks over a transform.
+    var displayModel by remember(model) { mutableStateOf<Any>(model) }
+    LaunchedEffect(model, rotationDegrees, mirrorHorizontally, mirrorVertically) {
+        // Snapshot the edit this run is for: a bake that lands after
+        // the user has already changed the edit again must not swap
+        // its (now stale) result in — the relaunched run handles the
+        // current edit.
+        val editRotation = rotationDegrees
+        val editMirrorH = mirrorHorizontally
+        val editMirrorV = mirrorVertically
+        if (isIdentityEdit(editRotation, editMirrorH, editMirrorV)) {
+            if (displayModel != model) {
+                displayModel = model
+                zoomableState.resetZoom()
+            }
+        } else {
+            val baked = withContext(Dispatchers.IO) {
+                bakeEditedImageModel(
+                    context = context,
+                    model = model,
+                    editRotationDegrees = editRotation,
+                    mirrorHorizontally = editMirrorH,
+                    mirrorVertically = editMirrorV
+                )
+            }
+            if (rotationDegrees != editRotation ||
+                mirrorHorizontally != editMirrorH ||
+                mirrorVertically != editMirrorV
+            ) {
+                return@LaunchedEffect
+            }
+            if (baked != null && baked != displayModel) {
+                displayModel = baked
+                // The baked image is a new normal image: it starts
+                // at fit, with the engine's transform state reset,
+                // exactly as if it had been opened directly.
+                zoomableState.resetZoom()
+            }
+        }
+    }
+
+    val request = remember(displayModel) {
         ImageRequest.Builder(context)
-            .data(model)
+            .data(displayModel)
             .listener(
                 onError = { _, _ -> undecodable = true }
             )
             .build()
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        // vc191 Note 11: the engine's layout box is the rotated frame.
-        // At a quarter turn it is sized as the transposed viewport and
-        // the graphicsLayer rotation on THIS box turns it back into
-        // exactly the screen viewport, so Telephoto's fit, pan bounds
-        // and centroid math are all computed where the finger is. At
-        // 0/180 the box is the viewport itself, sized and layered
-        // exactly as the pre-vc191 viewer layered the image directly.
-        val (engineWidth, engineHeight) = engineViewportSize(
-            rotationDegrees = rotationDegrees,
-            viewportWidth = maxWidth.value,
-            viewportHeight = maxHeight.value
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.Center)
-                // vc200 Item 7: requiredSize, NOT size. Modifier.size is
-                // a PREFERRED size — it is coerced into the incoming
-                // constraints (the API doc for requiredSize: size "is
-                // only respected when the incoming constraints allow
-                // it"). Inside this W x H viewport the transposed
-                // (H x W) request was coerced per axis to (W x W), so
-                // the vc191 engine box was never the transposed
-                // viewport at all: Telephoto planned its fit, viewport
-                // and pan bounds for a SQUARE, and the layer rotated
-                // that square's geometry onto the screen — pan travel
-                // and fit were the square's on both axes, which is the
-                // vc194 "axes still wrong" verdict. requiredSize
-                // ignores the incoming constraints and centres the
-                // overflow on the assigned space, so the box really is
-                // H x W, concentric with the viewport, and the rotated
-                // frame vc191 designed (and RotationTransformTest pins)
-                // is the frame the engine actually gets. At 0/180 the
-                // requested size equals the viewport, so requiredSize
-                // and size agree exactly — behaviour there is unchanged.
-                .requiredSize(engineWidth.dp, engineHeight.dp)
-                .graphicsLayer {
-                    rotationZ = rotationDegrees.toFloat()
-                    scaleX = if (mirrorHorizontally) -1f else 1f
-                    scaleY = if (mirrorVertically) -1f else 1f
-                }
-        ) {
-            ZoomableAsyncImage(
-                model = request,
-                contentDescription = contentDescription,
-                state = rememberZoomableImageState(zoomableState),
-                onClick = { onTap() },
-                onDoubleClick = { state, centroid ->
-                    zoomScope.launch {
-                        if ((state.zoomFraction ?: 0f) > 0f) {
-                            state.resetZoom()
-                        } else {
-                            state.zoomBy(zoomFactor = 2f, centroid = centroid)
-                        }
+    Box(modifier = modifier.fillMaxSize()) {
+        ZoomableAsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            state = rememberZoomableImageState(zoomableState),
+            onClick = { onTap() },
+            onDoubleClick = { state, centroid ->
+                zoomScope.launch {
+                    if ((state.zoomFraction ?: 0f) > 0f) {
+                        state.resetZoom()
+                    } else {
+                        state.zoomBy(zoomFactor = 2f, centroid = centroid)
                     }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
         if (controlsVisible) {
             Row(
                 modifier = Modifier
@@ -274,18 +277,18 @@ fun ZoomableImage(
  * A press released before [HOLD_ZOOM_START_DELAY_MS] is a tap and
  * applies exactly one [HOLD_ZOOM_TAP_FACTOR] step, as the old
  * IconButton onClick did. A press still down after that delay becomes
- * a hold: vc191 Note 3 — one tick per [HOLD_ZOOM_TICK_MS] advances
- * zoomFraction toward [holdZoomTargetFraction] (linear in fraction
- * space, the PC viewer's own scroll-zoom rate), until the finger
- * lifts or [holdZoomAtBound] reports the pinch engine's min/max
- * scale; reaching fraction 0 resets to the exact fit state, as the
- * PC slider does. vc200 Item 6: the tick is applied as a zoomBy()
- * ratio computed in user-zoom space — vc191 applied it as an absolute
- * zoomTo() through the PC's base-zoom = 1 fraction-to-scale map,
- * which is the wrong zoom space on Android and made the two hold
- * directions asymmetric (see ZoomHold.kt). The visuals match the
- * IconButtons it replaces (40 dp circle hit area, 24 dp icon, same
- * row, same order).
+ * a hold: vc191 Note 3 modelled the travel on the PC viewer's scroll
+ * zoom (linear in zoomFraction, SnapSpec steps); vc200 Item 6 moved
+ * the travel into user-zoom space through zoomBy() ratios (see
+ * ZoomHold.kt for the asymmetry the base-zoom = 1 map caused);
+ * vc202 Note 13 replaced the fraction-linear RATE with a fixed
+ * multiplicative rate in the same user-zoom space, because the
+ * fraction rate is proportional to (maxUserZoom - 1), which is set
+ * by the photo's fit scale — the same hold raced on landscape
+ * wallpapers and crawled on portrait pictures. Reaching fit by
+ * travelled steps resets to the exact fit state, as the PC slider
+ * does. The visuals match the IconButtons it replaces (40 dp circle
+ * hit area, 24 dp icon, same row, same order).
  */
 @Composable
 private fun ZoomHoldButton(
@@ -311,20 +314,15 @@ private fun ZoomHoldButton(
                         delay(HOLD_ZOOM_START_DELAY_MS)
                         held = true
                         while (isActive) {
-                            // vc200 Item 6: the travel is computed in
+                            // vc200 Item 6 plumbing, vc202 Note 13
+                            // rate: the tick target is computed in
                             // USER-zoom space and applied as a zoomBy
-                            // RATIO — the tap path's own API. The old
-                            // loop fed holdZoomScaleForFraction (a
-                            // base-zoom = 1 map, correct only on the PC
-                            // where the content fills its layout bounds)
-                            // to zoomTo(), whose factor is a FINAL zoom
-                            // (ratio of the content's original size), so
-                            // on Android (base zoom = the photo's fit
-                            // scale, far below 1) hold-in compounded
-                            // tick over tick and hold-out's targets
-                            // landed deeper than the current zoom for
-                            // most of the range, ending in a resetZoom
-                            // snap. See ZoomHold.kt's vc200 note.
+                            // RATIO — the tap path's own API — but
+                            // the step is a fixed multiplicative
+                            // factor per tick (buttonZoomTargetUserZoom),
+                            // identical for every picture, instead of
+                            // the old fraction-linear step whose size
+                            // was set by the photo's fit scale.
                             val transformation = zoomableState.contentTransformation
                             if (!transformation.isSpecified) {
                                 delay(HOLD_ZOOM_TICK_MS)
@@ -340,24 +338,21 @@ private fun ZoomHoldButton(
                                 maxUserZoom
                             )
                             if (holdZoomAtBound(currentFraction, direction)) break
-                            val targetFraction = holdZoomTargetFraction(
-                                currentFraction = currentFraction,
+                            val targetUserZoom = buttonZoomTargetUserZoom(
+                                currentUserZoom = currentUserZoom,
+                                maxUserZoom = maxUserZoom,
                                 direction = direction
                             )
-                            if (targetFraction <= 0f) {
-                                // Reachable only by travelling the same
-                                // per-tick steps down to fraction 0 —
+                            if (targetUserZoom == currentUserZoom) break
+                            if (targetUserZoom <= 1f) {
+                                // Reachable only by travelling the
+                                // same per-tick steps down to fit —
                                 // the reset lands the exact fit state
                                 // (zero pan) from one step away, never
                                 // as a jump from a deeper zoom.
                                 zoomableState.resetZoom(animationSpec = SnapSpec())
                                 break
                             }
-                            val targetUserZoom = holdZoomUserZoomForFraction(
-                                targetFraction,
-                                maxUserZoom
-                            )
-                            if (targetUserZoom == currentUserZoom) break
                             zoomableState.zoomBy(
                                 zoomFactor = targetUserZoom / currentUserZoom,
                                 animationSpec = SnapSpec()
