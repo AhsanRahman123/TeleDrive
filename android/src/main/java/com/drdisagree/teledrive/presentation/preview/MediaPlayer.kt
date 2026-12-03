@@ -22,7 +22,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LockOpen
@@ -56,6 +57,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.text.style.TextAlign
@@ -154,6 +156,9 @@ fun MediaPlayer(
     /** vc202 W2 note 3(d): the persisted show/hide lyrics choice + writer. */
     lyricsVisible: Boolean = true,
     onLyricsVisibleChange: (Boolean) -> Unit = {},
+    /** vc203 (report 82 note 15): the persisted lyrics sync offset + writer. */
+    lyricsSyncOffsetMs: Long = 0L,
+    onLyricsSyncOffsetChange: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -450,9 +455,16 @@ fun MediaPlayer(
     // The manual scale preset is per-track: a new file always starts at Best fit.
     LaunchedEffect(fileId) { session.resetVideoScale() }
 
-    // vc191 Note 8: measured height of the audio controls' bottom stack,
-    // reported by PlayerControls; the AudioStage reserves it (see below).
-    var audioControlsBand by remember { mutableStateOf(0.dp) }
+    // vc203 (report 82 note 12e): the audio controls band's height is a
+    // FIXED, calculated constant (AudioPlayerLayout.kt) — the stage
+    // reserves exactly it and the band is exactly it. vc191/vc202
+    // measured the band at runtime and fed the measurement back into
+    // the stage's padding; the band's height is content-dependent
+    // (conditional chips, the speed label), so the measurement could
+    // oscillate and the two overlays relaid out against each other —
+    // the flicker/overlap mechanism of report 82 note 4. The callback
+    // still fires (with the same constant) for contract compatibility.
+    var audioControlsBand by remember { mutableStateOf(AUDIO_CONTROLS_BAND_DP.dp) }
     var locked by remember(content) { mutableStateOf(false) }
     var lockHintVisible by remember(content) { mutableStateOf(false) }
     val visibleControls by rememberUpdatedState(controlsVisible)
@@ -870,6 +882,7 @@ fun MediaPlayer(
                 playerTheme = playerTheme,
                 lyricsState = lyricsState,
                 lyricsVisible = lyricsVisible,
+                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                 // vc191 Note 8: the stage centres its cover+title block in
                 // the screen MINUS the controls' measured bottom band, so
                 // the block and the chips row own separate vertical space.
@@ -1172,6 +1185,8 @@ fun MediaPlayer(
                 onPictureInPictureChange = onPictureInPictureChange,
                 lyricsVisible = lyricsVisible,
                 onLyricsVisibleChange = onLyricsVisibleChange,
+                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                 onAudioControlsBandChanged = { audioControlsBand = it }
             )
         }
@@ -1208,19 +1223,22 @@ fun MediaPlayer(
 
 /** Embedded cover art is used when present, with the track tags falling back to the file name. */
 @Composable
-private fun AudioStage(
+internal fun AudioStage(
     player: Player,
     fallbackTitle: String,
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
     modifier: Modifier = Modifier,
     /** vc191 Note 8: bottom band owned by the controls stack; the
-     * cover+title block centres in the space above it, never inside it. */
+     * cover+title block centres in the space above it, never inside it.
+     * vc203: the reserve is the FIXED AUDIO_CONTROLS_BAND_DP constant. */
     bottomReserve: Dp = 0.dp,
     /** vc200 Item 9: lyrics state for the stage's inline lyrics region. */
     lyricsState: LyricsState? = null,
     /** vc202 W2 note 3(d): the persisted show/hide lyrics choice. */
-    lyricsVisible: Boolean = true
+    lyricsVisible: Boolean = true,
+    /** vc203 (report 82 note 15): the persisted lyrics sync offset. */
+    lyricsSyncOffsetMs: Long = 0L
 ) {
     var metadata by remember(player) { mutableStateOf(player.mediaMetadata) }
 
@@ -1280,65 +1298,72 @@ private fun AudioStage(
     }
 
     Box(modifier = modifier.background(stageBrush)) {
-        // vc191 Note 8: ONE owned region — the full stage minus the
-        // controls' measured bottom band, so the artwork block's
-        // title/artist/album lines can never reach the chips row beneath
-        // it (this replaced the vc189 Note 20 blind-offset patch, whose
-        // centred block and bottom-anchored controls were two independent
-        // overlays sharing unowned space).
+        // vc203 (report 82 note 12): ONE layout tree, always — the
+        // vc202 redesign switched the stage between two different
+        // trees (full centred artwork vs the compact header row)
+        // depending on lyrics presence, so the whole stage relaid out
+        // whenever lyrics arrived or the toggle flipped. Now the
+        // stage is a single column of FIXED regions (AudioPlayerLayout
+        // .kt): the artwork region at its one calculated height, then
+        // the dedicated lyrics region taking ALL the remaining stage
+        // height (or, with no lyrics shown, an empty spacer of the
+        // same weight — the artwork block never moves). The column
+        // itself ends exactly where the fixed controls band begins
+        // (bottomReserve == AUDIO_CONTROLS_BAND_DP), so a lyric line
+        // can never reach a control.
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = bottomReserve)
         ) {
-            if (stageLyrics != null) {
-                // vc200 Item 9: artwork block on top, lyrics region taking
-                // the stage's remaining flexible space below it.
-                // vc202 W8: the block is the COMPACT header (small artwork
-                // beside the title/artist/album) while lyrics are on stage,
-                // so the bounded lyrics region below gets the height the
-                // full artwork block would otherwise take — the same
-                // shrink-for-lyrics form the reference players use.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(AUDIO_ARTWORK_REGION_DP.dp),
+                contentAlignment = Alignment.Center
+            ) {
                 AudioArtworkBlock(
                     metadata = metadata,
                     artwork = artwork,
-                    fallbackTitle = fallbackTitle,
-                    compact = audioArtworkCompact(hasLyrics = true),
-                    modifier = Modifier.padding(top = 20.dp)
+                    fallbackTitle = fallbackTitle
                 )
+            }
+            if (stageLyrics != null) {
+                // The dedicated, fixed lyrics region (note 12c): its
+                // own reserved space, bounded by the column — lines are
+                // tappable (seek + play, synced only) and freely
+                // scrollable with auto-scroll suspended on user drag
+                // (LyricsLines, vc202 W2 behaviours kept whole).
                 LyricsLines(
                     content = stageLyrics,
-                    positionMs = stagePositionMs,
+                    // vc203 note 15: the sync offset shifts the
+                    // position the lines are synced against, and a tap
+                    // seeks to the line time minus the same offset, so
+                    // the tapped line lands exactly current.
+                    positionMs = lyricsDisplayPositionMs(stagePositionMs, lyricsSyncOffsetMs),
                     tokens = tokens,
                     playerTheme = playerTheme,
                     sourceLabel = (lyricsState as? LyricsState.Found)?.sourceLabel,
-                    modifier = Modifier.weight(1f),
-                    // vc202 W2 note 3(a): tap a synced line on the stage —
-                    // seek the stage's own player there and play from there.
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag(AUDIO_LYRICS_REGION_TAG),
                     onSeekToLine = { targetMs ->
-                        player.seekTo(targetMs)
+                        player.seekTo(lyricsSeekPositionMs(targetMs, lyricsSyncOffsetMs))
                         player.play()
                     }
                 )
             } else {
-                // No lyrics: no reserved gap — the block centres in the
-                // full stage region exactly as before Item 9.
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                ) {
-                    AudioArtworkBlock(
-                        metadata = metadata,
-                        artwork = artwork,
-                        fallbackTitle = fallbackTitle,
-                        modifier = Modifier.align(Alignment.Center)
-                    )
-                }
+                // No lyrics shown: the region collapses to nothing —
+                // the artwork block above stays exactly where it is
+                // (no second layout form, no centred-block branch).
+                Spacer(Modifier.weight(1f))
             }
         }
     }
 }
+
+/** Test tag of the stage's dedicated lyrics region (vc203 layout proof). */
+internal const val AUDIO_LYRICS_REGION_TAG = "audio-lyrics-region"
 
 /** The audio stage's cover artwork card, shared by both block forms below. */
 @Composable
@@ -1365,7 +1390,7 @@ private fun AudioArtworkImage(
                     imageVector = Icons.Filled.MusicNote,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(if (size <= COMPACT_ARTWORK_SIZE) 28.dp else AUDIO_ICON_SIZE)
+                    modifier = Modifier.size(AUDIO_ICON_SIZE)
                 )
             }
         }
@@ -1375,59 +1400,18 @@ private fun AudioArtworkImage(
 /**
  * The audio stage's cover + title/artist/album block (Item 9 extraction).
  *
- * vc202 W8: two forms of the SAME block, chosen by the pure
- * [audioArtworkCompact] decision. Full (no lyrics on stage): the centred
- * 260dp artwork with centred title/artist/album below it, exactly as
- * before. Compact (lyrics on stage): a header row — the 64dp artwork
- * with the title/artist/album left-aligned beside it — so the lyrics
- * region owns the stage height instead of the artwork.
+ * vc203 (report 82 note 12f): ONE form only — the centred artwork with
+ * centred title/artist/album below it, at the one calculated size
+ * ([AUDIO_ARTWORK_DP]) that fits the whole fixed layout. The vc202
+ * compact header form is deleted ("No compact bullshit").
  */
 @Composable
 private fun AudioArtworkBlock(
     metadata: MediaMetadata,
     artwork: androidx.compose.ui.graphics.ImageBitmap?,
     fallbackTitle: String,
-    modifier: Modifier = Modifier,
-    compact: Boolean = false
+    modifier: Modifier = Modifier
 ) {
-    if (compact) {
-        Row(
-            modifier = modifier.padding(horizontal = 24.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AudioArtworkImage(artwork = artwork, size = COMPACT_ARTWORK_SIZE)
-            Column(modifier = Modifier.padding(start = 16.dp)) {
-                Text(
-                    text = metadata.title?.toString() ?: fallbackTitle,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                metadata.artist?.toString()?.let { artist ->
-                    Text(
-                        text = artist,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-                }
-                metadata.albumTitle?.toString()?.let { album ->
-                    Text(
-                        text = album,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
-                }
-            }
-        }
-        return
-    }
     Column(
         modifier = modifier.padding(horizontal = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -1543,10 +1527,8 @@ private const val LOCK_ALPHA = 0.7f
 
 private val AUDIO_ICON_SIZE = 96.dp
 
-private val ARTWORK_SIZE = AUDIO_ARTWORK_FULL_DP.dp
-
-/** vc202 W8: the compact header's artwork edge (see [audioArtworkSizeDp]). */
-private val COMPACT_ARTWORK_SIZE = AUDIO_ARTWORK_COMPACT_DP.dp
+/** vc203: the artwork edge — the one calculated size from AudioPlayerLayout.kt. */
+private val ARTWORK_SIZE = AUDIO_ARTWORK_DP.dp
 
 /**
  * vc191 S14: the device's HEVC decoder inventory with VERIFIED Main-10

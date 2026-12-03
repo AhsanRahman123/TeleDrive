@@ -576,6 +576,18 @@ class PreviewViewModel(
         }
     }
 
+    /** vc203 (report 82 note 15): the persisted lyrics sync offset. */
+    val lyricsSyncOffsetMs: StateFlow<Long> = settingsRepository.preferences
+        .map { it.lyricsSyncOffsetMs }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+
+    /** The More sheet's lyrics sync offset stepper writes the SAME value. */
+    fun setLyricsSyncOffsetMs(offsetMs: Long) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(lyricsSyncOffsetMs = offsetMs) }
+        }
+    }
+
     val previewBackgroundMode: StateFlow<PreviewBackgroundMode> = settingsRepository.preferences
         .map { it.previewBackgroundMode }
         .stateIn(
