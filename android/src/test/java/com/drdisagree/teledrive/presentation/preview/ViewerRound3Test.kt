@@ -225,10 +225,13 @@ class ViewerRound3Test {
             viewport = pdfViewport
         )
         assertEquals(2f, step.scale, 0.0001f)
-        assertEquals(
-            clampPdfOffset(Offset((500f - 750f) * (2f - 1f), 0f), 2f, pdfViewport),
-            step.offset
-        )
+        // The composed offset equals the double-tap formula to float
+        // precision (the two-step composition accumulates ~3e-5), so
+        // the components are compared with a tolerance, not exactly.
+        val expectedOffset =
+            clampPdfOffset(Offset((500f - 750f) * (2f - 1f), 0f), 2f, pdfViewport)
+        assertEquals(expectedOffset.x, step.offset.x, 0.01f)
+        assertEquals(expectedOffset.y, step.offset.y, 0.01f)
         assertTrue(step.spendsDrag)
     }
 

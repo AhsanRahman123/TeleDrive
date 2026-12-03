@@ -45,9 +45,9 @@ class SleepTimerTest {
 
     @Test fun remainingFormatsAsMmSsUnderAnHour() {
         assertEquals("0:00", formatSleepTimerRemaining(0L))
-        assertEquals("0:01", formatSleepTimerRemaining(1L)) // armed until it fires
-        assertEquals("0:01", formatSleepTimerRemaining(999L))
-        assertEquals("0:59", formatSleepTimerRemaining(59_000L))
+        assertEquals("00:01", formatSleepTimerRemaining(1L)) // armed until it fires
+        assertEquals("00:01", formatSleepTimerRemaining(999L))
+        assertEquals("00:59", formatSleepTimerRemaining(59_000L))
         assertEquals("01:00", formatSleepTimerRemaining(59_500L)) // rounds up, never early
         assertEquals("01:30", formatSleepTimerRemaining(90_000L))
         assertEquals("59:59", formatSleepTimerRemaining(3_599_000L))
