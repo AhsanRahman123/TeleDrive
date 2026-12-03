@@ -26,10 +26,36 @@ package com.drdisagree.teledrive.presentation.preview
  *    which is why a hold crawled in micro steps on the phone.
  *
  * A hold is therefore modelled as a steady PC scroll: a continuous
- * stream of notch equivalents at [HOLD_ZOOM_FRACTION_PER_SECOND] of
+ * stream of notch equivalents at 0.5 of
  * the full fraction range per second, applied as absolute zoomTo
  * targets with SnapSpec() by the wiring. Min-to-max (or back) takes
  * 1 / 0.5 = 2 seconds of holding, in both directions.
+ *
+ * vc202 Note 13 (supersedes the RATE LAW above; the vc200 user-zoom
+ * plumbing below is unchanged): the fraction-linear rate made the
+ * hold speed depend on the picture. Travelling linearly in fraction
+ * space means the user zoom advances by (maxUserZoom - 1) x 0.5 per
+ * second, and maxUserZoom = MAX_ZOOM / baseZoom, where baseZoom is
+ * the photo's FIT scale — a function of the photo's aspect and
+ * resolution against the viewport. A landscape wallpaper fitted by
+ * width (baseZoom ~0.28, maxUserZoom ~21) therefore started a hold
+ * at ~10x per second, while a portrait screenshot at or below
+ * viewport size (baseZoom ~1.5, maxUserZoom ~4) crawled at ~1.5x
+ * per second and decayed from there — Pranto's video verdict:
+ * wallpapers race, portraits crawl. The button zoom is now defined
+ * in SCREEN terms instead: a hold multiplies the user zoom by a
+ * fixed [HOLD_ZOOM_FACTOR_PER_SECOND] per second, whatever the
+ * picture, applied per tick as a zoomBy ratio in user-zoom space —
+ * the same space and the same API the vc200 fix established, so the
+ * travel is still base-zoom independent in plumbing and is now
+ * base-zoom independent in SPEED as well. 2x per second sits a
+ * little above the old slow case (~1.5x/s) and five times below the
+ * old fast case (~10x/s): the neutral middle Pranto asked for.
+ * The fraction helpers stay for the bound checks and the tests
+ * that pin the vc200 space; the hold loop's travel itself is
+ * [buttonZoomTargetUserZoom]. The vc191 fraction-linear travel
+ * functions (holdZoomTargetFraction and its rate constants) are
+ * removed: the law they implemented is the note-13 defect.
  */
 
 /** Interval between hold-zoom ticks: one tick per frame at 60 Hz. */
@@ -40,41 +66,6 @@ internal const val HOLD_ZOOM_START_DELAY_MS = 300L
 
 /** The one tap step the zoom buttons have always applied (kept identical). */
 internal const val HOLD_ZOOM_TAP_FACTOR = 1.2f
-
-/**
- * The PC viewer's per-notch scroll step, verbatim from
- * DesktopPreviewScreen.kt: one mouse-wheel notch moves zoomFraction
- * by 0.08 of the full min-to-max range (so the full range is
- * 1 / 0.08 = 12.5 notches).
- */
-internal const val PC_SCROLL_FRACTION_STEP_PER_NOTCH = 0.08f
-
-/**
- * Hold-zoom speed in fraction space: a steady scroll emits roughly
- * 6.25 notch equivalents per second, so a hold advances zoomFraction
- * at 0.08 * 6.25 = 0.5 of the full range per second — the full
- * min-to-max travel in 2 seconds, matching a brisk PC scroll.
- */
-internal const val HOLD_ZOOM_FRACTION_PER_SECOND = 0.5f
-
-/**
- * The zoomFraction a hold should reach after one more [tickMs] tick
- * from [currentFraction] in [direction] (+1 = in, -1 = out, 0 = no
- * movement), clamped to the engine's [0, 1] fraction range. The step
- * is linear in fraction space — the PC scroll model — so holding in
- * for N ticks and then out for N ticks returns to the starting
- * fraction exactly (up to the clamps).
- */
-internal fun holdZoomTargetFraction(
-    currentFraction: Float,
-    direction: Int,
-    tickMs: Long = HOLD_ZOOM_TICK_MS
-): Float {
-    val current = currentFraction.coerceIn(0f, 1f)
-    if (direction == 0 || tickMs <= 0L) return current
-    val delta = HOLD_ZOOM_FRACTION_PER_SECOND * (tickMs / 1000f)
-    return (if (direction > 0) current + delta else current - delta).coerceIn(0f, 1f)
-}
 
 /**
  * The absolute scale the pinch engine must show at [zoomFraction]
@@ -144,25 +135,46 @@ internal fun holdZoomUserZoomForFraction(zoomFraction: Float, maxUserZoom: Float
 }
 
 /**
- * vc200 Item 6 — one hold tick in user-zoom space: the user zoom the
- * engine should reach after one more [tickMs] tick from
- * [currentUserZoom] in [direction], travelling linearly in fraction
- * space at [HOLD_ZOOM_FRACTION_PER_SECOND] (the PC scroll rate). The
- * wiring applies it as a zoomBy() ratio (target / current), so no
- * base-zoom value ever enters the engine call. Holding in for N
- * ticks then out for N ticks returns to the starting user zoom
- * exactly (up to the clamps), and the full range takes the same
- * ~2 s in both directions at any base zoom.
+ * vc202 Note 13 — the button-zoom rate in screen terms: one second
+ * of holding multiplies the user zoom by this factor (or divides,
+ * zooming out), for every picture regardless of shape or size.
+ * Chosen as the neutral middle of the old picture-dependent range
+ * (~1.5x/s for portrait screenshots up to ~10x/s for landscape
+ * wallpapers): a little faster than the slow case, nowhere near
+ * the fast case.
  */
-internal fun holdZoomNextUserZoom(
+internal const val HOLD_ZOOM_FACTOR_PER_SECOND = 2.0f
+
+/** vc202 Note 13 — the multiplicative user-zoom step of one [tickMs] hold tick. */
+internal fun buttonZoomStepFactor(tickMs: Long = HOLD_ZOOM_TICK_MS): Float {
+    if (tickMs <= 0L) return 1f
+    return Math.pow(HOLD_ZOOM_FACTOR_PER_SECOND.toDouble(), tickMs / 1000.0).toFloat()
+}
+
+/**
+ * vc202 Note 13 — one button-hold tick in user-zoom space: the user
+ * zoom after one more [tickMs] tick from [currentUserZoom] in
+ * [direction] (+1 in, -1 out), multiplying by [buttonZoomStepFactor]
+ * and clamped to [1, maxUserZoom]. The RELATIVE step is the same at
+ * every depth and for every picture — that invariance is the fix —
+ * so holding in for N ticks then out for N ticks returns to the
+ * starting user zoom exactly (up to the clamps), and one second of
+ * holding always lands on current x [HOLD_ZOOM_FACTOR_PER_SECOND]
+ * (or its reciprocal), whatever the base zoom. The wiring applies
+ * the result as a zoomBy() ratio (target / current), the vc200
+ * plumbing, unchanged.
+ */
+internal fun buttonZoomTargetUserZoom(
     currentUserZoom: Float,
     maxUserZoom: Float,
     direction: Int,
     tickMs: Long = HOLD_ZOOM_TICK_MS
 ): Float {
-    val currentFraction = holdZoomFractionForUserZoom(currentUserZoom, maxUserZoom)
-    val targetFraction = holdZoomTargetFraction(currentFraction, direction, tickMs)
-    return holdZoomUserZoomForFraction(targetFraction, maxUserZoom)
+    val max = maxUserZoom.coerceAtLeast(1f)
+    val current = currentUserZoom.coerceIn(1f, max)
+    if (direction == 0) return current
+    val step = buttonZoomStepFactor(tickMs)
+    return (if (direction > 0) current * step else current / step).coerceIn(1f, max)
 }
 
 /**

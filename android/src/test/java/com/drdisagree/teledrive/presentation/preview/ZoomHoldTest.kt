@@ -8,114 +8,26 @@ import org.junit.Test
 /**
  * vc189 Note 10 / vc191 Note 3 — the hold-zoom math (ZoomHold.kt).
  *
- * vc191 Note 3 replaced the vc189 exponential tick model (2x per
- * second, applied as animated zoomBy ticks — the "micro scale" crawl
- * on the phone) with the PC viewer's own scroll-zoom model, measured
- * from DesktopPreviewScreen.kt: a fixed 0.08 zoomFraction step per
- * wheel notch, fraction mapped LINEARLY to scale
- * (zoomFactor = 1 + (max - 1) * fraction), steps applied with
- * SnapSpec(). A hold is a steady scroll: 0.5 of the full fraction
- * range per second, so min-to-max takes 2 seconds.
+ * vc202 Note 13 DECLARED RE-PINS: the tests that pinned the vc191
+ * fraction-linear TRAVEL LAW (full range in exactly 2 s, half range
+ * in 1 s, per-tick fraction steps of the PC scroll rate) are removed
+ * and replaced by the multiplicative-law tests at the bottom of this
+ * class. Reason: that law is the note-13 defect itself — travelling
+ * linearly in fraction space makes the relative speed proportional
+ * to (maxUserZoom - 1), which the photo's fit scale sets, so the
+ * same hold raced on landscape wallpapers and crawled on portrait
+ * pictures. The vc200 Item 6 pins (user-zoom space, maxUserZoom,
+ * fraction/userZoom inverses, bound clamps, tap factor, the old
+ * base-1 map's overshoot) are UNCHANGED: the vc202 law keeps that
+ * plumbing and only replaces the rate.
  *
- * PLANTED FAILURE: if the per-second rate were halved (or the old
- * exponential model restored), the travel-time tests below fail; if
- * holdZoomAtBound stopped reporting the bound, the clamp tests fail
- * and the wiring loop would call zoomTo forever at max scale.
+ * PLANTED FAILURE: if buttonZoomTargetUserZoom travelled linearly
+ * in fraction space again (the old law), the one-second invariance
+ * tests below land on a different user zoom for every base zoom and
+ * go red; if the step were defined in final-zoom space, the depth
+ * invariance test goes red.
  */
 class ZoomHoldTest {
-
-    @Test
-    fun `pc per-notch step is the desktop scroll step`() {
-        // DesktopPreviewScreen.kt, VerticalZoomSlider scroll handler:
-        // val step = if (delta < 0f) 0.08f else -0.08f
-        assertEquals(0.08f, PC_SCROLL_FRACTION_STEP_PER_NOTCH)
-        // The full min-to-max range is 12.5 notches on the PC.
-        assertEquals(12.5f, 1f / PC_SCROLL_FRACTION_STEP_PER_NOTCH, 0.001f)
-    }
-
-    @Test
-    fun `one tick advances one sixtieth of the per-second rate`() {
-        val start = 0.25f
-        val expected = HOLD_ZOOM_FRACTION_PER_SECOND * (HOLD_ZOOM_TICK_MS / 1000f)
-        assertEquals(
-            start + expected,
-            holdZoomTargetFraction(start, direction = 1),
-            0.0001f
-        )
-        assertEquals(
-            start - expected,
-            holdZoomTargetFraction(start, direction = -1),
-            0.0001f
-        )
-    }
-
-    @Test
-    fun `two seconds of holding travels the full range in both directions`() {
-        var fraction = 0f
-        var elapsed = 0L
-        while (elapsed < 2000L) {
-            fraction = holdZoomTargetFraction(fraction, direction = 1)
-            elapsed += HOLD_ZOOM_TICK_MS
-        }
-        // 125 ticks x 16 ms = 2000 ms at 0.5 fraction per second.
-        assertEquals(1f, fraction, 0.001f)
-
-        elapsed = 0L
-        while (elapsed < 2000L) {
-            fraction = holdZoomTargetFraction(fraction, direction = -1)
-            elapsed += HOLD_ZOOM_TICK_MS
-        }
-        assertEquals(0f, fraction, 0.001f)
-    }
-
-    @Test
-    fun `one second of holding travels half the range from any start`() {
-        for (start in listOf(0f, 0.2f, 0.5f)) {
-            var fraction = start
-            var elapsed = 0L
-            while (elapsed < 1000L) {
-                fraction = holdZoomTargetFraction(fraction, direction = 1)
-                elapsed += HOLD_ZOOM_TICK_MS
-            }
-            assertEquals(
-                (start + HOLD_ZOOM_FRACTION_PER_SECOND).coerceAtMost(1f),
-                fraction,
-                0.01f
-            )
-        }
-    }
-
-    @Test
-    fun `in and out ticks cancel exactly`() {
-        val start = 0.4f
-        val roundTrip = holdZoomTargetFraction(
-            holdZoomTargetFraction(start, direction = 1),
-            direction = -1
-        )
-        assertEquals(start, roundTrip, 0.0001f)
-    }
-
-    @Test
-    fun `targets clamp at both bounds and never overshoot`() {
-        assertEquals(1f, holdZoomTargetFraction(0.999f, direction = 1))
-        assertEquals(0f, holdZoomTargetFraction(0.001f, direction = -1))
-        assertEquals(1f, holdZoomTargetFraction(1f, direction = 1))
-        assertEquals(0f, holdZoomTargetFraction(0f, direction = -1))
-    }
-
-    @Test
-    fun `direction zero and non-positive ticks do not move`() {
-        assertEquals(0.3f, holdZoomTargetFraction(0.3f, direction = 0))
-        assertEquals(0.3f, holdZoomTargetFraction(0.3f, direction = 1, tickMs = 0L))
-        assertEquals(0.3f, holdZoomTargetFraction(0.3f, direction = -1, tickMs = -16L))
-    }
-
-    @Test
-    fun `longer ticks move proportionally more`() {
-        val oneFrame = holdZoomTargetFraction(0f, direction = 1, tickMs = 16L)
-        val twoFrames = holdZoomTargetFraction(0f, direction = 1, tickMs = 32L)
-        assertEquals(oneFrame * 2f, twoFrames, 0.0001f)
-    }
 
     @Test
     fun `fraction to scale is the pc linear map`() {
@@ -166,9 +78,9 @@ class ZoomHoldTest {
     // factor is a FINAL zoom, a ratio of the content's original size —
     // the "old map" test below shows the first tick alone overshooting
     // the target fraction by more than 17x at a typical photo base
-    // zoom; if holdZoomNextUserZoom travelled in final-zoom space
-    // instead, the symmetric-travel tests would land on different
-    // user zooms for different base zooms and go red.
+    // zoom; if the travel were computed in final-zoom space instead,
+    // the symmetric-travel tests would land on different user zooms
+    // for different base zooms and go red.
 
     @Test
     fun `max user zoom is the final-zoom maximum divided by the base zoom`() {
@@ -211,67 +123,126 @@ class ZoomHoldTest {
         val firstTickFinal = holdZoomScaleForFraction(0.008f, maxZoomFactor = 6f)
         val landedFraction = holdZoomFractionForUserZoom(firstTickFinal / baseZoom, maxUser)
         assertTrue(landedFraction > 0.1f)
-        // The user-zoom step lands on the intended fraction exactly.
-        val stepped = holdZoomNextUserZoom(1f, maxUser, direction = 1)
-        assertEquals(0.008f, holdZoomFractionForUserZoom(stepped, maxUser), 0.0001f)
+        // The vc202 step from fit is one small multiplicative tick:
+        // its fraction is far below even the old intended 0.008.
+        val stepped = buttonZoomTargetUserZoom(1f, maxUser, direction = 1)
+        assertTrue(holdZoomFractionForUserZoom(stepped, maxUser) < 0.001f)
+    }
+
+    // ---- vc202 Note 13: the multiplicative rate (screen-term speed) ----
+    //
+    // The old fraction-linear law's one-second travel from fit, for
+    // comparison: userZoom = 1 + (maxUser - 1) x 0.5 — 11.2 for a
+    // landscape wallpaper (base 0.281), 2.5 for a portrait screenshot
+    // (base 1.5). The tests below pin the replacement: one second of
+    // holding lands on x2 (or /2) for EVERY base zoom.
+
+    /** Simulates [millis] of hold ticks from [start] and returns the user zoom reached. */
+    private fun simulateHold(start: Float, maxUser: Float, direction: Int, millis: Long): Float {
+        var user = start
+        var elapsed = 0L
+        while (elapsed < millis) {
+            user = buttonZoomTargetUserZoom(user, maxUser, direction)
+            elapsed += HOLD_ZOOM_TICK_MS
+        }
+        return user
     }
 
     @Test
-    fun `simulated hold travels the full range symmetrically at any base zoom`() {
-        // A fake engine whose user zoom is set by the loop's own math
-        // (zoomBy ratio target/current lands exactly on target): the
-        // full range must take the same 2 s in both directions and
-        // end exactly at the bounds, whatever the photo's base zoom.
-        for (baseZoom in listOf(1f, 0.3f, 0.135f)) {
+    fun `one second of holding in doubles the user zoom at any base zoom`() {
+        // Base zooms: huge landscape wallpaper (0.135, 0.281), camera
+        // portrait (0.36), exact-fit screenshot (1.0), upscaled small
+        // portrait (1.5, 2.16). The old law landed each of these
+        // somewhere different; the screen-term law must not.
+        for (baseZoom in listOf(0.135f, 0.281f, 0.36f, 1.0f, 1.5f, 2.16f)) {
             val maxUser = holdZoomMaxUserZoom(baseZoom, maxFinalZoom = 6f)
-            var user = 1f
-            var elapsed = 0L
-            while (elapsed < 2000L) {
-                user = holdZoomNextUserZoom(user, maxUser, direction = 1)
-                elapsed += HOLD_ZOOM_TICK_MS
-            }
-            assertEquals("base $baseZoom in", maxUser, user, 0.001f)
-            elapsed = 0L
-            while (elapsed < 2000L) {
-                user = holdZoomNextUserZoom(user, maxUser, direction = -1)
-                elapsed += HOLD_ZOOM_TICK_MS
-            }
-            assertEquals("base $baseZoom out", 1f, user, 0.001f)
+            val after = simulateHold(1f, maxUser, direction = 1, millis = 1000L)
+            assertEquals("base $baseZoom", HOLD_ZOOM_FACTOR_PER_SECOND, after, 0.03f)
         }
     }
 
     @Test
-    fun `simulated hold out from a pinch position reaches fit by travelled steps`() {
-        // The vc194 snap scenario: hold-out starting mid-range must
-        // pass through every intermediate fraction — the step before
-        // fit is one tick away from it, never a jump.
-        val maxUser = holdZoomMaxUserZoom(baseZoom = 0.25f, maxFinalZoom = 6f)
-        var user = holdZoomUserZoomForFraction(0.4f, maxUser)
-        var previousFraction = 0.4f
-        var ticks = 0
-        while (holdZoomFractionForUserZoom(user, maxUser) > 0f && ticks < 1000) {
-            user = holdZoomNextUserZoom(user, maxUser, direction = -1)
-            val fraction = holdZoomFractionForUserZoom(user, maxUser)
-            assertTrue(fraction < previousFraction)
-            assertTrue(previousFraction - fraction <= 0.0081f)
-            previousFraction = fraction
-            ticks++
+    fun `one second of holding out halves the user zoom at any depth and base zoom`() {
+        for (baseZoom in listOf(0.135f, 0.281f, 1.0f, 1.5f)) {
+            val maxUser = holdZoomMaxUserZoom(baseZoom, maxFinalZoom = 6f)
+            val start = 3.6f.coerceAtMost(maxUser)
+            val after = simulateHold(start, maxUser, direction = -1, millis = 1000L)
+            assertEquals("base $baseZoom", start / HOLD_ZOOM_FACTOR_PER_SECOND, after, 0.05f)
         }
-        assertEquals(1f, user, 0.001f)
-        // 0.4 of the range at 0.5 per second is 0.8 s of holding
-        // (50 ticks of 16 ms; one tick of slack for float dust).
-        assertTrue(ticks in 50..51)
     }
 
     @Test
-    fun `in and out user-zoom ticks cancel exactly`() {
+    fun `the relative step is identical at any zoom depth`() {
+        // Screen-term speed means the RATIO of one tick never changes
+        // with depth — the property the fraction law lacked (its ratio
+        // decayed as 1/userZoom while its absolute step grew with the
+        // picture's range).
+        val maxUser = 44.4f
+        val step = buttonZoomStepFactor()
+        for (current in listOf(1.05f, 1.5f, 3f, 9f, 27f)) {
+            val target = buttonZoomTargetUserZoom(current, maxUser, direction = 1)
+            assertEquals("depth $current", step, target / current, 0.0001f)
+            val out = buttonZoomTargetUserZoom(current, maxUser, direction = -1)
+            assertEquals("depth $current out", 1f / step, out / current, 0.0001f)
+        }
+    }
+
+    @Test
+    fun `in and out ticks cancel exactly under the multiplicative law`() {
         val maxUser = 24f
-        val start = holdZoomUserZoomForFraction(0.4f, maxUser)
-        val roundTrip = holdZoomNextUserZoom(
-            holdZoomNextUserZoom(start, maxUser, direction = 1),
+        val start = 2.3f
+        val roundTrip = buttonZoomTargetUserZoom(
+            buttonZoomTargetUserZoom(start, maxUser, direction = 1),
             maxUser,
             direction = -1
         )
         assertEquals(start, roundTrip, 0.0001f)
+    }
+
+    @Test
+    fun `button targets clamp at max user zoom and at fit`() {
+        val maxUser = 24f
+        assertEquals(maxUser, buttonZoomTargetUserZoom(maxUser, maxUser, direction = 1))
+        assertEquals(maxUser, buttonZoomTargetUserZoom(maxUser * 0.999f, maxUser, direction = 1)
+            .coerceAtMost(maxUser))
+        assertEquals(1f, buttonZoomTargetUserZoom(1f, maxUser, direction = -1))
+        // One tick out from just above fit lands exactly on fit —
+        // never below it, so the wiring's reset fires from one step
+        // away, as the vc200 contract requires.
+        assertEquals(1f, buttonZoomTargetUserZoom(1.005f, maxUser, direction = -1))
+        // Direction zero and degenerate ranges do not move.
+        assertEquals(2f, buttonZoomTargetUserZoom(2f, maxUser, direction = 0))
+        assertEquals(1f, buttonZoomTargetUserZoom(1f, 1f, direction = 1))
+    }
+
+    @Test
+    fun `simulated hold out from a pinch position reaches fit by travelled steps`() {
+        // The vc194 snap scenario, under the vc202 law: hold-out
+        // starting mid-range must pass through every intermediate
+        // zoom — each tick divides by the same step factor, and the
+        // final landing is exactly fit, one step away from the
+        // previous position, never a jump.
+        val maxUser = holdZoomMaxUserZoom(baseZoom = 0.25f, maxFinalZoom = 6f)
+        var user = holdZoomUserZoomForFraction(0.4f, maxUser)
+        val step = buttonZoomStepFactor()
+        var ticks = 0
+        while (user > 1f && ticks < 1000) {
+            val previous = user
+            user = buttonZoomTargetUserZoom(user, maxUser, direction = -1)
+            assertTrue(user < previous)
+            if (user > 1f) {
+                assertEquals(step, previous / user, 0.001f)
+            } else {
+                // The landing step starts less than one full step
+                // above fit.
+                assertTrue(previous < step * 1.001f)
+            }
+            ticks++
+        }
+        assertEquals(1f, user, 0f)
+        // log_step(10.2) ~ 209 ticks of 16 ms (~3.3 s from fraction
+        // 0.4 of this range): the travel time follows from the fixed
+        // rate, it is not a separate per-picture number.
+        assertTrue(ticks in 200..220)
     }
 }
