@@ -251,6 +251,15 @@ interface TelegramClient {
 
     suspend fun clearDownloadedFiles()
 
+    /**
+     * vc202 (report 79, note 9): ask TDLib to bound its own downloaded-file
+     * storage at [maxBytes] total (TDLib OptimizeStorage with a size limit:
+     * TDLib deletes its oldest downloaded files until the pile fits).
+     * This is the only control that can bound the Downloaded & streamed
+     * pile — those files are TDLib's, not app-indexed cache entries.
+     */
+    suspend fun enforceStorageLimit(maxBytes: Long)
+
     suspend fun deleteLocalCopy(remoteFileId: String)
 
     fun fileUpdates(fileId: Int): Flow<TelegramFileInfo>

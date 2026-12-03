@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -121,7 +122,7 @@ private fun cachePiles(summary: CacheManagerSummary): List<CachePile> = listOf(
     CachePile(
         key = "DOWNLOADED",
         name = "Downloaded & streamed files",
-        description = "Copies Telegram kept of files you opened or played, plus unindexed working files",
+        description = "Copies Telegram kept of files you opened or played, plus working files from unfinished jobs",
         bytes = summary.untrackedBytes,
         countLabel = "${summary.untrackedEntries} files"
     ),
@@ -412,6 +413,14 @@ fun CacheManagerScreen(
                 Surface(tonalElevation = 3.dp) {
                     Row(
                         modifier = Modifier.fillMaxWidth()
+                            // vc202 (report 79, note 6): the app is
+                            // edge-to-edge and the Scaffold bottomBar slot
+                            // gets no navigation-bar inset of its own, so
+                            // this bar rendered under the Android
+                            // navigation bar and "Clear selected" could
+                            // not be tapped. Same fix the Files screen's
+                            // bottom bars already use.
+                            .navigationBarsPadding()
                             .padding(horizontal = space.lg, vertical = space.md),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -492,12 +501,16 @@ fun CacheManagerScreen(
                 }
             }
             when (selectedTool) {
+                // vc202 (note 6): the other tabs have no bottom bar, so
+                // their content gets the navigation-bar inset directly —
+                // the last rows must never sit under the Android
+                // navigation bar on any tab of this screen.
                 "LOCAL_COPIES" -> LocalCopyInventoryScreen(
-                    modifier = Modifier.weight(1f).fillMaxWidth()
+                    modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding()
                 )
                 "THUMBNAILS" -> ThumbnailManagerScreen(
                     onBack = { selectedTool = "CACHE" },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
                     onInternalBackStateChange = { canGoBack, action ->
                         thumbnailManagerHasInternalBack = canGoBack
                         thumbnailManagerBackAction = action.takeIf { canGoBack }
@@ -505,7 +518,7 @@ fun CacheManagerScreen(
                 )
                 "QUEUE" -> ThumbnailQueueScreen(
                     onBack = { selectedTool = "THUMBNAILS" },
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
                     embedded = true
                 )
                 else -> Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -556,8 +569,9 @@ fun CacheManagerScreen(
                     Text(
                         "${Formatters.bytes(summary.totalBytes)} of it is cache — the piles below add up to that number · " +
                             "${summary.entryCount} tracked entries. The rest is the app itself and its account data, " +
-                            "shown below. Together they match Android Settings → Apps → Pranto Drive → " +
-                            "Storage & cache, apart from rounding.",
+                            "shown below. Android Settings → Apps → Pranto Drive → Storage & cache counts the " +
+                            "same things and may show a little more: it also counts a few system files for the " +
+                            "app (like its compiled code) that the app itself cannot see.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -1,0 +1,77 @@
+package com.drdisagree.teledrive.data.repository
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * vc202 (report 79, note 9): the cache limit said "1.0 GB" while the cache
+ * sat at 22.7 GB. The old enforceLimit compared the limit against a total
+ * that INCLUDED the Downloaded & streamed (TDLib) pile, but its only
+ * victims were DB-indexed entries — when those ran out it simply stopped,
+ * leaving the big pile untouched and the limit unenforced.
+ *
+ * These checks pin the planner that now drives enforceLimit: indexed
+ * victims first (least recently used first), and when they cannot reach
+ * the limit on their own, the plan must say so and hand the SAME limit to
+ * TDLib's own storage control for the Downloaded & streamed pile.
+ */
+class CacheLimitTest {
+
+    private fun entry(path: String, size: Long) = CacheLimitEntry(path = path, sizeBytes = size)
+
+    @Test
+    fun `under the limit plans nothing`() {
+        val plan = planCacheLimitEviction(
+            totalBytes = 500,
+            maxBytes = 1_000,
+            indexedEntries = listOf(entry("a", 100)),
+            untrackedBytes = 400
+        )
+        assertTrue(plan.victimPaths.isEmpty())
+        assertFalse(plan.needsTelegramLimit)
+    }
+
+    @Test
+    fun `indexed victims alone can reach the limit`() {
+        // Total 900, limit 500: evicting the two oldest indexed entries
+        // (200 + 200) reaches it; the Telegram pile is never touched.
+        val plan = planCacheLimitEviction(
+            totalBytes = 900,
+            maxBytes = 500,
+            indexedEntries = listOf(entry("old", 200), entry("mid", 200), entry("new", 100)),
+            untrackedBytes = 400
+        )
+        assertEquals(listOf("old", "mid"), plan.victimPaths)
+        assertFalse(plan.needsTelegramLimit)
+    }
+
+    @Test
+    fun `when indexed victims run out the plan hands the limit to Telegram storage`() {
+        // The note-9 shape: total 22_700, limit 1_000, only 300 of indexed
+        // entries exist — the rest is the Downloaded & streamed pile, which
+        // only TDLib's own storage control can shrink.
+        val plan = planCacheLimitEviction(
+            totalBytes = 22_700,
+            maxBytes = 1_000,
+            indexedEntries = listOf(entry("only", 300)),
+            untrackedBytes = 22_400
+        )
+        assertEquals(listOf("only"), plan.victimPaths)
+        assertTrue(plan.needsTelegramLimit)
+        assertEquals(1_000L, plan.telegramLimitBytes)
+    }
+
+    @Test
+    fun `no indexed entries at all still bounds the Telegram pile`() {
+        val plan = planCacheLimitEviction(
+            totalBytes = 5_000,
+            maxBytes = 1_000,
+            indexedEntries = emptyList(),
+            untrackedBytes = 5_000
+        )
+        assertTrue(plan.victimPaths.isEmpty())
+        assertTrue(plan.needsTelegramLimit)
+    }
+}

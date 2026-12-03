@@ -173,21 +173,42 @@ class CacheRepositoryImpl(
     }
 
     override suspend fun enforceLimit(maxBytes: Long) {
-        refreshStats()
-        var total = stats.value.nonThumbnailBytes
-        if (total <= maxBytes) return
-
-        while (total > maxBytes) {
-            val victims = cacheDao.leastRecentlyUsed(32)
-            if (victims.isEmpty()) break
-            for (victim in victims) {
-                File(victim.path).delete()
-                cacheDao.delete(victim.path)
-                total -= victim.sizeBytes
-                if (total <= maxBytes) break
+        // vc202 (report 79, note 9): the limit must govern the WHOLE
+        // non-thumbnail cache — including the Downloaded & streamed
+        // (TDLib) pile, which is the pile that actually grows. The old
+        // loop compared the limit against a total that included that
+        // pile but could only evict DB-indexed entries; when they ran
+        // out it stopped and left the pile (22.6 GB against a 1.0 GB
+        // limit) untouched. The plan now says, in one place, when indexed
+        // eviction is not enough — and then TDLib's own storage control
+        // bounds its pile at the same limit.
+        val snapshot = measuredSnapshot()
+        val indexedEntries = withContext(Dispatchers.IO) {
+            // All indexed entries, least recently used first: the plan
+            // walks them in this order and stops at the limit.
+            cacheDao.allEntries()
+                .sortedBy { it.lastAccessAt }
+                .map { CacheLimitEntry(path = it.path, sizeBytes = it.sizeBytes) }
+        }
+        val plan = planCacheLimitEviction(
+            totalBytes = snapshot.previewBytes + snapshot.streamBytes +
+                snapshot.tempBytes + snapshot.untrackedBytes,
+            maxBytes = maxBytes,
+            indexedEntries = indexedEntries,
+            untrackedBytes = snapshot.untrackedBytes
+        )
+        if (plan.victimPaths.isNotEmpty()) {
+            withContext(Dispatchers.IO) {
+                plan.victimPaths.forEach { path -> File(path).delete() }
+            }
+            plan.victimPaths.chunked(JOB_BATCH_SIZE).forEach { batch ->
+                cacheDao.deletePaths(batch)
             }
         }
-
+        if (plan.needsTelegramLimit) {
+            runCatching { telegramClient.enforceStorageLimit(plan.telegramLimitBytes) }
+                .onFailure { SafeLog.w(TAG, "Enforcing the cache limit on Telegram's storage failed", it) }
+        }
         refreshStats()
     }
 
@@ -215,7 +236,12 @@ class CacheRepositoryImpl(
                     storagePaths.externalFilesDirs +
                     storagePaths.externalMediaDirs,
                 appCodeFiles = storagePaths.appCodeFiles,
-                alreadyMeasuredPaths = snapshot.files.map { it.path }.toSet()
+                alreadyMeasuredPaths = snapshot.files.map { it.path }.toSet(),
+                // vc202 (note 5): folder entries count too — Android's
+                // App-info accounting includes the blocks a folder itself
+                // occupies, and the old file-only walks missed every
+                // folder inside and around the TDLib tree.
+                directoryMeasure = ::allocatedBytes
             )
         }
         val reconciliation = reconcileStorage(snapshot, remainder)

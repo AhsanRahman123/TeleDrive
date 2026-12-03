@@ -45,10 +45,34 @@ data class StorageExplorerDeleteResult(
     val failedPaths: List<String> = emptyList()
 )
 
+/** One file inside the public download folder (vc202, report 79 notes 7+8). */
+data class DownloadedFileEntry(
+    val name: String,
+    val path: String,
+    val sizeBytes: Long,
+    val lastModified: Long
+)
+
+/**
+ * The whole public download folder, counted on its own: these are the
+ * user's downloaded files in shared storage. Android does not count them
+ * as part of the app, so this inventory is never added into the App-info
+ * comparison total — it backs the "Files you've downloaded" row only.
+ */
+data class DownloadedFilesInventory(
+    val folderPath: String? = null,
+    val totalBytes: Long = 0L,
+    val fileCount: Int = 0,
+    val entries: List<DownloadedFileEntry> = emptyList()
+)
+
 interface StorageExplorerRepository {
 
     /** Scans physical app-owned paths once; overlapping roots are excluded from the totals. */
     suspend fun scan(): StorageExplorerSnapshot
+
+    /** The public download folder's files and their total (vc202, notes 7+8). */
+    suspend fun downloadedFiles(): DownloadedFilesInventory
 
     /** Deletes only paths inside the explicit cache and TeleDrive-download allowlist. */
     suspend fun delete(paths: List<String>): StorageExplorerDeleteResult

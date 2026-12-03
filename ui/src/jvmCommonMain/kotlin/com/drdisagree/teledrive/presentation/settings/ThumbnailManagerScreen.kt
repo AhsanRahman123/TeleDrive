@@ -471,7 +471,7 @@ fun ThumbnailManagerScreen(
             text = {
                 Text(
                     "These preview files no longer have a matching Pranto Drive file record. " +
-                        "Only the orphaned thumbnail cache files and metadata will be removed."
+                        "Only the thumbnails whose files are already gone will be removed."
                 )
             },
             confirmButton = {
@@ -848,7 +848,7 @@ fun ThumbnailManagerScreen(
                     ) {
                         Text(
                             if (selectingAll) "Selecting…"
-                            else if (folderId == null) "Select matching unfiled files"
+                            else if (folderId == null) "Select matching files not in any folder"
                             else "Select matching files"
                         )
                     }
@@ -968,9 +968,9 @@ fun ThumbnailManagerScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Unlinked cache", style = MaterialTheme.typography.labelLarge)
+                        Text("Thumbnails left over from deleted files", style = MaterialTheme.typography.labelLarge)
                         Text(
-                            "${summary.orphanedCachedFiles} entries · ${Formatters.bytes(summary.orphanedBytes)}",
+                            "${summary.orphanedCachedFiles} thumbnails · ${Formatters.bytes(summary.orphanedBytes)} — the files they belonged to are gone",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1039,9 +1039,9 @@ fun ThumbnailManagerScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Column {
-                            Text("Unfiled thumbnails", style = MaterialTheme.typography.labelLarge)
+                            Text("Thumbnails not in any folder", style = MaterialTheme.typography.labelLarge)
                             Text(
-                                "${Formatters.bytes(summary.unfiledBytes)} · ${summary.unfiledCachedFiles} cached",
+                                "${Formatters.bytes(summary.unfiledBytes)} · ${summary.unfiledCachedFiles} thumbnails",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1062,7 +1062,7 @@ fun ThumbnailManagerScreen(
                                         summary = cacheRepository.thumbnailManagerSummary()
                                     }
                                 }
-                            ) { Text("Prepare unfiled", maxLines = 1, softWrap = false) }
+                            ) { Text("Make the missing ones", maxLines = 1, softWrap = false) }
                             OutlinedButton(
                                 onClick = {
                                     scope.launch {
@@ -1087,9 +1087,9 @@ fun ThumbnailManagerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Unfiled thumbnails", style = MaterialTheme.typography.labelLarge)
+                            Text("Thumbnails not in any folder", style = MaterialTheme.typography.labelLarge)
                             Text(
-                                "${Formatters.bytes(summary.unfiledBytes)} · ${summary.unfiledCachedFiles} cached",
+                                "${Formatters.bytes(summary.unfiledBytes)} · ${summary.unfiledCachedFiles} thumbnails",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1105,7 +1105,7 @@ fun ThumbnailManagerScreen(
                                     summary = cacheRepository.thumbnailManagerSummary()
                                 }
                             }
-                        ) { Text("Prepare unfiled") }
+                        ) { Text("Make the missing ones") }
                         OutlinedButton(
                             onClick = {
                                 scope.launch {
@@ -1212,7 +1212,7 @@ fun ThumbnailManagerScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        if (folderId == null) "Unfiled files" else "Files in this folder",
+                        if (folderId == null) "Files not in any folder" else "Files in this folder",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
