@@ -2045,6 +2045,38 @@ internal fun LyricsLines(
     // the controls chips row. Now [modifier] bounds the whole region
     // (labels + list) exactly once, and the list pads its own content.
     Box(modifier = modifier) {
+        // vc202 fix: the lyrics scroll state lives in the Box scope, not
+        // inside the Column below — the return pill is a direct Box child
+        // (it needs the BoxScope BottomCenter alignment to overlay the
+        // bounded region's bottom edge), so state declared inside the
+        // Column lambda is invisible to it and failed compilation.
+        val listState = rememberLazyListState()
+        val activeIndex = if (content.synced) {
+            activeLyricIndex(content.lines, positionMs)
+        } else {
+            -1
+        }
+        // vc202 W2 note 3(b): free scrolling, modelled on the
+        // reference players (Spotify-style take-control; Cantus /
+        // CueWee lyrics views). A genuine user drag suspends
+        // auto-scroll — programmatic scrolls emit no DragInteraction,
+        // so only the user's own drags suspend — and following stays
+        // suspended while the song plays on, until the user taps
+        // the return pill below or taps a line to seek. No timer
+        // ever yanks the view back.
+        var follow by remember(content) { mutableStateOf(LyricsFollowState()) }
+        LaunchedEffect(listState) {
+            listState.interactionSource.interactions.collect { interaction ->
+                if (interaction is DragInteraction.Start) {
+                    follow = lyricsFollowOnUserScroll(follow)
+                }
+            }
+        }
+        LaunchedEffect(activeIndex, follow) {
+            if (lyricsShouldAutoScroll(follow, content.synced, activeIndex)) {
+                listState.animateScrollToItem(activeIndex)
+            }
+        }
         Column(modifier = Modifier.fillMaxSize()) {
             // vc191 S8: fetched lyrics carry their honest source marker
             // (e.g. "Lyrics from LRCLIB"); embedded lyrics pass null.
@@ -2063,33 +2095,6 @@ internal fun LyricsLines(
                     color = playerSecondaryColor(tokens, playerTheme),
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
                 )
-            }
-            val listState = rememberLazyListState()
-            val activeIndex = if (content.synced) {
-                activeLyricIndex(content.lines, positionMs)
-            } else {
-                -1
-            }
-            // vc202 W2 note 3(b): free scrolling, modelled on the
-            // reference players (Spotify-style take-control; Cantus /
-            // CueWee lyrics views). A genuine user drag suspends
-            // auto-scroll — programmatic scrolls emit no DragInteraction,
-            // so only the user's own drags suspend — and following stays
-            // suspended while the song plays on, until the user taps
-            // the return pill below or taps a line to seek. No timer
-            // ever yanks the view back.
-            var follow by remember(content) { mutableStateOf(LyricsFollowState()) }
-            LaunchedEffect(listState) {
-                listState.interactionSource.interactions.collect { interaction ->
-                    if (interaction is DragInteraction.Start) {
-                        follow = lyricsFollowOnUserScroll(follow)
-                    }
-                }
-            }
-            LaunchedEffect(activeIndex, follow) {
-                if (lyricsShouldAutoScroll(follow, content.synced, activeIndex)) {
-                    listState.animateScrollToItem(activeIndex)
-                }
             }
             LazyColumn(
                 state = listState,
