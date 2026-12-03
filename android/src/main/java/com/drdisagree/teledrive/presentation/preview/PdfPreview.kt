@@ -73,8 +73,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
-import kotlin.math.ln
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -107,6 +105,14 @@ import org.jetbrains.compose.resources.stringResource
  * bucket/region a newer settle superseded is skipped inside the
  * mutex before allocating; and eviction skips the entries pages are
  * currently displaying, so a displayed bitmap is never recycled.
+ *
+ * vc201 (PDF zoom lag): the motion path is the vc188 one — transform-
+ * only layer writes over the base render, renders only at settle —
+ * but vc200's per-event deadband + clamp taxed it (see pdfEventZoom)
+ * and the settle detector could declare a settle mid-gesture. vc201
+ * spends raw per-event ratios, applies steps through a one-event
+ * holdback (PdfStepHoldback) so release still cannot move the view,
+ * and gates settle publication on no gesture being in flight.
  */
 @Composable
 fun PdfPreview(path: String, modifier: Modifier = Modifier) {
@@ -228,9 +234,22 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     // visible page, the visible-region spec for pages whose hi-res plan
     // exceeds the full-page cap.
     LaunchedEffect(path) {
-        snapshotFlow { Triple(scale, offset, listState.isScrollInProgress) }
-            .collectLatest {
+        // vc201: pinchActive is part of the observed signals and a
+        // publication additionally requires it to still be false after
+        // the delay. Before vc201 the detector measured only STATE
+        // quiet (scale/offset/scroll unchanged for the delay) — and a
+        // transform the vc200 filters had frozen mid-gesture (deadband
+        // eating the motion, offset clamped at an edge) counted as
+        // "settled" while the fingers were still down, so a heavy
+        // tiled hi-res render could start mid-pinch, saturate the
+        // device into the next gesture, and swap stale-bucket tiles
+        // in under a moving layer (the ghosting in his recording).
+        // Now a gesture start cancels any pending publication, and
+        // the quiet window only begins when the gesture has ended.
+        snapshotFlow { Triple(scale, offset, listState.isScrollInProgress) to pinchActive }
+            .collectLatest { (_, gestureActive) ->
                 delay(PDF_SETTLE_DELAY_MS)
+                if (gestureActive || pinchActive) return@collectLatest
                 val bucket = pdfZoomBucketTenths(scale)
                 val regions: Map<Int, PdfRegionSpec?> = if (bucket <= 0) {
                     emptyMap()
@@ -356,33 +375,60 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                     // pdfGestureStep below; this loop only collects events
                     // and applies a step the transform actually spends.
                     var prevPressedCount = 0
+                    // vc201: steps are applied through the one-event
+                    // holdback (PdfStepHoldback) — a step lands when
+                    // the next non-transition event releases it; a
+                    // transition or the gesture's end discards the
+                    // held step, so the lift-off artefact event can
+                    // never move the view and no genuine travel is
+                    // taxed (the vc200 deadband/clamp did both badly).
+                    val holdback = PdfStepHoldback()
                     try {
                     var event = awaitPointerEvent(PointerEventPass.Initial)
                     while (event.changes.any { it.pressed }) {
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.size >= 2) pinchActive = true
-                        val rawCentroid = event.calculateCentroid(useCurrent = true)
-                        val centroid = if (rawCentroid.isSpecified) {
-                            rawCentroid
+                        if (pressed.size != prevPressedCount) {
+                            // Transition event: spent by nobody (the
+                            // vc188 guard inside pdfGestureStep agrees)
+                            // — and whatever step was held was computed
+                            // from the artefact-prone event right before
+                            // this transition, so it is discarded
+                            // unapplied instead of released.
+                            holdback.discard()
                         } else {
-                            Offset(viewport.width / 2f, viewport.height / 2f)
-                        }
-                        val step = pdfGestureStep(
-                            scale = scale,
-                            offset = offset,
-                            event = PinchEvent(
-                                pressedCount = pressed.size,
-                                prevPressedCount = prevPressedCount,
-                                zoom = event.calculateZoom(),
-                                pan = event.calculatePan(),
-                                centroid = centroid
-                            ),
-                            viewport = viewport
-                        )
-                        if (step.spendsDrag && pressed.any { !it.isConsumed }) {
-                            scale = step.scale
-                            offset = step.offset
-                            event.changes.forEach { it.consume() }
+                            val rawCentroid = event.calculateCentroid(useCurrent = true)
+                            val centroid = if (rawCentroid.isSpecified) {
+                                rawCentroid
+                            } else {
+                                Offset(viewport.width / 2f, viewport.height / 2f)
+                            }
+                            // The step is computed from the held
+                            // step's absolute result when one is held
+                            // (that IS the state it will land on), so
+                            // holding a step changes WHEN it applies,
+                            // never WHAT the stream composes to.
+                            val held = holdback.pending
+                            val step = pdfGestureStep(
+                                scale = held?.scale ?: scale,
+                                offset = held?.offset ?: offset,
+                                event = PinchEvent(
+                                    pressedCount = pressed.size,
+                                    prevPressedCount = prevPressedCount,
+                                    zoom = event.calculateZoom(),
+                                    pan = event.calculatePan(),
+                                    centroid = centroid
+                                ),
+                                viewport = viewport
+                            )
+                            val released = holdback.rotate(step)
+                            if (released != null) {
+                                scale = released.scale
+                                offset = released.offset
+                            }
+                            if (step.spendsDrag && pressed.any { !it.isConsumed }) {
+                                event.changes.forEach { it.consume() }
+                            }
                         }
                         prevPressedCount = pressed.size
                         event = awaitPointerEvent(PointerEventPass.Initial)
@@ -833,9 +879,8 @@ internal data class PdfGestureStep(
  * zoomed drag the transform really moves with — a scale-1 swipe and a pan
  * already clamped at the edge spend nothing and escape to the pager.
  *
- * vc200 Item 4: the event's zoom passes through [pdfEventZoom] first
- * (deadband + per-event clamp — the raw-ratio race and the release
- * snap), and the anchor formula's fixed point is stated in LAYER
+ * vc200 Item 4: the event's zoom passes through [pdfEventZoom] first,
+ * and the anchor formula's fixed point is stated in LAYER
  * space: it holds only while the layer's content does not move under
  * the layer mid-gesture. The LazyColumn's own scroll does exactly
  * that, so the handler now runs in the Initial pointer pass (it sees
@@ -882,41 +927,83 @@ internal fun pdfZoomTarget(currentScale: Float, zoomChange: Float): Float =
     (currentScale * zoomChange).coerceIn(1f, MAX_SCALE)
 
 /**
- * vc200 Item 4 — the zoom ratio ONE pinch event is allowed to spend,
- * reduced from the raw `calculateZoom()` the handler collected.
+ * vc201 — the zoom ratio ONE pinch event spends: the raw
+ * `calculateZoom()` ratio, sanitized only against degenerate values.
  *
- * Two guards, both proven on the sibling text pinch / by the vc194
- * frame analysis:
- *  - DEADBAND: a ratio within [PINCH_ZOOM_DEADBAND_LOG] of 1.0 (log
- *    space) spends no zoom. Raw calculateZoom() output was multiplied
- *    in verbatim here while TextPinch.kt documents exactly that as
- *    "the scale races mechanism": sub-percent span jitter at high
- *    polling rates is zero-mean noise, but multiplying it in makes it
- *    permanent, and the first event after a finger lands carries a
- *    span baseline measured while that finger was still settling, so
- *    its ratio is inflated — from fit-page the first pinch threw the
- *    view to extreme magnification within a frame or two.
- *  - PER-EVENT CLAMP: one event's ratio is clamped to
- *    [1 / PDF_PINCH_MAX_EVENT_ZOOM, PDF_PINCH_MAX_EVENT_ZOOM]. A real
- *    pinch sampled at 30 Hz or faster changes the finger span by at
- *    most ~1.26x per event (a full span doubling inside 100 ms is
- *    three events); a larger single-event ratio is a span artefact,
- *    not finger motion — the lift-off artefact is the release snap:
- *    as a finger starts to leave, its contact patch collapses, the
- *    measured span plunges and the centroid teleports toward the
- *    staying finger in the SAME event, so one event carried both a
- *    huge zoom-out ratio and a huge pan and the view snapped most of
- *    the way out and landed offset. Clamping bounds that event to one
- *    plausible step; the following transition event is already a
- *    no-op (vc188 guard), so release itself now changes nothing.
+ * vc200 Item 4 put two guards here (a log-space deadband and a 1.5x
+ * per-event clamp), and his vc200 field test showed the cost: HUGE
+ * zoom lag, the page trailing the fingers. The mechanism, proven from
+ * how `calculateZoom()` is defined: each event's ratio is measured
+ * against the PREVIOUS DELIVERED event's span, so an increment a
+ * guard drops is gone permanently — the next event's ratio starts
+ * from the new span and never repays it. A pinch's slow phases (the
+ * start, the end, a deliberate careful zoom on a book page) produce
+ * per-event ratios of ~0.1–0.3% at 60–120 delivered events a second —
+ * exactly the deadband's range — so a large share of the fingers'
+ * travel was discarded and the view stopped short and late. The
+ * clamp bit the same way whenever the main thread was loaded and
+ * Android coalesced touch samples into fewer, larger events: under
+ * load the zoom fell further behind, which is when he felt it most.
+ *
+ * Both guards are therefore REMOVED. What the guards were protecting
+ * against is covered elsewhere, without taxing genuine travel:
+ *  - the first-event span inflation and the land/lift teleports are
+ *    transition events, no-ops since vc188 (pressedCount guard in
+ *    [pdfGestureStep]);
+ *  - symmetric span jitter under raw accumulation is a bounded
+ *    random walk around the true scale, not the vc194 race (that
+ *    race was the transition artefacts above);
+ *  - the lift-off span plunge in the last two-finger event is held
+ *    back by [PdfStepHoldback] and discarded at the transition, so
+ *    release still cannot move the view — exactly, not boundedly.
+ *
+ * Only a degenerate ratio (zero/negative — a broken span report)
+ * still spends nothing instead of poisoning the scale.
  */
 internal fun pdfEventZoom(rawZoom: Float): Float {
-    if (rawZoom <= 0f || abs(ln(rawZoom)) < PINCH_ZOOM_DEADBAND_LOG) return 1f
-    return rawZoom.coerceIn(1f / PDF_PINCH_MAX_EVENT_ZOOM, PDF_PINCH_MAX_EVENT_ZOOM)
+    if (rawZoom <= 0f) return 1f
+    return rawZoom
 }
 
-/** The largest zoom ratio a single pinch event may spend (see [pdfEventZoom]). */
-internal const val PDF_PINCH_MAX_EVENT_ZOOM = 1.5f
+/**
+ * vc201 — the one-event holdback the PDF gesture handler applies its
+ * steps through. A computed step is not applied when it is computed;
+ * it is applied when the NEXT non-transition event arrives (that
+ * event's arrival proves the step was genuine finger travel, and the
+ * next step is then computed from the held step's absolute result,
+ * so the composition is exact). A transition event (a finger landing
+ * or leaving) or the end of the gesture discards the held step
+ * unapplied.
+ *
+ * This is what lets [pdfEventZoom] spend raw ratios safely: the one
+ * event whose ratio cannot be trusted is the last two-finger event
+ * before a lift-off, whose measured span can plunge as the leaving
+ * finger's contact patch collapses (the vc194 release snap). vc200
+ * bounded that event with a per-event clamp — and bounded every
+ * genuine fast event with it. The holdback instead identifies the
+ * event by its position (it is the one immediately followed by a
+ * transition or by the gesture's end) and drops exactly it. Cost: a
+ * fixed one-event latency (one delivered event, ~a frame) instead of
+ * a cumulative travel loss — the transform still follows the fingers
+ * step for step, and release itself now changes nothing at all.
+ */
+internal class PdfStepHoldback {
+    /** The held step, computed but not yet applied. */
+    var pending: PdfGestureStep? = null
+        private set
+
+    /** Hold [step]; returns the previously held step, now safe to apply. */
+    fun rotate(step: PdfGestureStep): PdfGestureStep? {
+        val released = pending
+        pending = step
+        return released
+    }
+
+    /** Drop the held step unapplied (transition event / gesture end). */
+    fun discard() {
+        pending = null
+    }
+}
 
 internal fun clampPdfOffset(target: Offset, scale: Float, viewport: IntSize): Offset {
     // At (or below) 1x the layer cannot pan at all — return exact zero
