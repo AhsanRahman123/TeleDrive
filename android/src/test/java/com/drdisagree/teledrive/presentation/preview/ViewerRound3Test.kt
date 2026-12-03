@@ -714,7 +714,11 @@ class ViewerRound3Test {
             pageWidth = 1000,
             pageHeight = 2000
         )
-        assertEquals(PdfRegionSpec(0f, 0f, 0.5f, 0.5f), region)
+        // vc202 gate fix: components compared at tolerance, not by data-class
+        // equality — the mapping's arithmetic legitimately yields -0.0f for a
+        // zero fraction, which Float.equals distinguishes from 0.0f although
+        // the region is identical (same precedent as vc200's anchor fix).
+        assertRegionEquals(PdfRegionSpec(0f, 0f, 0.5f, 0.5f), region)
         // A page fully on screen yields the full page.
         val full = pdfVisibleRegionViewport(
             viewport = pdfViewport,
@@ -725,7 +729,15 @@ class ViewerRound3Test {
             pageWidth = 1000,
             pageHeight = 1000
         )
-        assertEquals(PdfRegionSpec(0f, 0f, 1f, 1f), full)
+        assertRegionEquals(PdfRegionSpec(0f, 0f, 1f, 1f), full)
+    }
+
+    /** vc202 gate fix helper: region fractions compared per component. */
+    private fun assertRegionEquals(expected: PdfRegionSpec, actual: PdfRegionSpec) {
+        assertEquals(expected.left, actual.left, 0.001f)
+        assertEquals(expected.top, actual.top, 0.001f)
+        assertEquals(expected.right, actual.right, 0.001f)
+        assertEquals(expected.bottom, actual.bottom, 0.001f)
     }
 
     // ---- vc188 Note 11: placeholder ratio (cold scroll) ----
