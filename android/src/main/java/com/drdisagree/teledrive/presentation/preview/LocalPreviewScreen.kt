@@ -201,6 +201,17 @@ fun LocalPreviewScreen(
                             }
                         }
                     },
+                    // vc202 W7 (note 12): the same PiP preference, so the
+                    // local player's More-sheet switch writes the one
+                    // source of truth too.
+                    allowPictureInPicture = localPrefs.pictureInPicture,
+                    onPictureInPictureChange = { enabled ->
+                        localScope.launch {
+                            settingsRepository.update {
+                                it.copy(pictureInPicture = enabled)
+                            }
+                        }
+                    },
                     session = playerSession
                 )
 

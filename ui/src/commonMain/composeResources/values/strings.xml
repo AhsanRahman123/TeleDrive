@@ -879,6 +879,7 @@
 
     <!-- Settings: playback -->
     <string name="settings_background_playback">Background playback</string>
+    <string name="settings_picture_in_picture">Picture in picture</string>
     <string name="player_stop_background_playback">Stop background playback</string>
     <string name="settings_play_videos_load_instead">Play videos while they load instead of downloading first</string>
     <string name="settings_stream_downloading">Stream before downloading</string>

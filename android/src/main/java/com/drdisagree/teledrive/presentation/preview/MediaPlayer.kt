@@ -51,6 +51,8 @@ import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -83,6 +85,7 @@ import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.core.media.PipController
+import com.drdisagree.teledrive.core.media.PipPlaybackAction
 import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
 import com.drdisagree.teledrive.domain.model.PlayerIconColor
@@ -128,6 +131,10 @@ fun MediaPlayer(
     /** vc200 Item 8: writer for the in-player Background playback switch
      * (the same UserPreferences value [allowBackgroundPlayback] reads). */
     onBackgroundPlaybackChange: (Boolean) -> Unit = {},
+    allowPictureInPicture: Boolean = true,
+    /** vc202 W7 (note 12): writer for the in-player Picture-in-picture
+     * switch (the same UserPreferences value [allowPictureInPicture] reads). */
+    onPictureInPictureChange: (Boolean) -> Unit = {},
     previewBackgroundMode: PreviewBackgroundMode = PreviewBackgroundMode.THEME,
     playerTheme: PlayerTheme = PlayerTheme.DARK,
     playerPillEnabled: Boolean = true,
@@ -464,6 +471,10 @@ fun MediaPlayer(
         mutableStateOf(player?.videoSize?.displaySize() ?: IntSize.Zero)
     }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
+    // vc202 W7: the stage's window bounds, offered to PipController as
+    // the PiP sourceRectHint (transition polish only; never a publish
+    // trigger, so layout churn cannot reset the PiP window).
+    var stageBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     // True while any player option sheet is open: the controls auto-hide must never
     // fire then, so an open menu can only be closed by the user (see PlayerControls).
     var sheetOpen by remember { mutableStateOf(false) }
@@ -770,10 +781,58 @@ fun MediaPlayer(
     val inPipMode by pipController.inPipMode.collectAsStateWithLifecycle()
     val pipAvailable by pipController.available.collectAsStateWithLifecycle()
 
+    val pipAllowed by rememberUpdatedState(allowPictureInPicture)
     val pipOwner = remember { Any() }
-    DisposableEffect(pipController, pipOwner, videoRatio, activePage, audioOnly) {
-        pipController.offerVideo(pipOwner, videoRatio.takeIf { activePage && !audioOnly })
+    DisposableEffect(pipController, pipOwner, videoRatio, activePage, audioOnly, pipAllowed) {
+        // vc202 W7: with the PiP toggle OFF no video is offered, so
+        // leaving the player cannot enter PiP (PipController's own
+        // userEnabled gate, fed by MainActivity, is the second lock).
+        pipController.offerVideo(
+            pipOwner,
+            videoRatio.takeIf { activePage && !audioOnly && pipAllowed }
+        )
         onDispose { pipController.offerVideo(pipOwner, null) }
+    }
+
+    // vc202 W7: keep the PiP sourceRectHint fresh (stored only — the
+    // controller never republishes params for a rect change).
+    LaunchedEffect(stageBounds, pipOwner) {
+        pipController.offerSourceRect(
+            pipOwner,
+            stageBounds?.let { bounds ->
+                android.graphics.Rect(
+                    bounds.left.toInt(), bounds.top.toInt(),
+                    bounds.right.toInt(), bounds.bottom.toInt()
+                )
+            }
+        )
+    }
+
+    // vc202 W7: offer playback state so the PiP window carries working
+    // play/pause (and prev/next where this player has them) as
+    // RemoteActions. PiP-window only — nothing here touches the
+    // player's own UI or behaviour.
+    val nextFileCallback by rememberUpdatedState(onNextFile)
+    val previousFileCallback by rememberUpdatedState(onPreviousFile)
+    DisposableEffect(
+        pipController, pipOwner, player, playing, hasNextFile, hasPreviousFile, activePage, audioOnly
+    ) {
+        if (player != null && activePage && !audioOnly) {
+            pipController.offerPlayback(
+                owner = pipOwner,
+                playing = playing,
+                hasNext = hasNextFile,
+                hasPrevious = hasPreviousFile
+            ) { action ->
+                when (action) {
+                    PipPlaybackAction.PLAY_PAUSE ->
+                        if (player.isPlaying) player.pause() else player.play()
+                    PipPlaybackAction.NEXT -> nextFileCallback()
+                    PipPlaybackAction.PREVIOUS -> previousFileCallback()
+                }
+            }
+        }
+        onDispose { pipController.clearPlayback(pipOwner) }
     }
 
     val activity = LocalActivity.current
@@ -851,6 +910,7 @@ fun MediaPlayer(
                 modifier = Modifier
                     .fillMaxSize()
                     .onSizeChanged { stageSize = it }
+                    .onGloballyPositioned { stageBounds = it.boundsInWindow() }
                     // The manual scale preset transforms the whole PlayerView; the
                     // subtitle view is a child of PlayerView, so subtitles scale with
                     // the picture. The factors are a pure function of the chosen
@@ -1103,6 +1163,8 @@ fun MediaPlayer(
                 lyricsState = lyricsState,
                 backgroundPlayback = allowBackgroundPlayback,
                 onBackgroundPlaybackChange = onBackgroundPlaybackChange,
+                pictureInPicture = allowPictureInPicture,
+                onPictureInPictureChange = onPictureInPictureChange,
                 onAudioControlsBandChanged = { audioControlsBand = it }
             )
         }
@@ -1376,8 +1438,17 @@ private fun PlayerView.applyResizeMode(mode: PlayerResizeMode): Boolean {
     return true
 }
 
-private fun VideoSize.toRational(): Rational? =
-    if (width > 0 && height > 0) Rational(width, height) else null
+/** vc202 W7: the PiP ratio is the DISPLAYED shape — coded size with the
+ * pixel aspect ratio applied — so anamorphic videos get a PiP window
+ * shaped like the picture the user actually sees. */
+private fun VideoSize.toRational(): Rational? {
+    val display = displaySize()
+    return if (display.width > 0 && display.height > 0) {
+        Rational(display.width, display.height)
+    } else {
+        null
+    }
+}
 
 /** The size the video is displayed at: coded size with the pixel aspect ratio applied. */
 private fun VideoSize.displaySize(): IntSize =

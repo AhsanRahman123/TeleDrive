@@ -195,8 +195,31 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    /**
+     * vc202 W7 (note 12): the PiP toggle is a real master switch — when
+     * Picture-in-picture is turned OFF (from a player's More sheet),
+     * PipController disarms both entry paths (onUserLeaveHint's enter()
+     * and the Android 12+ auto-enter params it publishes).
+     */
+    private fun observePictureInPicturePreference() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                settingsRepository.preferences
+                    .map { it.pictureInPicture }
+                    .distinctUntilChanged()
+                    .collect { enabled -> pipController.setUserEnabled(enabled) }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        pipController.unregisterActivity(this)
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pipController.registerActivity(this)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
@@ -204,6 +227,7 @@ class MainActivity : FragmentActivity() {
         applyWindowBackground()
         observeScreenshotProtection()
         observeBackgroundPlaybackMasterSwitch()
+        observePictureInPicturePreference()
         handleIntent(intent)
         setContent {
             CompositionLocalProvider(LocalAndroidLayout provides true) {

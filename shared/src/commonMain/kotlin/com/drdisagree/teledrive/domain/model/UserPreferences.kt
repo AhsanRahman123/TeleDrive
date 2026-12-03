@@ -70,6 +70,10 @@ data class UserPreferences(
     val archiveThumbnailSize: ThumbnailSize = ThumbnailSize.MEDIUM,
 
     val backgroundPlayback: Boolean = false,
+    /** vc202 W7 (note 12): the in-player PiP master switch. Default ON —
+     * PiP already exists and is used; the toggle must not change
+     * behaviour for anyone who never touches it. */
+    val pictureInPicture: Boolean = true,
     val streamBeforeDownload: Boolean = true,
     val preferredAudioLanguage: String = "",
     val preferredSubtitleLanguage: String = "",

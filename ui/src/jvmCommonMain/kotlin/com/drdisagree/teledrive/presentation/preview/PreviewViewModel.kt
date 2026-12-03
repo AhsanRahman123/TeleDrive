@@ -549,6 +549,21 @@ class PreviewViewModel(
         }
     }
 
+    val pictureInPicture: StateFlow<Boolean> = settingsRepository.preferences
+        .map { it.pictureInPicture }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    /**
+     * vc202 W7 (note 12): the in-player Picture-in-picture switch writes
+     * the SAME [com.drdisagree.teledrive.domain.model.UserPreferences.pictureInPicture]
+     * MainActivity observes to arm/disarm PiP — one source of truth.
+     */
+    fun setPictureInPicture(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(pictureInPicture = enabled) }
+        }
+    }
+
     val previewBackgroundMode: StateFlow<PreviewBackgroundMode> = settingsRepository.preferences
         .map { it.previewBackgroundMode }
         .stateIn(

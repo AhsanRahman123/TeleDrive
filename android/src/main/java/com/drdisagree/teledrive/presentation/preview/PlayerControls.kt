@@ -136,6 +136,7 @@ import com.drdisagree.teledrive.resources.player_lyrics_unavailable
 import com.drdisagree.teledrive.resources.player_lyrics_unsynced
 import com.drdisagree.teledrive.resources.preview_playback_speed
 import com.drdisagree.teledrive.resources.settings_background_playback
+import com.drdisagree.teledrive.resources.settings_picture_in_picture
 import com.drdisagree.teledrive.core.media.LyricsContent
 import com.drdisagree.teledrive.core.media.activeLyricIndex
 import com.drdisagree.teledrive.domain.model.PlayerIconColor
@@ -183,6 +184,10 @@ fun PlayerControls(
      * (the same UserPreferences value the Settings page toggles). */
     backgroundPlayback: Boolean = false,
     onBackgroundPlaybackChange: (Boolean) -> Unit = {},
+    /** vc202 W7 (note 12): the Picture-in-picture master switch state +
+     * writer (the same UserPreferences value MainActivity observes). */
+    pictureInPicture: Boolean = true,
+    onPictureInPictureChange: (Boolean) -> Unit = {},
     /** vc191 Note 8: reports the measured height of the audio bottom stack
      * (chips row + transport + seek) so the stage can reserve exactly that
      * band and centre its cover+title block in the space above it. Only
@@ -752,6 +757,23 @@ fun PlayerControls(
                         onInteraction()
                     }
                 )
+                // vc202 W7 (note 12): the Picture-in-picture master
+                // switch, in the same family as Background playback
+                // above — it writes the same
+                // UserPreferences.pictureInPicture MainActivity arms
+                // PiP from. OFF means leaving the player never enters
+                // PiP and the PiP button hides.
+                if (!audioOnly) {
+                    MoreToggleRow(
+                        icon = Icons.Filled.PictureInPictureAlt,
+                        label = stringResource(Res.string.settings_picture_in_picture),
+                        checked = pictureInPicture,
+                        onCheckedChange = {
+                            onPictureInPictureChange(it)
+                            onInteraction()
+                        }
+                    )
+                }
                 if (queueItems.isNotEmpty()) {
                     MoreRow(
                         icon = Icons.Filled.QueueMusic,

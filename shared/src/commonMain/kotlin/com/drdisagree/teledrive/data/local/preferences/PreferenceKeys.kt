@@ -74,6 +74,7 @@ object PreferenceKeys {
     val ARCHIVE_SORT_DIRECTION = stringPreferencesKey("archive_sort_direction")
 
     val BACKGROUND_PLAYBACK = booleanPreferencesKey("background_playback")
+    val PICTURE_IN_PICTURE = booleanPreferencesKey("picture_in_picture")
     val STREAM_BEFORE_DOWNLOAD = booleanPreferencesKey("stream_before_download")
     val PREFERRED_AUDIO_LANGUAGE = stringPreferencesKey("preferred_audio_language")
     val PREFERRED_SUBTITLE_LANGUAGE = stringPreferencesKey("preferred_subtitle_language")
