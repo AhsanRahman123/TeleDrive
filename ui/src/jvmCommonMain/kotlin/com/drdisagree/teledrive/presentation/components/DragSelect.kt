@@ -23,7 +23,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
-import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isPrimaryPressed
@@ -236,8 +235,17 @@ private fun dragSelect(
             var selectionStarted = false
             var gestureCompleted = false
             // vc202 W5: snapshot restore (the cancel path in the finally block)
-            // may fire ONLY on a genuine cancel — a PointerEventType.Cancel
-            // event or the gesture coroutine itself being cancelled. The vc200
+            // may fire ONLY on a genuine cancel — the gesture coroutine itself
+            // being cancelled. That is the ONLY cancel signal this project's
+            // Compose offers: PointerEventType (Compose Multiplatform 1.12.0 /
+            // AndroidX BOM 2026.09.00) has no Cancel member (its members are
+            // Unknown, Press, Release, Move, Enter, Exit, Scroll), and a
+            // system cancel — Android ACTION_CANCEL, the node leaving the
+            // composition, focus loss — reaches pointerInput code as
+            // PointerInputModifierNode.onCancelPointerInput(), which for the
+            // suspending node behind pointerInput/awaitEachGesture cancels
+            // the handler coroutine, so awaitPointerEvent below throws
+            // CancellationException into the catch that sets this flag. The vc200
             // loop treated ANY exit without a seen release as a cancel: an
             // event batch that did not contain the drag pointer broke the loop
             // and the finally block restored the drag-start snapshot, so on
@@ -341,13 +349,12 @@ private fun dragSelect(
 
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
-                    // A genuine system cancel (call overlay, gesture navigation,
-                    // window focus loss) is the one mid-drag exit that restores
-                    // the snapshot; see gestureCancelled's note above.
-                    if (event.type == PointerEventType.Cancel) {
-                        gestureCancelled = true
-                        break
-                    }
+                    // No cancel check belongs here: a genuine system cancel
+                    // (call overlay, gesture navigation, window focus loss)
+                    // never arrives as an event — it cancels this coroutine
+                    // and lands in the CancellationException catch below,
+                    // which is the one mid-drag exit that restores the
+                    // snapshot; see gestureCancelled's note above.
                     // Scroll ownership + multi-touch rule: once a drag is running,
                     // every OTHER pointer's changes are fully consumed and ignored.
                     // A second finger can therefore never reach a row's click
@@ -425,8 +432,9 @@ private fun dragSelect(
             } finally {
                 // Always release the selection/auto-scroll state if the pointer gesture is
                 // cancelled by focus changes, recomposition, or navigation. ONLY a
-                // genuine cancel (a Cancel event, or this gesture's coroutine being
-                // cancelled) discards the provisional range: it is re-applied as an
+                // genuine cancel (this gesture's coroutine being cancelled — the
+                // onCancelPointerInput signal described at gestureCancelled)
+                // discards the provisional range: it is re-applied as an
                 // empty range onto the drag-start snapshot base the call sites hold,
                 // which restores the snapshot exactly, before the session is ended.
                 // Every other exit — release seen, or the pointer vanishing without
