@@ -115,10 +115,20 @@ class SevenZRemoteArchiveReader(
      * fires when the decoder is constructed, before any byte is produced);
      * once bytes have flowed, a memory failure is converted to the honest
      * typed failure instead of retrying into duplicated output.
+     *
+     * [maxMemoryLimitKiB] caps the ladder for this extraction (vc202):
+     * the thumbnail session passes the thumbnail cap so its unprompted
+     * batch never allocates a large-dictionary decoder; deliberate opens
+     * pass nothing and keep the full ladder. See
+     * [ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB].
      */
-    suspend fun extract(entryIndex: Int, out: OutputStream) {
+    suspend fun extract(
+        entryIndex: Int,
+        out: OutputStream,
+        maxMemoryLimitKiB: Int? = null
+    ) {
         try {
-            SevenZMemoryLimitLadder.withRetry { limitKiB ->
+            SevenZMemoryLimitLadder.withRetry(maxMemoryLimitKiB) { limitKiB ->
                 extractOnce(entryIndex, out, limitKiB)
             }
         } catch (failure: ArchiveException) {
@@ -419,8 +429,19 @@ object SevenZMemoryLimitLadder {
      * extraction writing to a stream) must make a mid-stream memory
      * failure non-retryable themselves before it reaches this helper (the
      * readers convert it to [ArchiveException] once bytes have flowed).
+     *
+     * vc202: [maxLimitKiB] caps the climb when a caller sets it (the
+     * thumbnail path caps it at the first rung — see
+     * [ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB] —
+     * so an unprompted batch can never allocate a large-dictionary
+     * decoder); a memory failure at the cap is rethrown for the caller
+     * to classify, exactly like exhaustion at the ceiling. Null = the
+     * full ladder.
      */
-    suspend fun <T> withRetry(block: suspend (limitKiB: Int) -> T): T {
+    suspend fun <T> withRetry(
+        maxLimitKiB: Int? = null,
+        block: suspend (limitKiB: Int) -> T
+    ): T {
         var limitKiB = FIRST_LIMIT_KIB
         while (true) {
             try {
@@ -431,14 +452,20 @@ object SevenZMemoryLimitLadder {
                 throw failure
             } catch (failure: Exception) {
                 val memoryLimit = memoryLimitInChain(failure) ?: throw failure
-                limitKiB = nextLimitKiB(limitKiB, memoryLimit.memoryNeededInKb)
-                    ?: throw memoryLimit
+                val next = nextLimitKiB(limitKiB, memoryLimit.memoryNeededInKb)
+                if (next == null || (maxLimitKiB != null && next > maxLimitKiB)) {
+                    throw memoryLimit
+                }
+                limitKiB = next
             }
         }
     }
 
     /** The non-suspending twin of [withRetry], for the local reader's blocking API. */
-    fun <T> withRetryBlocking(block: (limitKiB: Int) -> T): T {
+    fun <T> withRetryBlocking(
+        maxLimitKiB: Int? = null,
+        block: (limitKiB: Int) -> T
+    ): T {
         var limitKiB = FIRST_LIMIT_KIB
         while (true) {
             try {
@@ -447,8 +474,11 @@ object SevenZMemoryLimitLadder {
                 throw failure
             } catch (failure: Exception) {
                 val memoryLimit = memoryLimitInChain(failure) ?: throw failure
-                limitKiB = nextLimitKiB(limitKiB, memoryLimit.memoryNeededInKb)
-                    ?: throw memoryLimit
+                val next = nextLimitKiB(limitKiB, memoryLimit.memoryNeededInKb)
+                if (next == null || (maxLimitKiB != null && next > maxLimitKiB)) {
+                    throw memoryLimit
+                }
+                limitKiB = next
             }
         }
     }

@@ -122,6 +122,55 @@ object ArchiveEntryThumbnailPolicy {
         }
 
     /**
+     * The 7z decoder memory cap for THUMBNAIL extraction (vc202 — the fix
+     * for the vc200 field crash in which the AUTO thumbnail pass inside a
+     * 167 MB solid 7z killed the app while ZIP thumbnails in the same
+     * session worked). Two vc200 facts collide here: the shared
+     * [SevenZMemoryLimitLadder] deliberately climbs to a 512 MiB estimate
+     * for a user-deliberate entry OPEN, and an LZMA/LZMA2 decoder
+     * allocates its declared dictionary (up to hundreds of MiB for
+     * archives written with a custom -md) in one heap allocation when the
+     * entry stream is constructed. That is a defensible cost for ONE
+     * deliberate open; it is not defensible inside an unprompted batch
+     * that walks dozens of entries on a phone whose whole app heap is a
+     * few hundred MiB — one such allocation (or the OutOfMemoryError it
+     * raises) must never be the batch's to make. Thumbnail extraction
+     * therefore runs the ladder CAPPED at its first rung — the pre-vc200
+     * proven 128 MiB cap, which still covers every stock 7-Zip preset
+     * (the highest preset dictionary is 64 MiB) — and an entry whose
+     * dictionary needs more simply fails THAT thumbnail with the honest
+     * memory reason while the batch continues with the next entry. This
+     * mirrors the established hardening pattern for archive scanners
+     * (cap coder memory; a refused entry is a per-entry warning, never a
+     * fatal stop). The deliberate open/download path keeps the full
+     * ladder unchanged.
+     */
+    const val THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB: Int = 128 * 1024
+
+    /**
+     * The head-prefix bound for DEFLATE partial-fetch posters (vc202):
+     * when a partial-class video entry is DEFLATE-compressed, the poster
+     * is decoded from a LOCAL COPY of at most this many UNCOMPRESSED head
+     * bytes of the entry, produced by a forward inflate that STOPS as
+     * soon as the prefix is complete (the frame grab then runs on the
+     * local file, exactly like the whole-entry path). 64 MiB of head
+     * covers the container headers plus the first cluster/GOP of every
+     * real layout whose index or first frames live near the head
+     * (faststart MP4, MKV/WebM first cluster, AVI head) — the layouts a
+     * poster can honestly be made from without reading the entry's tail.
+     * The WIRE cost stays bounded twice over: the prefix inflate pulls
+     * compressed bytes only until the prefix is produced, and every pull
+     * is charged to the poster's existing wire budget (32 MiB automatic /
+     * 128 MiB deliberate), which refuses the attempt the moment it is
+     * crossed — so the true ceiling on bytes pulled for one DEFLATE
+     * poster is min(wire budget, compressed bytes needed for 64 MiB of
+     * head), never the entry's size. A tail-index DEFLATE entry whose
+     * first frame sits beyond the prefix fails DECODE_NULL honestly
+     * instead of inflating ~the whole entry into PARTIAL_BUDGET.
+     */
+    const val PARTIAL_POSTER_PREFIX_BYTES: Long = 64L * 1024 * 1024
+
+    /**
      * Per-entry size ceiling for the AUTOMATIC batch that runs unprompted
      * when an archive is opened (vc189, Note 34 guardrail): an entry larger
      * than this is never fetched by the automatic pass, even when it is

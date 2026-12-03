@@ -428,6 +428,39 @@ class SevenZRemoteArchiveReaderTest {
     }
 
     @Test
+    fun `capped ladder never climbs past the caller cap - thumbnail shape`() {
+        // vc202 (7z thumbnail crash): a thumbnail extraction runs the
+        // ladder CAPPED at the first rung, so a large-dictionary archive
+        // can fail one thumbnail honestly but can never make the thumbnail
+        // path allocate a 256/512 MiB-estimate decoder. The fake opener
+        // reproduces the library's failure shape (see the vc200 test).
+        val attempted = mutableListOf<Int>()
+        try {
+            SevenZMemoryLimitLadder.withRetryBlocking(maxLimitKiB = 128 * 1024) { limitKiB ->
+                attempted += limitKiB
+                throw org.apache.commons.compress.MemoryLimitException(200L * 1024, limitKiB)
+            }
+            fail("expected MemoryLimitException")
+        } catch (expected: org.apache.commons.compress.MemoryLimitException) {
+            assertEquals(listOf(128 * 1024), attempted)
+        }
+    }
+
+    @Test
+    fun `capped ladder still climbs within the cap`() {
+        val attempted = mutableListOf<Int>()
+        val result = SevenZMemoryLimitLadder.withRetryBlocking(maxLimitKiB = 256 * 1024) { limitKiB ->
+            attempted += limitKiB
+            if (limitKiB < 256 * 1024) {
+                throw org.apache.commons.compress.MemoryLimitException(200L * 1024, limitKiB)
+            }
+            "opened"
+        }
+        assertEquals("opened", result)
+        assertEquals(listOf(128 * 1024, 256 * 1024), attempted)
+    }
+
+    @Test
     fun `empty-stream entries list as zero bytes while streamed entries keep real sizes`() =
         runBlocking {
             // The vc200 0 B investigation pin: Commons Compress assigns a

@@ -243,6 +243,24 @@ internal fun planArchiveBatchTargets(
  * fetch deadline too, because a solid block can make one image extraction
  * cost like a video's. ZIP image fetches keep the vc182 behaviour.
  *
+ * vc202 (field notes 1+2): two hardening rules now govern every fetch.
+ * (1) MEMORY-BOUNDED + FAILURE-CONTAINED: 7z thumbnail extractions run
+ * the shared memory ladder CAPPED at its first rung
+ * ([ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB]) — a
+ * deliberate open may climb to 512 MiB, an unprompted batch may not —
+ * and an OutOfMemoryError anywhere in a fetch is caught as THAT entry's
+ * remembered failure (tag OOM), never allowed to escape as an Error into
+ * the batch's Deferred/scope and kill the process (the vc200 field
+ * crash: the app died to the home screen mid-batch inside a solid 7z
+ * while ZIP thumbnails, whose decoder needs a 32 KiB window, worked).
+ * The batch loop additionally contains any other hard failure per
+ * target and continues. (2) DEFLATE partial-class video posters are
+ * served from a bounded HEAD PREFIX inflated with early stop and
+ * decoded locally ([fetchPartialPosterFromPrefix]) instead of the
+ * retriever's random-access pattern, which for a tail-index DEFLATE
+ * entry costs ~the whole entry in pulled bytes and died at any honest
+ * budget — the vc200 deliberate-budget fix's proven residual.
+ *
  * vc189 (Note 19): the video cap is 200 MiB uncompressed-only (policy), and
  * the 30 s deadline now wraps ONLY the frame grab — a local operation — never
  * the network extraction (a 50 MiB entry alone is ~17 s of transfer at
@@ -625,6 +643,14 @@ class ArchiveEntryThumbnailStore private constructor(
                 // only leaves its target unsettled — the requeue pass (or
                 // the next trigger) retries it, the run goes on.
                 if (!currentCoroutineContext().isActive) throw cancelled
+            } catch (failure: Throwable) {
+                // vc202: belt-and-braces containment at the batch seam.
+                // fetch() already converts every Exception and
+                // OutOfMemoryError into a per-entry failure, but no Error
+                // from any single entry may ever escape this loop and kill
+                // the run (and, via the scope's uncaught handler, the
+                // app): the entry stays unsettled, the run goes on.
+                SafeLog.w(TAG, "Archive thumbnail batch target failed hard", failure)
             }
             if (states[target.cacheKey]?.value !is ArchiveThumbState.Placeholder &&
                 settledKeys.add(target.cacheKey)
@@ -912,7 +938,11 @@ class ArchiveEntryThumbnailStore private constructor(
                         // deadline any more — it is a whole-entry Telegram
                         // download whose only bounds are the byte source's
                         // per-range patience and scroll-away cancellation.
-                        session.extractEntry(info, temp)
+                        session.extractEntry(
+                            info, temp,
+                            sevenZMaxMemoryLimitKiB =
+                                ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB
+                        )
                         // The 30 s deadline covers ONLY the frame grab (a
                         // local operation). The wrapper distinguishes a
                         // deadline expiry (null outcome -> TIMEOUT) from a
@@ -940,7 +970,11 @@ class ArchiveEntryThumbnailStore private constructor(
                         // tiny behaviour — a 7z image fetch runs under the
                         // same deadline as a video frame grab, extract incl.
                         val outcome = runWithVideoFetchTimeout(videoFetchTimeoutMs) {
-                            session.extractEntry(info, temp)
+                            session.extractEntry(
+                                info, temp,
+                                sevenZMaxMemoryLimitKiB =
+                                    ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB
+                            )
                             DecodedFrame(decodeThumbnail(temp))
                         }
                         when {
@@ -955,7 +989,11 @@ class ArchiveEntryThumbnailStore private constructor(
                             else -> outcome.bitmap
                         }
                     } else {
-                        session.extractEntry(info, temp)
+                        session.extractEntry(
+                            info, temp,
+                            sevenZMaxMemoryLimitKiB =
+                                ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB
+                        )
                         decodeThumbnail(temp).also {
                             if (it == null) failureReason = "DECODE_NULL"
                         }
@@ -985,6 +1023,19 @@ class ArchiveEntryThumbnailStore private constructor(
         } catch (cancelled: CancellationException) {
             // Not a failure: the row scrolled away. The key stays retryable.
             throw cancelled
+        } catch (oom: OutOfMemoryError) {
+            // vc202 (7z thumbnail crash): an OutOfMemoryError is an Error,
+            // NOT an Exception — before this catch it escaped fetch()
+            // entirely, failed the batch's Deferred, and surfaced as an
+            // uncaught failure in the store scope's launch, killing the
+            // process mid-batch (the field crash: app to home screen
+            // during "Generating thumbnails… 0/61" inside a solid 7z,
+            // while ZIP thumbnails in the same session worked — a ZIP
+            // deflate decoder needs a 32 KiB window, an LZMA decoder
+            // allocates its whole declared dictionary). A memory failure
+            // is a property of THIS entry on THIS device: remember it as
+            // this entry's failure and let the batch continue.
+            markFailed(cacheKey, flow, "OOM")
         } catch (failure: Exception) {
             if (isSupersededSessionFailure(usedSession, failure)) {
                 // Not a failure: opening another archive closed this fetch's
@@ -1076,6 +1127,16 @@ class ArchiveEntryThumbnailStore private constructor(
             markFailed(cacheKey, flow, "PARTIAL_UNSUPPORTED")
             return
         }
+        if (!audio && info.method == ArchiveEntryThumbnailPolicy.METHOD_DEFLATE) {
+            // vc202: a DEFLATE partial-class VIDEO is served from a bounded
+            // head prefix instead of the retriever's random-access pattern
+            // (see fetchPartialPosterFromPrefix for the full reasoning —
+            // the vc200 deliberate-budget fix could not cure this class,
+            // because serving a tail index through a forward-only inflate
+            // costs ~the whole entry in pulled bytes).
+            fetchPartialPosterFromPrefix(cacheKey, flow, reader, info)
+            return
+        }
         val dataSource = ArchiveEntryMediaDataSource(reader)
         val outcome = runWithVideoFetchTimeout(videoFetchTimeoutMs) {
             DecodedFrame(
@@ -1103,9 +1164,23 @@ class ArchiveEntryThumbnailStore private constructor(
             }
             else -> outcome.bitmap
         }
-        // The retriever calls are blocking and non-cancellable: if the fetch
-        // was cancelled while one ran, do not write a JPEG nobody waits for
-        // (same rule as the whole-entry path).
+        publishPartialBitmap(cacheKey, flow, bitmap)
+    }
+
+    /**
+     * Publishes one grabbed partial-fetch bitmap (vc189 tail, shared by
+     * the random-access grab and the vc202 prefix grab): the retriever
+     * calls are blocking and non-cancellable, so if the fetch was
+     * cancelled while one ran, no JPEG is written for a row nobody waits
+     * for (same rule as the whole-entry path); on success the poster is
+     * in the persistent disk cache and will never be fetched again, so
+     * its wire-budget ledgers can go.
+     */
+    private suspend fun publishPartialBitmap(
+        cacheKey: String,
+        flow: MutableStateFlow<ArchiveThumbState>,
+        bitmap: Bitmap
+    ) {
         try {
             currentCoroutineContext().ensureActive()
         } catch (cancelled: CancellationException) {
@@ -1118,11 +1193,96 @@ class ArchiveEntryThumbnailStore private constructor(
             markFailed(cacheKey, flow, "WRITE_FAILED")
             return
         }
-        // Success: the poster is in the persistent disk cache and will
-        // never be fetched again, so its wire-budget ledger can go.
         posterWireBudgets.remove(cacheKey)
         deliberatePosterWireBudgets.remove(cacheKey)
         flow.value = ArchiveThumbState.Ready(target)
+    }
+
+    /**
+     * The DEFLATE partial-poster serve (vc202 — the real fix for the
+     * 1.3 GB zip Generate failure that vc200's deliberate budget did not
+     * cure): the entry's HEAD PREFIX — at most
+     * [ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_PREFIX_BYTES]
+     * uncompressed bytes — is inflated forward with early stop into a
+     * local temp, and the frame grab then runs on that LOCAL FILE through
+     * the ordinary whole-entry decode ([decodeVideoThumbnail]).
+     *
+     * Why the random-access path cannot serve this class: the retriever
+     * reads a container the way players do — header, then the index
+     * (MP4 moov / MKV cues, conventionally at the TAIL), then the frame's
+     * samples. A STORED entry serves those as three small ranged reads.
+     * A DEFLATE entry's index can only be reached by inflating forward
+     * from byte 0 and discarding ~the whole entry on the way, and every
+     * discarded byte is charged to the wire budget — so a tail-index
+     * DEFLATE poster needs ~its whole compressed size in pulled bytes
+     * and dies at ANY honest budget (32 MiB automatic, 128 MiB
+     * deliberate alike), or dies earlier on a seek behind the reader's
+     * 2 MiB retained window. That is precisely the vc200 field result.
+     * What bounded thumbnailers do instead (the FFmpeg discipline: decode
+     * forward from the head, stop at the first frame) needs only the
+     * head: container headers and the first cluster/GOP live there in
+     * every layout a poster can honestly be made from, and a truncated
+     * local file is a file the retriever already knows how to fail
+     * softly on. The prefix inflate is a network extraction, so — per
+     * the vc189 Note 19 discipline — it is NOT under the frame-grab
+     * deadline; only the local decode is. A budget refusal mid-inflate
+     * keeps its PARTIAL_BUDGET tag; a prefix with no decodable frame is
+     * DECODE_NULL; the temp is always deleted.
+     */
+    private suspend fun fetchPartialPosterFromPrefix(
+        cacheKey: String,
+        flow: MutableStateFlow<ArchiveThumbState>,
+        reader: com.drdisagree.teledrive.core.archive.ZipEntryRangeReader,
+        info: com.drdisagree.teledrive.core.archive.ZipEntryInfo
+    ) {
+        thumbsDir.mkdirs()
+        val temp = File(
+            thumbsDir,
+            "$TEMP_PREFIX$cacheKey-poster${thumbnailTempExtension(info.name)}"
+        )
+        try {
+            val written = try {
+                temp.outputStream().buffered().use { output ->
+                    reader.copyPrefixTo(
+                        ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_PREFIX_BYTES
+                    ) { bytes, count -> output.write(bytes, 0, count) }
+                }
+            } catch (refusal: com.drdisagree.teledrive.core.archive.PartialFetchException) {
+                markFailed(
+                    cacheKey, flow,
+                    when (refusal.failure) {
+                        com.drdisagree.teledrive.core.archive.PartialFetchFailure.BUDGET ->
+                            "PARTIAL_BUDGET"
+                        com.drdisagree.teledrive.core.archive.PartialFetchFailure.SEEK_BACK ->
+                            "PARTIAL_SEEK"
+                    }
+                )
+                return
+            } catch (failure: ArchiveException) {
+                markFailed(cacheKey, flow, "EXTRACT:${failure.kind}")
+                return
+            }
+            if (written <= 0L) {
+                markFailed(cacheKey, flow, "DECODE_NULL")
+                return
+            }
+            val outcome = runWithVideoFetchTimeout(videoFetchTimeoutMs) {
+                DecodedFrame(decodeVideoThumbnail(temp))
+            }
+            when {
+                outcome == null -> {
+                    markFailed(cacheKey, flow, "TIMEOUT")
+                    return
+                }
+                outcome.bitmap == null -> {
+                    markFailed(cacheKey, flow, "DECODE_NULL")
+                    return
+                }
+                else -> publishPartialBitmap(cacheKey, flow, outcome.bitmap)
+            }
+        } finally {
+            temp.delete()
+        }
     }
 
     /**
@@ -1156,7 +1316,9 @@ class ArchiveEntryThumbnailStore private constructor(
         } finally {
             runCatching { retriever.release() }
         }
-    } catch (failure: Exception) {
+    } catch (failure: Throwable) {
+        // vc202: Throwable, not Exception — a decode-side OutOfMemoryError
+        // must land here as "no frame", never escape as a process kill.
         SafeLog.w(TAG, "Partial-fetch poster decode threw", failure)
         null
     }
@@ -1184,7 +1346,9 @@ class ArchiveEntryThumbnailStore private constructor(
         } finally {
             runCatching { retriever.release() }
         }
-    } catch (failure: Exception) {
+    } catch (failure: Throwable) {
+        // vc202: see decodePartialVideoThumbnail — decode Errors are
+        // contained as "no artwork", never a process kill.
         SafeLog.w(TAG, "Partial-fetch artwork decode threw", failure)
         null
     }
@@ -1304,7 +1468,9 @@ class ArchiveEntryThumbnailStore private constructor(
                 runCatching { retriever.release() }
             }
         }
-    } catch (failure: Exception) {
+    } catch (failure: Throwable) {
+        // vc202: see decodePartialVideoThumbnail — decode Errors are
+        // contained as "no frame", never a process kill.
         SafeLog.w(TAG, "Video poster decode threw for ${file.name}", failure)
         null
     }

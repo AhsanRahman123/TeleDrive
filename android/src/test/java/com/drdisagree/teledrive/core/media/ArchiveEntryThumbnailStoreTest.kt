@@ -1425,6 +1425,124 @@ class ArchiveEntryThumbnailStoreTest {
         }
     }
 
+    /**
+     * Writes a real ZIP whose one DEFLATE entry inflates to [entrySize]
+     * zero bytes; returns the entry's compressed size. The compressed
+     * stream is genuinely produced by a [java.util.zip.Deflater] over the
+     * zero span (a few hundred KiB), so the container is small on disk
+     * while the entry sits in the >500 MiB partial class.
+     */
+    private fun sparseDeflatedZip(file: File, entryName: String, entrySize: Long): Long {
+        val compressedOut = ByteArrayOutputStream()
+        val deflater = java.util.zip.Deflater(java.util.zip.Deflater.DEFAULT_COMPRESSION, true)
+        val crc = CRC32()
+        val zeros = ByteArray(1024 * 1024)
+        var remaining = entrySize
+        val chunk = ByteArray(64 * 1024)
+        while (remaining > 0) {
+            val n = minOf(zeros.size.toLong(), remaining).toInt()
+            crc.update(zeros, 0, n)
+            deflater.setInput(zeros, 0, n)
+            while (!deflater.needsInput()) {
+                val produced = deflater.deflate(chunk)
+                compressedOut.write(chunk, 0, produced)
+            }
+            remaining -= n
+        }
+        deflater.finish()
+        while (!deflater.finished()) {
+            val produced = deflater.deflate(chunk)
+            compressedOut.write(chunk, 0, produced)
+        }
+        deflater.end()
+        val compressed = compressedOut.toByteArray()
+        val name = entryName.toByteArray(Charsets.UTF_8)
+        val cdOffset = 30L + name.size + compressed.size
+        val cdSize = 46L + name.size
+        RandomAccessFile(file, "rw").use { raf ->
+            raf.setLength(cdOffset + cdSize + 22)
+            fun w16(v: Int) {
+                raf.write(v and 0xFF); raf.write((v shr 8) and 0xFF)
+            }
+            fun w32(v: Long) {
+                for (i in 0..3) raf.write(((v shr (8 * i)) and 0xFF).toInt())
+            }
+            raf.seek(0)
+            w32(0x04034b50); w16(20); w16(0); w16(8); w16(0); w16(0)
+            w32(crc.value); w32(compressed.size.toLong()); w32(entrySize)
+            w16(name.size); w16(0)
+            raf.write(name)
+            raf.write(compressed)
+            raf.seek(cdOffset)
+            w32(0x02014b50); w16(20); w16(20); w16(0); w16(8); w16(0); w16(0)
+            w32(crc.value); w32(compressed.size.toLong()); w32(entrySize)
+            w16(name.size)
+            w16(0); w16(0); w16(0); w16(0); w32(0); w32(0)
+            raf.write(name)
+            w32(0x06054b50); w16(0); w16(0); w16(1); w16(1)
+            w32(cdSize); w32(cdOffset); w16(0)
+        }
+        return compressed.size.toLong()
+    }
+
+    @Test
+    fun `selection generate on a deflated partial-class video inflates a bounded head prefix`() {
+        // vc202 (1.3 GB zip Generate still failing on vc200): a DEFLATE
+        // partial-class entry served through the retriever's random-access
+        // pattern must inflate from the head to wherever the container
+        // index sits — for a tail-index container that is ~the whole
+        // entry, far past even the deliberate budget (PARTIAL_BUDGET), or
+        // die on a seek behind the 2 MiB window (PARTIAL_SEEK). The fix
+        // serves DEFLATE posters from a bounded HEAD PREFIX inflated with
+        // early stop, decoded locally. Host retriever stubs cannot grab a
+        // frame, so the run must settle Failed/DECODE_NULL — but only
+        // AFTER the prefix was genuinely inflated from the entry's head:
+        // the byte source must have served the deflate stream (tens of
+        // KiB for the 64 MiB zero prefix), which the old random-access
+        // path never pulls on a stub retriever (zero data reads).
+        val cacheDir = Files.createTempDirectory("archive-thumbs-deflate-prefix").toFile()
+        val zipFile = File.createTempFile("sparse-big-deflated", ".zip")
+        try {
+            val entrySize = 600L * 1024 * 1024
+            val compressedSize = sparseDeflatedZip(zipFile, "big.mkv", entrySize)
+            val telegram = FileBackedTelegram(zipFile)
+            val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            val key = ArchiveEntryThumbnailPolicy.cacheKey("file-1", 0, entrySize, compressedSize, 0)
+
+            val queued = store.generateBatch(
+                driveFile(),
+                listOf(ArchiveThumbnailEntryRef(0, "big.mkv", entrySize, compressedSize, 0)),
+                ArchiveBatchMode.SELECTION
+            )
+            assertEquals(1, queued)
+            awaitGenerationDone(store)
+
+            assertEquals(ArchiveThumbState.Failed, store.state(key).value)
+            assertEquals(
+                "deflated partial poster was refused instead of prefix-served",
+                "DECODE_NULL", store.failureReason(key)
+            )
+            assertTrue(
+                "prefix fetch never pulled the deflate stream (${telegram.bytesRead.get()} bytes)",
+                telegram.bytesRead.get() > 20_000L
+            )
+            assertTrue(
+                "prefix fetch read ${telegram.bytesRead.get()} bytes, over the deliberate budget",
+                telegram.bytesRead.get() <
+                    ArchiveEntryThumbnailPolicy.DELIBERATE_PARTIAL_POSTER_FETCH_BUDGET_BYTES
+            )
+            val thumbsDir = File(cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME)
+            val leftovers = thumbsDir.listFiles()?.map { it.name } ?: emptyList()
+            assertTrue(
+                "prefix fetch left its temp behind: $leftovers",
+                leftovers.none { it.startsWith("extract-") }
+            )
+        } finally {
+            cacheDir.deleteRecursively()
+            zipFile.delete()
+        }
+    }
+
     @Test
     fun `audio entry routes to partial-fetch cover art and records NO_ART when the grab finds none`() {
         // vc189 (Note 36): an in-zip audio entry is eligible via the
