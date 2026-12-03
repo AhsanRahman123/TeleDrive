@@ -442,6 +442,11 @@ class PublishOutboxDrainer(
                                     // drain — the corridor-judged class the
                                     // cap park below keys on.
                                     var corridorFailed = false
+                                    // vc199: set when the corridor proved the
+                                    // terminal produced-nothing class; the
+                                    // park is written below, AFTER the
+                                    // failure recording (see Parked).
+                                    var parkAfterRecord = false
                                     if (error is AppError.TelegramError &&
                                         ChatHealDecision.isHealableFailure(
                                             error.code, error.message
@@ -460,6 +465,9 @@ class PublishOutboxDrainer(
                                                 // failure on top of it.
                                                 deadLettered.incrementAndGet()
                                                 return@withPermit
+                                            }
+                                            HealAttemptOutcome.Parked -> {
+                                                parkAfterRecord = true
                                             }
                                             HealAttemptOutcome.Failed -> {
                                                 corridorFailed = chatHealer != null
@@ -481,6 +489,31 @@ class PublishOutboxDrainer(
                                     )
                                     fileDao.recordPublishFailure(entity.id, error.toString())
                                     permanentFailures.incrementAndGet()
+                                    // vc199 Trigger B: the corridor proved
+                                    // the terminal produced-nothing class —
+                                    // park the row durably NOW, after the
+                                    // failure recording, so the park reason
+                                    // is the row's final recorded error and
+                                    // no later drain ever fetches it again.
+                                    if (parkAfterRecord) {
+                                        fileDao.parkPublish(
+                                            entity.id,
+                                            "vc199: parked — the post at this file's address " +
+                                                "could not be downloaded on any route (no " +
+                                                "bytes ever arrived); the server-side copy " +
+                                                "is not deliverable"
+                                        )
+                                        SafeLog.w(
+                                            TAG,
+                                            "Caption publish parked '${entity.name}' " +
+                                                "(${entity.id}): the verification download " +
+                                                "produced nothing and no byte ever moved on " +
+                                                "any route; automatic publishing will not " +
+                                                "retry this file — it waits for a per-file " +
+                                                "user action (Retry now, Replace from a " +
+                                                "local copy, or Remove)"
+                                        )
+                                    }
                                     // vc199 Trigger A: the attempt cap reached
                                     // on a corridor-judged failure (the
                                     // heal/repair corridor was entered with
@@ -583,7 +616,7 @@ class PublishOutboxDrainer(
         return true
     }
 
-    /** The three ways one heal attempt for a row can end (vc194). */
+    /** The ways one heal attempt for a row can end (vc194; vc199 adds [Parked]). */
     private enum class HealAttemptOutcome {
         /** The row published (healed retry, vc193 replace-post, or vc194 widened repair). */
         Published,
@@ -594,6 +627,16 @@ class PublishOutboxDrainer(
          * caller counts it separately and records NO publish failure.
          */
         DeadLettered,
+
+        /**
+         * vc199: the repair corridor proved the terminal produced-nothing
+         * class (a post at the row's address whose bytes no route could
+         * obtain, no byte ever moving). The caller records the original
+         * permanent failure exactly as for [Failed] and THEN parks the
+         * row durably — the park write comes after the failure recording
+         * so the park's reason is the row's final recorded error.
+         */
+        Parked,
 
         /** Nothing landed; the caller records the original permanent failure as before. */
         Failed
@@ -756,37 +799,30 @@ class PublishOutboxDrainer(
                 // row durably in the same pass so neither the drainer's
                 // revival fallback nor Sync now can resurrect it; only a
                 // per-file user action (or a fresh edit) lifts the park.
-                fileDao.parkPublish(
-                    entity.id,
-                    "vc199: parked — the file's bytes exist nowhere the app can " +
-                        "reach (no post at its address, no usable local copy)"
-                )
+                // The flag-only write keeps the vc194 dead-letter reason
+                // above as the row's recorded error (W4/R7 pin it).
+                fileDao.parkPublishOnly(entity.id)
                 HealAttemptOutcome.DeadLettered
             }
             ReplacePostResult.DownloadProducedNothing -> {
                 // vc199 Trigger B (the EP26 shape, reports 73–75): a post
                 // IS at the row's address but its bytes could not be
                 // obtained on managed, direct or clear-and-retry, and no
-                // byte ever moved. Park durably in this same pass; the
-                // outcome still maps to Failed so the caller records the
-                // failure exactly as vc198 did (attempt +1, counted as a
-                // permanent failure) — only the row's future fetchability
-                // changes, starting with the very next drain.
-                fileDao.parkPublish(
-                    entity.id,
-                    "vc199: parked — the post at this file's address could not " +
-                        "be downloaded on any route (no bytes ever arrived); " +
-                        "the server-side copy is not deliverable"
-                )
+                // byte ever moved. The park itself is written by the
+                // caller (see HealAttemptOutcome.Parked) AFTER it records
+                // this failure, so the park reason stays the row's final
+                // recorded error; the failure accounting here is exactly
+                // vc198's (attempt +1, counted as a permanent failure) —
+                // only the row's future fetchability changes, starting
+                // with the very next drain.
                 SafeLog.w(
                     TAG,
-                    "Empty-caption repair parked '${entity.name}' (${entity.id}): " +
-                        "the verification download produced nothing and no byte " +
-                        "ever moved on any route; automatic publishing will not " +
-                        "retry this file — it waits for a per-file user action " +
-                        "(Retry now, Replace from a local copy, or Remove)"
+                    "Empty-caption repair proved the terminal class for " +
+                        "'${entity.name}' (${entity.id}): the verification " +
+                        "download produced nothing and no byte ever moved " +
+                        "on any route; the caller parks the row durably"
                 )
-                HealAttemptOutcome.Failed
+                HealAttemptOutcome.Parked
             }
             ReplacePostResult.SkippedMultiPart -> HealAttemptOutcome.Failed
             ReplacePostResult.Failed -> HealAttemptOutcome.Failed

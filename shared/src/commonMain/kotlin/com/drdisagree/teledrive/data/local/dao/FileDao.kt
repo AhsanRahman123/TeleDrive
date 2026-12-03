@@ -89,6 +89,14 @@ interface FileDao {
     suspend fun parkPublish(id: String, error: String)
 
     /**
+     * vc199: park WITHOUT touching the recorded error — for paths that
+     * already wrote the terminal reason themselves (the vc194
+     * dead-letter's reason is pinned by W4/R7 and must survive the park).
+     */
+    @Query("UPDATE files SET publishParked = 1 WHERE id = :id")
+    suspend fun parkPublishOnly(id: String)
+
+    /**
      * vc199: the explicit per-file "Retry now" — lift ONE row's park and
      * put it exactly one recorded failure away from the cap (attempts =
      * MAX_PUBLISH_ATTEMPTS - 1, kept in sync with

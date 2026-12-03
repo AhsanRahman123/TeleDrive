@@ -22,7 +22,11 @@ import com.drdisagree.teledrive.core.media.OnlineLyricsSource
 import com.drdisagree.teledrive.core.network.NetworkMonitor
 import com.drdisagree.teledrive.core.permissions.PermissionChecker
 import com.drdisagree.teledrive.core.power.PowerMonitor
+import com.drdisagree.teledrive.core.publish.ManifestPostReplacer
+import com.drdisagree.teledrive.core.publish.ParkedPublishActions
 import com.drdisagree.teledrive.core.publish.PublishScheduler
+import com.drdisagree.teledrive.data.remote.telegram.ManifestCodec
+import com.drdisagree.teledrive.data.repository.FileManifestPublisher
 import com.drdisagree.teledrive.core.security.AppLockManager
 import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.telegram.TelegramCredentials
@@ -321,5 +325,13 @@ class KoinGraphConstructionTest {
         single { UpdateChecker("koin-graph-test") }
         single { DebugLogRecorder(get()) }
         single { UploadCopyCleanupService(get(), get(), get(), get(), get()) }
+        // vc199: FilesViewModel also takes ParkedPublishActions; its
+        // graph (replacer -> publisher -> codec) must resolve from the
+        // stubs above (lenient TelegramClient/FileDao/FilePartDao, real
+        // FolderPathResolver/StreamCrypto, lenient WrappedKeyRepository).
+        single { ManifestCodec(get(), get()) }
+        single { FileManifestPublisher(get(), get(), get(), get()) }
+        single { ManifestPostReplacer(get(), get(), get(), get()) }
+        single { ParkedPublishActions(get(), get()) }
     }
 }
