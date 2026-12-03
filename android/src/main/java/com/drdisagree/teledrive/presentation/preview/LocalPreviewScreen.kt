@@ -201,7 +201,6 @@ fun LocalPreviewScreen(
                             }
                         }
                     },
-<<<<<<< HEAD
                     // vc202 W7 (note 12): the same PiP preference, so the
                     // local player's More-sheet switch writes the one
                     // source of truth too.
@@ -210,7 +209,9 @@ fun LocalPreviewScreen(
                         localScope.launch {
                             settingsRepository.update {
                                 it.copy(pictureInPicture = enabled)
-=======
+                            }
+                        }
+                    },
                     // vc202 W2 note 3(d): the same persisted lyrics choice
                     // reaches this route too (it has no lyricsState, so
                     // this only keeps the player contract uniform).
@@ -219,7 +220,6 @@ fun LocalPreviewScreen(
                         localScope.launch {
                             settingsRepository.update {
                                 it.copy(showLyrics = enabled)
->>>>>>> feat/vc202-w8-playerui
                             }
                         }
                     },

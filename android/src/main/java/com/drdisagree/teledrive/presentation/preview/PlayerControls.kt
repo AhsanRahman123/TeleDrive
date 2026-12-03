@@ -188,17 +188,14 @@ fun PlayerControls(
      * (the same UserPreferences value the Settings page toggles). */
     backgroundPlayback: Boolean = false,
     onBackgroundPlaybackChange: (Boolean) -> Unit = {},
-<<<<<<< HEAD
     /** vc202 W7 (note 12): the Picture-in-picture master switch state +
      * writer (the same UserPreferences value MainActivity observes). */
     pictureInPicture: Boolean = true,
     onPictureInPictureChange: (Boolean) -> Unit = {},
-=======
     /** vc202 W2 note 3(d): the persisted show/hide lyrics choice + writer
      * (the same UserPreferences value on every player route). */
     lyricsVisible: Boolean = true,
     onLyricsVisibleChange: (Boolean) -> Unit = {},
->>>>>>> feat/vc202-w8-playerui
     /** vc191 Note 8: reports the measured height of the audio bottom stack
      * (chips row + transport + seek) so the stage can reserve exactly that
      * band and centre its cover+title block in the space above it. Only
@@ -781,7 +778,6 @@ fun PlayerControls(
                         onInteraction()
                     }
                 )
-<<<<<<< HEAD
                 // vc202 W7 (note 12): the Picture-in-picture master
                 // switch, in the same family as Background playback
                 // above — it writes the same
@@ -795,7 +791,10 @@ fun PlayerControls(
                         checked = pictureInPicture,
                         onCheckedChange = {
                             onPictureInPictureChange(it)
-=======
+                            onInteraction()
+                        }
+                    )
+                }
                 // vc202 W2 note 3(d): hide/show the stage lyrics, beside
                 // the other player switches in the More sheet — where a
                 // player user looks for it. Persisted, so the choice
@@ -809,7 +808,6 @@ fun PlayerControls(
                         checked = lyricsVisible,
                         onCheckedChange = {
                             onLyricsVisibleChange(it)
->>>>>>> feat/vc202-w8-playerui
                             onInteraction()
                         }
                     )

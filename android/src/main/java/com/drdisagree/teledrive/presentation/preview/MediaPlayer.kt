@@ -1168,13 +1168,10 @@ fun MediaPlayer(
                 lyricsState = lyricsState,
                 backgroundPlayback = allowBackgroundPlayback,
                 onBackgroundPlaybackChange = onBackgroundPlaybackChange,
-<<<<<<< HEAD
                 pictureInPicture = allowPictureInPicture,
                 onPictureInPictureChange = onPictureInPictureChange,
-=======
                 lyricsVisible = lyricsVisible,
                 onLyricsVisibleChange = onLyricsVisibleChange,
->>>>>>> feat/vc202-w8-playerui
                 onAudioControlsBandChanged = { audioControlsBand = it }
             )
         }
