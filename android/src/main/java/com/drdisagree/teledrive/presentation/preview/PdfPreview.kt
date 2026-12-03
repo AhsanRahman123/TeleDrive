@@ -8,7 +8,10 @@ import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -19,19 +22,11 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -48,18 +43,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
-import com.drdisagree.teledrive.presentation.common.add
 import com.drdisagree.teledrive.presentation.components.ErrorState
 import com.drdisagree.teledrive.presentation.components.LoadingState
 import com.drdisagree.teledrive.resources.Res
@@ -69,11 +68,15 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.stringResource
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 
 /**
  * Rendering is serialized because PdfRenderer is not thread-safe.
@@ -113,24 +116,51 @@ import org.jetbrains.compose.resources.stringResource
  * spends raw per-event ratios, applies steps through a one-event
  * holdback (PdfStepHoldback) so release still cannot move the view,
  * and gates settle publication on no gesture being in flight.
+ *
+ * vc202 (report 79 notes 4 + 11 — Drive is the target): vc201 fixed
+ * the event math and his phone still failed the feel, so the
+ * ARCHITECTURE changed, not the constants. The old stack scaled the
+ * whole LazyColumn as one centre-origin graphicsLayer: every page
+ * shared one transform, the offset clamp was a viewport-only bound
+ * that knew nothing about the document, the column's own scroll
+ * position was a second, hidden offset under the layer, and a
+ * mid-gesture settle swap replaced tiles under a moving layer
+ * (the ghost/double image in his comparison recording). Drive's
+ * viewer (study: TileBoard/ZoomView in the Drive APK, plus the
+ * AndroidX PdfView it also embeds) is a single zoomable viewport
+ * over the document: one scale + one content-space offset, pages
+ * composited per page under that transform, tiles refined per
+ * zoom level after the gesture ends. This viewer is now the same
+ * shape: [pdfContentLayout] gives every page a content-space rect,
+ * [pdfViewportStep] moves ONE scale/offset pair in content
+ * coordinates with the centroid as the fixed point, and
+ * [pdfClampViewportOffset] clamps that offset against the CONTENT
+ * bounds — the document can never be panned or flung off-screen,
+ * because there is no second scroll offset left to lose it in.
+ * Only pages intersecting the viewport are composed (manual
+ * virtualisation from the dimensions pre-pass), each drawn with
+ * its own draw-phase graphicsLayer, so a pinch frame is still a
+ * pure transform of existing bitmaps — no re-layout, no re-render
+ * in motion — and the settled hi-res tile swap (unchanged vc191
+ * pipeline) still lands only in gesture-free quiet.
  */
 @Composable
 fun PdfPreview(path: String, modifier: Modifier = Modifier) {
-    val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    // vc186 A7: plain snapshot state, not Animatable. The gesture handler
-    // writes these directly (no coroutine launched per pointer event, no
-    // MutatorMutex contention between competing snapTo calls), and they are
-    // read only inside the LazyColumn's graphicsLayer lambda below, so a
-    // pinch frame invalidates the draw phase only — the same transform-only
-    // update path the image viewer's zoom uses. The old code launched two
-    // coroutines per transform event to snapTo Animatable values.
+    // vc202: ONE scale + ONE content-space offset for the whole
+    // document (see the file header). Plain snapshot state, read
+    // inside each visible page's graphicsLayer lambda (draw phase
+    // only), so a pinch frame invalidates no layout and no page
+    // recomposition — the transform-only motion path is preserved,
+    // but it now transforms per page about the content origin
+    // instead of scaling a scrolling column about its centre.
     var scale by remember(path) { mutableFloatStateOf(1f) }
     var offset by remember(path) { mutableStateOf(Offset.Zero) }
-    // vc200 Item 4: true while a two-pointer gesture is in flight in
-    // the transform handler below; the LazyColumn's scroll is locked
-    // for exactly that window (see pdfGestureStep's doc).
-    var pinchActive by remember(path) { mutableStateOf(false) }
+    // vc202: true while any pointer gesture is in flight in the
+    // transform handler below; the settle detector publishes only
+    // in gesture-free quiet (the vc201 pinchActive gate, widened to
+    // every gesture because pan/scroll is now this handler's too).
+    var gestureActive by remember(path) { mutableStateOf(false) }
     var viewport by remember(path) { mutableStateOf(IntSize.Zero) }
     val rendererState = remember(path) { mutableStateOf<PdfRenderer?>(null) }
     val renderMutex = remember(path) { Mutex() }
@@ -207,10 +237,11 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
 
     // vc188 Note 11 (cold scroll): page dimensions are read in one cheap
     // mutex-guarded pass at open (openPage + width/height only, NO
-    // rendering), so an unrendered page's placeholder can use the page's
-    // real aspect ratio instead of the fixed 0.7 guess. With the guess,
-    // every page resized when its bitmap landed and the LazyColumn shifts
-    // above the viewport ate the user's first swipes.
+    // rendering). vc202: these dimensions are now load-bearing for the
+    // whole viewer — [pdfContentLayout] turns them into the document's
+    // content-space page rects, and until they land the viewer shows
+    // the loading state instead of placeholders (a page whose rect is
+    // unknown cannot be placed in a zoomable viewport at all).
     val pageSizes by produceState<List<IntSize>?>(initialValue = null, renderer) {
         value = withContext(Dispatchers.IO) {
             renderMutex.withLock {
@@ -225,89 +256,106 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
         }
     }
 
-    // vc189 Note 11: settle detector. While a pinch or scroll is in
-    // motion this only resets its own timer (collectLatest cancels the
-    // pending delay on every emission) — zero renders are triggered in
-    // motion, so the gesture path stays bit-for-bit the vc188 one. Only
-    // after scale/offset/scroll have all been quiet for
-    // PDF_SETTLE_DELAY_MS does it publish the settled bucket plus, per
-    // visible page, the visible-region spec for pages whose hi-res plan
-    // exceeds the full-page cap.
+    val density = LocalDensity.current
+    val topPadPx = with(density) { (PreviewTopBarHeight + 8.dp).toPx() }.toInt()
+    val spacingPx = with(density) { 8.dp.toPx() }.toInt()
+    val layout = if (pageSizes != null && viewport.width > 0) {
+        pdfContentLayout(
+            pageSizes = pageSizes!!,
+            contentWidth = viewport.width,
+            topPadPx = topPadPx,
+            spacingPx = spacingPx,
+            bottomPadPx = spacingPx
+        )
+    } else {
+        null
+    }
+    val currentLayout = rememberUpdatedState(layout)
+    val currentViewport = rememberUpdatedState(viewport)
+
+    // vc189 Note 11: settle detector, vc202 form. While a gesture is
+    // in motion this only resets its own timer (collectLatest cancels
+    // the pending delay on every emission) — zero renders are
+    // triggered in motion. Only after scale/offset have been quiet
+    // for PDF_SETTLE_DELAY_MS with no gesture in flight does it
+    // publish the settled bucket plus, per visible page, the
+    // visible-region spec for pages whose hi-res plan exceeds the
+    // full-page cap. The vc201 lesson is kept: publication requires
+    // gesture-free quiet, so a hi-res tile set can never swap in
+    // under a moving transform (the ghosting in his recording).
     LaunchedEffect(path) {
-        // vc201: pinchActive is part of the observed signals and a
-        // publication additionally requires it to still be false after
-        // the delay. Before vc201 the detector measured only STATE
-        // quiet (scale/offset/scroll unchanged for the delay) — and a
-        // transform the vc200 filters had frozen mid-gesture (deadband
-        // eating the motion, offset clamped at an edge) counted as
-        // "settled" while the fingers were still down, so a heavy
-        // tiled hi-res render could start mid-pinch, saturate the
-        // device into the next gesture, and swap stale-bucket tiles
-        // in under a moving layer (the ghosting in his recording).
-        // Now a gesture start cancels any pending publication, and
-        // the quiet window only begins when the gesture has ended.
-        snapshotFlow { Triple(scale, offset, listState.isScrollInProgress) to pinchActive }
-            .collectLatest { (_, gestureActive) ->
+        snapshotFlow { Triple(scale, offset, gestureActive) }
+            .collectLatest { (_, _, active) ->
                 delay(PDF_SETTLE_DELAY_MS)
-                if (gestureActive || pinchActive) return@collectLatest
+                if (active || gestureActive) return@collectLatest
+                val lay = currentLayout.value ?: return@collectLatest
+                val vp = currentViewport.value
+                if (vp.width <= 0 || vp.height <= 0) return@collectLatest
                 val bucket = pdfZoomBucketTenths(scale)
                 val regions: Map<Int, PdfRegionSpec?> = if (bucket <= 0) {
                     emptyMap()
                 } else {
-                    val info = listState.layoutInfo
-                    info.visibleItemsInfo.associate { item ->
-                        val pointSize = pageSizes?.getOrNull(item.index)
-                        val plan = pointSize?.let {
-                            pdfHiResPlan(it.width, it.height, bucket)
+                    pdfVisiblePageIndices(lay, scale, offset, vp, overscan = 0)
+                        .associate { pageIndex ->
+                            val pointSize = pageSizes?.getOrNull(pageIndex)
+                            val plan = pointSize?.let {
+                                pdfHiResPlan(it.width, it.height, bucket)
+                            }
+                            pageIndex to if (plan?.kind == PdfRenderKind.VISIBLE_REGION) {
+                                pdfVisibleRegionViewport(
+                                    viewport = vp,
+                                    scale = scale,
+                                    offset = offset,
+                                    pageLeft = lay.lefts[pageIndex],
+                                    pageTop = lay.tops[pageIndex],
+                                    pageWidth = lay.widths[pageIndex],
+                                    pageHeight = lay.heights[pageIndex]
+                                )
+                            } else {
+                                null
+                            }
                         }
-                        item.index to if (plan?.kind == PdfRenderKind.VISIBLE_REGION) {
-                            pdfVisibleRegion(
-                                viewportWidth = info.viewportSize.width,
-                                viewportHeight = info.viewportSize.height,
-                                scale = scale,
-                                offsetX = offset.x,
-                                offsetY = offset.y,
-                                // LazyListItemInfo exposes only main-axis
-                                // values: offset/size are single Ints (the
-                                // item's top / height in this LazyColumn).
-                                // Pages are fillMaxWidth, so the item's left
-                                // is 0 and its width is the viewport width.
-                                itemLeft = 0,
-                                itemTop = item.offset,
-                                itemWidth = info.viewportSize.width,
-                                itemHeight = item.size
-                            )
-                        } else {
-                            null
-                        }
-                    }
                 }
                 val next = PdfSettledZoom(bucketTenths = bucket, regions = regions)
                 if (next != settled) settled = next
             }
     }
 
+    if (layout == null) {
+        LoadingState(modifier = modifier)
+        return
+    }
+    val contentSize = IntSize(layout.contentWidth, layout.contentHeight)
+    var flingJob by remember(path) { mutableStateOf<Job?>(null) }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { viewport = it }
+            .clipToBounds()
             .pointerInput(path) {
                 detectTapGestures(
                     onDoubleTap = { tapOffset ->
+                        flingJob?.cancel()
                         val zoomedIn = scale > 1f
                         val target = if (zoomedIn) 1f else DOUBLE_TAP_SCALE
-                        val focus = if (zoomedIn) {
-                            Offset.Zero
+                        // vc202: the double tap uses the same
+                        // content-space anchor math as the pinch —
+                        // the tapped content point stays under the
+                        // tap (zoom-in), zoom-out re-anchors on the
+                        // viewport centre, and the result is clamped
+                        // against the content bounds like any step.
+                        val anchor = if (zoomedIn) {
+                            Offset(viewport.width / 2f, viewport.height / 2f)
                         } else {
-                            clampPdfOffset(
-                                Offset(
-                                    (viewport.width / 2f - tapOffset.x) * (target - 1f),
-                                    (viewport.height / 2f - tapOffset.y) * (target - 1f)
-                                ),
-                                target,
-                                viewport
-                            )
+                            tapOffset
                         }
+                        val focus = pdfClampViewportOffset(
+                            pdfAnchoredOffset(offset, scale, target, anchor, Offset.Zero),
+                            target,
+                            contentSize,
+                            viewport
+                        )
                         val startScale = scale
                         val startOffset = offset
                         scope.launch {
@@ -331,155 +379,181 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                     }
                 )
             }
-            // vc186 A8: NOT detectTransformGestures. That detector consumes
-            // every position change once past touch slop — including a plain
-            // single-finger horizontal swipe at scale 1, where the pan it
-            // reports is discarded (offset stays Zero). The pager's swipe was
-            // eaten here and the viewer was trapped on the PDF page. This
-            // handler consumes a change only when the transform actually
-            // spends it:
-            //  - two or more pointers (a real pinch), or
-            //  - zoomed in past 1x and the zoom/pan really moves the layer
-            //    (a pan already clamped at the page edge does NOT consume,
-            //    so a swipe at the edge still escapes to the pager).
-            // Anything else is left unconsumed for the LazyColumn (vertical
-            // page scroll) and the pager (horizontal file switching), exactly
-            // like the text viewer's pinch handler.
-            // vc188 Note 11: an event whose pressed-pointer count changed
-            // (a finger landing/leaving) is a transition event — it is
-            // spent by nobody and falls through like an unspent drag. On
-            // the 2→1 transition the centroid teleports to the remaining
-            // finger, and feeding that teleport to calculatePan slammed
-            // the offset into its clamp in one step: the "sticky pan".
+            // vc186 A8 arbitration, kept: this handler consumes a
+            // change only when the transform actually spends it —
+            // two or more pointers (a real pinch), or a drag the
+            // transform really moves with. A horizontal swipe at
+            // scale 1 moves nothing (the content is exactly
+            // viewport-wide, so X is locked) and a drag already
+            // clamped at the document edge moves nothing; both are
+            // left unconsumed for the pager (horizontal file
+            // switching). Vertical drags at any scale ARE the scroll
+            // now — there is no LazyColumn left to hand them to.
+            // vc188 Note 11: a pointer-count transition event is
+            // spent by nobody (see pdfViewportStep).
             .pointerInput(path) {
                 awaitEachGesture {
-                    // vc200 Item 4: Initial pass. Pointer events travel
-                    // root-to-leaf in the Initial pass and leaf-to-root
-                    // in the Main pass, and the LazyColumn's scrollable
-                    // spends drags in the Main pass — so in the old
-                    // Main-pass handler the column had ALREADY scrolled
-                    // (moving the content under the layer) before this
-                    // handler could consume a pinch event, which broke
-                    // the anchor formula's fixed point and built up the
-                    // scroll velocity whose release fling snapped the
-                    // view. In the Initial pass a spent pinch event is
-                    // consumed before the column ever sees it; an
-                    // unspent event is left unconsumed and reaches the
-                    // column / pager exactly as before (A8 arbitration).
+                    // vc200 Item 4: Initial pass, kept — a spent event
+                    // is consumed before any other Main-pass consumer
+                    // can move content under the transform.
                     awaitFirstDown(
                         requireUnconsumed = false,
                         PointerEventPass.Initial
                     )
-                    // vc188 Note 11: the step math (transition guard,
-                    // centroid anchoring, clamp, A8 spend rule) is the pure
-                    // pdfGestureStep below; this loop only collects events
-                    // and applies a step the transform actually spends.
+                    flingJob?.cancel()
+                    gestureActive = true
                     var prevPressedCount = 0
                     // vc201: steps are applied through the one-event
                     // holdback (PdfStepHoldback) — a step lands when
                     // the next non-transition event releases it; a
                     // transition or the gesture's end discards the
                     // held step, so the lift-off artefact event can
-                    // never move the view and no genuine travel is
-                    // taxed (the vc200 deadband/clamp did both badly).
+                    // never move the view.
                     val holdback = PdfStepHoldback()
+                    val velocityTracker = VelocityTracker()
                     try {
-                    var event = awaitPointerEvent(PointerEventPass.Initial)
-                    while (event.changes.any { it.pressed }) {
-                        val pressed = event.changes.filter { it.pressed }
-                        if (pressed.size >= 2) pinchActive = true
-                        if (pressed.size != prevPressedCount) {
-                            // Transition event: spent by nobody (the
-                            // vc188 guard inside pdfGestureStep agrees)
-                            // — and whatever step was held was computed
-                            // from the artefact-prone event right before
-                            // this transition, so it is discarded
-                            // unapplied instead of released.
-                            holdback.discard()
-                        } else {
-                            val rawCentroid = event.calculateCentroid(useCurrent = true)
-                            val centroid = if (rawCentroid.isSpecified) {
-                                rawCentroid
+                        var event = awaitPointerEvent(PointerEventPass.Initial)
+                        while (event.changes.any { it.pressed }) {
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size != prevPressedCount) {
+                                holdback.discard()
+                                velocityTracker.resetTracking()
                             } else {
-                                Offset(viewport.width / 2f, viewport.height / 2f)
+                                val rawCentroid = event.calculateCentroid(useCurrent = true)
+                                val centroid = if (rawCentroid.isSpecified) {
+                                    rawCentroid
+                                } else {
+                                    Offset(viewport.width / 2f, viewport.height / 2f)
+                                }
+                                if (pressed.size == 1) {
+                                    velocityTracker.addPosition(
+                                        event.changes.first().uptimeMillis,
+                                        centroid
+                                    )
+                                }
+                                val held = holdback.pending
+                                val step = pdfViewportStep(
+                                    scale = held?.scale ?: scale,
+                                    offset = held?.offset ?: offset,
+                                    event = PinchEvent(
+                                        pressedCount = pressed.size,
+                                        prevPressedCount = prevPressedCount,
+                                        zoom = event.calculateZoom(),
+                                        pan = event.calculatePan(),
+                                        centroid = centroid
+                                    ),
+                                    viewport = viewport,
+                                    contentSize = contentSize
+                                )
+                                val released = holdback.rotate(step)
+                                if (released != null) {
+                                    scale = released.scale
+                                    offset = released.offset
+                                }
+                                if (step.spendsDrag && pressed.any { !it.isConsumed }) {
+                                    event.changes.forEach { it.consume() }
+                                }
                             }
-                            // The step is computed from the held
-                            // step's absolute result when one is held
-                            // (that IS the state it will land on), so
-                            // holding a step changes WHEN it applies,
-                            // never WHAT the stream composes to.
-                            val held = holdback.pending
-                            val step = pdfGestureStep(
-                                scale = held?.scale ?: scale,
-                                offset = held?.offset ?: offset,
-                                event = PinchEvent(
-                                    pressedCount = pressed.size,
-                                    prevPressedCount = prevPressedCount,
-                                    zoom = event.calculateZoom(),
-                                    pan = event.calculatePan(),
-                                    centroid = centroid
-                                ),
-                                viewport = viewport
+                            prevPressedCount = pressed.size
+                            event = awaitPointerEvent(PointerEventPass.Initial)
+                        }
+                    } finally {
+                        gestureActive = false
+                    }
+                    // Fling: a released single-finger drag keeps its
+                    // velocity as a decaying pan over the same clamped
+                    // offset — the document's page motion at lift-off,
+                    // with the content-bounds clamp applied per frame
+                    // so the fling dies AT the edge, never past it.
+                    val velocity = velocityTracker.calculateVelocity()
+                    if (prevPressedCount == 1 &&
+                        (abs(velocity.x) > PDF_FLING_MIN_VELOCITY ||
+                            abs(velocity.y) > PDF_FLING_MIN_VELOCITY)
+                    ) {
+                        val startOffset = offset
+                        flingJob = scope.launch {
+                            val state = AnimationState(
+                                typeConverter = Offset.VectorConverter,
+                                initialValue = startOffset,
+                                initialVelocityValue = Offset(velocity.x, velocity.y)
                             )
-                            val released = holdback.rotate(step)
-                            if (released != null) {
-                                scale = released.scale
-                                offset = released.offset
-                            }
-                            if (step.spendsDrag && pressed.any { !it.isConsumed }) {
-                                event.changes.forEach { it.consume() }
+                            var last = startOffset
+                            state.animateDecay(exponentialDecay()) {
+                                val clamped = pdfClampViewportOffset(
+                                    value, scale, contentSize, viewport
+                                )
+                                if (clamped == last && value != last) {
+                                    cancelAnimation()
+                                }
+                                last = clamped
+                                offset = clamped
                             }
                         }
-                        prevPressedCount = pressed.size
-                        event = awaitPointerEvent(PointerEventPass.Initial)
-                    }
-                    } finally {
-                        // Even on cancellation (pager arbitration stole
-                        // the gesture) the scroll lock must not stick.
-                        pinchActive = false
                     }
                 }
             }
     ) {
-        LazyColumn(
-            state = listState,
-            // vc200 Item 4: no column scroll while a pinch is active —
-            // the scroll is what moved content under the layer mid-pinch
-            // (broken anchor) and what flung the page away on release.
-            userScrollEnabled = !pinchActive,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
+        // Windowed composition: only pages intersecting the visible
+        // content window (plus one page of overscan each way) are
+        // composed, each under its own draw-phase graphicsLayer —
+        // translation = offset + the page's content position scaled
+        // about the content origin (transformOrigin 0,0), so the
+        // composed pages move as one document while a pinch frame
+        // stays a pure GPU transform of existing bitmaps.
+        val visible = pdfVisiblePageIndices(layout, scale, offset, viewport, overscan = 1)
+        for (pageIndex in visible) {
+            val pageTop = layout.tops[pageIndex]
+            val pageWidth = layout.widths[pageIndex]
+            val pageHeight = layout.heights[pageIndex]
+            PdfPage(
+                renderer = renderer,
+                renderMutex = renderMutex,
+                pageCache = pageCache,
+                hiResCache = hiResCache,
+                displayedKeys = displayedKeys,
+                knownSize = pageSizes?.getOrNull(pageIndex),
+                pageIndex = pageIndex,
+                settledBucketTenths = if (pageIndex in settled.regions) {
+                    settled.bucketTenths
+                } else {
+                    0
                 },
-            contentPadding = WindowInsets.systemBars
-                .asPaddingValues()
-                .add(top = PreviewTopBarHeight + 8.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            items(count = renderer.pageCount, key = { it }) { pageIndex ->
-                PdfPage(
-                    renderer = renderer,
-                    renderMutex = renderMutex,
-                    pageCache = pageCache,
-                    hiResCache = hiResCache,
-                    displayedKeys = displayedKeys,
-                    knownSize = pageSizes?.getOrNull(pageIndex),
-                    pageIndex = pageIndex,
-                    settledBucketTenths = if (pageIndex in settled.regions) {
-                        settled.bucketTenths
-                    } else {
-                        0
-                    },
-                    settledRegion = settled.regions[pageIndex],
-                    onJumpToPage = { target ->
-                        scope.launch { listState.animateScrollToItem(target) }
+                settledRegion = settled.regions[pageIndex],
+                onJumpToPage = { target ->
+                    val lay = currentLayout.value
+                    if (lay != null && target in lay.tops.indices) {
+                        flingJob?.cancel()
+                        val dest = pdfClampViewportOffset(
+                            Offset(offset.x, -lay.tops[target] * scale),
+                            scale,
+                            IntSize(lay.contentWidth, lay.contentHeight),
+                            viewport
+                        )
+                        scope.launch {
+                            animate(
+                                Offset.VectorConverter,
+                                offset,
+                                dest,
+                                Offset.Zero,
+                                animationSpec = tween(ZOOM_ANIMATION_MS)
+                            ) { value, _ -> offset = value }
+                        }
                     }
-                )
-            }
+                },
+                pageModifier = Modifier
+                    .offset { IntOffset(0, pageTop) }
+                    .size(
+                        width = with(density) { pageWidth.toDp() },
+                        height = with(density) { pageHeight.toDp() }
+                    )
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin(0f, 0f)
+                        translationX = offset.x
+                        translationY = offset.y + pageTop * (scale - 1f)
+                    }
+            )
         }
     }
 }
@@ -495,7 +569,8 @@ private fun PdfPage(
     pageIndex: Int,
     settledBucketTenths: Int,
     settledRegion: PdfRegionSpec?,
-    onJumpToPage: (Int) -> Unit
+    onJumpToPage: (Int) -> Unit,
+    pageModifier: Modifier
 ) {
     val uriHandler = LocalUriHandler.current
     // vc188 Note 11: a cache hit (the page was rendered recently and has
@@ -613,22 +688,15 @@ private fun PdfPage(
 
     val page = rendered
     if (page == null) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(
-                    pdfPlaceholderRatio(knownSize?.width ?: 0, knownSize?.height ?: 0)
-                )
-        )
+        // vc202: the parent viewport owns this page's rect (its size
+        // comes from the dimensions pre-pass, not the bitmap), so an
+        // unrendered page is simply its blank rect — no aspect-ratio
+        // placeholder math, and no layout shift when the bitmap lands.
+        Box(modifier = pageModifier)
         return
     }
 
-    val ratio = page.bitmap.width.toFloat() / page.bitmap.height
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(ratio)
-    ) {
+    BoxWithConstraints(modifier = pageModifier) {
         // vc189 Note 11: the displayed bitmap is the settled hi-res
         // render when one is ready, the base render otherwise — one
         // recomposition swap, never a blank. A region render covers
@@ -858,165 +926,244 @@ internal data class PdfGestureStep(
 )
 
 /**
- * vc188 Note 11 — one step of the PDF gesture handler, as a pure function
- * (the handler in PdfPreview only collects events and applies a step whose
- * [PdfGestureStep.spendsDrag] is true).
- *
- * Two changes over the vc186 A8 inline math, both upstream of the spend
- * rule so the A8 arbitration shape is untouched:
- *  - a pointer-count TRANSITION event (a finger landing or leaving,
- *    pressedCount != prevPressedCount) contributes no zoom and no pan and
- *    spends nothing. On the 2→1 transition calculatePan reports the
- *    centroid's teleport to the remaining finger as a pan; adding it
- *    slammed the offset into its clamp in one step — the sticky pan.
- *  - the pan is CENTROID-ANCHORED via [anchoredPanOffset] (the same
- *    fixed-point formula as the text pinch, and the same equation the
- *    double-tap handler below already uses), then clamped by the
- *    unchanged [clampPdfOffset]. Before this, pinch scaled about the
- *    LazyColumn's centre and the content drifted from the fingers.
- *
- * The spend rule itself is vc186 A8 verbatim: two or more pointers, or a
- * zoomed drag the transform really moves with — a scale-1 swipe and a pan
- * already clamped at the edge spend nothing and escape to the pager.
- *
- * vc200 Item 4: the event's zoom passes through [pdfEventZoom] first,
- * and the anchor formula's fixed point is stated in LAYER
- * space: it holds only while the layer's content does not move under
- * the layer mid-gesture. The LazyColumn's own scroll does exactly
- * that, so the handler now runs in the Initial pointer pass (it sees
- * — and, when the step spends, consumes — each event before the
- * column's Main-pass scrollable can spend it) and locks the column's
- * scroll while a pinch is active; with the column still, the layer
- * point under the centroid is the content point under the centroid
- * and the anchor holds. The column's scroll/fling was also the
- * off-screen path: [clampPdfOffset]'s bound is exact for the layer
- * (the layer IS viewport-sized; its overflow at scale s is
- * viewport x (s-1)/2 per axis regardless of how tall the column's
- * content is), but the column itself could scroll/fling the zoomed
- * page away underneath the clamped layer.
+ * vc202 — the document's content-space layout: every page's rect in
+ * unscaled content coordinates. Pages are laid out at the viewport's
+ * width (the fillMaxWidth posture every version of this viewer has
+ * used), stacked with [spacingPx] between them under a [topPadPx]
+ * head and a [bottomPadPx] tail. [lefts] is always 0 today (pages
+ * are exactly content-wide) but is carried explicitly so the region
+ * math never assumes it.
  */
-internal fun pdfGestureStep(
+internal data class PdfContentLayout(
+    val contentWidth: Int,
+    val contentHeight: Int,
+    val lefts: List<Int>,
+    val tops: List<Int>,
+    val widths: List<Int>,
+    val heights: List<Int>
+)
+
+internal fun pdfContentLayout(
+    pageSizes: List<IntSize>,
+    contentWidth: Int,
+    topPadPx: Int,
+    spacingPx: Int,
+    bottomPadPx: Int
+): PdfContentLayout {
+    val lefts = ArrayList<Int>(pageSizes.size)
+    val tops = ArrayList<Int>(pageSizes.size)
+    val widths = ArrayList<Int>(pageSizes.size)
+    val heights = ArrayList<Int>(pageSizes.size)
+    var y = topPadPx
+    pageSizes.forEachIndexed { index, size ->
+        val height = if (size.width > 0 && size.height > 0 && contentWidth > 0) {
+            (contentWidth.toLong() * size.height / size.width).toInt().coerceAtLeast(1)
+        } else {
+            // Degenerate dimensions: fall back to the placeholder
+            // ratio so the page still owns a sane rect.
+            (contentWidth / pdfPlaceholderRatio(0, 0)).toInt().coerceAtLeast(1)
+        }
+        lefts += 0
+        tops += y
+        widths += contentWidth
+        heights += height
+        y += height
+        if (index != pageSizes.lastIndex) y += spacingPx
+    }
+    return PdfContentLayout(
+        contentWidth = contentWidth,
+        contentHeight = y + bottomPadPx,
+        lefts = lefts,
+        tops = tops,
+        widths = widths,
+        heights = heights
+    )
+}
+
+/**
+ * vc202 — clamp a content-space [offset] (the translation of the
+ * content's origin in viewport pixels) so the scaled content always
+ * covers the viewport on any axis where it is larger, and is
+ * CENTRED on any axis where it is smaller. This is the "page can
+ * never be lost" contract stated as one function: for every scale,
+ * every reachable offset keeps the viewport intersecting the
+ * content, and an axis whose content fits cannot drift at all.
+ * Replaces vc188's clampPdfOffset, whose bound was exact only for a
+ * viewport-sized layer scaled about its centre — the old model,
+ * where the LazyColumn underneath owned a second, unclamped scroll
+ * offset that could (and did) carry the page away.
+ */
+internal fun pdfClampViewportOffset(
+    target: Offset,
+    scale: Float,
+    contentSize: IntSize,
+    viewport: IntSize
+): Offset {
+    if (scale <= 0f || viewport.width <= 0 || viewport.height <= 0) return Offset.Zero
+    fun clampAxis(targetAxis: Float, contentAxis: Int, viewportAxis: Int): Float {
+        val scaled = contentAxis * scale
+        return if (scaled <= viewportAxis) {
+            (viewportAxis - scaled) / 2f
+        } else {
+            targetAxis.coerceIn(viewportAxis - scaled, 0f)
+        }
+    }
+    return Offset(
+        x = clampAxis(target.x, contentSize.width, viewport.width),
+        y = clampAxis(target.y, contentSize.height, viewport.height)
+    )
+}
+
+/**
+ * vc202 — the anchored offset for a scale change: the content point
+ * under [anchor] (a viewport-space point, normally the pinch
+ * centroid or the double-tap point) is the same content point after
+ * the change, plus [pan]. This is the fixed-point equation the whole
+ * viewer's feel rests on: content = (anchor - offset) / scale
+ * before, anchor - content * newScale + pan after.
+ */
+internal fun pdfAnchoredOffset(
+    offset: Offset,
+    scale: Float,
+    newScale: Float,
+    anchor: Offset,
+    pan: Offset
+): Offset {
+    if (scale <= 0f) return offset + pan
+    val ratio = newScale / scale
+    return Offset(
+        x = anchor.x - (anchor.x - offset.x) * ratio + pan.x,
+        y = anchor.y - (anchor.y - offset.y) * ratio + pan.y
+    )
+}
+
+/**
+ * vc202 — one step of the PDF gesture handler, as a pure function
+ * (the handler in PdfPreview only collects events and applies a
+ * step whose [PdfGestureStep.spendsDrag] is true).
+ *
+ * The step, in order:
+ *  - a pointer-count TRANSITION event (a finger landing or leaving)
+ *    contributes no zoom and no pan and spends nothing (vc188,
+ *    kept: on the 2→1 transition calculatePan reports the
+ *    centroid's teleport to the remaining finger as a pan);
+ *  - the event's zoom passes through [pdfEventZoom] (vc201 raw
+ *    ratios, kept) into [pdfZoomTarget]'s 1..6 range;
+ *  - the new offset is [pdfAnchoredOffset] about the event's
+ *    centroid — the content under the fingers stays under the
+ *    fingers, at every scale, in both axes, because pan and zoom
+ *    live in ONE content-space offset now (the old model split
+ *    vertical motion between this offset and the LazyColumn's
+ *    scroll, so the anchor only held while the column sat still);
+ *  - the offset is clamped by [pdfClampViewportOffset] against the
+ *    CONTENT bounds.
+ *
+ * The spend rule is vc186 A8 in the new coordinates: two or more
+ * pointers, or a drag the transform really moves with — a
+ * horizontal scale-1 swipe (X locked, content exactly
+ * viewport-wide) and a drag already clamped at the document edge
+ * spend nothing and escape to the pager.
+ */
+internal fun pdfViewportStep(
     scale: Float,
     offset: Offset,
     event: PinchEvent,
-    viewport: IntSize
+    viewport: IntSize,
+    contentSize: IntSize
 ): PdfGestureStep {
     if (event.pressedCount != event.prevPressedCount) {
         return PdfGestureStep(scale = scale, offset = offset, spendsDrag = false)
     }
     val zoom = pdfEventZoom(event.zoom)
     val target = pdfZoomTarget(scale, zoom)
-    val moved = if (target > 1f) {
-        val appliedZoom = if (scale > 0f) target / scale else 1f
-        val centre = Offset(viewport.width / 2f, viewport.height / 2f)
-        clampPdfOffset(
-            anchoredPanOffset(offset, event.centroid, centre, appliedZoom, event.pan),
-            target,
-            viewport
-        )
-    } else {
-        Offset.Zero
-    }
+    val moved = pdfClampViewportOffset(
+        pdfAnchoredOffset(offset, scale, target, event.centroid, event.pan),
+        target,
+        contentSize,
+        viewport
+    )
     val spendsDrag = event.pressedCount >= 2 ||
-        (target > 1f && (zoom != 1f || moved != offset))
+        (moved != offset && (target > 1f || event.pressedCount == 1))
     return PdfGestureStep(scale = target, offset = moved, spendsDrag = spendsDrag)
 }
 
-/** The scale one pinch step lands on, clamped to the viewer's range. */
-internal fun pdfZoomTarget(currentScale: Float, zoomChange: Float): Float =
-    (currentScale * zoomChange).coerceIn(1f, MAX_SCALE)
-
 /**
- * vc201 — the zoom ratio ONE pinch event spends: the raw
- * `calculateZoom()` ratio, sanitized only against degenerate values.
- *
- * vc200 Item 4 put two guards here (a log-space deadband and a 1.5x
- * per-event clamp), and his vc200 field test showed the cost: HUGE
- * zoom lag, the page trailing the fingers. The mechanism, proven from
- * how `calculateZoom()` is defined: each event's ratio is measured
- * against the PREVIOUS DELIVERED event's span, so an increment a
- * guard drops is gone permanently — the next event's ratio starts
- * from the new span and never repays it. A pinch's slow phases (the
- * start, the end, a deliberate careful zoom on a book page) produce
- * per-event ratios of ~0.1–0.3% at 60–120 delivered events a second —
- * exactly the deadband's range — so a large share of the fingers'
- * travel was discarded and the view stopped short and late. The
- * clamp bit the same way whenever the main thread was loaded and
- * Android coalesced touch samples into fewer, larger events: under
- * load the zoom fell further behind, which is when he felt it most.
- *
- * Both guards are therefore REMOVED. What the guards were protecting
- * against is covered elsewhere, without taxing genuine travel:
- *  - the first-event span inflation and the land/lift teleports are
- *    transition events, no-ops since vc188 (pressedCount guard in
- *    [pdfGestureStep]);
- *  - symmetric span jitter under raw accumulation is a bounded
- *    random walk around the true scale, not the vc194 race (that
- *    race was the transition artefacts above);
- *  - the lift-off span plunge in the last two-finger event is held
- *    back by [PdfStepHoldback] and discarded at the transition, so
- *    release still cannot move the view — exactly, not boundedly.
- *
- * Only a degenerate ratio (zero/negative — a broken span report)
- * still spends nothing instead of poisoning the scale.
+ * vc202 — the pages whose content rects intersect the visible
+ * window, widened by [overscan] pages on each side. The visible
+ * window in content coordinates is the viewport mapped back through
+ * the transform: [(-offset)/scale, (viewport - offset)/scale].
  */
-internal fun pdfEventZoom(rawZoom: Float): Float {
-    if (rawZoom <= 0f) return 1f
-    return rawZoom
+internal fun pdfVisiblePageIndices(
+    layout: PdfContentLayout,
+    scale: Float,
+    offset: Offset,
+    viewport: IntSize,
+    overscan: Int
+): List<Int> {
+    if (scale <= 0f || viewport.width <= 0 || viewport.height <= 0) return emptyList()
+    val visibleTop = (-offset.y / scale).toInt()
+    val visibleBottom = ((viewport.height - offset.y) / scale).toInt()
+    val first = layout.tops.indexOfLast { it <= visibleTop }
+        .let { if (it < 0) 0 else it }
+    val last = layout.tops.indexOfFirst { it >= visibleBottom }
+        .let { if (it < 0) layout.tops.lastIndex else (it - 1).coerceAtLeast(first) }
+    val from = (first - overscan).coerceAtLeast(0)
+    val to = (last + overscan).coerceAtMost(layout.tops.lastIndex)
+    return (from..to).toList()
 }
 
 /**
- * vc201 — the one-event holdback the PDF gesture handler applies its
- * steps through. A computed step is not applied when it is computed;
- * it is applied when the NEXT non-transition event arrives (that
- * event's arrival proves the step was genuine finger travel, and the
- * next step is then computed from the held step's absolute result,
- * so the composition is exact). A transition event (a finger landing
- * or leaving) or the end of the gesture discards the held step
- * unapplied.
- *
- * This is what lets [pdfEventZoom] spend raw ratios safely: the one
- * event whose ratio cannot be trusted is the last two-finger event
- * before a lift-off, whose measured span can plunge as the leaving
- * finger's contact patch collapses (the vc194 release snap). vc200
- * bounded that event with a per-event clamp — and bounded every
- * genuine fast event with it. The holdback instead identifies the
- * event by its position (it is the one immediately followed by a
- * transition or by the gesture's end) and drops exactly it. Cost: a
- * fixed one-event latency (one delivered event, ~a frame) instead of
- * a cumulative travel loss — the transform still follows the fingers
- * step for step, and release itself now changes nothing at all.
+ * vc202 — the region of one page that is on screen, as page
+ * fractions quantized to half-page steps (the same quantization
+ * contract as [pdfVisibleRegion], so region cache keys stay stable
+ * across small pans), computed in the viewport model's coordinates:
+ * screen = offset + scale * content. Degenerate inputs yield the
+ * full page.
  */
-internal class PdfStepHoldback {
-    /** The held step, computed but not yet applied. */
-    var pending: PdfGestureStep? = null
-        private set
-
-    /** Hold [step]; returns the previously held step, now safe to apply. */
-    fun rotate(step: PdfGestureStep): PdfGestureStep? {
-        val released = pending
-        pending = step
-        return released
+internal fun pdfVisibleRegionViewport(
+    viewport: IntSize,
+    scale: Float,
+    offset: Offset,
+    pageLeft: Int,
+    pageTop: Int,
+    pageWidth: Int,
+    pageHeight: Int
+): PdfRegionSpec {
+    val full = PdfRegionSpec(0f, 0f, 1f, 1f)
+    if (scale <= 0f || viewport.width <= 0 || viewport.height <= 0 ||
+        pageWidth <= 0 || pageHeight <= 0
+    ) {
+        return full
     }
-
-    /** Drop the held step unapplied (transition event / gesture end). */
-    fun discard() {
-        pending = null
+    val visibleLeft = -offset.x / scale
+    val visibleRight = (viewport.width - offset.x) / scale
+    val visibleTop = -offset.y / scale
+    val visibleBottom = (viewport.height - offset.y) / scale
+    var left = ((visibleLeft - pageLeft) / pageWidth).coerceIn(0f, 1f)
+    var right = ((visibleRight - pageLeft) / pageWidth).coerceIn(0f, 1f)
+    var top = ((visibleTop - pageTop) / pageHeight).coerceIn(0f, 1f)
+    var bottom = ((visibleBottom - pageTop) / pageHeight).coerceIn(0f, 1f)
+    left = floor(left * 2f) / 2f
+    top = floor(top * 2f) / 2f
+    right = ceil(right * 2f) / 2f
+    bottom = ceil(bottom * 2f) / 2f
+    if (right <= left) {
+        if (right < 1f) right += 0.5f else left -= 0.5f
     }
-}
-
-internal fun clampPdfOffset(target: Offset, scale: Float, viewport: IntSize): Offset {
-    // At (or below) 1x the layer cannot pan at all — return exact zero
-    // (a computed -0.0f bound would also fail Offset equality).
-    if (scale <= 1f) return Offset.Zero
-    val maxX = viewport.width * (scale - 1f) / 2f
-    val maxY = viewport.height * (scale - 1f) / 2f
-    return Offset(
-        x = target.x.coerceIn(-maxX, maxX),
-        y = target.y.coerceIn(-maxY, maxY)
+    if (bottom <= top) {
+        if (bottom < 1f) bottom += 0.5f else top -= 0.5f
+    }
+    return PdfRegionSpec(
+        left = left.coerceIn(0f, 1f),
+        top = top.coerceIn(0f, 1f),
+        right = right.coerceIn(0f, 1f),
+        bottom = bottom.coerceIn(0f, 1f)
     )
 }
 
 private const val MAX_SCALE = 6f
+
+/** vc202: fling starts only above this release velocity (px/s). */
+private const val PDF_FLING_MIN_VELOCITY = 50f
 private const val DOUBLE_TAP_SCALE = 2.5f
 private const val ZOOM_ANIMATION_MS = 250
