@@ -318,6 +318,125 @@ class PipPolicyTest {
         )
     }
 
+    // --- vc206 (report 87 note 2): the published-params table. For
+    // every orientation class, publishedSize (displayed size composed
+    // with the legal-band clamp — the exact composition the publish
+    // path performs) must (a) equal the intended mapping and
+    // (b) lie inside the system's legal band 1:2.39 .. 2.39:1.
+    // A 9:16 portrait video is NOT out of band: 0.5625 sits between
+    // 0.4184 and 2.39, so it publishes unclamped — the platform
+    // legally allows a true 9:16 PiP window. Only content taller
+    // than 1:2.39 clamps, to the closest legal 100x239.
+    // PLANTED FAILURE: dropping the rotation swap in displayedSize
+    // reddens the rotated rows; widening the clamp band (e.g. to
+    // 1:3) reddens the extreme rows and the in-band sweep. ---
+
+    @Test
+    fun `published size equals the intended mapping across orientations`() {
+        // Landscape, unclamped.
+        assertEquals(1920 to 1080, PipAspectRatio.publishedSize(1920, 1080, 1f, 0))
+        assertEquals(2560 to 1080, PipAspectRatio.publishedSize(2560, 1080, 1f, 0))
+        // Portrait 9:16, coded portrait and coded-landscape-rotated:
+        // the SAME published portrait ratio, unclamped.
+        assertEquals(1080 to 1920, PipAspectRatio.publishedSize(1080, 1920, 1f, 0))
+        assertEquals(1080 to 1920, PipAspectRatio.publishedSize(1920, 1080, 1f, 90))
+        assertEquals(1080 to 1920, PipAspectRatio.publishedSize(1920, 1080, 1f, 270))
+        assertEquals(720 to 1280, PipAspectRatio.publishedSize(720, 1280, 1f, 0))
+        // Square-ish and mild portrait, unclamped.
+        assertEquals(1080 to 1080, PipAspectRatio.publishedSize(1080, 1080, 1f, 0))
+        assertEquals(1080 to 1350, PipAspectRatio.publishedSize(1080, 1350, 1f, 0))
+        // Tall but still in band: 9:21 (0.4286) and 1080x2560
+        // (0.4219) both exceed 1:2.39 = 0.4184, so no clamp.
+        assertEquals(1080 to 2520, PipAspectRatio.publishedSize(1080, 2520, 1f, 0))
+        assertEquals(1080 to 2560, PipAspectRatio.publishedSize(1080, 2560, 1f, 0))
+        // Beyond the band: closest legal ratio, both directions.
+        assertEquals(100 to 239, PipAspectRatio.publishedSize(1000, 3840, 1f, 0))
+        assertEquals(100 to 239, PipAspectRatio.publishedSize(1080, 3000, 1f, 0))
+        assertEquals(239 to 100, PipAspectRatio.publishedSize(3840, 1000, 1f, 0))
+        // Anamorphic portrait: PAR applies before the rotation swap.
+        assertEquals(1080 to 1920, PipAspectRatio.publishedSize(1440, 1080, 4f / 3f, 90))
+        // No size, no ratio.
+        assertNull(PipAspectRatio.publishedSize(0, 1080, 1f, 0))
+        assertNull(PipAspectRatio.publishedSize(1920, 0, 1f, 90))
+    }
+
+    @Test
+    fun `published size is always inside the legal band`() {
+        val sizes = listOf(
+            320 to 240, 640 to 480, 720 to 1280, 1080 to 1920, 1920 to 1080,
+            1080 to 1080, 1440 to 1080, 2560 to 1080, 1080 to 2560,
+            1000 to 3840, 3840 to 1000, 480 to 854, 1080 to 2400, 720 to 720
+        )
+        for ((w, h) in sizes) {
+            for (rotation in listOf(0, 90, 180, 270)) {
+                val published = PipAspectRatio.publishedSize(w, h, 1f, rotation)!!
+                assertTrue(
+                    "published $published for ${w}x$h rot=$rotation must be in the legal band",
+                    PipAspectRatio.isInLegalBand(published)
+                )
+            }
+        }
+        // The band edges themselves are legal; just outside is not
+        // a publishable value (publishedSize never produces it —
+        // the clamp rows above pin the mapping onto the edge).
+        assertTrue(PipAspectRatio.isInLegalBand(100 to 239))
+        assertTrue(PipAspectRatio.isInLegalBand(239 to 100))
+        assertFalse(PipAspectRatio.isInLegalBand(100 to 240))
+        assertFalse(PipAspectRatio.isInLegalBand(240 to 100))
+        assertFalse(PipAspectRatio.isInLegalBand(0 to 100))
+    }
+
+    // --- vc206: the in-PiP ratio freeze. While PiP is up, a genuine
+    // ratio change (the portrait rotation/PAR flip) is frozen — the
+    // entry ratio stays published and the change flushes on exit.
+    // Outside PiP, or when the value is the same ratio at another
+    // coded size, nothing is frozen. PLANTED FAILURE: returning
+    // false unconditionally (the vc205 behaviour of publishing a
+    // genuine change live) reddens the first two assertions. ---
+
+    @Test
+    fun `ratio change is frozen only while in pip`() {
+        // The vc205 portrait field case: PiP entered with the
+        // pre-rotation landscape ratio, the track rotation then
+        // makes the offered ratio portrait mid-session.
+        assertTrue(
+            PipPolicy.shouldFreezeRatioChange(
+                inPipMode = true, published = 1920 to 1080, next = 1080 to 1920
+            )
+        )
+        // A PAR correction on a coded-portrait file: also a change.
+        assertTrue(
+            PipPolicy.shouldFreezeRatioChange(
+                inPipMode = true, published = 1080 to 1920, next = 1080 to 2040
+            )
+        )
+        // Same ratio re-reported at another coded size: not a change.
+        assertFalse(
+            PipPolicy.shouldFreezeRatioChange(
+                inPipMode = true, published = 1080 to 1920, next = 720 to 1280
+            )
+        )
+        // Outside PiP the same flip publishes at once (pre-entry the
+        // latest true ratio must reach the system).
+        assertFalse(
+            PipPolicy.shouldFreezeRatioChange(
+                inPipMode = false, published = 1920 to 1080, next = 1080 to 1920
+            )
+        )
+        // Nothing published yet, or the offer dropped: the freeze is
+        // not what governs those (entry / the vc205 null deferral).
+        assertFalse(
+            PipPolicy.shouldFreezeRatioChange(
+                inPipMode = true, published = null, next = 1080 to 1920
+            )
+        )
+        assertFalse(
+            PipPolicy.shouldFreezeRatioChange(
+                inPipMode = true, published = 1080 to 1920, next = null
+            )
+        )
+    }
+
     // --- entry gate: the user's PiP toggle is one of the conditions,
     // alongside system support, a non-secure window and a live video. ---
 
