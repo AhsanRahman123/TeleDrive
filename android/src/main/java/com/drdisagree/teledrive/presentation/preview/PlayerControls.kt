@@ -102,7 +102,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import android.content.res.Configuration
 import org.jetbrains.compose.resources.stringResource
@@ -264,7 +263,6 @@ fun PlayerControls(
 
     val activity = LocalActivity.current
     val context = LocalContext.current
-    val density = LocalDensity.current
     var brightness by remember(activity) {
         mutableFloatStateOf(
             activity?.window?.attributes?.screenBrightness?.takeIf { it >= 0f }
@@ -517,6 +515,30 @@ fun PlayerControls(
                         )
                     )
                     .navigationBarsPadding()
+                    // vc203 CI fix (emulator gate, run after c8289ee8):
+                    // for AUDIO the fixed band height wraps the vertical
+                    // padding BELOW, so the band's TOTAL height — padding
+                    // included — is exactly AUDIO_CONTROLS_BAND_DP, as
+                    // AudioPlayerLayout.kt's contract states ("the
+                    // band's own vertical padding splits half above the
+                    // chips row and half below the seek row, INSIDE the
+                    // band's fixed total": 10 + 52 + 80 + 56 + 10 = 208).
+                    // Before this fix the height sat INSIDE the padding
+                    // (applied after it, at the chain's end), so the real
+                    // band was 228dp tall, its top reached 10dp into the
+                    // lyrics region the stage had calculated as ending
+                    // at the 208dp reserve, and lyric lines rendered in
+                    // the chips row's top strip — a real overlap, proven
+                    // on the API 31 emulator (lyrics bottom 1665px vs
+                    // chips top 1639px at density 2.625). The VIDEO band
+                    // gets no height here and is unchanged.
+                    .then(
+                        if (audioOnly) {
+                            Modifier.height(AUDIO_CONTROLS_BAND_DP.dp).testTag(AUDIO_CONTROLS_BAND_TAG)
+                        } else {
+                            Modifier
+                        }
+                    )
                     .padding(horizontal = 16.dp, vertical = 10.dp)
                     // vc189 Note 23 (PORTRAIT ONLY): raise the seekbar a little
                     // for one-handed thumb reach; touch target unchanged.
@@ -529,18 +551,26 @@ fun PlayerControls(
                     // vc191 Note 8: the audio stage reserves exactly this
                     // stack's measured height (see onAudioControlsBandChanged)
                     // — the two overlays no longer share unowned space.
-                    .onSizeChanged { size ->
+                    // vc203 supersedes the measurement for audio: the
+                    // callback now reports the fixed band constant (see
+                    // the lambda below).
+                    .onSizeChanged {
                         if (audioOnly) {
-                            onAudioControlsBandChanged(with(density) { size.height.toDp() })
+                            // vc203: the audio band's height is the fixed
+                            // AUDIO_CONTROLS_BAND_DP constant, never a
+                            // runtime measurement (AudioPlayerLayout.kt).
+                            // This onSizeChanged point sits INSIDE the
+                            // band's vertical padding, so the measured
+                            // size here is the inner content height
+                            // (208 - 20 = 188dp);
+                            // reporting it would shrink the stage's
+                            // reserve 20dp below the band's true total
+                            // and reopen the overlap this slice closed.
+                            // Report the constant — the same value
+                            // MediaPlayer initialises the reserve with.
+                            onAudioControlsBandChanged(AUDIO_CONTROLS_BAND_DP.dp)
                         }
                     }
-                    .then(
-                        if (audioOnly) {
-                            Modifier.height(AUDIO_CONTROLS_BAND_DP.dp).testTag(AUDIO_CONTROLS_BAND_TAG)
-                        } else {
-                            Modifier
-                        }
-                    )
             ) {
                 // vc203 (report 82 notes 12-13): the vc202 redesign's
                 // band order (seek -> transport -> chips) is REVERTED to
