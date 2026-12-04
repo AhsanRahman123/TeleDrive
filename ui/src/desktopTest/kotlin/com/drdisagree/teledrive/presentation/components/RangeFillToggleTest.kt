@@ -1,7 +1,7 @@
 package com.drdisagree.teledrive.presentation.components
 
-import kotlin.test.Test
-import kotlin.test.assertEquals
+import org.junit.Assert.assertEquals
+import org.junit.Test
 
 /**
  * vc205 (report 84 note 7): the range-fill button toggles like Select
