@@ -26,7 +26,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.onNode
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -319,6 +323,11 @@ class AudioPlayerLayoutSmokeTest {
         composeRule.waitForIdle()
     }
 
+    /** A text node inside the More sheet's own list subtree only. */
+    private fun sheetTextNode(text: String) = composeRule.onNode(
+        hasAnyAncestor(hasTestTag(AUDIO_MORE_SHEET_LIST_TAG)) and hasText(text)
+    )
+
     @Test
     fun moreSheetCycleLeavesArtworkBoundsIdentical() {
         composeAudioSurface()
@@ -356,8 +365,12 @@ class AudioPlayerLayoutSmokeTest {
 
         // Reachability, FIRST row: "Playback speed" is displayed and
         // clickable — clicking it hands over to the speed sheet.
-        composeRule.onNodeWithText("Playback speed").assertIsDisplayed()
-        composeRule.onNodeWithText("Playback speed").performClick()
+        // vc205 gate fix: the search is scoped to the sheet's own
+        // subtree — the band behind the sheet carries a "Playback
+        // speed" CHIP with the same text, and an unscoped text search
+        // finds both nodes.
+        sheetTextNode("Playback speed").assertIsDisplayed()
+        sheetTextNode("Playback speed").performClick()
         composeRule.waitForIdle()
         Espresso.pressBack()
         composeRule.waitForIdle()
@@ -376,11 +389,11 @@ class AudioPlayerLayoutSmokeTest {
             composeRule.onAllNodesWithText("Lyrics sync offset")
                 .fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Lyrics sync offset").assertIsDisplayed()
+        sheetTextNode("Lyrics sync offset").assertIsDisplayed()
         // …and the last row is clickable too: it opens the offset sheet.
-        composeRule.onNodeWithText("Lyrics sync offset").performClick()
+        sheetTextNode("Lyrics sync offset").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Lyrics sync offset").assertIsDisplayed()
+        sheetTextNode("Lyrics sync offset").assertIsDisplayed()
         Espresso.pressBack()
         composeRule.waitForIdle()
 
