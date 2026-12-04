@@ -64,10 +64,14 @@ import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.preview_page_number
 import com.drdisagree.teledrive.resources.preview_pdf_open_failed
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -156,6 +160,36 @@ import kotlin.math.floor
  * mutex; renders that do not fit degrade in resolution/width
  * instead of exceeding the ceiling, and replaced cache entries
  * report through onEvict so no bitmap (or reservation) leaks.
+ *
+ * vc206 (report 87 note 5 — vc205 STILL crashed mid-reading, zoomed
+ * into a 38.6 MB / 58-page scanned book, and again on PDF->TXT
+ * switching): the vc205 ledger counted honestly but the render
+ * model it fed was the flaw — settled renders were FULL-PAGE (or
+ * half-page-quantized region) bitmaps whose size grows with page
+ * area x zoom^2, re-rendered on every reading pause, double-residing
+ * beside the pinned set they replaced, with PdfRenderer's native
+ * scratch and the hardware renderer's GPU texture copies in NO
+ * ledger at all (see PdfViewportTiles.kt for the full mechanism).
+ * The surface is now rebuilt on the image viewer's disciplines
+ * (Telephoto subsampling, the viewer Pranto cited as stable for
+ * huge images): a settled render covers ONLY the visible region of
+ * a page (plus a pan margin), rendered at the zoom's native
+ * pixels-per-point in <=1024 px tiles, hard-capped per page
+ * (PDF_TILE_PIXELS_PER_PAGE) and in total (PdfTileSetLedger) with
+ * NO pin exception — the displayed sets fit by construction, so
+ * the ceiling never has to yield. Tile sets are owned centrally by
+ * the viewer (single writer: publish and recycle happen in the
+ * same main-thread step, so the vc205-era pin-registration race —
+ * a DisposableEffect pin landing a recomposition AFTER an IO-thread
+ * eviction had already recycled the bitmap — has no window left).
+ * And the renderer is owned by a PdfRendererSession: leaving the
+ * file marks the session closed (new renders refuse inside the
+ * mutex) and closes the PdfRenderer only after the render mutex
+ * drains, so file switching can no longer close the renderer — or
+ * clear the caches — under an in-flight render. The vc202 viewport
+ * model (one scale/offset, centroid anchor, content-bounds clamp),
+ * the vc203 composition fix and the settle-only render timing are
+ * unchanged.
  */
 @Composable
 fun PdfPreview(path: String, modifier: Modifier = Modifier) {
@@ -175,7 +209,7 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     // every gesture because pan/scroll is now this handler's too).
     var gestureActive by remember(path) { mutableStateOf(false) }
     var viewport by remember(path) { mutableStateOf(IntSize.Zero) }
-    val rendererState = remember(path) { mutableStateOf<PdfRenderer?>(null) }
+    val sessionState = remember(path) { mutableStateOf<PdfRendererSession?>(null) }
     val renderMutex = remember(path) { Mutex() }
     val error = remember(path) { mutableStateOf<String?>(null) }
     // vc188 Note 11: bounded rendered-page cache (see the file header).
@@ -207,27 +241,34 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
             isPinnedKey = { it in displayedKeys }
         )
     }
-    DisposableEffect(pageCache) {
-        onDispose { pageCache.clear() }
+    // vc206: pageCache is cleared ONLY by the session's drained
+    // close (see the open effect below) — the vc205-era immediate
+    // DisposableEffect clear here could recycle bitmaps while an
+    // in-flight render was still producing pages for the cache.
+    // vc206: settled-zoom tile sets are owned CENTRALLY by the
+    // viewer, not by per-page effects feeding a shared cache. One
+    // orchestration effect (below) renders them, one map holds
+    // them, and replacement publishes the new set and recycles the
+    // old one in the same step — there is no eviction race against
+    // composition and no pin registry for tile sets at all. Their
+    // bytes live in the tile ledger (PdfTileSetLedger), separate
+    // from the base budget: base (<=40 MB cache bound) + tiles
+    // (<=52 MB ledger) stay under the old 96 MB claim combined.
+    val tileLedger = remember(path) { PdfTileSetLedger() }
+    var tileSets by remember(path) {
+        mutableStateOf<Map<Int, PdfHiResEntry>>(emptyMap())
     }
-    // vc189 Note 11: the hi-res cache for settled-zoom re-renders,
-    // split from the base cache above (3 entries / 64 MB).
-    // vc191 Note 9: an entry is now a tile set (PdfTiles.kt); its size
-    // is the tiles' total and eviction recycles every tile.
-    val hiResCache = remember(path) {
-        BoundedLruCache<PdfPageKey, PdfHiResEntry>(
-            maxBytes = PDF_HIRES_CACHE_MAX_BYTES,
-            maxPages = PDF_HIRES_CACHE_MAX_ENTRIES,
-            sizeOf = { entry -> entry.tiles.sumOf { it.bitmap.byteCount.toLong() } },
-            onEvict = { entry ->
-                bitmapBudget.release(entry.tiles.sumOf { it.bitmap.byteCount.toLong() })
-                entry.tiles.forEach { it.bitmap.recycle() }
-            },
-            isPinnedKey = { it in displayedKeys }
-        )
+    val tileSetsRef = rememberUpdatedState(tileSets)
+    val releaseTileSet: (PdfHiResEntry) -> Unit = { entry ->
+        tileLedger.release(entry.tiles.sumOf { it.bitmap.byteCount.toLong() })
+        entry.tiles.forEach { it.bitmap.recycle() }
     }
-    DisposableEffect(hiResCache) {
-        onDispose { hiResCache.clear() }
+    val releaseAllTileSets: () -> Unit = {
+        val sets = tileSetsRef.value
+        if (sets.isNotEmpty()) {
+            tileSets = emptyMap()
+            sets.values.forEach(releaseTileSet)
+        }
     }
     // vc189 Note 11: the last settled zoom the detector published;
     // bucket 0 (with no pages) means "show base renders".
@@ -237,18 +278,35 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
 
     val openFailedMessage = stringResource(Res.string.preview_pdf_open_failed)
     DisposableEffect(path) {
-        try {
+        val session = try {
             val descriptor = ParcelFileDescriptor.open(
                 File(path),
                 ParcelFileDescriptor.MODE_READ_ONLY
             )
-            rendererState.value = PdfRenderer(descriptor)
+            PdfRendererSession(PdfRenderer(descriptor), renderMutex)
+                .also { sessionState.value = it }
         } catch (_: Exception) {
             error.value = openFailedMessage
+            null
         }
         onDispose {
-            runCatching { rendererState.value?.close() }
-            rendererState.value = null
+            // vc206: teardown is DRAINED, never racy. The session is
+            // marked closed first (every render path checks it inside
+            // the render mutex and refuses), and the PdfRenderer is
+            // closed only once the mutex is free — an in-flight
+            // render always finishes against a live renderer. The
+            // caches are cleared in the same drained step, after the
+            // last render, so no bitmap is recycled under a render
+            // and no completed render can publish into a cleared
+            // cache (the publish paths check closed too). vc205
+            // closed the renderer synchronously here while IO renders
+            // could still be inside page.render — the PDF->TXT
+            // switch crash.
+            session?.closeDrained {
+                pageCache.clear()
+                releaseAllTileSets()
+            }
+            sessionState.value = null
         }
     }
 
@@ -256,10 +314,11 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
         ErrorState(message = it, modifier = modifier)
         return
     }
-    val renderer = rendererState.value ?: run {
+    val session = sessionState.value ?: run {
         LoadingState(modifier = modifier)
         return
     }
+    val renderer = session.renderer
 
     // vc188 Note 11 (cold scroll): page dimensions are read in one cheap
     // mutex-guarded pass at open (openPage + width/height only, NO
@@ -271,13 +330,23 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     val pageSizes by produceState<List<IntSize>?>(initialValue = null, renderer) {
         value = withContext(Dispatchers.IO) {
             renderMutex.withLock {
-                runCatching {
-                    List(renderer.pageCount) { index ->
-                        renderer.openPage(index).use { page ->
-                            IntSize(page.width, page.height)
+                // vc206: a closed session (file switched away) never
+                // touches the renderer — its close is queued behind
+                // this same mutex.
+                if (session.closed) {
+                    null
+                } else {
+                    try {
+                        List(renderer.pageCount) { index ->
+                            renderer.openPage(index).use { page ->
+                                IntSize(page.width, page.height)
+                            }
                         }
+                    } catch (t: Throwable) {
+                        if (t is CancellationException) throw t
+                        null
                     }
-                }.getOrNull()
+                }
             }
         }
     }
@@ -318,33 +387,137 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                 val vp = currentViewport.value
                 if (vp.width <= 0 || vp.height <= 0) return@collectLatest
                 val bucket = pdfZoomBucketTenths(scale)
+                // vc206: EVERY visible page gets a tile region at
+                // any zoom above base — the region is the page's
+                // visible fraction plus the pan margin, quantized to
+                // sixteenth-page steps (pdfViewportTileRegion). There
+                // is no full-page plan any more: the region IS the
+                // render, at every bucket, which is what keeps the
+                // rendered pixel count viewport-bounded.
                 val regions: Map<Int, PdfRegionSpec?> = if (bucket <= 0) {
                     emptyMap()
                 } else {
                     pdfVisiblePageIndices(lay, scale, offset, vp, overscan = 0)
                         .associate { pageIndex ->
-                            val pointSize = pageSizes?.getOrNull(pageIndex)
-                            val plan = pointSize?.let {
-                                pdfHiResPlan(it.width, it.height, bucket)
-                            }
-                            pageIndex to if (plan?.kind == PdfRenderKind.VISIBLE_REGION) {
-                                pdfVisibleRegionViewport(
-                                    viewport = vp,
-                                    scale = scale,
-                                    offset = offset,
-                                    pageLeft = lay.lefts[pageIndex],
-                                    pageTop = lay.tops[pageIndex],
-                                    pageWidth = lay.widths[pageIndex],
-                                    pageHeight = lay.heights[pageIndex]
-                                )
-                            } else {
-                                null
-                            }
+                            pageIndex to pdfViewportTileRegion(
+                                viewport = vp,
+                                scale = scale,
+                                offset = offset,
+                                pageLeft = lay.lefts[pageIndex],
+                                pageTop = lay.tops[pageIndex],
+                                pageWidth = lay.widths[pageIndex],
+                                pageHeight = lay.heights[pageIndex]
+                            )
                         }
                 }
                 val next = PdfSettledZoom(bucketTenths = bucket, regions = regions)
                 if (next != settled) settled = next
             }
+    }
+
+    // vc206: the settled tile orchestrator — the ONLY writer of
+    // tileSets. For each page in the settled set it renders the
+    // page's visible region at the settled bucket's pixels-per-point
+    // (renderTilesForTarget, tiles <= PDF_VIEWPORT_TILE_MAX_DIM_PX),
+    // sized by pdfViewportTileTargetSizePx (hard-capped per page)
+    // and admitted by the tile ledger BEFORE allocating: stale sets
+    // (pages no longer settled-visible) are dropped to make room,
+    // then the page's own previous set; a set that still does not
+    // fit is simply not rendered and the page keeps its base render
+    // — the ceiling is never exceeded and nothing degrades into a
+    // bigger allocation later. Publication is publish-or-recycle
+    // exactly once under NonCancellable: a superseded or cancelled
+    // render's tiles are recycled and its reservation released in
+    // the same step, so the vc205-era paths where a cancelled
+    // effect leaked its entry (or a stale entry was published into
+    // a cleared cache) cannot recur. Renders stay serialized on the
+    // one render mutex and check the session inside it, so a file
+    // switch drains instead of racing (see closeDrained).
+    val currentSettled = rememberUpdatedState(settled)
+    LaunchedEffect(settled, layout, session) {
+        if (settled.bucketTenths <= 0) {
+            releaseAllTileSets()
+            return@LaunchedEffect
+        }
+        val lay = layout ?: return@LaunchedEffect
+        val sizes = pageSizes ?: return@LaunchedEffect
+        for ((pageIndex, regionOrNull) in settled.regions) {
+            val region = regionOrNull ?: continue
+            val existing = tileSets[pageIndex]
+            if (existing != null &&
+                existing.bucketTenths == settled.bucketTenths &&
+                existing.region == region
+            ) {
+                continue
+            }
+            sizes.getOrNull(pageIndex) ?: continue
+            val target = pdfViewportTileTargetSizePx(
+                pageContentWidthPx = lay.widths[pageIndex],
+                pageContentHeightPx = lay.heights[pageIndex],
+                scale = settled.bucketTenths / 10f,
+                region = region
+            )
+            val bytes = pdfViewportTileSetBytes(target.first, target.second)
+            var admitted = tileLedger.tryAcquire(bytes)
+            if (!admitted) {
+                val staleKeys = tileSets.keys.filter { it !in settled.regions }
+                if (staleKeys.isNotEmpty()) {
+                    val stale = tileSets.filterKeys { it in staleKeys }
+                    tileSets = tileSets - staleKeys.toSet()
+                    stale.values.forEach(releaseTileSet)
+                    admitted = tileLedger.tryAcquire(bytes)
+                }
+            }
+            if (!admitted) {
+                tileSets[pageIndex]?.let { old ->
+                    tileSets = tileSets - pageIndex
+                    releaseTileSet(old)
+                }
+                admitted = tileLedger.tryAcquire(bytes)
+            }
+            if (!admitted) continue
+            var entry: PdfHiResEntry? = null
+            var cancelled: CancellationException? = null
+            try {
+                entry = withContext(Dispatchers.IO) {
+                    renderMutex.withLock {
+                        if (session.closed || currentSettled.value != settled) {
+                            null
+                        } else {
+                            try {
+                                renderer.openPage(pageIndex).use { page ->
+                                    renderTilesForTarget(
+                                        page, region, target.first, target.second
+                                    )
+                                }
+                            } catch (t: Throwable) {
+                                if (t is CancellationException) throw t
+                                null
+                            }
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                cancelled = ce
+            }
+            withContext(NonCancellable) {
+                val done = entry
+                if (done != null && !session.closed &&
+                    currentSettled.value == settled
+                ) {
+                    val old = tileSets[pageIndex]
+                    tileSets = tileSets + (pageIndex to done.copy(
+                        bucketTenths = settled.bucketTenths
+                    ))
+                    old?.let(releaseTileSet)
+                } else if (done != null) {
+                    releaseTileSet(done)
+                } else {
+                    tileLedger.release(bytes)
+                }
+            }
+            if (cancelled != null) throw cancelled
+        }
     }
 
     // vc203 REPAIR (report 82 note 3 — vc202 opened NO pdf on device):
@@ -569,19 +742,14 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
             val pageHeight = layout.heights[pageIndex]
             PdfPage(
                 renderer = renderer,
+                session = session,
                 renderMutex = renderMutex,
                 bitmapBudget = bitmapBudget,
                 pageCache = pageCache,
-                hiResCache = hiResCache,
                 displayedKeys = displayedKeys,
                 knownSize = pageSizes?.getOrNull(pageIndex),
                 pageIndex = pageIndex,
-                settledBucketTenths = if (pageIndex in settled.regions) {
-                    settled.bucketTenths
-                } else {
-                    0
-                },
-                settledRegion = settled.regions[pageIndex],
+                tileEntry = tileSets[pageIndex],
                 onJumpToPage = { target ->
                     val lay = currentLayout.value
                     if (lay != null && target in lay.tops.indices) {
@@ -626,15 +794,14 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
 @Composable
 private fun PdfPage(
     renderer: PdfRenderer,
+    session: PdfRendererSession,
     renderMutex: Mutex,
     bitmapBudget: PdfBitmapBudget,
     pageCache: BoundedLruCache<PdfPageKey, RenderedPage>,
-    hiResCache: BoundedLruCache<PdfPageKey, PdfHiResEntry>,
     displayedKeys: MutableSet<PdfPageKey>,
     knownSize: IntSize?,
     pageIndex: Int,
-    settledBucketTenths: Int,
-    settledRegion: PdfRegionSpec?,
+    tileEntry: PdfHiResEntry?,
     onJumpToPage: (Int) -> Unit,
     pageModifier: Modifier
 ) {
@@ -660,117 +827,65 @@ private fun PdfPage(
         if (cached != null) {
             value = cached
         } else {
-            value = withContext(Dispatchers.IO) {
-                renderMutex.withLock {
-                    // vc205: the bitmap is allocated by renderBasePage
-                    // only after its exact byte count is reserved in
-                    // the global budget (inside this same mutex, so
-                    // at most one in-flight reservation exists). On
-                    // success the reservation TRANSFERS to the cache
-                    // put below; renderBasePage releases it itself on
-                    // every failure path.
-                    runCatching {
-                        renderer.openPage(pageIndex).use { page ->
-                            renderBasePage(page, bitmapBudget) {
-                                hiResCache.evictUnpinned()
-                                pageCache.evictUnpinned()
+            // vc205: the bitmap is allocated by renderBasePage only
+            // after its exact byte count is reserved in the global
+            // budget (inside this same mutex, so at most one
+            // in-flight reservation exists); renderBasePage releases
+            // it itself on every failure path.
+            // vc206: the render refuses on a closed session (checked
+            // inside the mutex, so it can never race the drained
+            // renderer close), CancellationException is rethrown
+            // instead of being swallowed by runCatching, and the
+            // result is published-or-recycled exactly once under
+            // NonCancellable — a render that completes as the file
+            // is switched away recycles its bitmap and releases its
+            // reservation instead of putting into a cleared cache.
+            var produced: RenderedPage? = null
+            var cancelled: CancellationException? = null
+            try {
+                produced = withContext(Dispatchers.IO) {
+                    renderMutex.withLock {
+                        if (session.closed) {
+                            null
+                        } else {
+                            try {
+                                renderer.openPage(pageIndex).use { page ->
+                                    renderBasePage(page, bitmapBudget) {
+                                        pageCache.evictUnpinned()
+                                    }
+                                }
+                            } catch (t: Throwable) {
+                                if (t is CancellationException) throw t
+                                null
                             }
                         }
-                    }.getOrNull()
+                    }
+                }
+            } catch (ce: CancellationException) {
+                cancelled = ce
+            }
+            withContext(NonCancellable) {
+                val done = produced
+                if (done != null) {
+                    if (session.closed) {
+                        bitmapBudget.release(done.bitmap.byteCount.toLong())
+                        done.bitmap.recycle()
+                    } else {
+                        value = done
+                        pageCache.put(baseKey, done)
+                    }
                 }
             }
-            value?.let { pageCache.put(baseKey, it) }
+            if (cancelled != null) throw cancelled
         }
     }
 
-    // vc189 Note 11: the settled-zoom hi-res render for this page. The
-    // base render above is NEVER cleared while this runs — the Image
-    // below keeps showing the base bitmap (same aspect ratio, zero
-    // layout shift) and the hi-res bitmap replaces it in a single
-    // recomposition when ready. A result whose bucket/region is no
-    // longer the settled one is recycled immediately, never cached,
-    // never shown. Links are not re-extracted: they are stored as page
-    // fractions, so the base render's list is reused as-is.
-    val currentBucket = rememberUpdatedState(settledBucketTenths)
-    val currentRegion = rememberUpdatedState(settledRegion)
-    // Keyed on the renderer too: a new PDF must not inherit a hi-res
-    // entry whose bitmap the old PDF's cache clear() just recycled.
-    var hiRes by remember(pageIndex, renderer) { mutableStateOf<PdfHiResEntry?>(null) }
-    // vc191 Note 9: the cache key of the entry currently displayed, so
-    // it can be pinned (below) for exactly as long as it is on screen.
-    var hiResKey by remember(pageIndex, renderer) { mutableStateOf<PdfPageKey?>(null) }
-    DisposableEffect(hiResKey) {
-        val key = hiResKey
-        if (key != null) displayedKeys += key
-        onDispose { if (key != null) displayedKeys -= key }
-    }
-    LaunchedEffect(settledBucketTenths, settledRegion, rendered) {
-        if (settledBucketTenths <= 0 || rendered == null) {
-            hiRes = null
-            hiResKey = null
-            return@LaunchedEffect
-        }
-        val key = PdfPageKey(
-            pageIndex = pageIndex,
-            bucketTenths = settledBucketTenths,
-            regionKey = settledRegion?.let(::pdfRegionKey) ?: -1
-        )
-        hiResCache.get(key)?.let {
-            hiRes = it
-            hiResKey = key
-            return@LaunchedEffect
-        }
-        val entry = withContext(Dispatchers.IO) {
-            renderMutex.withLock {
-                // vc191 Note 9: the staleness gate runs INSIDE the
-                // mutex, before any allocation. A render queued behind
-                // another page's render that a newer settle has since
-                // superseded returns here without rendering — vc189
-                // rendered it in full (up to ~92 MB) and discarded it
-                // afterwards, which is the pile-up behind the lag and
-                // the OOM crash. Renders stay serialized on this one
-                // mutex, so at most one render is ever in flight.
-                // vc205: renderSettledTilesReserved additionally
-                // reserves the tile set's exact bytes in the global
-                // budget before the first tile is allocated (still
-                // inside this mutex), degrading the render's pixel
-                // cap when the budget is tight instead of exceeding
-                // the ceiling. On success the reservation transfers
-                // to the cache put below; on failure it is released
-                // inside the helper.
-                if (!pdfRenderIsCurrent(key, currentBucket.value, currentRegion.value)) {
-                    null
-                } else {
-                    runCatching {
-                        renderer.openPage(pageIndex).use { page ->
-                            renderSettledTilesReserved(
-                                page, settledBucketTenths, settledRegion, bitmapBudget
-                            ) {
-                                hiResCache.evictUnpinned()
-                                pageCache.evictUnpinned()
-                            }
-                        }
-                    }.getOrNull()
-                }
-            }
-        }
-        if (entry != null &&
-            pdfRenderIsCurrent(key, currentBucket.value, currentRegion.value)
-        ) {
-            // Publish BEFORE the cache put: the put may evict, and
-            // what composition shows must already be the new entry
-            // (its key is pinned above as soon as hiResKey lands).
-            hiRes = entry
-            hiResKey = key
-            hiResCache.put(key, entry)
-        } else if (entry != null) {
-            // vc205: a discarded entry was never cached, so its
-            // budget reservation is released here, paired with the
-            // recycle (previously the recycle alone happened).
-            bitmapBudget.release(entry.tiles.sumOf { it.bitmap.byteCount.toLong() })
-            entry.tiles.forEach { it.bitmap.recycle() }
-        }
-    }
+    // vc206: the settled tile set for this page arrives as
+    // [tileEntry] from the viewer's central orchestrator (see
+    // PdfPreview) — this page no longer renders, caches or pins
+    // hi-res tiles itself. The base render below is never cleared
+    // while tiles are produced: the tiles swap over it in one
+    // recomposition when the orchestrator publishes them.
 
     val page = rendered
     if (page == null) {
@@ -783,52 +898,32 @@ private fun PdfPage(
     }
 
     BoxWithConstraints(modifier = pageModifier) {
-        // vc189 Note 11: the displayed bitmap is the settled hi-res
-        // render when one is ready, the base render otherwise — one
-        // recomposition swap, never a blank. A region render covers
-        // only its part of the page, so the base render stays
-        // underneath it and the region is laid over its fraction of
-        // the page box.
-        // vc191 Note 9: the hi-res render is a TILE SET (PdfTiles.kt).
-        // Exactly one settled entry is composited at a time — [hiRes]
-        // is a single state value swapped atomically — and each tile
-        // is laid over its own page-fraction rect (PdfTileBitmap.bounds),
-        // the tiles partitioning the page (full-page entry) or the
-        // region (region entry, base underneath) with no overlap.
-        val hi = hiRes
-        if (hi != null && hi.region != null) {
+        // vc206: the base render is ALWAYS drawn (it carries the
+        // page's content description and is the fallback everywhere
+        // the tile region does not cover), and the tile set — the
+        // visible region at native resolution — is laid over its
+        // page-fraction rects on top of it. One state value
+        // ([tileEntry]) swaps atomically, so a frame never shows a
+        // half-replaced set.
+        Image(
+            bitmap = page.bitmap.asImageBitmap(),
+            contentDescription = stringResource(Res.string.preview_page_number, pageIndex + 1),
+            modifier = Modifier.fillMaxSize()
+        )
+        tileEntry?.tiles?.forEach { tile ->
             Image(
-                bitmap = page.bitmap.asImageBitmap(),
-                contentDescription = stringResource(Res.string.preview_page_number, pageIndex + 1),
-                modifier = Modifier.fillMaxSize()
+                bitmap = tile.bitmap.asImageBitmap(),
+                contentDescription = null,
+                modifier = Modifier
+                    .offset(
+                        x = maxWidth * tile.bounds.left,
+                        y = maxHeight * tile.bounds.top
+                    )
+                    .size(
+                        width = maxWidth * (tile.bounds.right - tile.bounds.left),
+                        height = maxHeight * (tile.bounds.bottom - tile.bounds.top)
+                    )
             )
-        }
-        if (hi == null) {
-            Image(
-                bitmap = page.bitmap.asImageBitmap(),
-                contentDescription = stringResource(Res.string.preview_page_number, pageIndex + 1),
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            hi.tiles.forEachIndexed { index, tile ->
-                Image(
-                    bitmap = tile.bitmap.asImageBitmap(),
-                    contentDescription = if (index == 0 && hi.region == null) {
-                        stringResource(Res.string.preview_page_number, pageIndex + 1)
-                    } else {
-                        null
-                    },
-                    modifier = Modifier
-                        .offset(
-                            x = maxWidth * tile.bounds.left,
-                            y = maxHeight * tile.bounds.top
-                        )
-                        .size(
-                            width = maxWidth * (tile.bounds.right - tile.bounds.left),
-                            height = maxHeight * (tile.bounds.bottom - tile.bounds.top)
-                        )
-                )
-            }
         }
         page.links.forEach { link ->
             val linkLabel = link.uri
@@ -900,8 +995,60 @@ internal data class PdfTileBitmap(val bitmap: Bitmap, val bounds: PdfRegionSpec)
  *
  * vc191 Note 9 — the render is a set of tiles ([tiles], partitioning
  * the covered area), never one giant bitmap.
+ *
+ * vc206 — [bucketTenths] records the settled bucket the set was
+ * rendered for, so the orchestrator can tell a current set from a
+ * stale one without a separate key registry.
  */
-internal data class PdfHiResEntry(val tiles: List<PdfTileBitmap>, val region: PdfRegionSpec?)
+internal data class PdfHiResEntry(
+    val tiles: List<PdfTileBitmap>,
+    val region: PdfRegionSpec?,
+    val bucketTenths: Int = 0
+)
+
+/**
+ * vc206 — the owner of one opened PdfRenderer and its lifetime.
+ *
+ * The vc205 teardown closed the renderer synchronously in
+ * DisposableEffect.onDispose while Dispatchers.IO renders could
+ * still be inside `page.render` on the render mutex (a settle
+ * render is exactly what is in flight when a zoomed reader switches
+ * files) — a use-after-close in native pdfium, and the PDF->TXT
+ * switch crash. This session makes teardown a protocol instead:
+ *
+ *  1. [closeDrained] flips [closed] FIRST. Every render path checks
+ *     [closed] INSIDE the render mutex before touching the
+ *     renderer, so no new render can start once closing begins.
+ *  2. The actual `renderer.close()` runs on the session's own scope
+ *     (never the composition's, which is already being disposed)
+ *     and only after acquiring the render mutex — an in-flight
+ *     render always completes against a live renderer.
+ *  3. [onDrained] (the cache clears) runs after the close, so no
+ *     completed render can publish into a cleared cache: publish
+ *     paths check [closed] in their NonCancellable step and recycle
+ *     instead.
+ */
+private class PdfRendererSession(
+    val renderer: PdfRenderer,
+    private val renderMutex: Mutex
+) {
+    @Volatile
+    var closed: Boolean = false
+        private set
+
+    private val closeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun closeDrained(onDrained: () -> Unit) {
+        if (closed) return
+        closed = true
+        closeScope.launch {
+            renderMutex.withLock {
+                runCatching { renderer.close() }
+            }
+            onDrained()
+        }
+    }
+}
 
 /**
  * vc205 — render one base page under the global bitmap budget.
@@ -951,109 +1098,31 @@ private fun renderBasePage(
 }
 
 /**
- * vc205 — render one settled tile set under the global bitmap
- * budget. The set's exact byte count (tiles partition the target
- * area exactly, so target width x height x 4 IS the set's size) is
- * reserved before the first tile allocates. If it does not fit,
- * unpinned cache entries are evicted ([makeRoom]) and the render
- * retries; if it still does not fit, the render's pixel cap
- * degrades to whatever the budget has left (the same page area at
- * lower resolution — the base render stays underneath, so the page
- * is never blank), and below [PDF_HIRES_MIN_PIXELS] the settle is
- * skipped entirely. On success the reservation transfers to the
- * caller's cache put; on failure it is released here.
+ * vc206 — render [area] of one page into an explicit pixel target
+ * ([targetWidth] x [targetHeight], chosen by the caller through
+ * pdfViewportTileTargetSizePx and reserved in the tile ledger
+ * before this runs), as a grid of tiles of at most
+ * [PDF_VIEWPORT_TILE_MAX_DIM_PX] per side. The per-tile matrix maps
+ * page points into the tile's share of the target — the vc189
+ * matrix composed with the tile offset — so the region is rendered
+ * at exactly the target's pixels-per-point: native resolution for
+ * the settled zoom, never an upscale of a smaller bitmap and never
+ * a downscale of a bigger one. A failed tile recycles the tiles
+ * already rendered and throws; the caller owns the reservation.
  */
-private fun renderSettledTilesReserved(
+private fun renderTilesForTarget(
     page: PdfRenderer.Page,
-    bucketTenths: Int,
-    region: PdfRegionSpec?,
-    bitmapBudget: PdfBitmapBudget,
-    makeRoom: () -> Unit
-): PdfHiResEntry? {
-    val desired = pdfSettledTargetSizePx(page.width, page.height, bucketTenths, region)
-    var maxPixels = PDF_HIRES_MAX_PIXELS
-    var bytes = pdfBitmapBytes(desired.first, desired.second)
-    if (!bitmapBudget.tryAcquire(bytes)) {
-        makeRoom()
-        if (!bitmapBudget.tryAcquire(bytes)) {
-            val availablePixels = bitmapBudget.availableBytes / 4L
-            if (availablePixels < PDF_HIRES_MIN_PIXELS) return null
-            maxPixels = availablePixels
-            val degraded = pdfSettledTargetSizePx(
-                page.width, page.height, bucketTenths, region, maxPixels
-            )
-            bytes = pdfBitmapBytes(degraded.first, degraded.second)
-            if (!bitmapBudget.tryAcquire(bytes)) return null
-        }
-    }
-    try {
-        return renderSettledTiles(page, bucketTenths, region, maxPixels)
-    } catch (t: Throwable) {
-        bitmapBudget.release(bytes)
-        throw t
-    }
-}
-
-/**
- * vc189 Note 11 — render one page at a settled bucket, beside the base
- * render path (same mutex, same white background, same render mode).
- * Full-page plans render the whole page at bucket width; region plans
- * render only the visible region at the same pixels-per-point, via a
- * matrix that maps page points into the region bitmap — the on-screen
- * region is native-resolution even though the full page would exceed
- * the pixel cap.
- *
- * vc191 Note 9 — the SAME target area at the SAME pixels-per-point is
- * now rendered as a grid of tiles (pdfTileGrid, each ≤ 2048 px per
- * side) instead of one bitmap. The per-tile matrix is the vc189
- * matrix composed with the tile's offset inside the target area, so
- * the settled pixels are identical in scale and content to vc189's;
- * only the bitmap granularity changed. For region renders the scale
- * is derived from the (possibly cap-shrunk) target size itself, so
- * the matrix and the bitmap size can never disagree.
- *
- * vc205 — [maxPixels] is the budget-admission cap chosen by
- * renderSettledTilesReserved; at its default the sizes are exactly
- * the vc191 ones.
- */
-private fun renderSettledTiles(
-    page: PdfRenderer.Page,
-    bucketTenths: Int,
-    region: PdfRegionSpec?,
-    maxPixels: Long = PDF_HIRES_MAX_PIXELS
+    area: PdfRegionSpec,
+    targetWidth: Int,
+    targetHeight: Int
 ): PdfHiResEntry {
-    val area: PdfRegionSpec
-    val targetWidth: Int
-    val targetHeight: Int
-    val plan = pdfHiResPlan(page.width, page.height, bucketTenths)
-    if (region == null && plan.kind == PdfRenderKind.FULL_PAGE) {
-        area = PdfRegionSpec(0f, 0f, 1f, 1f)
-    } else {
-        // Region render — also the fallback when the plan is a region
-        // plan but no region was published (a settle that fired before
-        // the page-size pre-pass landed): the whole page is rendered
-        // as the "region" at the capped size instead of attempting
-        // the uncapped virtual full-page size (vc189 tried exactly
-        // that as one bitmap). The next settle re-renders properly.
-        area = region ?: PdfRegionSpec(0f, 0f, 1f, 1f)
-    }
-    // vc205: the size comes from the shared pdfSettledTargetSizePx so
-    // the caller's budget reservation is for exactly the bytes this
-    // render allocates. At the default cap the sizes are byte-for-byte
-    // the pre-vc205 ones (full-page plan size, region size).
-    val size = pdfSettledTargetSizePx(page.width, page.height, bucketTenths, region, maxPixels)
-    targetWidth = size.first
-    targetHeight = size.second
-    // Points -> target pixels. For a full-page render this is exactly
-    // vc189's pdfRenderWidthPx(bucket) / page.width; for a region it is
-    // the same value whenever the region size was not cap-shrunk.
     val scaleX = targetWidth / ((area.right - area.left) * page.width)
     val scaleY = targetHeight / ((area.bottom - area.top) * page.height)
     val areaLeftPx = area.left * page.width * scaleX
     val areaTopPx = area.top * page.height * scaleY
     val tiles = mutableListOf<PdfTileBitmap>()
     try {
-        for (tile in pdfTileGrid(targetWidth, targetHeight)) {
+        for (tile in pdfTileGrid(targetWidth, targetHeight, PDF_VIEWPORT_TILE_MAX_DIM_PX)) {
             val bitmap = createBitmap(tile.widthPx, tile.heightPx)
             bitmap.eraseColor(Color.WHITE)
             val matrix = Matrix().apply {
@@ -1076,7 +1145,7 @@ private fun renderSettledTiles(
         tiles.forEach { it.bitmap.recycle() }
         throw t
     }
-    return PdfHiResEntry(tiles = tiles, region = region)
+    return PdfHiResEntry(tiles = tiles, region = area)
 }
 
 private const val TARGET_WIDTH = PDF_BASE_RENDER_WIDTH
@@ -1086,8 +1155,12 @@ private const val PLACEHOLDER_RATIO = 0.7f
 // ~8 pages covers the visible window plus scroll-back in both directions.
 // vc189 Note 11: the byte bound is 48 MB (was 64 MB) — the budget is
 // split with the hi-res cache (64 MB) for a ~112 MB combined ceiling.
+// vc206: the byte bound is 40 MB — the split is now with the tile
+// ledger (52 MB, PdfViewportTiles.kt) for a 92 MB combined ceiling,
+// and the page-count bound still covers the visible window plus
+// scroll-back (an A4 base page is 6.6 MB, so 40 MB holds ~6).
 private const val PDF_PAGE_CACHE_MAX_PAGES = 8
-private const val PDF_PAGE_CACHE_MAX_BYTES = 48L * 1024 * 1024
+private const val PDF_PAGE_CACHE_MAX_BYTES = 40L * 1024 * 1024
 
 /**
  * vc188 Note 11 — the aspect ratio an unrendered page's placeholder uses:
