@@ -394,10 +394,13 @@ class AudioPlayerLayoutSmokeTest {
             .performScrollToNode(hasText("Lyrics sync offset"))
         composeRule.waitForIdle()
         sheetTextNode("Lyrics sync offset").assertIsDisplayed()
-        // …and the last row is clickable too: it opens the offset sheet.
+        // …and the last row is clickable too: clicking hands over to
+        // the offset sheet (the More sheet closes, as with the
+        // Playback-speed row above) — so the ROW is gone by design;
+        // what must show is the offset sheet's own title, unscoped.
         sheetTextNode("Lyrics sync offset").performClick()
         composeRule.waitForIdle()
-        sheetTextNode("Lyrics sync offset").assertIsDisplayed()
+        composeRule.onNodeWithText("Lyrics sync offset").assertIsDisplayed()
         Espresso.pressBack()
         composeRule.waitForIdle()
 
