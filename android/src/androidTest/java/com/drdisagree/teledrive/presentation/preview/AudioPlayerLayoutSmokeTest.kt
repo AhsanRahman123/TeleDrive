@@ -32,6 +32,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
@@ -379,15 +380,14 @@ class AudioPlayerLayoutSmokeTest {
         // scrolling inside the sheet — not cut off by the cap.
         composeRule.onNodeWithContentDescription(MORE_CONTROLS_DESCRIPTION).performClick()
         composeRule.waitForIdle()
-        repeat(4) {
-            composeRule.onNodeWithTag(AUDIO_MORE_SHEET_LIST_TAG)
-                .performTouchInput { swipeUp() }
-            composeRule.waitForIdle()
-        }
-        composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText("Lyrics sync offset")
-                .fetchSemanticsNodes().isNotEmpty()
-        }
+        // vc205 gate fix: scroll the sheet's LazyColumn with its own
+        // scroll semantics — raw swipes on the list are eaten by the
+        // sheet's drag handling (they try to expand/drag the sheet
+        // instead of scrolling the list) and the last row never
+        // arrives. performScrollToNode is the deterministic route.
+        composeRule.onNodeWithTag(AUDIO_MORE_SHEET_LIST_TAG)
+            .performScrollToNode(hasText("Lyrics sync offset"))
+        composeRule.waitForIdle()
         sheetTextNode("Lyrics sync offset").assertIsDisplayed()
         // …and the last row is clickable too: it opens the offset sheet.
         sheetTextNode("Lyrics sync offset").performClick()
