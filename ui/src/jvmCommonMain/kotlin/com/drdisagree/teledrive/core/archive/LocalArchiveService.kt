@@ -31,7 +31,12 @@ class LocalArchiveService(
         format: LocalArchiveFormat,
         entryIndex: Int,
         entryName: String,
-        onProgress: ((transferredBytes: Long) -> Unit)? = null
+        onProgress: ((transferredBytes: Long) -> Unit)? = null,
+        // vc206: forwarded to the reader's chunk loop so a preview load
+        // that is superseded or dismissed stops within one copy chunk
+        // once entry data is flowing (see LocalArchiveReader.extract for
+        // the one library-internal phase the probe cannot reach).
+        shouldAbort: () -> Boolean = { false }
     ): File {
         val temp = createEntryTempFile(entryName)
         try {
@@ -41,7 +46,8 @@ class LocalArchiveService(
                 } else {
                     CountingOutputStream(output, onProgress)
                 }
-                localArchiveReader(format).extract(File(localPath), entryIndex, target)
+                localArchiveReader(format)
+                    .extract(File(localPath), entryIndex, target, shouldAbort)
             }
         } catch (failure: Throwable) {
             // vc203: Throwable, not Exception — temp cleanup on ANY
