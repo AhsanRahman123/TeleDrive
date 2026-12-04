@@ -88,6 +88,6 @@ class FileTypeDiscoveryTest {
 
     @Test
     fun emptySectionHasNoTypes() {
-        assertEquals(emptyList(), fileTypeCounts(emptyList()))
+        assertEquals(emptyList<FileTypeCount>(), fileTypeCounts(emptyList()))
     }
 }

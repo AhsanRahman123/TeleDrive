@@ -26,7 +26,8 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onAllRoots
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.onAllNodes
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -346,7 +347,7 @@ class AudioPlayerLayoutSmokeTest {
         // semantics roots (activity window + sheet window), so
         // onRoot() throws "found 2 nodes". The screen height is the
         // tallest root's height (the activity window).
-        val root = composeRule.onAllRoots().fetchSemanticsNodes()
+        val root = composeRule.onAllNodes(isRoot()).fetchSemanticsNodes()
             .maxByOrNull { it.boundsInRoot.height }!!.boundsInRoot
         assertTrue(
             "sheet list height ${list.height} exceeds 70% of screen ${root.height} | ${regionDump()}",
