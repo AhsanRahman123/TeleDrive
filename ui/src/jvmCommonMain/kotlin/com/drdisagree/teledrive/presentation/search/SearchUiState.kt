@@ -11,7 +11,14 @@ data class SearchUiState(
     val folders: List<DriveFolder> = emptyList(),
     val searching: Boolean = false,
     val searched: Boolean = false,
-    val selection: Set<String> = emptySet()
+    val selection: Set<String> = emptySet(),
+    /**
+     * vc205 (report 84 note 2): the file types actually present in the
+     * current section (generated from its files, with counts) — the
+     * discovery list behind the Type selector. Empty outside the
+     * category sections.
+     */
+    val fileTypes: List<FileTypeCount> = emptyList()
 ) {
     val selectionMode: Boolean get() = selection.isNotEmpty()
     val selectedFiles: List<DriveFile> get() = results.filter { it.id in selection }

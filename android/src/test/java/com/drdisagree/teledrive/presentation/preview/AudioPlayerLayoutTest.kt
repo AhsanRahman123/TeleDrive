@@ -5,59 +5,122 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * vc203 (report 82 notes 12–15): pins for the RESTORED audio player's
- * pure layout contract. This file REPLACES the vc202 W8 redesign pins
- * (band order seek→transport→chips, the surface Repeat cycle, the
- * compact artwork form) — declared reason: Pranto rejected the
- * redesign outright (report 82 notes 4 + 12, "I don't need any
- * fucking redesign"), so the decisions those pins protected no longer
- * exist. What is pinned instead is his ruling: fixed calculated
- * regions that cannot overlap, the video-family band order, note 13's
- * exact 8 chips in order, note 15's complete More-sheet set, one
- * artwork size (no compact form), and the lyrics sync offset math.
+ * vc205 (report 84 note 1, building on the superseded vc204 work):
+ * pins for the audio player's pure layout contract, updated
+ * from the vc203 set for Pranto's two amendments: (A) no lyrics on
+ * the main screen — the plan emits no LYRICS span; (B) the artwork
+ * sits at a FIXED top position below a calculated TOP reserve
+ * (status-bar inset + [AUDIO_TOP_RESERVE_DP]) — vc203 reserved
+ * nothing at the top and the artwork card hid behind the preview
+ * TopAppBar. Everything else from vc203 stands: fixed calculated
+ * regions that cannot overlap, nothing compacted (the artwork edge,
+ * the band total and every region height keep their exact vc203
+ * values — the plain spacer between the artwork region and the band
+ * is the only flexible space), the video-family band order, note 13's
+ * exact 8 chips in order, note 15's complete More-sheet set, and the
+ * lyrics sync offset math.
  */
 class AudioPlayerLayoutTest {
 
-    // (note 12e) calculated layout: no region overlaps another --------
+    // (vc204) calculated layout: top reserve + no overlap -------------
 
     @Test
-    fun layoutPlanNeverOverlapsAtPhoneHeightsWithLyrics() {
-        for (height in listOf(560, 640, 720, 800, 900)) {
-            val plan = audioLayoutPlan(screenHeightDp = height, lyricsShown = true)
+    fun layoutPlanNeverOverlapsAtPhoneHeights() {
+        // vc205 correction of the superseded vc204 pins: vc204 looped
+        // 560/640dp here, where the fixed sizes CANNOT fit — artwork
+        // bottom = 24 (inset) + 128 (reserve) + 300 (region) = 452dp
+        // vs band top = height − 208 = 352/432dp — so those iterations
+        // contradicted this test's own assertions by arithmetic. The
+        // no-overlap guarantee holds at and above the calculated
+        // floor (see layoutFitsExactlyAtTheCalculatedMinimumHeight);
+        // real portrait phones sit well above it.
+        for (height in listOf(720, 800, 900, 1000)) {
+            val plan = audioLayoutPlan(screenHeightDp = height, statusBarInsetDp = 24)
             assertTrue("height $height: $plan", audioLayoutHasNoOverlap(plan))
-            val sorted = plan.sortedBy { it.topDp }
-            // Stage regions are gapless (artwork -> lyrics); the band's
-            // regions are gapless among themselves, with only the band's
-            // own padding (half at each end) between lyrics and chips.
-            val lyrics = plan.first { it.region == AudioLayoutRegion.LYRICS }
+            val artwork = plan.first { it.region == AudioLayoutRegion.ARTWORK }
             val chips = plan.first { it.region == AudioLayoutRegion.CHIPS }
             val transport = plan.first { it.region == AudioLayoutRegion.TRANSPORT }
             val seek = plan.first { it.region == AudioLayoutRegion.SEEK }
-            assertEquals(AUDIO_ARTWORK_REGION_DP, lyrics.topDp)
-            assertEquals(lyrics.bottomDp + AUDIO_BAND_PADDING_DP / 2, chips.topDp)
+            // The artwork region starts at the FIXED top position:
+            // status-bar inset + the top reserve — never at y=0.
+            assertEquals(24 + AUDIO_TOP_RESERVE_DP, artwork.topDp)
+            // The artwork region ends above the band: plain space
+            // between the block and the band absorbs the difference,
+            // never an element.
+            assertTrue("height $height: $plan", artwork.bottomDp <= height - AUDIO_CONTROLS_BAND_DP)
+            // The band's regions are gapless among themselves, with
+            // only the band's own padding (half at each end) around
+            // them.
+            assertEquals(height - AUDIO_CONTROLS_BAND_DP + AUDIO_BAND_PADDING_DP / 2, chips.topDp)
             assertEquals(chips.bottomDp, transport.topDp)
             assertEquals(transport.bottomDp, seek.topDp)
-            // The seek row ends one half-padding above the screen's
-            // bottom edge - i.e. the band's fixed total fills the rest.
-            assertEquals(height - AUDIO_BAND_PADDING_DP / 2, sorted.last().bottomDp)
+            assertEquals(height - AUDIO_BAND_PADDING_DP / 2, seek.bottomDp)
         }
     }
 
     @Test
-    fun layoutPlanNeverOverlapsWithoutLyrics() {
-        val plan = audioLayoutPlan(screenHeightDp = 800, lyricsShown = false)
+    fun layoutFitsExactlyAtTheCalculatedMinimumHeight() {
+        // The floor is the sum of the three fixed vertical claims —
+        // nothing compacted, only empty space above it.
+        assertEquals(
+            AUDIO_TOP_RESERVE_DP + AUDIO_ARTWORK_REGION_DP + AUDIO_CONTROLS_BAND_DP,
+            AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP
+        )
+        assertEquals(636, AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP)
+        // At exactly floor + inset, the artwork region's bottom touches
+        // the band's top (zero empty space) and nothing overlaps.
+        val exact = AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP + 24
+        assertTrue(audioLayoutFits(exact, statusBarInsetDp = 24))
+        val plan = audioLayoutPlan(screenHeightDp = exact, statusBarInsetDp = 24)
         assertTrue(audioLayoutHasNoOverlap(plan))
-        assertTrue(plan.none { it.region == AudioLayoutRegion.LYRICS })
-        assertEquals(800 - AUDIO_BAND_PADDING_DP / 2, plan.maxOf { it.bottomDp })
+        val artwork = plan.first { it.region == AudioLayoutRegion.ARTWORK }
+        assertEquals(exact - AUDIO_CONTROLS_BAND_DP, artwork.bottomDp)
+        // One dp below the floor the fixed sizes cannot all fit, and
+        // the contract says so instead of pretending otherwise.
+        assertTrue(!audioLayoutFits(exact - 1, statusBarInsetDp = 24))
     }
 
     @Test
-    fun lyricsRegionGetsAllStageHeightBetweenArtworkAndBand() {
-        val plan = audioLayoutPlan(screenHeightDp = 800, lyricsShown = true)
-        val lyrics = plan.first { it.region == AudioLayoutRegion.LYRICS }
-        assertEquals(AUDIO_ARTWORK_REGION_DP, lyrics.topDp)
-        assertEquals(800 - AUDIO_CONTROLS_BAND_DP - AUDIO_ARTWORK_REGION_DP, lyrics.heightDp)
-        assertTrue(lyrics.heightDp >= AUDIO_LYRICS_MIN_DP)
+    fun moreSheetListCapIsTheModalFraction() {
+        // The audio More sheet's list cap: a modal overlay at most 70%
+        // of the screen — never the ~90% vc203's sheet expanded to.
+        assertTrue(AUDIO_MORE_SHEET_MAX_HEIGHT_FRACTION == 0.7f)
+        assertTrue(AUDIO_MORE_SHEET_MAX_HEIGHT_FRACTION in 0.5f..0.8f)
+    }
+
+    @Test
+    fun artworkTopIsExactlyTheTopReserveBelowTheStatusBar() {
+        // No inset: the region starts exactly at the top reserve.
+        val noInset = audioLayoutPlan(screenHeightDp = 800, statusBarInsetDp = 0)
+            .first { it.region == AudioLayoutRegion.ARTWORK }
+        assertEquals(AUDIO_TOP_RESERVE_DP, noInset.topDp)
+        // The reserve is the chrome the stage must clear: the preview
+        // TopAppBar (64) + the controls' top action-row zone (64).
+        assertEquals(128, AUDIO_TOP_RESERVE_DP)
+        // The runtime inset ADDS to the reserve; it is never folded
+        // into (or subtracted from) the constant.
+        val withInset = audioLayoutPlan(screenHeightDp = 800, statusBarInsetDp = 24)
+            .first { it.region == AudioLayoutRegion.ARTWORK }
+        assertEquals(AUDIO_TOP_RESERVE_DP + 24, withInset.topDp)
+    }
+
+    @Test
+    fun planEmitsNoLyricsRegionOnTheMainScreen() {
+        // Amendment A: lyrics live only in the lyrics section. The
+        // main-screen plan is artwork + the band's three regions,
+        // in that order, at every height.
+        for (height in listOf(720, 800, 900)) {
+            val plan = audioLayoutPlan(screenHeightDp = height, statusBarInsetDp = 24)
+            assertEquals(
+                listOf(
+                    AudioLayoutRegion.ARTWORK,
+                    AudioLayoutRegion.CHIPS,
+                    AudioLayoutRegion.TRANSPORT,
+                    AudioLayoutRegion.SEEK
+                ),
+                plan.map { it.region }
+            )
+        }
     }
 
     @Test
@@ -67,7 +130,9 @@ class AudioPlayerLayoutTest {
                 AUDIO_SEEK_REGION_DP + AUDIO_BAND_PADDING_DP,
             AUDIO_CONTROLS_BAND_DP
         )
-        val plan = audioLayoutPlan(screenHeightDp = 800, lyricsShown = true)
+        // Nothing compacted: the band keeps its exact vc203 total.
+        assertEquals(208, AUDIO_CONTROLS_BAND_DP)
+        val plan = audioLayoutPlan(screenHeightDp = 800, statusBarInsetDp = 24)
         assertEquals(
             AUDIO_CHIPS_REGION_DP,
             plan.first { it.region == AudioLayoutRegion.CHIPS }.heightDp
@@ -86,7 +151,7 @@ class AudioPlayerLayoutTest {
     fun bandOrderIsThePreRedesignVideoFamilyOrder() {
         // Chips, transport, seek - the order the audio player had at
         // vc201 and the video player's family order (note 12).
-        val plan = audioLayoutPlan(screenHeightDp = 800, lyricsShown = true)
+        val plan = audioLayoutPlan(screenHeightDp = 800, statusBarInsetDp = 24)
         val bandRegions = plan.filter {
             it.region == AudioLayoutRegion.CHIPS ||
                 it.region == AudioLayoutRegion.TRANSPORT ||
@@ -106,14 +171,18 @@ class AudioPlayerLayoutTest {
 
     @Test
     fun artworkRegionIsOneFixedSize() {
-        // There is exactly one artwork edge constant and the region
-        // height does not depend on lyrics presence.
-        val withLyrics = audioLayoutPlan(800, lyricsShown = true)
+        // Exactly one artwork edge constant, and the region height
+        // does not depend on screen height or inset — only its top
+        // position shifts, by exactly the inset.
+        val a = audioLayoutPlan(800, statusBarInsetDp = 0)
             .first { it.region == AudioLayoutRegion.ARTWORK }
-        val without = audioLayoutPlan(800, lyricsShown = false)
+        val b = audioLayoutPlan(900, statusBarInsetDp = 24)
             .first { it.region == AudioLayoutRegion.ARTWORK }
-        assertEquals(withLyrics, without)
-        assertEquals(AUDIO_ARTWORK_REGION_DP, withLyrics.heightDp)
+        assertEquals(AUDIO_ARTWORK_REGION_DP, a.heightDp)
+        assertEquals(AUDIO_ARTWORK_REGION_DP, b.heightDp)
+        assertEquals(a.topDp + 24, b.topDp)
+        // Nothing compacted: the artwork edge keeps its exact vc203 size.
+        assertEquals(176, AUDIO_ARTWORK_DP)
         assertTrue(AUDIO_ARTWORK_DP in 1 until AUDIO_ARTWORK_REGION_DP)
     }
 

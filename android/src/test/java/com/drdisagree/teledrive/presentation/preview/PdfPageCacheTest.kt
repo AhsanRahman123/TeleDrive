@@ -75,7 +75,37 @@ class PdfPageCacheTest {
         assertEquals(1, cache.size)
         assertEquals(60L, cache.byteSize)
         assertEquals(page('b', 60), cache.get(0))
-        assertTrue(evicted.isEmpty())
+        // vc205: the REPLACED value is reported through onEvict exactly
+        // once (below) — the pre-vc205 code dropped it silently, which
+        // leaked the replaced bitmap and its global-budget
+        // reservation. What this test still pins from the original:
+        // the just-stored value is never its own eviction victim and
+        // the byte count is not doubled.
+        assertEquals(listOf(page('a', 60)), evicted)
+    }
+
+    // vc205: evictUnpinned frees exactly the entries no page is
+    // displaying — the make-room step before a budget-tight render.
+    @Test
+    fun `evictUnpinned frees only unpinned entries`() {
+        val evicted = mutableListOf<String>()
+        val cache = BoundedLruCache<Int, String>(
+            maxBytes = 1000,
+            maxPages = 100,
+            sizeOf = { it.length.toLong() },
+            onEvict = { evicted += it },
+            isPinnedKey = { it == 1 }
+        )
+        cache.put(0, page('a', 10))
+        cache.put(1, page('b', 10)) // pinned (displayed)
+        cache.put(2, page('c', 10))
+        assertEquals(2, cache.evictUnpinned())
+        assertEquals(1, cache.size)
+        assertEquals(page('b', 10), cache.get(1))
+        assertEquals(10L, cache.byteSize)
+        assertEquals(listOf(page('a', 10), page('c', 10)), evicted)
+        // Nothing left to free: a second call is a no-op.
+        assertEquals(0, cache.evictUnpinned())
     }
 
     @Test

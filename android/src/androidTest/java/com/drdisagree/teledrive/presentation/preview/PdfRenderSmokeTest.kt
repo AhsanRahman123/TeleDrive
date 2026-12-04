@@ -11,6 +11,8 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
@@ -63,10 +65,10 @@ class PdfRenderSmokeTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
-    /** Writes a 3-page PDF (612x792 pt pages, black block + text) and returns its file. */
-    private fun generateFixturePdf(): File {
+    /** Writes a [pages]-page PDF (612x792 pt pages, black block + text) and returns its file. */
+    private fun generateFixturePdf(pages: Int = 3): File {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val file = File(context.cacheDir, "pdf-render-smoke-fixture.pdf")
+        val file = File(context.cacheDir, "pdf-render-smoke-fixture-$pages.pdf")
         val document = PdfDocument()
         try {
             val blockPaint = Paint().apply { color = Color.BLACK }
@@ -75,7 +77,7 @@ class PdfRenderSmokeTest {
                 textSize = 48f
                 isAntiAlias = true
             }
-            repeat(3) { index ->
+            repeat(pages) { index ->
                 val pageInfo = PdfDocument.PageInfo.Builder(612, 792, index + 1).create()
                 val page = document.startPage(pageInfo)
                 // A solid black block covering the top third of the page:
@@ -145,6 +147,70 @@ class PdfRenderSmokeTest {
         assertTrue(
             "frame must not be uniform (distinct colors=${distinct.size})",
             distinct.size > 4
+        )
+    }
+
+    /**
+     * vc205 (report 84 note 3) — the crash slice's scroll pass: a
+     * 12-page PDF, composed for real, then driven through repeated
+     * programmatic upward swipes (the viewer's own single-finger
+     * scroll path). The vc203-on-device failure was a force close
+     * while scrolling / staying in a book, from unbounded bitmap
+     * memory (see PdfMemoryBudgetTest for the arithmetic); this
+     * pass asserts the viewer survives the scroll, keeps rendering
+     * (some page's Image node is present at the end), and that a
+     * later page actually reaches the screen — scrolling rendered
+     * new pages instead of wedging or blanking.
+     *
+     * This is a smoke pass, not the memory proof: the hard bound is
+     * proven by the host-side budget arithmetic; the device-owed
+     * remainder (a real 38 MB scanned book on the itel S23) is in
+     * the slice report.
+     */
+    @Test
+    fun pdfPreviewSurvivesMultiPageScrollPass() {
+        val fixture = generateFixturePdf(pages = 12)
+
+        composeRule.setContent {
+            MaterialTheme {
+                PdfPreview(path = fixture.absolutePath)
+            }
+        }
+        try {
+            composeRule.waitUntil(timeoutMillis = 20_000) {
+                composeRule
+                    .onAllNodesWithContentDescription("Page 1")
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+        } catch (e: Throwable) {
+            fail("Page 1 never rendered within 20s: ${e.message}")
+        }
+
+        // Scroll through the book: eight full upward swipes with
+        // idle waits between them, so base renders, cache evictions
+        // and windowed composition all cycle repeatedly.
+        repeat(8) {
+            composeRule.onRoot().performTouchInput { swipeUp() }
+            composeRule.waitForIdle()
+            Thread.sleep(250)
+        }
+        composeRule.waitForIdle()
+
+        // Survival + progress: the viewer is still alive (this test
+        // running at all proves no process crash) and SOME page is
+        // rendered — and it is no longer page 1 alone at the top:
+        // at least one later page's node must have been composed
+        // during the pass (fetch all page nodes that exist now).
+        val laterPages = (2..12).count { page ->
+            composeRule
+                .onAllNodesWithContentDescription("Page $page")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        assertTrue(
+            "expected a later page to be composed after scrolling (found $laterPages)",
+            laterPages >= 1
         )
     }
 }

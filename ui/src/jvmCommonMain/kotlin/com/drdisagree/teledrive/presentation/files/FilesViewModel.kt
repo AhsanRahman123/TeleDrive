@@ -38,7 +38,9 @@ import com.drdisagree.teledrive.presentation.common.UiText
 import com.drdisagree.teledrive.presentation.common.toUiText
 import com.drdisagree.teledrive.presentation.components.GridZoomLevel
 import com.drdisagree.teledrive.presentation.components.SelectionCapabilities
+import com.drdisagree.teledrive.presentation.components.RangeFillTap
 import com.drdisagree.teledrive.presentation.components.extremesFillSelection
+import com.drdisagree.teledrive.presentation.components.rangeFillTapAction
 import com.drdisagree.teledrive.presentation.components.zoomedIn
 import com.drdisagree.teledrive.presentation.components.zoomedOut
 import com.drdisagree.teledrive.presentation.navigation.Route
@@ -108,7 +110,13 @@ internal data class FilesSelectionSnapshot(
     val fileIds: Set<String> = emptySet(),
     val folderIds: Set<String> = emptySet(),
     val selectionModeEnabled: Boolean = false,
-    val allSelected: Boolean = false
+    val allSelected: Boolean = false,
+    /**
+     * vc205 (report 84 note 7): true while the selection is exactly
+     * what the range-fill button's last fill produced — the next tap
+     * on that button then unselects everything (its tooltip says so).
+     */
+    val rangeFillArmed: Boolean = false
 ) {
     val count: Int get() = fileIds.size + folderIds.size
 }
@@ -166,6 +174,13 @@ class FilesViewModel(
     val working: StateFlow<UiText?> = _working.asStateFlow()
 
     private var rangeBase: Pair<Set<String>, Set<String>>? = null
+
+    /**
+     * vc205 (report 84 note 7): the (files, folders) pair the range-
+     * fill button's last fill committed — the button's toggle memory.
+     * Any other selection change clears it (see rangeFillTapAction).
+     */
+    private var lastRangeFill: Pair<Set<String>, Set<String>>? = null
     private val multiTouchAddedFiles = mutableSetOf<String>()
     private val multiTouchAddedFolders = mutableSetOf<String>()
     /**
@@ -186,7 +201,10 @@ class FilesViewModel(
             fileIds = selection.value,
             folderIds = folderSelection.value,
             selectionModeEnabled = _selectionModeEnabled.value,
-            allSelected = _allSelected.value
+            allSelected = _allSelected.value,
+            rangeFillArmed = rangeFillTapAction(
+                lastRangeFill, selection.value, folderSelection.value
+            ) == RangeFillTap.CLEAR
         )
     }
 
@@ -380,6 +398,7 @@ class FilesViewModel(
     }
 
     fun selectFileForContext(fileId: String) {
+        lastRangeFill = null
         _selectionModeEnabled.update { true }
         _allSelected.update { false }
         if (fileId !in selection.value) {
@@ -390,6 +409,7 @@ class FilesViewModel(
     }
 
     fun selectFolderForContext(folderId: String) {
+        lastRangeFill = null
         _selectionModeEnabled.update { true }
         _allSelected.update { false }
         if (folderId !in folderSelection.value) {
@@ -400,6 +420,7 @@ class FilesViewModel(
     }
 
     fun toggleSelection(fileId: String) {
+        lastRangeFill = null
         _allSelected.update { false }
         selection.update { current ->
             if (fileId in current) current - fileId else current + fileId
@@ -413,6 +434,7 @@ class FilesViewModel(
     }
 
     fun toggleFolderSelection(folderId: String) {
+        lastRangeFill = null
         _allSelected.update { false }
         folderSelection.update { current ->
             if (folderId in current) current - folderId else current + folderId
@@ -430,6 +452,7 @@ class FilesViewModel(
      * During a range gesture, these IDs are retained as additions to the range baseline.
      */
     fun selectFileForMultiTouch(fileId: String) {
+        lastRangeFill = null
         _allSelected.value = false
         selection.update { it + fileId }
         if (rangeSelectionActive) multiTouchAddedFiles += fileId
@@ -438,6 +461,7 @@ class FilesViewModel(
     }
 
     fun selectFolderForMultiTouch(folderId: String) {
+        lastRangeFill = null
         _allSelected.value = false
         folderSelection.update { it + folderId }
         if (rangeSelectionActive) multiTouchAddedFolders += folderId
@@ -446,6 +470,7 @@ class FilesViewModel(
     }
 
     fun clearSelection() {
+        lastRangeFill = null
         rangeBase = null
         rangeSelectionActive = false
         multiTouchAddedFiles.clear()
@@ -462,6 +487,7 @@ class FilesViewModel(
      * such as results from the Empty Items scanner. The normal Files toolbar then owns all actions.
      */
     fun selectItems(fileIds: List<String>, folderIds: List<String>) {
+        lastRangeFill = null
         rangeBase = null
         rangeSelectionActive = false
         selection.value = fileIds.toSet()
@@ -474,6 +500,7 @@ class FilesViewModel(
     fun selectAll() = selectAll(onComplete = null)
 
     fun selectAll(onComplete: (() -> Unit)?) {
+        lastRangeFill = null
         viewModelScope.launch {
             try {
                 val ids = fileRepository.fileIds(querySpec.first())
@@ -493,6 +520,7 @@ class FilesViewModel(
     // ordered the button and its behaviour removed.
 
     fun startRangeSelection() {
+        lastRangeFill = null
         rangeBase = selection.value to folderSelection.value
         multiTouchAddedFiles.clear()
         multiTouchAddedFolders.clear()
@@ -549,10 +577,22 @@ class FilesViewModel(
      * those from the fill, leaving a middle item unselected between two
      * selected neighbours. The commit goes through the same range-session
      * state as a drag fill (start -> extend -> end over the committed
-     * snapshot), is add-only, and is idempotent: tapping again with the
-     * range filled plans the same set and changes nothing.
+     * snapshot), and is add-only.
+     *
+     * vc205 (report 84 note 7): the button also TOGGLES, like Select
+     * all — a tap while the selection is still exactly what this
+     * button's last fill produced unselects everything instead. The
+     * decision is the pure [rangeFillTapAction]; any other selection
+     * change disarms the toggle (see the mutators clearing
+     * [lastRangeFill]), and the fill below is otherwise unchanged.
      */
     fun fillSelectionBetweenExtremes() {
+        if (rangeFillTapAction(lastRangeFill, selection.value, folderSelection.value) ==
+            RangeFillTap.CLEAR
+        ) {
+            clearSelection()
+            return
+        }
         viewModelScope.launch {
             val plan = extremesFillSelection(
                 orderedFolderIds = uiState.value.folders.map { it.id },
@@ -563,6 +603,8 @@ class FilesViewModel(
             startRangeSelection()
             extendRangeSelection(plan.second, plan.first, shouldSelect = true)
             endRangeSelection()
+            lastRangeFill = selection.value to folderSelection.value
+            publishSelectionSnapshot()
         }
     }
 

@@ -167,9 +167,12 @@ class LocalArchiveReaderTest {
         // both draw from SevenZMemoryLimitLadder in :shared, whose first
         // rung is the value this reader historically hard-coded.
         assertEquals(128 * 1024, SevenZMemoryLimitLadder.FIRST_LIMIT_KIB)
-        assertEquals(512 * 1024, SevenZMemoryLimitLadder.MAX_LIMIT_KIB)
+        // vc205: the shared deliberate ceiling is now 1536 MiB (the
+        // largest dictionary a 7z LZMA2 folder can record); the local
+        // reader climbs the same ladder as the remote one.
+        assertEquals(1536 * 1024, SevenZMemoryLimitLadder.MAX_LIMIT_KIB)
         assertEquals(
-            listOf(128 * 1024, 256 * 1024, 512 * 1024),
+            listOf(128 * 1024, 256 * 1024, 512 * 1024, 1024 * 1024, 1536 * 1024),
             SevenZMemoryLimitLadder.LIMITS_KIB
         )
     }

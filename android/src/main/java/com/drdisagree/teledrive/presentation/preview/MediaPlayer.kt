@@ -18,8 +18,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
@@ -41,7 +44,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -824,7 +826,17 @@ fun MediaPlayer(
 
     val pipAllowed by rememberUpdatedState(allowPictureInPicture)
     val pipOwner = remember { Any() }
-    DisposableEffect(pipController, pipOwner, videoRatio, activePage, audioOnly, pipAllowed) {
+    // vc205 (report 84 note 8): the offers are LaunchedEffects, NOT
+    // DisposableEffects. In vc203 every key change (a play/pause flip,
+    // a ratio re-report) ran onDispose FIRST, which cleared the offer
+    // and published a PictureInPictureParams with NO aspect ratio —
+    // then the effect re-ran and published again with the ratio. A
+    // ratio-less publish is a bounds-reset input for the PiP window:
+    // it snapped toward the default size on every interaction. A
+    // LaunchedEffect key change only re-offers — one publish, ratio
+    // unchanged. Clearing happens once, on real disposal, in the
+    // stable-key DisposableEffect below.
+    LaunchedEffect(pipController, pipOwner, videoRatio, activePage, audioOnly, pipAllowed) {
         // vc202 W7: with the PiP toggle OFF no video is offered, so
         // leaving the player cannot enter PiP (PipController's own
         // userEnabled gate, fed by MainActivity, is the second lock).
@@ -832,7 +844,12 @@ fun MediaPlayer(
             pipOwner,
             videoRatio.takeIf { activePage && !audioOnly && pipAllowed }
         )
-        onDispose { pipController.offerVideo(pipOwner, null) }
+    }
+    DisposableEffect(pipController, pipOwner) {
+        onDispose {
+            pipController.offerVideo(pipOwner, null)
+            pipController.clearPlayback(pipOwner)
+        }
     }
 
     // vc202 W7: keep the PiP sourceRectHint fresh (stored only — the
@@ -862,7 +879,11 @@ fun MediaPlayer(
     // key so changing the setting re-offers the actions with the new
     // titles and jumps.
     val pipSeekSeconds = sanitizeDoubleTapSeekSeconds(session.seekStepSeconds)
-    DisposableEffect(
+    // vc205 (report 84 note 8): LaunchedEffect for the same reason as
+    // the video offer above — the vc203 DisposableEffect cleared the
+    // playback offer (and published) on EVERY play/pause flip before
+    // re-offering. The ineligible branch clears instead of onDispose.
+    LaunchedEffect(
         pipController, pipOwner, player, playing, hasNextFile, hasPreviousFile,
         activePage, audioOnly, pipSeekSeconds
     ) {
@@ -897,8 +918,9 @@ fun MediaPlayer(
                     )
                 }
             }
+        } else {
+            pipController.clearPlayback(pipOwner)
         }
-        onDispose { pipController.clearPlayback(pipOwner) }
     }
 
     val activity = LocalActivity.current
@@ -930,13 +952,17 @@ fun MediaPlayer(
                 fallbackTitle = title,
                 tokens = tokens,
                 playerTheme = playerTheme,
-                lyricsState = lyricsState,
-                lyricsVisible = lyricsVisible,
-                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                 // vc191 Note 8: the stage centres its cover+title block in
                 // the screen MINUS the controls' measured bottom band, so
                 // the block and the chips row own separate vertical space.
                 bottomReserve = audioControlsBand,
+                // vc204: the stage also clears the TOP chrome (preview
+                // TopAppBar + the controls' top action-row zone) — in
+                // vc203 it reserved nothing at the top and the artwork
+                // card hid behind the TopAppBar. Lyrics are no longer
+                // passed to the stage at all: the main screen carries
+                // none (they live in the lyrics section only).
+                topReserve = AUDIO_TOP_RESERVE_DP.dp,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -1283,12 +1309,13 @@ internal fun AudioStage(
      * cover+title block centres in the space above it, never inside it.
      * vc203: the reserve is the FIXED AUDIO_CONTROLS_BAND_DP constant. */
     bottomReserve: Dp = 0.dp,
-    /** vc200 Item 9: lyrics state for the stage's inline lyrics region. */
-    lyricsState: LyricsState? = null,
-    /** vc202 W2 note 3(d): the persisted show/hide lyrics choice. */
-    lyricsVisible: Boolean = true,
-    /** vc203 (report 82 note 15): the persisted lyrics sync offset. */
-    lyricsSyncOffsetMs: Long = 0L
+    /** vc204: top reserve owned by the chrome stack above the stage
+     * (preview TopAppBar + the controls' top action-row zone), the
+     * FIXED AUDIO_TOP_RESERVE_DP constant; the runtime status-bar
+     * inset is added on top of it in the column below. In vc203 the
+     * stage reserved NOTHING at the top, so the artwork region
+     * started at y=0 and the artwork card hid behind the TopAppBar. */
+    topReserve: Dp = 0.dp
 ) {
     var metadata by remember(player) { mutableStateOf(player.mediaMetadata) }
 
@@ -1327,50 +1354,33 @@ internal fun AudioStage(
         Brush.verticalGradient(listOf(tokens.stageBackground, tokens.stageBackground))
     }
 
-    // vc200 Item 9: the stage is the lyrics' home. When lyrics exist they
-    // render IN the stage's flexible space below the artwork block (the
-    // same LyricsLines rendering as the bottom sheet, which stays as the
-    // expanded view); when they do not, NO space is reserved — the
-    // artwork block centres in the full stage exactly as before, so a
-    // track without lyrics leaves no empty void.
-    // vc202 W2 note 3(d): hidden lyrics reserve no stage space, exactly
-    // like a track with no lyrics (predicate in LyricsState.kt).
-    val stageLyrics = stageLyricsContent(lyricsState, lyricsVisible)
-    var stagePositionMs by remember(player) {
-        mutableLongStateOf(player.currentPosition.coerceAtLeast(0L))
-    }
-    LaunchedEffect(player, stageLyrics) {
-        if (stageLyrics == null) return@LaunchedEffect
-        while (true) {
-            stagePositionMs = player.currentPosition.coerceAtLeast(0L)
-            delay(250L)
-        }
-    }
-
     Box(modifier = modifier.background(stageBrush)) {
-        // vc203 (report 82 note 12): ONE layout tree, always — the
-        // vc202 redesign switched the stage between two different
-        // trees (full centred artwork vs the compact header row)
-        // depending on lyrics presence, so the whole stage relaid out
-        // whenever lyrics arrived or the toggle flipped. Now the
-        // stage is a single column of FIXED regions (AudioPlayerLayout
-        // .kt): the artwork region at its one calculated height, then
-        // the dedicated lyrics region taking ALL the remaining stage
-        // height (or, with no lyrics shown, an empty spacer of the
-        // same weight — the artwork block never moves). The column
-        // itself ends exactly where the fixed controls band begins
-        // (bottomReserve == AUDIO_CONTROLS_BAND_DP), so a lyric line
-        // can never reach a control.
+        // vc204: ONE layout tree, plain and simple — the artwork
+        // region at its FIXED top position, then a plain spacer down
+        // to the fixed controls band. The column starts below the
+        // top chrome (runtime status-bar inset + [topReserve]) and
+        // ends exactly where the band begins (bottomReserve ==
+        // AUDIO_CONTROLS_BAND_DP), so the artwork card can never
+        // hide behind the TopAppBar or reach a control. NO lyrics on
+        // this screen (Pranto's amendment): lyrics live only in the
+        // lyrics section, which renders them on its own. The artwork
+        // block is anchored to the TOP of its region — never centred —
+        // so its card sits at one fixed position whatever the track:
+        // title line count, artist/album presence, sheet state and
+        // track changes cannot move it. Nothing is ever compacted:
+        // the only flexible element is the empty spacer below the
+        // block, which absorbs any difference in screen height.
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(bottom = bottomReserve)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = topReserve, bottom = bottomReserve)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(AUDIO_ARTWORK_REGION_DP.dp),
-                contentAlignment = Alignment.Center
+                contentAlignment = Alignment.TopCenter
             ) {
                 AudioArtworkBlock(
                     metadata = metadata,
@@ -1378,44 +1388,18 @@ internal fun AudioStage(
                     fallbackTitle = fallbackTitle
                 )
             }
-            if (stageLyrics != null) {
-                // The dedicated, fixed lyrics region (note 12c): its
-                // own reserved space, bounded by the column — lines are
-                // tappable (seek + play, synced only) and freely
-                // scrollable with auto-scroll suspended on user drag
-                // (LyricsLines, vc202 W2 behaviours kept whole).
-                LyricsLines(
-                    content = stageLyrics,
-                    // vc203 note 15: the sync offset shifts the
-                    // position the lines are synced against, and a tap
-                    // seeks to the line time minus the same offset, so
-                    // the tapped line lands exactly current.
-                    positionMs = lyricsDisplayPositionMs(stagePositionMs, lyricsSyncOffsetMs),
-                    tokens = tokens,
-                    playerTheme = playerTheme,
-                    sourceLabel = (lyricsState as? LyricsState.Found)?.sourceLabel,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag(AUDIO_LYRICS_REGION_TAG),
-                    onSeekToLine = { targetMs ->
-                        player.seekTo(lyricsSeekPositionMs(targetMs, lyricsSyncOffsetMs))
-                        player.play()
-                    }
-                )
-            } else {
-                // No lyrics shown: the region collapses to nothing —
-                // the artwork block above stays exactly where it is
-                // (no second layout form, no centred-block branch).
-                Spacer(Modifier.weight(1f))
-            }
+            Spacer(Modifier.weight(1f))
         }
     }
 }
 
-/** Test tag of the stage's dedicated lyrics region (vc203 layout proof). */
-internal const val AUDIO_LYRICS_REGION_TAG = "audio-lyrics-region"
+/** vc204: test tag of the stage's artwork card (Gate 1 art-bounds proof). */
+internal const val AUDIO_ARTWORK_TAG = "audio-artwork"
 
-/** The audio stage's cover artwork card, shared by both block forms below. */
+/** vc204: test tag of the whole artwork block (card + title/artist/album). */
+internal const val AUDIO_ARTWORK_BLOCK_TAG = "audio-artwork-block"
+
+/** The audio stage's cover artwork card. */
 @Composable
 private fun AudioArtworkImage(
     artwork: androidx.compose.ui.graphics.ImageBitmap?,
@@ -1425,7 +1409,7 @@ private fun AudioArtworkImage(
         shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 3.dp,
-        modifier = Modifier.size(size)
+        modifier = Modifier.size(size).testTag(AUDIO_ARTWORK_TAG)
     ) {
         if (artwork != null) {
             Image(
@@ -1454,6 +1438,9 @@ private fun AudioArtworkImage(
  * centred title/artist/album below it, at the one calculated size
  * ([AUDIO_ARTWORK_DP]) that fits the whole fixed layout. The vc202
  * compact header form is deleted ("No compact bullshit").
+ * vc204: the block is anchored to the TOP of its fixed region (the
+ * card is its first element), so the card's position is fixed even
+ * though the block's height varies with the track's tags.
  */
 @Composable
 private fun AudioArtworkBlock(
@@ -1463,7 +1450,7 @@ private fun AudioArtworkBlock(
     modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = modifier.padding(horizontal = 32.dp),
+        modifier = modifier.padding(horizontal = 32.dp).testTag(AUDIO_ARTWORK_BLOCK_TAG),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         AudioArtworkImage(artwork = artwork, size = ARTWORK_SIZE)

@@ -275,6 +275,49 @@ class PipPolicyTest {
         assertEquals(0L, PipSeek.targetMs(3_000L, -1L, 10, forward = false))
     }
 
+    // --- vc205 (report 84 note 8): the published ratio for the two
+    // phone shapes Pranto recorded — a 9:16 portrait video publishes
+    // 1080x1920 (0.5625, inside the legal range, unclamped) and a
+    // 16:9 landscape video publishes 1920x1080. ---
+
+    @Test
+    fun `published ratio for portrait 9-16 and landscape 16-9 videos is unclamped`() {
+        assertEquals(1080 to 1920, PipAspectRatio.clamped(1080, 1920))
+        assertEquals(1920 to 1080, PipAspectRatio.clamped(1920, 1080))
+        // Coded-portrait with no rotation displays portrait as-is.
+        assertEquals(1080 to 1920, PipAspectRatio.displayedSize(1080, 1920, 1f, 0))
+    }
+
+    // --- vc205: the sourceRectHint is frozen while PiP is up. The
+    // rects measured then are the PiP window's own bounds; accepting
+    // one made the next params publish carry a PiP-sized hint, and
+    // the window anchored/parked oddly at the edges. ---
+
+    @Test
+    fun `source rect hint is accepted only outside pip`() {
+        assertTrue(PipPolicy.shouldAcceptSourceRect(inPipMode = false))
+        assertFalse(PipPolicy.shouldAcceptSourceRect(inPipMode = true))
+    }
+
+    // --- vc205: a ratio-less publish while PiP is up is deferred —
+    // a params object with no aspect ratio resets the window toward
+    // the system's default bounds (the snap-back). Outside PiP, or
+    // with a ratio present, nothing is deferred. PLANTED FAILURE:
+    // returning false here (the vc203 behaviour of publishing the
+    // intermediate clear) reddens the first assertion. ---
+
+    @Test
+    fun `null ratio publish is deferred only while in pip`() {
+        assertTrue(PipPolicy.shouldDeferNullRatioPublish(inPipMode = true, nextRatio = null))
+        assertFalse(
+            PipPolicy.shouldDeferNullRatioPublish(inPipMode = true, nextRatio = 1920 to 1080)
+        )
+        assertFalse(PipPolicy.shouldDeferNullRatioPublish(inPipMode = false, nextRatio = null))
+        assertFalse(
+            PipPolicy.shouldDeferNullRatioPublish(inPipMode = false, nextRatio = 1080 to 1920)
+        )
+    }
+
     // --- entry gate: the user's PiP toggle is one of the conditions,
     // alongside system support, a non-secure window and a live video. ---
 

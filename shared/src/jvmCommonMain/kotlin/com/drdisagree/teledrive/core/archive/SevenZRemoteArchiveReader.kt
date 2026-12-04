@@ -47,12 +47,13 @@ import org.apache.commons.compress.archivers.sevenz.SevenZMethod
  * not O(entry size). The bounds are the callers' free-space preflights, a
  * chunked extraction loop that checks coroutine cancellation between chunks,
  * so a stop or a supersede lands within one chunk instead of hanging, and
- * the memory-limit ladder ([SevenZMemoryLimitLadder], vc200): the library's
- * LZMA/LZMA2 estimate gate starts at the proven 128 MiB cap and climbs in
- * steps to a 512 MiB ceiling when an archive's dictionary demands it,
- * instead of refusing every large-dictionary archive outright (the vc194
- * field failure: listing worked — the header estimate is small — while
- * every entry open/download died at the decoder's dictionary gate).
+ * the memory-limit ladder ([SevenZMemoryLimitLadder], vc200/vc205): the
+ * library's LZMA/LZMA2 estimate gate starts at the proven 128 MiB cap and
+ * climbs in steps to the deliberate-open ceiling when an archive's
+ * dictionary demands it, instead of refusing every large-dictionary archive
+ * outright (the vc194 field failure: listing worked — the header estimate
+ * is small — while every entry open/download died at the decoder's
+ * dictionary gate).
  *
  * vc191 (S10): extraction over the live Telegram source is hardened to the
  * ZIP path's discipline — the channel adapter retries transient empty/failed
@@ -392,7 +393,7 @@ fun sevenZFailureMessage(failure: Throwable, opening: Boolean): String {
  * The adaptive memory-limit ladder for Commons Compress 7z opens (vc200 —
  * the fix for the vc194 field failure in which entries of a
  * large-dictionary archive neither opened nor downloaded while listing
- * worked).
+ * worked; vc205 — the ceiling raise below, for the report-84 recurrence).
  *
  * Proven mechanism (Commons Compress 1.28.0 sources, SevenZFile /
  * LZMADecoder / LZMA2Decoder): the max-memory limit is an ESTIMATE gate,
@@ -408,17 +409,53 @@ fun sevenZFailureMessage(failure: Throwable, opening: Boolean): String {
  * -md=256m) therefore sailed through listing and died on every entry open
  * at the fixed 128 MiB cap both readers used.
  *
+ * vc205 ROOT CAUSE (report 84 note 4 — even 11–15 KB entries of
+ * "TeleDrive Project.7z" refused with the memory toast): the cost that
+ * refuses an entry is NOT the entry's size and cannot be reduced by
+ * streaming its output in smaller chunks. XZ for Java's
+ * `LZMA(2)InputStream.getMemoryUsage(dictSize)` is
+ * `104 + dictSize/1024` KiB — the ESTIMATE is, to within ~104 KiB, the
+ * dictionary itself — and the decoder then allocates exactly that
+ * dictionary as ONE heap buffer (`LZDecoder`'s dictionary array) when the
+ * entry stream is CONSTRUCTED, before a single output byte exists. The
+ * dictionary is a property of the archive's solid FOLDER, shared by every
+ * entry in the block, so a project-backup 7z written with a large custom
+ * dictionary (7-Zip allows up to 1.5 GiB for LZMA2; `-md=512m`/`-md=1g`
+ * class settings are common for one-shot backups) makes EVERY entry —
+ * README.md and LICENSE included — pay the same dictionary cost. Two
+ * refusal shapes follow, both seen in the field:
+ * - dictionary need above the old 512 MiB ladder ceiling: the estimate
+ *   gate itself refuses ([MemoryLimitException], ladder exhausted);
+ * - dictionary need at or below 512 MiB but above the heap the app could
+ *   actually grow into (the app shipped without `largeHeap`, so the
+ *   default Android heap growth limit — a few hundred MiB on the field
+ *   phone — was the binding constraint, not the gate): the gate passed
+ *   at a climbed rung, the dictionary allocation then threw
+ *   [OutOfMemoryError], and vc203's Error containment surfaced exactly
+ *   the reported toast ("needs more memory to open than this device can
+ *   give the app").
+ * Commons Compress offers no reduced-memory decode mode (SevenZFile's
+ * builder exposes only the memory limit, a password and recovery/name
+ * flags), and XZ always allocates the full recorded dictionary, so the
+ * honest fix is on the permission side, in two halves: (1) this ladder's
+ * DELIBERATE ceiling now covers the largest dictionary a 7z LZMA2 folder
+ * can record (1.5 GiB), so a deliberate open is never refused by OUR
+ * estimate ceiling for an archive the format itself allows; (2) the
+ * Android app declares `largeHeap` so a deliberate dictionary allocation
+ * can actually use the device RAM it needs. What remains refused is only
+ * what is genuinely not allocatable: a need above 1.5 GiB (an LZMA1
+ * folder recording a >1.5 GiB dictionary), or an allocation the device
+ * still cannot satisfy, which surfaces as the same honest OOM message —
+ * for THAT entry, with the process alive (vc203). Unprompted work is
+ * unchanged: the thumbnail path still caps its ladder at the first rung
+ * ([ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB]), so
+ * no batch ever makes these allocations.
+ *
  * The ladder starts at that proven 128 MiB rung and, on
  * [MemoryLimitException], retries the open at the next rung, jumping
  * straight to the smallest rung that covers the exception's reported
- * `memoryNeededKiB` when it names one. The ceiling is 512 MiB of ESTIMATE:
- * the gate is not itself an allocation — the decoder allocates the
- * dictionary the archive actually records (a 256 MiB dictionary allocates
- * ~256 MiB, not 512) — and 512 MiB of estimate covers dictionaries up to
- * roughly 384–448 MiB, beyond any desktop preset, while staying inside
- * what a mid-range phone (8 GiB RAM class, e.g. the field device) can
- * grant one foreground decode. Past the ceiling the retry stops and the
- * caller's existing honest memory-limit message stands.
+ * `memoryNeededKiB` when it names one. Past the ceiling the retry stops
+ * and the caller's existing honest memory-limit message stands.
  *
  * Shared home: this object lives in :shared because BOTH 7z readers need
  * it — the remote reader here and the local reader in :ui, whose module
@@ -427,8 +464,13 @@ fun sevenZFailureMessage(failure: Throwable, opening: Boolean): String {
  */
 object SevenZMemoryLimitLadder {
 
-    /** The rungs, in KiB, ascending. First rung = the pre-vc200 fixed cap. */
-    val LIMITS_KIB: List<Int> = listOf(128 * 1024, 256 * 1024, 512 * 1024)
+    /**
+     * The rungs, in KiB, ascending. First rung = the pre-vc200 fixed cap;
+     * the last is the vc205 deliberate-open ceiling: 1.5 GiB, the largest
+     * dictionary an LZMA2 folder can record in a 7z archive.
+     */
+    val LIMITS_KIB: List<Int> =
+        listOf(128 * 1024, 256 * 1024, 512 * 1024, 1024 * 1024, 1536 * 1024)
 
     /** The first (default) rung, in KiB. */
     val FIRST_LIMIT_KIB: Int get() = LIMITS_KIB.first()

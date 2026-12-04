@@ -158,6 +158,40 @@ object PipPolicy {
     }
 
     /**
+     * vc205 (report 84 note 8): a sourceRectHint may only be ACCEPTED
+     * from the full-screen layout. The hint is, by the API contract,
+     * the video rect in the activity's window for the enter/exit
+     * transition — the bounds the system anchors those animations
+     * (and the window's resting position) to. While PiP is up, the
+     * stage IS the PiP window, so every layout pass during a user
+     * resize reports the PiP window's own small rect; storing it
+     * meant the next params publish (e.g. a play/pause actions
+     * update) carried a PiP-sized, PiP-positioned hint, and the
+     * window parked/anchored oddly at the edges. Freeze the last
+     * full-screen hint for the whole PiP session; fresh full-screen
+     * rects are accepted again the moment PiP exits, which is also
+     * the exit-animation update the docs describe.
+     */
+    fun shouldAcceptSourceRect(inPipMode: Boolean): Boolean = !inPipMode
+
+    /**
+     * vc205 (report 84 note 8): while PiP is up, a params publish
+     * that DROPS the aspect ratio must be deferred, never sent. A
+     * PictureInPictureParams built with no aspect ratio leaves the
+     * system to fall back to its default PiP bounds — an expanded
+     * window snaps back toward the default size — and the follow-up
+     * publish restoring the ratio recomputes the bounds again. Such
+     * null-ratio states arise transiently when an offer is cleared
+     * and re-offered around a state flip (the vc203 effects did
+     * exactly this on every play/pause and ratio re-report). Outside
+     * PiP the same publish is harmless and goes out at once; the
+     * deferred state is flushed when PiP exits (see
+     * PipController.onModeChanged).
+     */
+    fun shouldDeferNullRatioPublish(inPipMode: Boolean, nextRatio: Pair<Int, Int>?): Boolean =
+        inPipMode && nextRatio == null
+
+    /**
      * The in-PiP playback actions, in display order. The system
      * truncates the list to Activity.getMaxNumPictureInPictureActions()
      * — 3 on phones — and play/pause is the one that must never be
@@ -311,6 +345,11 @@ class PipController(context: Context) {
     /** Stage bounds from the current video owner, for sourceRectHint. */
     fun offerSourceRect(owner: Any, rect: Rect?) {
         if (this.owner !== owner) return
+        // vc205: freeze the hint while PiP is up — the rects reported
+        // then are the PiP window's own bounds, not the full-screen
+        // video rect the hint contract requires (PipPolicy
+        // .shouldAcceptSourceRect).
+        if (!PipPolicy.shouldAcceptSourceRect(_inPipMode.value)) return
         sourceRect = rect
     }
 
@@ -366,6 +405,11 @@ class PipController(context: Context) {
 
     fun onModeChanged(inPip: Boolean) {
         _inPipMode.value = inPip
+        // vc205: leaving PiP flushes any publish that was deferred
+        // while PiP was up (a dropped ratio / disarm must still reach
+        // the system once the window is full-screen again, where it
+        // can no longer disturb PiP bounds).
+        if (!inPip) publishParamsIfChanged()
     }
 
     fun enter(activity: Activity): Boolean {
@@ -399,6 +443,13 @@ class PipController(context: Context) {
         val autoEnterChanged = publishedAutoEnter != autoEnter
         val actionsChanged = publishedActionsKey != actions
         if (!ratioChanged && !autoEnterChanged && !actionsChanged) return
+        // vc205: never send a ratio-less params object while PiP is
+        // up — it resets the window toward the default bounds (see
+        // PipPolicy.shouldDeferNullRatioPublish). The published*
+        // bookkeeping is left untouched, so the pending state is
+        // re-evaluated (and flushed) on the next publish or on PiP
+        // exit.
+        if (PipPolicy.shouldDeferNullRatioPublish(_inPipMode.value, clamped)) return
         // Nothing offered and nothing published: no params to maintain.
         if (clamped == null && publishedRatio == null && !autoEnterChanged && !actionsChanged) return
         runCatching { activity.setPictureInPictureParams(buildParams(ratio)) }

@@ -247,7 +247,7 @@ internal fun planArchiveBatchTargets(
  * (1) MEMORY-BOUNDED + FAILURE-CONTAINED: 7z thumbnail extractions run
  * the shared memory ladder CAPPED at its first rung
  * ([ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB]) — a
- * deliberate open may climb to 512 MiB, an unprompted batch may not —
+ * deliberate open may climb to 1536 MiB (vc205), an unprompted batch may not —
  * and an OutOfMemoryError anywhere in a fetch is caught as THAT entry's
  * remembered failure (tag OOM), never allowed to escape as an Error into
  * the batch's Deferred/scope and kill the process (the vc200 field

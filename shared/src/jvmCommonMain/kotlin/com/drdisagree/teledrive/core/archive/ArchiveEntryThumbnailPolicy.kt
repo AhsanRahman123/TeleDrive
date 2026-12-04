@@ -126,8 +126,8 @@ object ArchiveEntryThumbnailPolicy {
      * for the vc200 field crash in which the AUTO thumbnail pass inside a
      * 167 MB solid 7z killed the app while ZIP thumbnails in the same
      * session worked). Two vc200 facts collide here: the shared
-     * [SevenZMemoryLimitLadder] deliberately climbs to a 512 MiB estimate
-     * for a user-deliberate entry OPEN, and an LZMA/LZMA2 decoder
+     * [SevenZMemoryLimitLadder] deliberately climbs to a 1.5 GiB estimate
+     * for a user-deliberate entry OPEN (vc205), and an LZMA/LZMA2 decoder
      * allocates its declared dictionary (up to hundreds of MiB for
      * archives written with a custom -md) in one heap allocation when the
      * entry stream is constructed. That is a defensible cost for ONE

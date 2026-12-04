@@ -30,7 +30,10 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.StarOutline
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -123,6 +126,7 @@ fun SearchScreen(
     val searchFiltersScrollState = rememberScrollState()
     val lifted by rememberToolbarLift(listState)
     var showSelectionMenu by remember { mutableStateOf(false) }
+    var showTypeMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectionMode) {
         if (!selectionMode) showSelectionMenu = false
@@ -236,6 +240,55 @@ fun SearchScreen(
                     .padding(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // vc205 (report 84 note 2): in the Documents / Archives
+                // sections, a Type selector whose list is GENERATED from
+                // the section's own files (state.fileTypes — every type
+                // present, with its count, including types added in
+                // future; no hardcoded list). Choosing one lists only
+                // that type; "All types" clears it. A menu, not chips:
+                // a section can hold hundreds of types, and a menu
+                // scrolls through all of them without crowding the row.
+                if (initialCategory == FileCategory.DOCUMENT ||
+                    initialCategory == FileCategory.ARCHIVE
+                ) {
+                    Box {
+                        FilterChip(
+                            selected = state.filters.fileType != null,
+                            onClick = { showTypeMenu = true },
+                            label = {
+                                Text(
+                                    state.filters.fileType
+                                        ?.let { "Type: ${it.uppercase()}" }
+                                        ?: "Type: All"
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                            }
+                        )
+                        DropdownMenu(
+                            expanded = showTypeMenu,
+                            onDismissRequest = { showTypeMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("All types") },
+                                onClick = {
+                                    viewModel.setFileType(null)
+                                    showTypeMenu = false
+                                }
+                            )
+                            state.fileTypes.forEach { type ->
+                                DropdownMenuItem(
+                                    text = { Text("${type.label.uppercase()} · ${type.count}") },
+                                    onClick = {
+                                        viewModel.setFileType(type.label)
+                                        showTypeMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
                 FilterChip(
                     selected = state.filters.backedUpOnly,
                     onClick = { viewModel.setBackedUpOnly(!state.filters.backedUpOnly) },

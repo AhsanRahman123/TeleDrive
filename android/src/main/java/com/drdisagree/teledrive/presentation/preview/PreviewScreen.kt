@@ -108,6 +108,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
@@ -1868,6 +1870,16 @@ private fun ArchiveList(
     var rangeBaseFolders by remember(archive) { mutableStateOf<Set<String>?>(null) }
     var showSortMenu by remember(archive) { mutableStateOf(false) }
     var showArchiveMenu by remember(archive) { mutableStateOf(false) }
+    // vc205 (report 84 note 5): the in-archive search gets a clear
+    // affordance — a search icon button in the header row toggles the
+    // search field below. The field also stays visible while a query is
+    // active, so an applied filter never loses its editor (and the
+    // back-step's CLEAR_SEARCH still lands on a visible field).
+    var searchVisible by remember(archive) { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(searchVisible) {
+        if (searchVisible) searchFocusRequester.requestFocus()
+    }
     val archiveContext = LocalContext.current
 
     val filtering = query.isNotBlank()
@@ -2120,6 +2132,12 @@ private fun ArchiveList(
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.weight(1f)
                             )
+                            IconButton(onClick = { searchVisible = !searchVisible }) {
+                                Icon(
+                                    Icons.Filled.Search,
+                                    contentDescription = stringResource(Res.string.files_search)
+                                )
+                            }
                             Box {
                                 IconButton(onClick = { showSortMenu = true }) {
                                     Icon(
@@ -2237,30 +2255,37 @@ private fun ArchiveList(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp)
                         )
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            singleLine = true,
-                            placeholder = { Text(stringResource(Res.string.files_search)) },
-                            leadingIcon = {
-                                Icon(Icons.Filled.Search, contentDescription = null)
-                            },
-                            trailingIcon = if (filtering) {
-                                {
-                                    IconButton(onClick = { query = "" }) {
-                                        Icon(
-                                            Icons.Filled.Close,
-                                            contentDescription = stringResource(Res.string.common_cancel)
-                                        )
+                        // vc205: shown when the header's search button
+                        // toggles it on, and for as long as a query is
+                        // active (filtering) — same query state and
+                        // archiveFilterIndices wiring as before.
+                        if (searchVisible || filtering) {
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                singleLine = true,
+                                placeholder = { Text(stringResource(Res.string.files_search)) },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Search, contentDescription = null)
+                                },
+                                trailingIcon = if (filtering) {
+                                    {
+                                        IconButton(onClick = { query = "" }) {
+                                            Icon(
+                                                Icons.Filled.Close,
+                                                contentDescription = stringResource(Res.string.common_cancel)
+                                            )
+                                        }
                                     }
-                                }
-                            } else {
-                                null
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = space.md)
-                        )
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = space.md)
+                                    .focusRequester(searchFocusRequester)
+                            )
+                        }
                         // vc184 P7: Big / Medium / Small thumbnail switcher
                         // for the ZIP contents list, mirroring the Gallery's
                         // size controls. The choice is persisted (shared

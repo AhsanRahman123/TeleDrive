@@ -3,20 +3,39 @@ package com.drdisagree.teledrive.presentation.preview
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.drdisagree.teledrive.core.media.LyricsContent
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import java.io.File
@@ -29,37 +48,42 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * vc203 (report 82 notes 12–13) — INSTRUMENTED layout proof for the
- * restored audio player. Self-contained: fixture state/data only, no
- * network, no Telegram login. An idle ExoPlayer (no media item) drives
- * the REAL production composables, composed exactly as MediaPlayer's
- * root composes them for audio: the AudioStage (artwork region +
- * dedicated lyrics region, reserving the fixed controls band) with
- * PlayerControls over it (chips row, transport, seek — each in its
- * fixed region of the fixed-height band).
+ * vc205 (report 84 note 1) — INSTRUMENTED layout proof for the audio player, extended
+ * from the vc203 test. vc203's gate composed the stage WITHOUT the top
+ * chrome stack, so it never saw the defect Pranto's phone showed: the
+ * artwork region started at y=0, the artwork card's top ~100dp hid
+ * behind the preview TopAppBar + the controls' top scrim, and only a
+ * ~76dp sliver of the photo was visible. This surface therefore
+ * composes a top-chrome STAND-IN of the production height (runtime
+ * status-bar inset + [AUDIO_TOP_RESERVE_DP]) as an overlay sibling,
+ * exactly where PreviewScreen's TopAppBar and PlayerControls' top row
+ * sit in production, and pins the artwork card's bounds against it.
  *
  * Asserts:
- *  1. The lyrics region and every control region (chips row, transport
- *     region, seek region, the whole band) have non-intersecting
- *     bounds — the no-overlap property, on a real layout pass. The
- *     band's measured TOTAL height must equal AUDIO_CONTROLS_BAND_DP
- *     (padding included — the contract in AudioPlayerLayout.kt), and
- *     the lyrics region must ABUT the band (no overlap, no gap beyond
- *     dp→px rounding).
- *  2. The 8 chips of note 13 exist and appear in his exact order,
- *     measured by ON-SCREEN POSITION in two passes: the chips visible
- *     before scrolling, then — after swiping the row left — the chips
- *     visible at the end of the row. (Semantics boundsInRoot is the
- *     CLIPPED bounds: a chip scrolled fully out of the row's viewport
- *     reports an empty rect at 0,0, so a single-pass sort by left edge
- *     cannot order off-screen chips — the first CI run proved exactly
- *     that, with the three off-screen chips reporting left=0.0 while
- *     the five visible chips ascended in the correct order.)
- *  3. A screenshot bitmap of the composed surface is captured and
- *     saved, non-blank in size.
- *
- * Every assertion message carries a full dump of all region and chip
- * bounds, so one CI run settles every question at once.
+ *  1. The artwork card is FULLY visible below the top chrome: top at
+ *     the chrome's bottom edge (the art is top-anchored in its fixed
+ *     region — a FIXED position), height == [AUDIO_ARTWORK_DP],
+ *     width == height, bottom at or above the controls band's top,
+ *     no intersection with band/chips/transport/seek.
+ *  2. The band keeps the vc203 fixed shape: total height ==
+ *     [AUDIO_CONTROLS_BAND_DP], each region at its fixed height,
+ *     regions sequential inside the band.
+ *  3. The 8 chips of note 13 exist and appear in his exact order,
+ *     measured by ON-SCREEN POSITION in two passes (vc203 method).
+ *  4. More-sheet cycle: tap More (content description of
+ *     Res.string.player_more_controls, "More controls") → the sheet
+ *     opens with its scrolling list capped at 70% of screen height →
+ *     dismiss with Back → the artwork bounds are IDENTICAL (≤1px).
+ *  5. Track-change invariance: recomposing with different metadata
+ *     (a long two-line title; no lyrics wired — the artwork =
+ *     placeholder state throughout, the idle player carries no
+ *     embedded art) leaves the artwork bounds identical.
+ *  6. Lyrics live ONLY in the lyrics section: no fixture line exists
+ *     on the main screen; tapping the Lyrics chip opens the section
+ *     and shows the line; with the section's master switch OFF
+ *     (lyricsVisible = false) the chip is DISABLED and no line shows.
+ *  7. Screenshots of the composed surface (main screen; sheet open)
+ *     are captured and saved for the report evidence.
  *
  * Run by CI's emulator job via connectedDebugAndroidTest with this
  * fully-qualified class name.
@@ -78,29 +102,46 @@ class AudioPlayerLayoutSmokeTest {
             "[00:31.00]Fifth fixture line"
     )!!
 
-    private fun composeAudioSurface() {
+    private fun composeAudioSurface(
+        fallbackTitle: String = "Fixture Song",
+        lyricsVisible: Boolean = true,
+        withLyrics: Boolean = true
+    ) {
+        val lyricsState = if (withLyrics) LyricsState.Found(fixtureLyrics) else null
         composeRule.setContent {
             MaterialTheme {
-                val context = androidx.compose.ui.platform.LocalContext.current
+                val context = LocalContext.current
                 val player = remember { ExoPlayer.Builder(context).build() }
                 val session = remember { PlayerSession() }
                 val tokens = playerTokens(PlayerTheme.DARK, true)
                 Box(modifier = Modifier.fillMaxSize()) {
                     // Production shape (MediaPlayer root, audio branch):
                     // the stage fills the screen and reserves exactly
-                    // the fixed band; the controls overlay carries the
-                    // band at the bottom.
+                    // the fixed band at the bottom and the fixed top
+                    // reserve below the chrome; the controls overlay
+                    // carries the band at the bottom.
                     AudioStage(
                         player = player,
-                        fallbackTitle = "Fixture Song",
+                        fallbackTitle = fallbackTitle,
                         tokens = tokens,
                         playerTheme = PlayerTheme.DARK,
-                        lyricsState = LyricsState.Found(fixtureLyrics),
-                        lyricsVisible = true,
-                        lyricsSyncOffsetMs = 0L,
                         bottomReserve = AUDIO_CONTROLS_BAND_DP.dp,
+                        topReserve = AUDIO_TOP_RESERVE_DP.dp,
                         modifier = Modifier.fillMaxSize()
                     )
+                    // Top-chrome stand-in: an overlay sibling at the
+                    // production chrome's height (status-bar inset +
+                    // AUDIO_TOP_RESERVE_DP), where PreviewScreen's
+                    // TopAppBar + PlayerControls' top action row sit.
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .fillMaxWidth()
+                            .testTag(TOP_CHROME_TAG)
+                    ) {
+                        Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBars))
+                        Spacer(Modifier.height(AUDIO_TOP_RESERVE_DP.dp))
+                    }
                     PlayerControls(
                         player = player,
                         session = session,
@@ -110,9 +151,11 @@ class AudioPlayerLayoutSmokeTest {
                         onCycleResizeMode = {},
                         onInteraction = {},
                         playerTheme = PlayerTheme.DARK,
-                        lyricsState = LyricsState.Found(fixtureLyrics),
-                        lyricsVisible = true,
+                        lyricsState = lyricsState,
+                        lyricsVisible = lyricsVisible,
                         onLyricsVisibleChange = {},
+                        lyricsSyncOffsetMs = 0L,
+                        onLyricsSyncOffsetChange = {},
                         queueItems = listOf("Fixture Song"),
                         currentQueueIndex = 0
                     )
@@ -123,29 +166,78 @@ class AudioPlayerLayoutSmokeTest {
     }
 
     @Test
-    fun lyricsRegionNeverIntersectsAnyControlRegion() {
+    fun artworkIsFullyVisibleBelowTheTopChrome() {
         composeAudioSurface()
 
-        val lyrics = boundsOf(AUDIO_LYRICS_REGION_TAG)
+        val art = boundsOf(AUDIO_ARTWORK_TAG)
+        val block = boundsOf(AUDIO_ARTWORK_BLOCK_TAG)
+        val chrome = boundsOf(TOP_CHROME_TAG)
         val band = boundsOf(AUDIO_CONTROLS_BAND_TAG)
         val chips = boundsOf(AUDIO_CHIPS_ROW_TAG)
         val transport = boundsOf(AUDIO_TRANSPORT_REGION_TAG)
         val seek = boundsOf(AUDIO_SEEK_REGION_TAG)
         val dump = regionDump()
+        val density = composeRule.density.density
+
+        // The card's top clears the chrome: at or below the chrome's
+        // bottom edge (2px tolerance for dp→px rounding only). This is
+        // the pin vc203's gate lacked — on vc203 the card's top sat at
+        // ~y=0, ~100dp INSIDE the chrome zone.
+        assertTrue(
+            "art top ${art.top} is inside the top chrome (chrome bottom ${chrome.bottom}) | $dump",
+            art.top >= chrome.bottom - 2f
+        )
+        // FIXED position: the art is top-anchored in its region, so its
+        // top is exactly the chrome's bottom edge — not merely
+        // somewhere below it.
+        assertTrue(
+            "art top ${art.top} != chrome bottom ${chrome.bottom} (fixed position) | $dump",
+            abs(art.top - chrome.bottom) <= 2f
+        )
+        // The whole card is on screen at its one fixed size.
+        assertTrue(
+            "art height ${art.height} != AUDIO_ARTWORK_DP px ${AUDIO_ARTWORK_DP * density} | $dump",
+            abs(art.height - AUDIO_ARTWORK_DP * density) <= 2f
+        )
+        assertTrue("art not square: $art | $dump", abs(art.width - art.height) <= 2f)
+        // …and it never reaches the controls band or any of its regions.
+        assertTrue("art $art vs band $band | $dump", art.bottom <= band.top + 2f)
+        assertTrue("art $art vs chips $chips | $dump", art.bottom <= chips.top + 2f)
+        assertTrue("art $art vs transport $transport | $dump", art.bottom <= transport.top + 2f)
+        assertTrue("art $art vs seek $seek | $dump", art.bottom <= seek.top + 2f)
+
+        // Pairwise (design condition: NOTHING overlaps in any state):
+        // the whole artwork BLOCK (card + title/artist/album) starts
+        // at the card's top (top-anchored), clears the chrome, and
+        // ends above the band — so no two of {chrome, card, block,
+        // chips, transport, seek} intersect.
+        assertTrue(
+            "block top ${block.top} != art top ${art.top} (top-anchored) | $dump",
+            abs(block.top - art.top) <= 2f
+        )
+        assertTrue("block $block vs chrome $chrome | $dump", block.top >= chrome.bottom - 2f)
+        assertTrue("block $block vs band $band | $dump", block.bottom <= band.top + 2f)
+        assertTrue("block $block vs chips $chips | $dump", block.bottom <= chips.top + 2f)
+    }
+
+    @Test
+    fun bandKeepsItsFixedShapeBelowTheArtwork() {
+        composeAudioSurface()
+
+        val band = boundsOf(AUDIO_CONTROLS_BAND_TAG)
+        val chips = boundsOf(AUDIO_CHIPS_ROW_TAG)
+        val transport = boundsOf(AUDIO_TRANSPORT_REGION_TAG)
+        val seek = boundsOf(AUDIO_SEEK_REGION_TAG)
+        val dump = regionDump()
+        val density = composeRule.density.density
 
         // The band's measured TOTAL height is the fixed contract
-        // constant, padding included. (First CI run: the height
-        // modifier sat inside the band's vertical padding, so the real
-        // band was 228dp against the stage's 208dp reserve and the
-        // lyrics region reached 10dp into the chips row — this pin is
-        // what catches that class directly, even before any overlap.)
-        val density = composeRule.density.density
+        // constant, padding included (the vc203 pin).
         val expectedBandPx = AUDIO_CONTROLS_BAND_DP * density
         assertTrue(
             "band height ${band.height} != AUDIO_CONTROLS_BAND_DP px $expectedBandPx | $dump",
             abs(band.height - expectedBandPx) <= 2f
         )
-        // Each fixed region keeps its fixed height on screen.
         assertTrue(
             "chips height ${chips.height} != ${AUDIO_CHIPS_REGION_DP * density} | $dump",
             abs(chips.height - AUDIO_CHIPS_REGION_DP * density) <= 2f
@@ -158,32 +250,11 @@ class AudioPlayerLayoutSmokeTest {
             "seek height ${seek.height} != ${AUDIO_SEEK_REGION_DP * density} | $dump",
             abs(seek.height - AUDIO_SEEK_REGION_DP * density) <= 2f
         )
-
-        // The lyrics region sits entirely above the whole band and each
-        // of its three fixed regions.
-        assertTrue("lyrics $lyrics vs band $band | $dump", lyrics.bottom <= band.top)
-        assertTrue("lyrics $lyrics vs chips $chips | $dump", lyrics.bottom <= chips.top)
-        assertTrue("lyrics $lyrics vs transport $transport | $dump", lyrics.bottom <= transport.top)
-        assertTrue("lyrics $lyrics vs seek $seek | $dump", lyrics.bottom <= seek.top)
-
-        // …and it ABUTS the band: the calculated layout is gapless, so
-        // a reserve larger than the band (a silent gap) fails here just
-        // as an overlap does (2px tolerance for dp→px rounding only).
-        assertTrue(
-            "lyrics bottom ${lyrics.bottom} does not abut band top ${band.top} | $dump",
-            abs(lyrics.bottom - band.top) <= 2f
-        )
-
-        // The band's own regions are sequential too: chips above
-        // transport above seek, inside the band.
+        // The band's regions are sequential, inside the band.
         assertTrue("chips $chips vs transport $transport | $dump", chips.bottom <= transport.top)
         assertTrue("transport $transport vs seek $seek | $dump", transport.bottom <= seek.top)
         assertTrue("chips inside band | $dump", chips.top >= band.top && chips.bottom <= band.bottom)
         assertTrue("seek inside band | $dump", seek.top >= band.top && seek.bottom <= band.bottom)
-
-        // The lyrics region has real height (it is a dedicated region,
-        // not a collapsed strip).
-        assertTrue("lyrics region height ${lyrics.height} | $dump", lyrics.height > 100f)
     }
 
     @Test
@@ -225,11 +296,138 @@ class AudioPlayerLayoutSmokeTest {
             secondPass.any { it.first == AudioChip.BACKGROUND_PLAYBACK }
         )
 
-        // Every one of the 8 chips was on screen in at least one pass
-        // (existence in the semantics tree alone is not enough — a
-        // chip the row could never scroll to would fail here).
+        // Every one of the 8 chips was on screen in at least one pass.
         val seen = (firstPass + secondPass).map { it.first }.toSet()
         assertEquals("chips seen on screen across both passes | ${regionDump()}", expected.toSet(), seen)
+
+        // Reachability: the LAST chip, scrolled into view, is
+        // clickable (a toggle — clicking it is harmless here).
+        composeRule.onNodeWithTag(audioChipTag(AudioChip.BACKGROUND_PLAYBACK))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun moreSheetCycleLeavesArtworkBoundsIdentical() {
+        composeAudioSurface()
+        val before = boundsOf(AUDIO_ARTWORK_TAG)
+
+        // Open the More sheet via its top-row button (content
+        // description = Res.string.player_more_controls).
+        composeRule.onNodeWithContentDescription(MORE_CONTROLS_DESCRIPTION).performClick()
+        composeRule.waitForIdle()
+
+        // The sheet is open: its title shows, and its scrolling list
+        // is capped at 70% of the screen height (the vc203 sheet
+        // expanded to ~90% on any scroll attempt).
+        composeRule.onNodeWithText(MORE_CONTROLS_DESCRIPTION).assertIsDisplayed()
+        // vc205: the sheet is a modal OVERLAY — while it is open the
+        // layout behind it must not move either (not only after
+        // dismissal): the artwork bounds are already identical here.
+        assertBoundsIdentical(
+            "artwork moved while the More sheet was open",
+            before,
+            boundsOf(AUDIO_ARTWORK_TAG)
+        )
+        val list = boundsOf(AUDIO_MORE_SHEET_LIST_TAG)
+        val root = composeRule.onRoot().fetchSemanticsNode()!!.boundsInRoot
+        assertTrue(
+            "sheet list height ${list.height} exceeds 70% of screen ${root.height} | ${regionDump()}",
+            list.height <= root.height * AUDIO_MORE_SHEET_MAX_HEIGHT_FRACTION + 2f
+        )
+        saveFullScreenScreenshot("audio-player-sheet-open.png")
+
+        // Reachability, FIRST row: "Playback speed" is displayed and
+        // clickable — clicking it hands over to the speed sheet.
+        composeRule.onNodeWithText("Playback speed").assertIsDisplayed()
+        composeRule.onNodeWithText("Playback speed").performClick()
+        composeRule.waitForIdle()
+        Espresso.pressBack()
+        composeRule.waitForIdle()
+
+        // Reopen and scroll the capped list to its end: the LAST rows
+        // (Lyrics toggle, Lyrics sync offset) must be reachable by
+        // scrolling inside the sheet — not cut off by the cap.
+        composeRule.onNodeWithContentDescription(MORE_CONTROLS_DESCRIPTION).performClick()
+        composeRule.waitForIdle()
+        repeat(4) {
+            composeRule.onNodeWithTag(AUDIO_MORE_SHEET_LIST_TAG)
+                .performTouchInput { swipeUp() }
+            composeRule.waitForIdle()
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Lyrics sync offset")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Lyrics sync offset").assertIsDisplayed()
+        // …and the last row is clickable too: it opens the offset sheet.
+        composeRule.onNodeWithText("Lyrics sync offset").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Lyrics sync offset").assertIsDisplayed()
+        Espresso.pressBack()
+        composeRule.waitForIdle()
+
+        // Back on the player: the sheet is gone and the artwork did
+        // not move across the whole cycle.
+        assertTrue(
+            "sheet still open after Back | ${regionDump()}",
+            composeRule.onAllNodesWithText(MORE_CONTROLS_DESCRIPTION)
+                .fetchSemanticsNodes().isEmpty()
+        )
+        val after = boundsOf(AUDIO_ARTWORK_TAG)
+        assertBoundsIdentical("artwork moved across the More-sheet cycle", before, after)
+    }
+
+    @Test
+    fun artworkBoundsAreInvariantAcrossTrackChange() {
+        composeAudioSurface(fallbackTitle = "Fixture Song")
+        val first = boundsOf(AUDIO_ARTWORK_TAG)
+
+        // A different track: a much longer title that wraps to two
+        // lines. The artwork card must not move a pixel.
+        composeAudioSurface(
+            fallbackTitle = "A Completely Different And Much Longer Track Title " +
+                "That Wraps Onto Two Lines For Sure"
+        )
+        val second = boundsOf(AUDIO_ARTWORK_TAG)
+        assertBoundsIdentical("artwork moved across a track change", first, second)
+
+        // No lyrics wired at all (the artwork stays the null-artwork
+        // placeholder card): still the same fixed bounds.
+        composeAudioSurface(fallbackTitle = "Fixture Song", withLyrics = false, lyricsVisible = false)
+        val third = boundsOf(AUDIO_ARTWORK_TAG)
+        assertBoundsIdentical("artwork moved when lyrics wiring changed", first, third)
+    }
+
+    @Test
+    fun lyricsLiveOnlyInTheLyricsSection() {
+        composeAudioSurface()
+
+        // The main screen carries NO lyrics (vc204 amendment A).
+        composeRule.onNodeWithText("First fixture line").assertDoesNotExist()
+
+        // The Lyrics chip opens the lyrics section, which shows them.
+        composeRule.onNodeWithTag(audioChipTag(AudioChip.LYRICS)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("First fixture line").assertIsDisplayed()
+        // The section's lines are reachable through its own scroll:
+        // the last fixture line is displayed too.
+        composeRule.onNodeWithText("Fifth fixture line").assertIsDisplayed()
+
+        Espresso.pressBack()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("First fixture line").assertDoesNotExist()
+    }
+
+    @Test
+    fun lyricsChipIsDisabledWhenTheSectionMasterSwitchIsOff() {
+        composeAudioSurface(lyricsVisible = false)
+
+        // The chip keeps its exact position (first in the row) but is
+        // disabled, and the section does not open.
+        composeRule.onNodeWithTag(audioChipTag(AudioChip.LYRICS)).assertIsNotEnabled()
+        composeRule.onNodeWithText("First fixture line").assertDoesNotExist()
     }
 
     @Test
@@ -247,6 +445,27 @@ class AudioPlayerLayoutSmokeTest {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
         }
         assertTrue("screenshot saved: ${out.absolutePath}", out.exists() && out.length() > 0)
+        saveFullScreenScreenshot("audio-player-main-screen.png")
+    }
+
+    /** Whole-screen capture (includes popup windows such as the sheet). */
+    private fun saveFullScreenScreenshot(name: String) {
+        val bitmap = InstrumentationRegistry.getInstrumentation()
+            .uiAutomation.takeScreenshot()
+        assertTrue("full-screen screenshot $name was captured", bitmap != null)
+        val out = File(composeRule.activity.getExternalFilesDir(null), name)
+        FileOutputStream(out).use { stream ->
+            bitmap!!.compress(Bitmap.CompressFormat.PNG, 100, stream)
+        }
+        assertTrue("screenshot saved: ${out.absolutePath}", out.exists() && out.length() > 0)
+    }
+
+    private fun assertBoundsIdentical(what: String, a: Bounds, b: Bounds) {
+        assertTrue(
+            "$what: $a vs $b | ${regionDump()}",
+            abs(a.left - b.left) <= 1f && abs(a.top - b.top) <= 1f &&
+                abs(a.right - b.right) <= 1f && abs(a.bottom - b.bottom) <= 1f
+        )
     }
 
     /**
@@ -254,22 +473,12 @@ class AudioPlayerLayoutSmokeTest {
      * note 13's declared order, each with its bounds. Chips scrolled
      * fully out of the row's viewport report an empty rect (left=0,
      * width=0) and are excluded — they are measured in the other pass
-     * instead. A partially visible chip keeps its true clipped left
-     * edge, which still orders correctly: chips are sequential and
-     * non-overlapping, so the clipped left edges of the chips with
-     * real on-screen area strictly increase along the row.
+     * instead.
      */
     private fun visibleChips(): List<Pair<AudioChip, Bounds>> =
         audioChipOrder().map { chip -> chip to boundsOf(audioChipTag(chip)) }
             .filter { (_, bounds) -> bounds.width > 0f && bounds.height > 0f }
 
-    /**
-     * One measurement pass: the visible chips' on-screen left edges
-     * must strictly ascend in note 13's order — equivalently, sorting
-     * the visible chips by left edge changes nothing. If the app
-     * emitted two chips swapped, their left edges would invert and
-     * this fails.
-     */
     private fun assertChipPassOrder(passName: String, pass: List<Pair<AudioChip, Bounds>>) {
         assertTrue("no chips on screen $passName | ${regionDump()}", pass.isNotEmpty())
         val byLeft = pass.sortedBy { it.second.left }.map { it.first }
@@ -289,7 +498,9 @@ class AudioPlayerLayoutSmokeTest {
     /** Full bounds dump of every region and chip, for failure messages. */
     private fun regionDump(): String {
         val regions = listOf(
-            "lyrics" to AUDIO_LYRICS_REGION_TAG,
+            "art" to AUDIO_ARTWORK_TAG,
+            "block" to AUDIO_ARTWORK_BLOCK_TAG,
+            "chrome" to TOP_CHROME_TAG,
             "band" to AUDIO_CONTROLS_BAND_TAG,
             "chips" to AUDIO_CHIPS_ROW_TAG,
             "transport" to AUDIO_TRANSPORT_REGION_TAG,
@@ -311,5 +522,13 @@ class AudioPlayerLayoutSmokeTest {
     private data class Bounds(val left: Float, val top: Float, val right: Float, val bottom: Float) {
         val width: Float get() = right - left
         val height: Float get() = bottom - top
+    }
+
+    private companion object {
+        /** Test-only tag of the top-chrome stand-in column. */
+        const val TOP_CHROME_TAG = "audio-top-chrome-standin"
+
+        /** Value of Res.string.player_more_controls in the default locale. */
+        const val MORE_CONTROLS_DESCRIPTION = "More controls"
     }
 }

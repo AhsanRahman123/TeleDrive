@@ -49,6 +49,44 @@ internal const val PDF_HIRES_CACHE_MAX_ENTRIES = 3
 internal const val PDF_HIRES_CACHE_MAX_BYTES = 64L * 1024 * 1024
 
 /**
+ * vc205 (report 84 note 3) — the HARD global ceiling on PDF bitmap
+ * memory for one viewer, enforced by [PdfBitmapBudget] across the
+ * base cache + the hi-res cache + the in-flight render combined.
+ *
+ * Why the old "~112 MB ceiling" (48 base + 64 hi-res) was not a
+ * ceiling — the arithmetic that convicts it, for a scanned A4 book
+ * (595x842 pt) on the itel S23:
+ *  - base page: 1080 x 1528 px = 6.60 MB; up to 4 pages are composed
+ *    at scale 1 (visible + 1 overscan each way) = 26.4 MB pinned.
+ *  - hi-res entry at bucket 2.5 (the double-tap mid level): a
+ *    FULL-PAGE 2700 x 3820 render = 41.25 MB. Two settle-visible
+ *    pages = 82.5 MB, BOTH PINNED (displayed), so the 64 MB hi-res
+ *    cache's put loop finds no legal victim and keeps both — the
+ *    cache is 18.5 MB over its own budget with no bound on the
+ *    mechanism (bucket 6 region entries cap at 48 MB each: two
+ *    pinned = 96 MB, three = 144 MB).
+ *  - the in-flight render is in NO cache: a tile set accumulates up
+ *    to PDF_HIRES_MAX_PIXELS x 4 = 48 MB on top of whatever the
+ *    caches already hold.
+ *  Total worst case before vc205: 48 (base) + 144 (pinned hi-res)
+ *  + 48 (in-flight) = 240 MB of bitmaps on a ~4 GB RAM phone whose
+ *  per-app native allocation is far below that — force close while
+ *  scrolling or even while staying zoomed in a book, exactly the
+ *  field report. 96 MB sits under the old CLAIMED ceiling while
+ *  now being a real one: every allocation reserves against it
+ *  first, and a render that does not fit degrades in resolution
+ *  (see [PDF_HIRES_MIN_PIXELS]) instead of exceeding it.
+ */
+internal const val PDF_GLOBAL_BITMAP_BUDGET_BYTES = 96L * 1024 * 1024
+
+/**
+ * vc205: below this many pixels a degraded hi-res render is not
+ * worth allocating at all (the base render already shows the page);
+ * the settle simply keeps the base bitmap for that page.
+ */
+internal const val PDF_HIRES_MIN_PIXELS = 1_000_000L
+
+/**
  * The render bucket for a settled [scale], in tenths (0 = base render,
  * 15 = 1.5x, 20 = 2.0x, ...). Buckets step by 0.5 with a -0.05 bias so a
  * settle just under a half-step (2.49x) still lands in the 2.5 bucket
@@ -207,23 +245,96 @@ internal fun pdfRegionRenderSizePx(
     pageWidth: Int,
     pageHeight: Int,
     bucketTenths: Int,
-    region: PdfRegionSpec
+    region: PdfRegionSpec,
+    maxPixels: Long = PDF_HIRES_MAX_PIXELS
 ): Pair<Int, Int> {
     val plan = pdfHiResPlan(pageWidth, pageHeight, bucketTenths)
-    var width = (plan.renderWidth * (region.right - region.left)).roundToInt().coerceAtLeast(1)
-    var height = (plan.renderHeight * (region.bottom - region.top)).roundToInt().coerceAtLeast(1)
+    val width = (plan.renderWidth * (region.right - region.left)).roundToInt().coerceAtLeast(1)
+    val height = (plan.renderHeight * (region.bottom - region.top)).roundToInt().coerceAtLeast(1)
+    return pdfCappedSizePx(width, height, maxPixels)
+}
+
+/**
+ * vc205: shrink [widthPx] x [heightPx] proportionally so the pixel
+ * count is at most [maxPixels] — a HARD bound (integer trimming
+ * after the sqrt shrink guarantees width*height <= maxPixels,
+ * including the degenerate case of one side alone exceeding the
+ * cap). Sizes already under the cap are returned unchanged, so at
+ * full budget every render keeps its exact vc189/vc191 size.
+ */
+internal fun pdfCappedSizePx(widthPx: Int, heightPx: Int, maxPixels: Long): Pair<Int, Int> {
+    if (widthPx <= 0 || heightPx <= 0 || maxPixels <= 0L) return 1 to 1
+    var width = widthPx
+    var height = heightPx
     val pixels = width.toLong() * height
-    if (pixels > PDF_HIRES_MAX_PIXELS) {
-        val shrink = kotlin.math.sqrt(PDF_HIRES_MAX_PIXELS.toDouble() / pixels)
-        width = (width * shrink).toInt().coerceAtLeast(1)
-        height = (height * shrink).toInt().coerceAtLeast(1)
-        // Rounding can leave the product a hair over the cap; trim the
-        // height (at most a pixel row) so the cap is a hard bound.
-        if (width.toLong() * height > PDF_HIRES_MAX_PIXELS) {
-            height = (PDF_HIRES_MAX_PIXELS / width).toInt().coerceAtLeast(1)
-        }
+    if (pixels <= maxPixels) return width to height
+    val shrink = kotlin.math.sqrt(maxPixels.toDouble() / pixels)
+    width = (width * shrink).toInt().coerceAtLeast(1)
+    height = (height * shrink).toInt().coerceAtLeast(1)
+    if (width.toLong() * height > maxPixels) {
+        height = (maxPixels / width).toInt().coerceAtLeast(1)
+    }
+    if (width.toLong() * height > maxPixels) {
+        width = (maxPixels / height).toInt().coerceAtLeast(1)
     }
     return width to height
+}
+
+/**
+ * vc205: the exact target bitmap size (width, height) of one settled
+ * render — the same computation [renderSettledTiles] performs, so
+ * the caller can reserve the tile set's exact byte count in the
+ * global budget BEFORE any tile is allocated. [maxPixels] is the
+ * admission cap for this render: PDF_HIRES_MAX_PIXELS at full
+ * budget, lower when the budget degrades the render.
+ */
+internal fun pdfSettledTargetSizePx(
+    pageWidth: Int,
+    pageHeight: Int,
+    bucketTenths: Int,
+    region: PdfRegionSpec?,
+    maxPixels: Long = PDF_HIRES_MAX_PIXELS
+): Pair<Int, Int> {
+    val plan = pdfHiResPlan(pageWidth, pageHeight, bucketTenths)
+    return if (region == null && plan.kind == PdfRenderKind.FULL_PAGE) {
+        pdfCappedSizePx(plan.renderWidth, plan.renderHeight, maxPixels)
+    } else {
+        pdfRegionRenderSizePx(
+            pageWidth, pageHeight, bucketTenths,
+            region ?: PdfRegionSpec(0f, 0f, 1f, 1f),
+            maxPixels
+        )
+    }
+}
+
+/**
+ * vc205: the widest base render (from the viewer's degradation
+ * ladder) whose bitmap fits in [availableBytes], or null if even
+ * the narrowest does not. The height uses the base path's exact
+ * float-scale formula, so the byte count checked here is the byte
+ * count the render will allocate. Full width is returned whenever
+ * it fits — degradation is a memory-pressure fallback only, never
+ * the steady state.
+ */
+internal fun pdfBaseRenderWidthForBudget(
+    pageWidth: Int,
+    pageHeight: Int,
+    availableBytes: Long,
+    targetWidth: Int = PDF_BASE_RENDER_WIDTH
+): Int? {
+    if (pageWidth <= 0 || pageHeight <= 0 || targetWidth <= 0) return null
+    val ladder = listOf(
+        targetWidth,
+        targetWidth * 2 / 3,
+        targetWidth / 2,
+        targetWidth / 3,
+        targetWidth / 4
+    ).distinct()
+    for (width in ladder) {
+        val height = (pageHeight * (width.toFloat() / pageWidth)).toInt().coerceAtLeast(1)
+        if (width.toLong() * height * 4L <= availableBytes) return width
+    }
+    return null
 }
 
 /**

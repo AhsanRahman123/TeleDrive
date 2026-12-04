@@ -180,8 +180,10 @@ fun PlayerControls(
     pillEnabled: Boolean = true,
     iconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
     onSeekStepSecondsChange: (Int) -> Unit = {},
-    /** Note 37: embedded-lyrics state for the audio surface; null hides the
-     * Lyrics chip entirely (video, local-preview and other non-wired paths). */
+    /** Note 37: embedded-lyrics state for the audio surface. vc204: on the
+     * audio surface a null state (or the lyrics master switch being off)
+     * leaves the Lyrics chip in place but DISABLED — the lyrics section
+     * simply cannot open. */
     lyricsState: LyricsState? = null,
     /** vc200 Item 8: the Background playback master switch state + writer
      * (the same UserPreferences value the Settings page toggles). */
@@ -595,18 +597,22 @@ fun PlayerControls(
                         backgroundPlaybackOn = backgroundPlayback,
                         tokens = tokens,
                         playerTheme = playerTheme,
+                        // vc204: the Lyrics toggle in the More sheet is
+                        // the lyrics SECTION's master switch. ON: this
+                        // chip opens the section (the lyrics sheet,
+                        // exactly as before). OFF: the chip stays in
+                        // its exact place in the row but is DISABLED
+                        // and the section does not open. (vc203's
+                        // fallback — with no lyrics wired, flip the
+                        // persisted visibility choice — existed only to
+                        // toggle the stage's inline lyrics, which the
+                        // main screen no longer carries, so it is gone:
+                        // with no lyrics state the chip is disabled too.)
+                        lyricsEnabled = lyricsVisible && lyricsState != null,
                         onLyrics = {
                             onInteraction()
-                            // The chip opens the lyrics sheet (the
-                            // pre-redesign behaviour); the show/hide
-                            // toggle itself lives in the More sheet
-                            // (note 15). With no lyrics wired on this
-                            // route the chip flips the same persisted
-                            // visibility choice instead of doing nothing.
-                            if (lyricsState != null) {
+                            if (lyricsVisible && lyricsState != null) {
                                 showLyrics = true
-                            } else {
-                                onLyricsVisibleChange(!lyricsVisible)
                             }
                         },
                         onSleepTimer = { onInteraction(); showSleepTimer = true },
@@ -711,27 +717,40 @@ fun PlayerControls(
 
     if (showMore) {
         ModalBottomSheet(onDismissRequest = { showMore = false }, containerColor = tokens.sheetContainer) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(bottom = 12.dp)
-            ) {
-                Text(
-                    text = stringResource(Res.string.player_more_controls),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
-                )
-                // vc203 (report 82 notes 14-15): for AUDIO this sheet
-                // carries EVERY player-control setting, in the approved
-                // order (audioMoreSheetEntries()): the video sheet's
-                // rows minus the video-only ones (Subtitles, Video
-                // scale, Picture in picture, Screen rotation, and
-                // brightness - the audio volume row is Volume only),
-                // plus the Lyrics show/hide toggle and the lyrics sync
-                // offset. Nothing player-related lives anywhere else.
-                if (audioOnly) {
+            // vc203 (report 82 notes 14-15): for AUDIO this sheet
+            // carries EVERY player-control setting, in the approved
+            // order (audioMoreSheetEntries()): the video sheet's
+            // rows minus the video-only ones (Subtitles, Video
+            // scale, Picture in picture, Screen rotation, and
+            // brightness - the audio volume row is Volume only),
+            // plus the Lyrics show/hide toggle and the lyrics sync
+            // offset. Nothing player-related lives anywhere else.
+            // vc204: the AUDIO branch is a LazyColumn capped at 70%
+            // of the screen height. vc203's scrollable Column fought
+            // the sheet's own drag: any scroll attempt first expanded
+            // the sheet from ~55% to ~90% of the screen before the
+            // content scrolled (Pranto's recording). A LazyColumn
+            // cooperates with the sheet's nested scroll, and the cap
+            // means even fully expanded the sheet can never cover
+            // nearly the whole screen. The VIDEO branch below keeps
+            // its vc203 scrollable Column exactly.
+            if (audioOnly) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * AUDIO_MORE_SHEET_MAX_HEIGHT_FRACTION)
+                        .navigationBarsPadding()
+                        .testTag(AUDIO_MORE_SHEET_LIST_TAG),
+                    contentPadding = PaddingValues(bottom = 12.dp)
+                ) {
+                    item {
+                        Text(
+                            text = stringResource(Res.string.player_more_controls),
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
+                        )
+                    }
+                    item {
                     MoreRow(
                         icon = Icons.Filled.SlowMotionVideo,
                         label = stringResource(Res.string.preview_playback_speed),
@@ -741,6 +760,8 @@ fun PlayerControls(
                             showSpeeds = true
                         }
                     )
+                    }
+                    item {
                     MoreRow(
                         icon = Icons.Filled.Audiotrack,
                         label = stringResource(Res.string.player_audio_track),
@@ -751,6 +772,8 @@ fun PlayerControls(
                             showAudioTracks = true
                         }
                     )
+                    }
+                    item {
                     MoreRow(
                         icon = Icons.Filled.Forward10,
                         label = "Double-tap seek interval",
@@ -760,6 +783,8 @@ fun PlayerControls(
                             showSeekSteps = true
                         }
                     )
+                    }
+                    item {
                     MoreRow(
                         icon = Icons.Filled.Timer,
                         label = "Sleep timer",
@@ -770,6 +795,8 @@ fun PlayerControls(
                             showSleepTimer = true
                         }
                     )
+                    }
+                    item {
                     MoreToggleRow(
                         icon = Icons.Filled.Audiotrack,
                         label = stringResource(Res.string.settings_background_playback),
@@ -779,6 +806,8 @@ fun PlayerControls(
                             onInteraction()
                         }
                     )
+                    }
+                    item {
                     MoreRow(
                         icon = Icons.Filled.QueueMusic,
                         label = "Preview queue",
@@ -793,6 +822,8 @@ fun PlayerControls(
                             showQueue = true
                         }
                     )
+                    }
+                    item {
                     MoreToggleRow(
                         icon = Icons.Filled.Shuffle,
                         label = "Shuffle",
@@ -802,6 +833,8 @@ fun PlayerControls(
                             onInteraction()
                         }
                     )
+                    }
+                    item {
                     MoreToggleRow(
                         icon = Icons.Filled.Repeat,
                         label = "Repeat all",
@@ -811,6 +844,8 @@ fun PlayerControls(
                             onInteraction()
                         }
                     )
+                    }
+                    item {
                     MoreToggleRow(
                         icon = Icons.Filled.RepeatOne,
                         label = "Repeat one",
@@ -825,6 +860,8 @@ fun PlayerControls(
                             onInteraction()
                         }
                     )
+                    }
+                    item {
                     MoreRow(
                         icon = Icons.AutoMirrored.Filled.VolumeUp,
                         label = "Volume",
@@ -834,6 +871,8 @@ fun PlayerControls(
                             showAdjustments = true
                         }
                     )
+                    }
+                    item {
                     MoreToggleRow(
                         icon = Icons.Filled.Lyrics,
                         label = stringResource(Res.string.player_lyrics),
@@ -843,6 +882,8 @@ fun PlayerControls(
                             onInteraction()
                         }
                     )
+                    }
+                    item {
                     MoreRow(
                         icon = Icons.Filled.Lyrics,
                         label = "Lyrics sync offset",
@@ -852,7 +893,21 @@ fun PlayerControls(
                             showLyricsSyncOffset = true
                         }
                     )
-                } else {
+                    }
+                }
+            } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(bottom = 12.dp)
+            ) {
+                Text(
+                    text = stringResource(Res.string.player_more_controls),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
+                )
                 MoreRow(
                     icon = Icons.Filled.SlowMotionVideo,
                     label = stringResource(Res.string.preview_playback_speed),
@@ -1203,7 +1258,9 @@ fun PlayerControls(
                 state = lyricsState,
                 // vc203 note 15: the sync offset shifts the synced
                 // position, and a tap seeks to the line time minus the
-                // offset - the same rule as the stage region.
+                // offset. vc205: this sheet is the ONLY lyrics surface
+                // (the main screen carries no lyrics), so this is the
+                // one place the rule applies.
                 positionMs = lyricsDisplayPositionMs(position, lyricsSyncOffsetMs),
                 tokens = tokens,
                 playerTheme = playerTheme,
@@ -1226,7 +1283,8 @@ fun PlayerControls(
         // vc203 (report 82 note 15): lyrics sync offset - shift the
         // lyrics earlier or later in 0.1s steps when a file's timings
         // are off. Persisted via UserPreferences.lyricsSyncOffsetMs,
-        // applied to both lyrics surfaces (stage + this sheet's list).
+        // applied to the lyrics section's list — the only lyrics
+        // surface since vc205 removed the stage's inline region.
         ModalBottomSheet(onDismissRequest = { showLyricsSyncOffset = false }, containerColor = tokens.sheetContainer) {
             Column(
                 modifier = Modifier.fillMaxWidth().navigationBarsPadding()
@@ -1740,6 +1798,9 @@ private fun AudioActionRow(
     backgroundPlaybackOn: Boolean,
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
+    /** vc204: the lyrics section's master switch (the More sheet's
+     * Lyrics toggle). False disables the Lyrics chip in place. */
+    lyricsEnabled: Boolean = true,
     onLyrics: () -> Unit,
     onSleepTimer: () -> Unit,
     onShuffleToggle: () -> Unit,
@@ -1764,6 +1825,7 @@ private fun AudioActionRow(
             tokens = tokens,
             playerTheme = playerTheme,
             onClick = onLyrics,
+            enabled = lyricsEnabled,
             modifier = Modifier.testTag(audioChipTag(AudioChip.LYRICS))
         )
         AudioActionButton(
@@ -1841,6 +1903,9 @@ internal const val AUDIO_CHIPS_ROW_TAG = "audio-chips-row"
 internal const val AUDIO_TRANSPORT_REGION_TAG = "audio-transport-region"
 internal const val AUDIO_SEEK_REGION_TAG = "audio-seek-region"
 
+/** vc204: test tag of the audio More sheet's scrolling list (Gate 1 sheet proof). */
+internal const val AUDIO_MORE_SHEET_LIST_TAG = "audio-more-sheet-list"
+
 /**
  * An icon-only toggle in the audio actions row, same chip
  * height and surface as [AudioActionButton]. State reads at a glance:
@@ -1882,11 +1947,13 @@ private fun AudioActionButton(
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     Surface(
         modifier = modifier,
         onClick = onClick,
+        enabled = enabled,
         shape = MaterialTheme.shapes.extraLarge,
         color = playerSurfaceColor(tokens, playerTheme).copy(alpha = SURFACE_ALPHA),
         contentColor = playerContentColor(tokens, playerTheme)
@@ -2330,10 +2397,11 @@ private fun LyricsSheetContent(
 }
 
 /**
- * vc200 Item 9: shared by the lyrics bottom sheet and the audio stage's
- * inline lyrics region (MediaPlayer's AudioStage) — one rendering for
- * both surfaces, so the synced highlight/auto-scroll can never drift
- * apart between them.
+ * vc200 Item 9: the lyrics rendering of the lyrics section (the Lyrics
+ * chip's bottom sheet). vc204: the audio stage's inline copy is gone —
+ * the main screen carries no lyrics — so this is now the ONE lyrics
+ * surface, unchanged: synced highlight/auto-scroll, tap-a-line seek,
+ * free scroll.
  */
 @Composable
 internal fun LyricsLines(

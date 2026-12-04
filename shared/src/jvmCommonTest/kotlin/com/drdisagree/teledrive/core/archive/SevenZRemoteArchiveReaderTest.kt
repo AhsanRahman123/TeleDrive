@@ -304,25 +304,30 @@ class SevenZRemoteArchiveReaderTest {
     // ---- vc200: the memory-limit ladder + the 0 B listing investigation ----
 
     @Test
-    fun `ladder rungs are pinned at 128 256 and 512 mib`() {
+    fun `ladder rungs are pinned at 128 256 512 1024 and 1536 mib`() {
         // PLANTED FAILURE: dropping the ceiling back to a single fixed
-        // 128 MiB rung (the pre-vc200 behaviour) fails every line here.
+        // 128 MiB rung (the pre-vc200 behaviour) fails every line here,
+        // and so does restoring the vc200 512 MiB ceiling (the vc205
+        // report-84 failure: a deliberate open refused by OUR estimate
+        // ceiling for a dictionary the 7z format itself allows).
         assertEquals(
-            listOf(128 * 1024, 256 * 1024, 512 * 1024),
+            listOf(128 * 1024, 256 * 1024, 512 * 1024, 1024 * 1024, 1536 * 1024),
             SevenZMemoryLimitLadder.LIMITS_KIB
         )
         assertEquals(
             SevenZRemoteArchiveReader.MAX_MEMORY_LIMIT_KIB,
             SevenZMemoryLimitLadder.FIRST_LIMIT_KIB
         )
-        assertEquals(512 * 1024, SevenZMemoryLimitLadder.MAX_LIMIT_KIB)
+        assertEquals(1536 * 1024, SevenZMemoryLimitLadder.MAX_LIMIT_KIB)
     }
 
     @Test
     fun `ladder climbs one rung at a time when the need is unknown`() {
         assertEquals(256 * 1024, SevenZMemoryLimitLadder.nextLimitKiB(128 * 1024))
         assertEquals(512 * 1024, SevenZMemoryLimitLadder.nextLimitKiB(256 * 1024))
-        assertEquals(null, SevenZMemoryLimitLadder.nextLimitKiB(512 * 1024))
+        assertEquals(1024 * 1024, SevenZMemoryLimitLadder.nextLimitKiB(512 * 1024))
+        assertEquals(1536 * 1024, SevenZMemoryLimitLadder.nextLimitKiB(1024 * 1024))
+        assertEquals(null, SevenZMemoryLimitLadder.nextLimitKiB(1536 * 1024))
     }
 
     @Test
@@ -338,11 +343,74 @@ class SevenZRemoteArchiveReaderTest {
             512 * 1024,
             SevenZMemoryLimitLadder.nextLimitKiB(128 * 1024, memoryNeededKiB = 300L * 1024)
         )
-        // A need above the ceiling exhausts the ladder immediately.
+        // vc205: a ~600 MiB need — above the old 512 MiB ceiling, the
+        // report-84 shape — lands on the 1024 rung, not on refusal.
         assertEquals(
-            null,
+            1024 * 1024,
             SevenZMemoryLimitLadder.nextLimitKiB(128 * 1024, memoryNeededKiB = 600L * 1024)
         )
+        // A need above the deliberate ceiling exhausts the ladder immediately.
+        assertEquals(
+            null,
+            SevenZMemoryLimitLadder.nextLimitKiB(128 * 1024, memoryNeededKiB = 2048L * 1024)
+        )
+    }
+
+    @Test
+    fun `deliberate ladder opens above the old 512 mib ceiling - fake opener`() {
+        // vc205 (report 84 note 4): a deliberate open whose dictionary
+        // need is ~600 MiB — refused outright by the vc200 ladder — must
+        // climb past 512 and open at the rung covering the need. The fake
+        // opener reproduces the library's exact failure shape (a
+        // MemoryLimitException naming its need, thrown before any
+        // output), as in the vc200 ladder tests above.
+        val attempted = mutableListOf<Int>()
+        val result = SevenZMemoryLimitLadder.withRetryBlocking { limitKiB ->
+            attempted += limitKiB
+            if (limitKiB < 1024 * 1024) {
+                throw org.apache.commons.compress.MemoryLimitException(600L * 1024, limitKiB)
+            }
+            "opened"
+        }
+        assertEquals("opened", result)
+        assertEquals(listOf(128 * 1024, 1024 * 1024), attempted)
+    }
+
+    @Test
+    fun `suspending deliberate ladder climbs above 512 mib for the remote reader shape`() =
+        runBlocking {
+            val attempted = mutableListOf<Int>()
+            val result = SevenZMemoryLimitLadder.withRetry { limitKiB ->
+                attempted += limitKiB
+                if (limitKiB < 1024 * 1024) {
+                    throw org.apache.commons.compress.MemoryLimitException(900L * 1024, limitKiB)
+                }
+                "opened"
+            }
+            assertEquals("opened", result)
+            assertEquals(listOf(128 * 1024, 1024 * 1024), attempted)
+        }
+
+    @Test
+    fun `a need above the deliberate ceiling still refuses with the honest memory message`() {
+        // vc205: the ceiling moved, it did not disappear. A ~2 GiB need
+        // (an LZMA1 folder can record a dictionary this large; LZMA2
+        // cannot) is above the 1536 MiB deliberate bound: the ladder must
+        // not burn rungs re-asking, and the failure the callers classify
+        // must still be the memory-limit one with its honest message.
+        val attempted = mutableListOf<Int>()
+        try {
+            SevenZMemoryLimitLadder.withRetryBlocking { limitKiB ->
+                attempted += limitKiB
+                throw org.apache.commons.compress.MemoryLimitException(2048L * 1024, limitKiB)
+            }
+            fail("expected MemoryLimitException")
+        } catch (expected: org.apache.commons.compress.MemoryLimitException) {
+            assertEquals(listOf(128 * 1024), attempted)
+            val message = sevenZFailureMessage(expected, opening = false)
+            assertTrue("message was: $message", message.contains("more memory"))
+            assertTrue("message was: $message", message.contains("full archiver"))
+        }
     }
 
     @Test
@@ -373,13 +441,14 @@ class SevenZRemoteArchiveReaderTest {
         try {
             SevenZMemoryLimitLadder.withRetryBlocking { limitKiB ->
                 attempted += limitKiB
-                throw org.apache.commons.compress.MemoryLimitException(900L * 1024, limitKiB)
+                throw org.apache.commons.compress.MemoryLimitException(2048L * 1024, limitKiB)
             }
             fail("expected MemoryLimitException")
         } catch (expected: org.apache.commons.compress.MemoryLimitException) {
-            // The reported need (900 MiB) is above the ceiling: the ladder
-            // must not burn rungs re-asking — one attempt, then the honest
-            // failure the callers map to the memory-limit message.
+            // The reported need (2 GiB) is above the vc205 deliberate
+            // ceiling: the ladder must not burn rungs re-asking — one
+            // attempt, then the honest failure the callers map to the
+            // memory-limit message.
             assertEquals(listOf(128 * 1024), attempted)
         }
     }
@@ -458,6 +527,31 @@ class SevenZRemoteArchiveReaderTest {
         }
         assertEquals("opened", result)
         assertEquals(listOf(128 * 1024, 256 * 1024), attempted)
+    }
+
+    @Test
+    fun `thumbnail cap is unchanged by the vc205 deliberate ceiling raise`() {
+        // vc205: raising the DELIBERATE ceiling must not move the
+        // thumbnail path. Its cap is still the first rung, and a capped
+        // run faced with the report-84 need (~600 MiB) still stops after
+        // the single capped attempt — an unprompted batch never climbs
+        // into large-dictionary allocations.
+        assertEquals(
+            SevenZMemoryLimitLadder.FIRST_LIMIT_KIB,
+            ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB
+        )
+        val attempted = mutableListOf<Int>()
+        try {
+            SevenZMemoryLimitLadder.withRetryBlocking(
+                maxLimitKiB = ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB
+            ) { limitKiB ->
+                attempted += limitKiB
+                throw org.apache.commons.compress.MemoryLimitException(600L * 1024, limitKiB)
+            }
+            fail("expected MemoryLimitException")
+        } catch (expected: org.apache.commons.compress.MemoryLimitException) {
+            assertEquals(listOf(128 * 1024), attempted)
+        }
     }
 
     @Test

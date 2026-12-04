@@ -86,8 +86,48 @@ class SearchViewModel(
                     )
                 ).map { list ->
                     searching.update { false }
-                    list.take(500)
+                    // vc205 (report 84 note 2): the discovered type
+                    // filter applies BEFORE the result cap, by the
+                    // same label the files show (fileMatchesType), so
+                    // choosing a type lists that type's files — not
+                    // the first 500 files that happen to include some.
+                    val typed = filterValues.fileType?.let { type ->
+                        list.filter { fileMatchesType(it, type) }
+                    } ?: list
+                    typed.take(500)
                 }
+            }
+        }
+
+    /**
+     * vc205 (report 84 note 2): the discovery list — the types actually
+     * present in the current category section, generated from the
+     * section's own files (same query and filters as the results, but
+     * WITHOUT the type filter itself: choosing a type must never make
+     * the other types vanish from the list he picks from). Only the
+     * category sections carry it; plain Search leaves it empty.
+     */
+    private val availableTypes = combine(
+        query.debounce(250.milliseconds).distinctUntilChanged(),
+        filters
+    ) { text, filterValues -> text to filterValues }
+        .flatMapLatest { (text, filterValues) ->
+            val category = filterValues.category
+            if (category == null) {
+                flowOf(emptyList())
+            } else {
+                fileRepository.observeFiles(
+                    FileQuerySpec(
+                        nameQuery = text.takeIf { it.isNotBlank() },
+                        categories = listOf(category),
+                        backedUpOnly = filterValues.backedUpOnly,
+                        notBackedUpOnly = filterValues.notBackedUpOnly,
+                        minSizeBytes = filterValues.minSizeMb?.let { it.toLong() * 1024 * 1024 },
+                        showArchived = true,
+                        sortField = filterValues.sortField,
+                        sortDirection = filterValues.sortDirection
+                    )
+                ).map { list -> fileTypeCounts(list) }
             }
         }
 
@@ -99,7 +139,8 @@ class SearchViewModel(
             val fileOnlyFilterActive = filterValues.category != null ||
                     filterValues.backedUpOnly ||
                     filterValues.notBackedUpOnly ||
-                    filterValues.minSizeMb != null
+                    filterValues.minSizeMb != null ||
+                    filterValues.fileType != null
             if (text.isBlank() || fileOnlyFilterActive) {
                 flowOf(emptyList())
             } else {
@@ -122,7 +163,7 @@ class SearchViewModel(
             searching = isSearching,
             searched = text.isNotBlank() || filterValues != SearchFilters()
         )
-    }
+    }.combine(availableTypes) { state, types -> state.copy(fileTypes = types) }
 
     val uiState: StateFlow<SearchUiState> = combine(base, selection) { state, selected ->
         // Results change as the query does, so a selection cannot outlive them.
@@ -228,6 +269,9 @@ class SearchViewModel(
     fun setQuery(value: String) = query.update { value }
 
     fun setCategory(category: FileCategory?) = filters.update { it.copy(category = category) }
+
+    /** vc205 (report 84 note 2): choose a discovered type, or null for all types. */
+    fun setFileType(type: String?) = filters.update { it.copy(fileType = type) }
 
     fun setBackedUpOnly(value: Boolean) = filters.update {
         it.copy(backedUpOnly = value, notBackedUpOnly = if (value) false else it.notBackedUpOnly)

@@ -889,14 +889,31 @@ fun FilesScreen(
                                 // from the range.) Disabled below two selected
                                 // items: with fewer than two extremes there is
                                 // no range to fill.
+                                // vc205 (report 84 note 7): the button toggles
+                                // like Select all — while the selection is
+                                // exactly its last fill, the tooltip offers
+                                // Deselect all and the tap clears (the
+                                // decision lives in the ViewModel).
                                 TooltipIconButton(
-                                    tooltip = stringResource(Res.string.common_select_range),
+                                    tooltip = stringResource(
+                                        if (selectionSnapshot.rangeFillArmed) {
+                                            Res.string.common_deselect_all
+                                        } else {
+                                            Res.string.common_select_range
+                                        }
+                                    ),
                                     enabled = selectedCount >= 2,
                                     onClick = viewModel::fillSelectionBetweenExtremes
                                 ) {
                                     Icon(
                                         Icons.Filled.SelectAll,
-                                        contentDescription = stringResource(Res.string.common_select_range)
+                                        contentDescription = stringResource(
+                                            if (selectionSnapshot.rangeFillArmed) {
+                                                Res.string.common_deselect_all
+                                            } else {
+                                                Res.string.common_select_range
+                                            }
+                                        )
                                     )
                                 }
                                 // vc203 (report 82 note 6, Pranto's instruction):

@@ -15,12 +15,30 @@ package com.drdisagree.teledrive.presentation.preview
  *    seek row, in the pre-redesign (vc201) order — chips, transport,
  *    seek — and the controls NEVER auto-hide for audio.
  *  - The whole layout is CALCULATED (note 12e): every region owns a
- *    fixed height decided here, in one place. The stage artwork block,
- *    the lyrics region and each control row are sequential, fixed
- *    regions of one column — no region is an overlay over another, no
- *    height is measured at runtime and fed back into the layout (the
- *    vc202 measured-band feedback loop), so no button or lyric line
- *    can overlap another BY CONSTRUCTION, not by z-order luck.
+ *    fixed height decided here, in one place. The stage artwork block
+ *    and each control row are sequential, fixed regions of one column
+ *    — no region is an overlay over another, no height is measured at
+ *    runtime and fed back into the layout (the vc202 measured-band
+ *    feedback loop), so no button can overlap another BY
+ *    CONSTRUCTION, not by z-order luck.
+ *  - vc204: the stage reserves space for the TOP chrome as well as
+ *    the bottom band ([AUDIO_TOP_RESERVE_DP] + the runtime status-bar
+ *    inset). vc203 reserved nothing at the top, so the artwork region
+ *    started at y=0 and the artwork card hid behind the preview
+ *    TopAppBar — only a sliver of the photo was visible on the phone.
+ *  - vc204 (Pranto's amendment), carried into vc205 (report 84
+ *    note 1): NO lyrics on the main screen. The plan emits no LYRICS
+ *    span; lyrics live only in the lyrics section (the Lyrics chip's
+ *    sheet), which produces them on its own exactly as before. The
+ *    main screen is plain and simple: the artwork block at its FIXED
+ *    top position, then plain space down to the band.
+ *  - vc205: the More sheet is a proper modal overlay — a LazyColumn
+ *    capped at [AUDIO_MORE_SHEET_MAX_HEIGHT_FRACTION] of the screen —
+ *    so opening, scrolling or dismissing it can never move, resize
+ *    or displace anything behind it, and the no-overlap guarantee is
+ *    stated honestly: it holds at and above
+ *    [AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP] (+ the status-bar inset),
+ *    the height at which the fixed sizes fit without compacting.
  *  - NO compact-header form (note 12f: "No compact bullshit"): the
  *    artwork block is ONE form at ONE size, with or without lyrics.
  *  - The scrollable control row carries EXACTLY the 8 chips of
@@ -35,12 +53,9 @@ package com.drdisagree.teledrive.presentation.preview
 
 /** The audio stage + band's fixed regions, in on-screen top-to-bottom order. */
 enum class AudioLayoutRegion {
-    /** Cover artwork + title/artist/album, one fixed form (never compact). */
+    /** Cover artwork + title/artist/album, one fixed form (never compact),
+     * at a FIXED top position below the top reserve (vc204). */
     ARTWORK,
-
-    /** The dedicated lyrics region: reserved space of its own, between
-     * the artwork block and the controls band. Lyrics render ONLY here. */
-    LYRICS,
 
     /** The scrollable chips row (note 13's 8 chips). */
     CHIPS,
@@ -56,9 +71,25 @@ enum class AudioLayoutRegion {
 const val AUDIO_ARTWORK_DP = 176
 
 /**
- * Height (dp) of the artwork region: top padding + the artwork edge +
- * the title/artist/album lines at their capped line counts. Fixed so
- * the region below it (lyrics) starts at a calculated position.
+ * vc204: the TOP reserve (dp) the audio stage must clear before its
+ * fixed artwork region starts — the preview TopAppBar (64dp) plus the
+ * player controls' top action-row zone (64dp), the same 128dp the
+ * PlayerControls top scrim box occupies. The runtime status-bar inset
+ * is added on top of this at composition time (never hardcoded). In
+ * vc203 the stage reserved space only for the bottom band, so the
+ * artwork region started at y=0 and the artwork card's top ~100dp hid
+ * behind the opaque TopAppBar — only a sliver of the photo was visible
+ * on Pranto's phone.
+ */
+const val AUDIO_TOP_RESERVE_DP = 128
+
+/**
+ * Height (dp) of the artwork region: the artwork edge + the
+ * title/artist/album lines at their capped line counts. Fixed so the
+ * artwork card's position is calculated, never measured. The artwork
+ * card is anchored to the region's TOP (vc204), so the block's exact
+ * height (title line count, artist/album presence) can never move
+ * the card itself.
  */
 const val AUDIO_ARTWORK_REGION_DP = 300
 
@@ -84,46 +115,70 @@ const val AUDIO_BAND_PADDING_DP = 20
 const val AUDIO_CONTROLS_BAND_DP =
     AUDIO_CHIPS_REGION_DP + AUDIO_TRANSPORT_REGION_DP + AUDIO_SEEK_REGION_DP + AUDIO_BAND_PADDING_DP
 
-/** Minimum height (dp) the lyrics region must get for the layout to be offered as planned. */
-const val AUDIO_LYRICS_MIN_DP = 96
+/**
+ * vc205: the audio More sheet's scrolling list is capped at this
+ * fraction of the screen height. The sheet is a MODAL overlay over
+ * the player (it never participates in the player's layout), and the
+ * cap guarantees that even fully expanded it can never cover nearly
+ * the whole screen — vc203's uncapped scrollable Column fought the
+ * sheet's own drag and expanded the sheet to ~90% before scrolling.
+ * The list is a LazyColumn, whose nested-scroll cooperates with the
+ * sheet drag instead of fighting it.
+ */
+const val AUDIO_MORE_SHEET_MAX_HEIGHT_FRACTION = 0.7f
+
+/**
+ * vc205: the minimum screen height (dp, EXCLUDING the status-bar
+ * inset) at which the fixed layout fits with NO overlap and NOTHING
+ * compacted: top reserve + artwork region + controls band. Above
+ * this height the only flexible element is the plain empty space
+ * between the artwork region and the band, which absorbs every extra
+ * dp. Below it the fixed sizes cannot all fit at once — the layout
+ * never claims otherwise (the superseded vc204 unit pins wrongly
+ * asserted no-overlap at 560/640dp, where 152+300 > height−208 by
+ * arithmetic). Real portrait phones are well above this floor.
+ */
+const val AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP =
+    AUDIO_TOP_RESERVE_DP + AUDIO_ARTWORK_REGION_DP + AUDIO_CONTROLS_BAND_DP
+
+/** True when the fixed layout fits [screenHeightDp] with no overlap
+ * and nothing compacted (see [AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP]). */
+fun audioLayoutFits(screenHeightDp: Int, statusBarInsetDp: Int = 0): Boolean =
+    screenHeightDp >= AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP + statusBarInsetDp
 
 /**
  * One fixed region of the audio layout: its top offset and height in
- * dp, derived purely from the screen height and whether lyrics are
- * shown. Regions are sequential — each starts where the previous one
- * ends — so non-overlap is a property of the arithmetic, and the unit
- * tests pin it.
+ * dp, derived purely from the screen height and the status-bar inset.
+ * Regions are sequential — each starts where the previous one ends —
+ * so non-overlap is a property of the arithmetic, and the unit tests
+ * pin it.
  */
 data class AudioRegionSpan(val region: AudioLayoutRegion, val topDp: Int, val heightDp: Int) {
     val bottomDp: Int get() = topDp + heightDp
 }
 
 /**
- * The calculated audio layout for a screen of [screenHeightDp].
+ * The calculated audio layout for a screen of [screenHeightDp] whose
+ * status bar is [statusBarInsetDp] tall (the runtime inset, passed in
+ * — never hardcoded).
  *
- * Top-to-bottom: artwork region (fixed), lyrics region (ALL the
- * remaining stage height when lyrics are shown; zero — no reserved
- * void — when they are not), then the controls band's three fixed
- * regions. The band always ends exactly at the screen's bottom edge.
+ * Top-to-bottom: the artwork region at its FIXED top position
+ * (status-bar inset + [AUDIO_TOP_RESERVE_DP]), then plain space (no
+ * span — vc204: no lyrics region on the main screen), then the
+ * controls band's three fixed regions. The band always ends exactly
+ * at the screen's bottom edge.
  */
-fun audioLayoutPlan(screenHeightDp: Int, lyricsShown: Boolean): List<AudioRegionSpan> {
+fun audioLayoutPlan(screenHeightDp: Int, statusBarInsetDp: Int = 0): List<AudioRegionSpan> {
     val bandTop = screenHeightDp - AUDIO_CONTROLS_BAND_DP
-    val lyricsHeight = if (lyricsShown) {
-        (bandTop - AUDIO_ARTWORK_REGION_DP).coerceAtLeast(0)
-    } else {
-        0
-    }
     val spans = mutableListOf<AudioRegionSpan>()
-    var top = 0
-    spans += AudioRegionSpan(AudioLayoutRegion.ARTWORK, top, AUDIO_ARTWORK_REGION_DP)
-    top += AUDIO_ARTWORK_REGION_DP
-    if (lyricsShown) {
-        spans += AudioRegionSpan(AudioLayoutRegion.LYRICS, top, lyricsHeight)
-        top += lyricsHeight
-    }
+    spans += AudioRegionSpan(
+        AudioLayoutRegion.ARTWORK,
+        statusBarInsetDp + AUDIO_TOP_RESERVE_DP,
+        AUDIO_ARTWORK_REGION_DP
+    )
     // The band's own vertical padding splits half above the chips row
     // and half below the seek row, inside the band's fixed total.
-    top = bandTop + AUDIO_BAND_PADDING_DP / 2
+    var top = bandTop + AUDIO_BAND_PADDING_DP / 2
     spans += AudioRegionSpan(AudioLayoutRegion.CHIPS, top, AUDIO_CHIPS_REGION_DP)
     top += AUDIO_CHIPS_REGION_DP
     spans += AudioRegionSpan(AudioLayoutRegion.TRANSPORT, top, AUDIO_TRANSPORT_REGION_DP)
@@ -192,6 +247,12 @@ enum class AudioMoreEntry {
  * brightness" — the audio row is Volume only), plus the two
  * audio-specific additions at the end: the Lyrics show/hide toggle and
  * the lyrics sync offset.
+ *
+ * vc204: the Lyrics toggle is the lyrics SECTION's master switch —
+ * ON lets the Lyrics chip open the section; OFF disables the chip
+ * (it keeps its place in the chip row) and the section does not open.
+ * (In vc203 it showed/hid the stage's inline lyrics; the main screen
+ * no longer carries lyrics at all.)
  */
 fun audioMoreSheetEntries(): List<AudioMoreEntry> = listOf(
     AudioMoreEntry.PLAYBACK_SPEED,

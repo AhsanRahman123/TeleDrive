@@ -79,7 +79,16 @@ internal class BoundedLruCache<K, T>(
 
     @Synchronized
     fun put(key: K, value: T) {
-        entries.remove(key)?.let { bytes -= sizeOf(it) }
+        // vc205: a replaced value is reported through onEvict exactly
+        // once, like any other removal. The old code dropped it
+        // silently — in the PDF route that leaked the replaced
+        // bitmap's native memory AND its global-budget reservation
+        // (PdfBitmapBudget) forever. Callers only put on a cache
+        // miss, so a replaced value is never the displayed one.
+        entries.remove(key)?.let { old ->
+            bytes -= sizeOf(old)
+            onEvict(old)
+        }
         entries[key] = value
         bytes += sizeOf(value)
         while (entries.size > 1 && (bytes > maxBytes || entries.size > maxPages)) {
@@ -95,11 +104,87 @@ internal class BoundedLruCache<K, T>(
         }
     }
 
+    /**
+     * vc205: evict every entry that is not pinned (displayed).
+     * The PDF route calls this to make room under the global bitmap
+     * budget before a render: unpinned entries are by definition not
+     * on screen, so recycling them cannot tear a drawn bitmap.
+     * Returns how many entries were evicted.
+     */
+    @Synchronized
+    fun evictUnpinned(): Int {
+        val victims = entries.entries
+            .filter { !isPinnedKey(it.key) }
+            .map { it.key to it.value }
+        victims.forEach { (key, value) ->
+            if (entries.remove(key) != null) {
+                bytes -= sizeOf(value)
+                onEvict(value)
+            }
+        }
+        return victims.size
+    }
+
     @Synchronized
     fun clear() {
         val evicted = entries.values.toList()
         entries.clear()
         bytes = 0L
         evicted.forEach(onEvict)
+    }
+}
+
+/**
+ * vc205 (report 84 note 3) — the GLOBAL bitmap budget for one PDF
+ * viewer: every byte of PDF bitmap memory — base cache, hi-res
+ * cache, AND the one render in flight — must be reserved here
+ * BEFORE the bitmap is allocated, and is released exactly when the
+ * bitmap is recycled (cache eviction / clear / replaced put /
+ * discarded render / failed render). Because renders are
+ * serialized on the viewer's render mutex and acquire inside it,
+ * at most one in-flight reservation exists at a time, and the
+ * invariant
+ *
+ *   reservedBytes == (bytes in base cache) + (bytes in hi-res
+ *   cache) + (bytes of the in-flight render, if any)
+ *
+ * keeps total PDF bitmap memory <= [maxBytes] BY CONSTRUCTION,
+ * however the individual caches' own bounds behave. That last
+ * clause matters: a cache's own byte bound is NOT a hard bound —
+ * [BoundedLruCache.put] rightly refuses to evict pinned
+ * (displayed) entries, so two displayed 41 MB hi-res entries
+ * (A4 at bucket 2.5) sit in the 64 MB hi-res cache at 82.5 MB,
+ * and three at bucket 6's region cap would be 144 MB. The old
+ * "48 + 64 = ~112 MB ceiling" was therefore only a statement
+ * about unpinned steady state; pinned + in-flight memory was
+ * unbounded, which is the vc205 crash arithmetic (see PdfHiRes.kt).
+ * With admission control here, a render that does not fit is
+ * degraded to a lower resolution (hi-res) or a narrower width
+ * (base) instead of exceeding the ceiling.
+ *
+ * Synchronized: renders complete on Dispatchers.IO while cache
+ * evictions (releases) can be triggered from composition.
+ */
+internal class PdfBitmapBudget(val maxBytes: Long) {
+    private var reservedInternal = 0L
+
+    val reservedBytes: Long
+        @Synchronized get() = reservedInternal
+
+    val availableBytes: Long
+        @Synchronized get() = (maxBytes - reservedInternal).coerceAtLeast(0L)
+
+    /** Atomically reserve [bytes]; false (and no change) if it would exceed [maxBytes]. */
+    @Synchronized
+    fun tryAcquire(bytes: Long): Boolean {
+        if (bytes < 0L || bytes > maxBytes - reservedInternal) return false
+        reservedInternal += bytes
+        return true
+    }
+
+    /** Return a reservation previously acquired. Over-release clamps at zero. */
+    @Synchronized
+    fun release(bytes: Long) {
+        reservedInternal = (reservedInternal - bytes).coerceAtLeast(0L)
     }
 }

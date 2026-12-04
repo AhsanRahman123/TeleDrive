@@ -753,6 +753,34 @@ internal fun extremesFillIds(orderedIds: List<String>, selectedIds: Set<String>)
  * or null when the combined selection has fewer than two items. Add-only and
  * idempotent for the same reasons as [extremesFillIds].
  */
+/** What one tap on the range-fill button should do (vc205, report 84 note 7). */
+enum class RangeFillTap { FILL, CLEAR }
+
+/**
+ * vc205 (report 84 note 7): the range-fill button toggles like Select
+ * all does. Pranto's words: "when I am gonna click on that drag
+ * selection button again after selecting it should unselect
+ * everything like what it right now works with the select all button."
+ *
+ * The toggle is keyed to the fill's OWN result, not to the selection
+ * merely LOOKING complete: [lastFill] is the (files, folders) pair the
+ * button's last fill committed, and only an untouched selection that
+ * still equals it makes the next tap a CLEAR. Any other selection
+ * change disarms the toggle (the caller drops [lastFill]), so a hand-
+ * built selection that happens to be a complete range still gets a
+ * FILL — the fill itself is unchanged in every case.
+ */
+fun rangeFillTapAction(
+    lastFill: Pair<Set<String>, Set<String>>?,
+    selectedFiles: Set<String>,
+    selectedFolders: Set<String>
+): RangeFillTap =
+    if (lastFill != null && lastFill.first == selectedFiles && lastFill.second == selectedFolders) {
+        RangeFillTap.CLEAR
+    } else {
+        RangeFillTap.FILL
+    }
+
 internal fun extremesFillSelection(
     orderedFolderIds: List<String>,
     orderedFileIds: List<String>,

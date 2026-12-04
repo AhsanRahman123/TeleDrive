@@ -188,8 +188,9 @@ object SevenZLocalArchiveReader : LocalArchiveReader {
 
     private fun open(file: File, limitKiB: Int): SevenZFile = SevenZFile.builder()
         // vc200: the current rung of the shared ladder (128 MiB first —
-        // the value this reader has always used — climbing to the 512 MiB
-        // ceiling only when an archive's dictionary demands it). The
+        // the value this reader has always used — climbing to the
+        // deliberate ceiling (1536 MiB since vc205) only when an archive's
+        // dictionary demands it). The
         // ladder lives in :shared (SevenZMemoryLimitLadder); :ui depends
         // on :shared, so there is no second copy to keep in step.
         .setMaxMemoryLimitKiB(limitKiB)
