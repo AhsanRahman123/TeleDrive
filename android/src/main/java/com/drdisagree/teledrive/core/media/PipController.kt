@@ -15,6 +15,7 @@ import android.os.Build
 import android.util.Rational
 import androidx.core.content.ContextCompat
 import com.drdisagree.teledrive.R
+import com.drdisagree.teledrive.core.common.SafeLog
 import java.lang.ref.WeakReference
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -98,6 +99,39 @@ object PipAspectRatio {
         if (width <= 0 || height <= 0) return null
         val value = width.toFloat() / height
         return if (value < MIN_RATIO || value > MAX_RATIO) width to height else null
+    }
+
+    /**
+     * vc206: the ONE mapping from a video's coded size to the ratio
+     * that may be published to the system — displayed size (pixel
+     * aspect + rotation honoured) composed with the legal-band
+     * clamp. This is exactly the composition the publish path
+     * performs (MediaPlayer's toRational produces the displayed
+     * size; [clamped] is applied in PipController), pinned end to
+     * end so a test can prove, for every orientation class, that
+     * the published value is inside 1:2.39 .. 2.39:1 and is the
+     * intended shape — e.g. a 9:16 portrait video publishes
+     * 1080x1920 (0.5625, inside the band, unclamped), and a taller
+     * than 1:2.39 video publishes the closest legal 100x239 with
+     * the picture letterboxed by the player, never an illegal
+     * value the system would reject.
+     */
+    fun publishedSize(
+        width: Int,
+        height: Int,
+        pixelWidthHeightRatio: Float,
+        rotationDegrees: Int
+    ): Pair<Int, Int>? {
+        val displayed = displayedSize(width, height, pixelWidthHeightRatio, rotationDegrees)
+            ?: return null
+        return clamped(displayed.first, displayed.second)
+    }
+
+    /** True when [ratio]'s value lies inside the system's legal PiP band (inclusive). */
+    fun isInLegalBand(ratio: Pair<Int, Int>): Boolean {
+        if (ratio.first <= 0 || ratio.second <= 0) return false
+        val value = ratio.first.toFloat() / ratio.second
+        return value in MIN_RATIO..MAX_RATIO
     }
 }
 
@@ -192,6 +226,43 @@ object PipPolicy {
         inPipMode && nextRatio == null
 
     /**
+     * vc206 (report 87 note 2 — the last-chance portrait fix): while
+     * PiP is up, a ratio CHANGE is never published either. vc205
+     * deferred only ratio-less publishes; a genuine change still
+     * went out live. The portrait-only publish that can occur
+     * mid-PiP is exactly such a change: for the common streamed
+     * phone recording (coded landscape, rotation metadata 90/270)
+     * the size arrives first and the track's rotation arrives
+     * after — possibly after PiP entry — so the offered ratio
+     * flips landscape -> portrait mid-session; a pixel-aspect
+     * correction re-report does the same for coded-portrait
+     * files. On the AOSP shell a mid-PiP ratio publish recomputes
+     * the window's bounds toward the default size and rebuilds
+     * the pinch min/max constraints (PipTouchHandler
+     * .updateMinMaxSize is driven by ratio changes); the
+     * framework's own stance is that the published ratio "does
+     * not change upon device rotation" and orientation-class
+     * changes are not applied while PiP is shown. Landscape
+     * content never produces this publish (its ratio is stable
+     * from the first size report), which is why landscape resize
+     * worked from vc205 and portrait did not. The entry ratio is
+     * therefore frozen for the whole PiP session: publishes that
+     * must still flow (playback actions, auto-enter eligibility)
+     * are built with the ENTRY ratio, and the pending ratio is
+     * flushed by the normal publish path the moment PiP exits
+     * (PipController.onModeChanged). Outside PiP nothing is
+     * frozen — pre-entry publishes go out as before, so the
+     * ratio PiP enters with is the latest true displayed ratio.
+     */
+    fun shouldFreezeRatioChange(
+        inPipMode: Boolean,
+        published: Pair<Int, Int>?,
+        next: Pair<Int, Int>?
+    ): Boolean =
+        inPipMode && published != null && next != null &&
+            !PipAspectRatio.sameRatio(published, next)
+
+    /**
      * The in-PiP playback actions, in display order. The system
      * truncates the list to Activity.getMaxNumPictureInPictureActions()
      * — 3 on phones — and play/pause is the one that must never be
@@ -265,6 +336,9 @@ class PipController(context: Context) {
 
     /** The actions fingerprint last pushed with [publishedRatio]. */
     private var publishedActionsKey: String? = null
+
+    /** vc206: the pending (frozen) in-PiP ratio last logged, so the freeze is logged once per value. */
+    private var loggedFrozenRatio: Pair<Int, Int>? = null
 
     // In-PiP playback actions (RemoteActions), offered by the live player.
     private var playbackOwner: Any? = null
@@ -405,10 +479,20 @@ class PipController(context: Context) {
 
     fun onModeChanged(inPip: Boolean) {
         _inPipMode.value = inPip
+        // vc206: the mode transitions are part of the PiP evidence
+        // trail in the exported app log (see publishParamsIfChanged).
+        SafeLog.w(
+            TAG,
+            "pip mode changed: inPip=$inPip publishedRatio=${publishedRatio.logText()} " +
+                "offeredRatio=${aspectRatio.logText()}"
+        )
         // vc205: leaving PiP flushes any publish that was deferred
         // while PiP was up (a dropped ratio / disarm must still reach
         // the system once the window is full-screen again, where it
-        // can no longer disturb PiP bounds).
+        // can no longer disturb PiP bounds). vc206: the same flush
+        // now also delivers a ratio change that was frozen while
+        // PiP was up (PipPolicy.shouldFreezeRatioChange) — with
+        // inPip now false, nothing is frozen or deferred.
         if (!inPip) publishParamsIfChanged()
     }
 
@@ -421,6 +505,16 @@ class PipController(context: Context) {
                 publishedRatio = PipAspectRatio.clamped(ratio.numerator, ratio.denominator)
                 publishedAutoEnter = autoEnterEligible()
                 publishedActionsKey = actionsKey()
+                // vc206: record the exact ratio PiP was entered with,
+                // so a phone test can be checked against the log: if
+                // this line shows the portrait ratio and no publish
+                // follows during a resize attempt, the app side is
+                // proven and any remaining failure is the shell's.
+                SafeLog.w(
+                    TAG,
+                    "pip entered: offeredRatio=${ratio.logText()} " +
+                        "publishedRatio=${publishedRatio.logText()}"
+                )
             }
             entered
         }.getOrDefault(false)
@@ -442,7 +536,31 @@ class PipController(context: Context) {
         val ratioChanged = PipPolicy.shouldPublish(publishedRatio, clamped)
         val autoEnterChanged = publishedAutoEnter != autoEnter
         val actionsChanged = publishedActionsKey != actions
-        if (!ratioChanged && !autoEnterChanged && !actionsChanged) return
+        // vc206: while PiP is up a ratio change is frozen (see
+        // PipPolicy.shouldFreezeRatioChange) — the entry ratio
+        // stays published for the whole session and the pending
+        // ratio flushes on PiP exit. Publishes that must still
+        // flow while PiP is up (playback actions, auto-enter
+        // eligibility) are built with the ENTRY ratio, so no
+        // publish during a PiP session ever carries a ratio the
+        // shell could recompute bounds from.
+        val frozen = PipPolicy.shouldFreezeRatioChange(_inPipMode.value, publishedRatio, clamped)
+        if (frozen && clamped != loggedFrozenRatio) {
+            loggedFrozenRatio = clamped
+            SafeLog.w(
+                TAG,
+                "pip ratio change frozen while in pip: publishedRatio=" +
+                    "${publishedRatio.logText()} offeredRatio=${clamped.logText()} " +
+                    "(flushes on pip exit)"
+            )
+        }
+        if (!frozen) loggedFrozenRatio = null
+        val needsPublish = if (frozen) {
+            actionsChanged || autoEnterChanged
+        } else {
+            ratioChanged || autoEnterChanged || actionsChanged
+        }
+        if (!needsPublish) return
         // vc205: never send a ratio-less params object while PiP is
         // up — it resets the window toward the default bounds (see
         // PipPolicy.shouldDeferNullRatioPublish). The published*
@@ -452,12 +570,23 @@ class PipController(context: Context) {
         if (PipPolicy.shouldDeferNullRatioPublish(_inPipMode.value, clamped)) return
         // Nothing offered and nothing published: no params to maintain.
         if (clamped == null && publishedRatio == null && !autoEnterChanged && !actionsChanged) return
-        runCatching { activity.setPictureInPictureParams(buildParams(ratio)) }
-            .onSuccess {
-                publishedRatio = clamped
-                publishedAutoEnter = autoEnter
-                publishedActionsKey = actions
-            }
+        val effective = if (frozen) publishedRatio else clamped
+        val paramsRatio = effective?.let { Rational(it.first, it.second) } ?: ratio
+        runCatching {
+            activity.setPictureInPictureParams(buildParams(paramsRatio, expandedSource = ratio))
+        }.onSuccess {
+            // vc206: a frozen publish must NOT advance the ratio
+            // bookkeeping — the pending ratio stays pending (and
+            // keeps the freeze engaged) until PiP exits.
+            if (!frozen) publishedRatio = clamped
+            publishedAutoEnter = autoEnter
+            publishedActionsKey = actions
+            SafeLog.w(
+                TAG,
+                "pip params published: ratio=${effective.logText()} inPip=${_inPipMode.value} " +
+                    "frozen=$frozen actionsChanged=$actionsChanged"
+            )
+        }
     }
 
     /** Fingerprint of the currently offered in-PiP actions; null = no actions. */
@@ -526,7 +655,19 @@ class PipController(context: Context) {
         hasVideo = aspectRatio != null
     )
 
-    private fun buildParams(ratio: Rational?): PictureInPictureParams {
+    /**
+     * @param ratio the ratio whose CLAMPED value is published as the
+     * PiP aspect ratio (while PiP is up and a change is frozen, this
+     * is the entry ratio — see publishParamsIfChanged).
+     * @param expandedSource the CURRENT offered ratio, used only as
+     * the source for the expanded-ratio legality check: the
+     * expanded value must be the true ratio of the current content,
+     * never the frozen/clamped one.
+     */
+    private fun buildParams(
+        ratio: Rational?,
+        expandedSource: Rational? = ratio
+    ): PictureInPictureParams {
         val clamped = ratio?.let { PipAspectRatio.clamped(it.numerator, it.denominator) }
         val builder = PictureInPictureParams.Builder()
         if (clamped != null) {
@@ -540,7 +681,7 @@ class PipController(context: Context) {
             builder.setAutoEnterEnabled(autoEnterEligible())
             builder.setSeamlessResizeEnabled(true)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && ratio != null) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && expandedSource != null) {
             // vc203 Note 10: setExpandedAspectRatio takes the TRUE
             // ratio of content MORE extreme than the normal PiP range
             // (its contract forbids values inside 1:2.39..2.39:1, and
@@ -550,7 +691,9 @@ class PipController(context: Context) {
             // expanded ratio at all; only out-of-range content does,
             // with its unclamped displayed ratio. See
             // PipAspectRatio.expandedRatio.
-            PipAspectRatio.expandedRatio(ratio.numerator, ratio.denominator)?.let { expanded ->
+            PipAspectRatio.expandedRatio(
+                expandedSource.numerator, expandedSource.denominator
+            )?.let { expanded ->
                 builder.setExpandedAspectRatio(Rational(expanded.first, expanded.second))
             }
         }
@@ -570,6 +713,7 @@ class PipController(context: Context) {
     }
 
     private companion object {
+        const val TAG = "PipController"
         const val ACTION_PLAY_PAUSE = "com.drdisagree.teledrive.PIP_PLAY_PAUSE"
         const val ACTION_NEXT = "com.drdisagree.teledrive.PIP_NEXT"
         const val ACTION_PREVIOUS = "com.drdisagree.teledrive.PIP_PREVIOUS"
@@ -582,3 +726,10 @@ class PipController(context: Context) {
         const val REQUEST_FAST_FORWARD = 75
     }
 }
+
+/** vc206: a ratio as "WxH" for the PiP evidence log lines; sizes only, never content. */
+private fun Pair<Int, Int>?.logText(): String =
+    if (this == null) "none" else "${first}x$second"
+
+private fun Rational?.logText(): String =
+    if (this == null) "none" else "${numerator}x$denominator"
