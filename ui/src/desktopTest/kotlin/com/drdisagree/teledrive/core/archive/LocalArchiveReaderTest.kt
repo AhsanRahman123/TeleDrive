@@ -203,14 +203,17 @@ class LocalArchiveReaderTest {
         assertTrue(entries[1].second.contentEquals(extractToBytes(reader, file, 1)))
     }
 
-    // ---- vc206: solid-block fixture + abort probe ----
+    // ---- vc206: many-entry fixture + abort probe ----
 
     /**
-     * A solid LZMA2 archive in the shape of Pranto's field archive: many
-     * entries written in ONE SevenZOutputFile session (one solid folder),
-     * so extracting a late entry decompresses-and-discards the whole block
-     * prefix first. Data is seeded-random (barely compressible), so the
-     * decode does real work per byte.
+     * A many-entry LZMA2 archive (writer-built: Commons Compress'
+     * SevenZOutputFile writes one folder per entry — it does NOT produce
+     * solid blocks; the genuinely solid fixture lives in the android
+     * host tests as a committed resource, see SolidSevenZFixtureTest).
+     * This fixture pins the vc206 chunked copy loop over many entries:
+     * a late entry's bytes must come out exact through the new loop.
+     * Data is seeded-random (barely compressible), so the decode does
+     * real work per byte.
      */
     private fun buildSolidSevenZ(
         fillerCount: Int,
@@ -245,7 +248,7 @@ class LocalArchiveReaderTest {
     }
 
     @Test
-    fun `seven z solid block late entry extracts its exact bytes`() {
+    fun `seven z many entry archive late entry extracts its exact bytes`() {
         val readme = "# TeleDrive Project\nfixture readme vc206\n".toByteArray()
         val file = buildSolidSevenZ(fillerCount = 24, fillerBytes = 256 * 1024, readme = readme)
         val reader = localArchiveReader(LocalArchiveFormat.SEVEN_Z)
@@ -253,9 +256,8 @@ class LocalArchiveReaderTest {
         val listing = reader.list(file)
         assertEquals(25, listing.size)
         assertEquals("README.md", listing.last().name)
-        // The last entry sits behind ~6 MiB of solid-block prefix: its
-        // bytes must still come out exact (the chunked vc206 copy loop
-        // changed how bytes move, not which bytes).
+        // The chunked vc206 copy loop changed how bytes move, not which
+        // bytes: the last of 25 entries still extracts exact.
         assertTrue(readme.contentEquals(extractToBytes(reader, file, listing.lastIndex)))
     }
 
