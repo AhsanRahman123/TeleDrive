@@ -80,6 +80,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Deselect
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.outlined.Photo
@@ -743,6 +744,9 @@ fun GalleryScreen(
                         }
                     },
                     actions = {
+                        // vc203 (report 82 note 6): same icon surgery as Files —
+                        // the select-all toggle carries DoneAll so the dashed-
+                        // square SelectAll glyph belongs to range-fill alone.
                         TooltipIconButton(
                             tooltip = stringResource(if (allSelected) Res.string.common_deselect_all else Res.string.common_select_all),
                             onClick = {
@@ -753,7 +757,7 @@ fun GalleryScreen(
                                 imageVector = if (allSelected) {
                                     Icons.Filled.Deselect
                                 } else {
-                                    Icons.Filled.SelectAll
+                                    Icons.Filled.DoneAll
                                 },
                                 contentDescription = if (allSelected) {
                                     stringResource(Res.string.common_deselect_all)

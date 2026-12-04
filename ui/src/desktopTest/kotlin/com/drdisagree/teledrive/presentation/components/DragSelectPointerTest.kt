@@ -3,6 +3,7 @@ package com.drdisagree.teledrive.presentation.components
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,7 +21,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -1183,5 +1186,153 @@ class DragSelectDeviceShapeTest {
         }
         rule.waitForIdle()
         assertEquals(setOf(1, 2), selectedState.value)
+    }
+}
+
+/**
+ * vc203 (report 82 note 7) — the second handler vc202's model did not have.
+ * The vc202 harness rows carried `combinedClickable(onClick = {}, onLongClick = {})`
+ * and NO checkbox. Real Files/Gallery rows in selection mode carry BOTH:
+ * a combinedClickable whose onClick is a TOGGLE (toggleSelection), and a
+ * SelectionCheckbox whose Android form is a plain `toggleable` with NO
+ * long-press of its own (SelectionCheckbox.kt) — its tap stays pending for
+ * the whole hold. DragSelect consumes nothing of the primary pointer before
+ * entry (by design, so the row still gets its long-press) and, before vc203,
+ * did NOT consume the release that ended the drag either: the checkbox's
+ * pending tap completed on that very release and toggled the anchor row back
+ * ON after an unselect hold/drag had painted it OFF (and symmetrically
+ * toggled a hold-selected row back OFF). These rows reproduce that wiring;
+ * the checkbox sits at the row's leading edge (x 0..48, centre x=24), where
+ * a thumb holding a list row naturally lands.
+ *
+ * Planted failure: removing the release consumption in DragSelect's gesture
+ * loop turns the two hold-and-lift tests red (the lift toggles the anchor
+ * back), while the painted drag itself is unchanged.
+ */
+@OptIn(ExperimentalTestApi::class, ExperimentalFoundationApi::class)
+class DragSelectRowToggleLeakTest {
+
+    @get:Rule
+    val rule = createComposeRule()
+
+    private val selectedState = mutableStateOf(emptySet<Int>())
+    private val paintHistory = mutableListOf<Set<Int>>()
+
+    private fun realRowGrid(tag: String) {
+        rule.setContent {
+            val gridState = rememberLazyGridState()
+            var rangeBase by remember { mutableStateOf(emptySet<Int>()) }
+            val toggle: (Int) -> Unit = { index ->
+                selectedState.value = if (index in selectedState.value) {
+                    selectedState.value - index
+                } else {
+                    selectedState.value + index
+                }
+            }
+            val dragSelect = rememberDragSelect(
+                gridState = gridState,
+                onStart = { rangeBase = selectedState.value },
+                isSelected = { it in selectedState.value },
+                onRange = { range, shouldSelect ->
+                    selectedState.value = if (shouldSelect) {
+                        rangeBase + range
+                    } else {
+                        rangeBase - range.toSet()
+                    }
+                    paintHistory += selectedState.value
+                },
+                onEnd = {},
+                // Files wiring: nearest-item hit testing, no release opt-in.
+                resolveNearestVisibleItem = true
+            )
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Fixed(1),
+                modifier = Modifier
+                    .size(width = 180.dp, height = 360.dp)
+                    .testTag(tag)
+                    .then(dragSelect)
+            ) {
+                items((0 until 5).toList()) { index ->
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(60.dp)
+                            .background(
+                                if (index in selectedState.value) Color.Blue else Color.Gray
+                            )
+                            // Files selection-mode row: click toggles, the
+                            // long-click is the touch-guarded no-op.
+                            .combinedClickable(
+                                onClick = { toggle(index) },
+                                onLongClick = {}
+                            )
+                    ) {
+                        // SelectionCheckbox's Android form: a toggleable with
+                        // no long-press, wired to the same toggle.
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterStart)
+                                .size(48.dp)
+                                .toggleable(
+                                    value = index in selectedState.value,
+                                    role = Role.Checkbox,
+                                    onValueChange = { toggle(index) }
+                                )
+                        )
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun `touch hold on a selected row checkbox then lift keeps the row unselected`() {
+        selectedState.value = setOf(0, 1, 2, 3)
+        realRowGrid("leak-unselect-grid")
+
+        rule.onNodeWithTag("leak-unselect-grid").performTouchInput {
+            // Press on row 0's checkbox and hold: the drag enters and paints
+            // row 0 OFF. The lift must NOT hand the pointer back to the
+            // checkbox's pending tap, which would toggle row 0 back ON.
+            down(Offset(24f, 30f))
+            advanceEventTime(1_000)
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals(setOf(1, 2, 3), selectedState.value)
+    }
+
+    @Test
+    fun `touch hold on an unselected row checkbox then lift keeps the row selected`() {
+        selectedState.value = emptySet()
+        realRowGrid("leak-select-grid")
+
+        rule.onNodeWithTag("leak-select-grid").performTouchInput {
+            down(Offset(24f, 30f))
+            advanceEventTime(1_000)
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals(setOf(0), selectedState.value)
+    }
+
+    @Test
+    fun `touch unselect drag starting on a row checkbox paints off and stays off on release`() {
+        selectedState.value = setOf(0, 1, 2, 3)
+        realRowGrid("leak-unselect-drag-grid")
+
+        rule.onNodeWithTag("leak-unselect-drag-grid").performTouchInput {
+            down(Offset(24f, 30f)) // row 0 checkbox
+            advanceEventTime(1_000)
+            moveBy(Offset(0f, 120f)) // -> row 2 centre
+            up()
+        }
+        rule.waitForIdle()
+        assertEquals(setOf(3), selectedState.value)
+        // No paint during the drag ever re-checked row 0.
+        assertTrue(paintHistory.isNotEmpty())
+        assertTrue(paintHistory.all { 0 !in it })
     }
 }

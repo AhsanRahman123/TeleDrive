@@ -71,7 +71,12 @@ import kotlin.math.pow
  * restored (an empty range is re-applied onto the drag-start base). After entry the
  * drag pointer's moves — and any second finger — are fully consumed here, so the
  * list scrolls ONLY via the auto-scroller during a drag and a second finger can
- * never silently select the item under it.
+ * never silently select the item under it. vc203: the drag pointer's RELEASE is
+ * consumed too — a drag must never also land as a tap on the row under the
+ * finger, whose checkbox toggle / selection-mode click is a toggle that would
+ * re-check a row the drag just painted off (report 82 note 7). The paint mode
+ * is latched at entry from the drag-start snapshot ([dragPaintShouldSelect]);
+ * it is never re-derived from the live painted selection mid-drag.
  *
  * [mouseDragAddsToSelection] makes desktop mouse drags additive even when they start
  * on an item that is already selected. Touch long-press selection retains its toggle
@@ -234,6 +239,21 @@ private fun dragSelect(
 
             var selectionStarted = false
             var gestureCompleted = false
+            // vc203 (report 82 note 7): the drag-start snapshot, captured BEFORE
+            // onStart and before any paint. The paint MODE is latched from this
+            // snapshot alone (see dragPaintShouldSelect) and is never re-derived
+            // from the live, already-painted selection again: a row the drag has
+            // just painted OFF reads as "unselected" in live state, so any
+            // live re-derivation flips an unselect drag into a select drag
+            // mid-gesture and the crossed rows toggle back ON one by one —
+            // Pranto's recorded 9 -> 8 -> 7 -> 6 -> 7 -> 8 -> 7 flicker. vc202
+            // modelled this loop with the mode as a fixed input, so the model
+            // could not see the flip; the shipped loop kept a live re-derivation
+            // in its anchor fallback (now removed below).
+            val entrySnapshot = selectedIndicesSnapshot(
+                totalItemCount = currentTotalItemCount(),
+                isSelected = currentIsSelected
+            )
             // vc202 W5: snapshot restore (the cancel path in the finally block)
             // may fire ONLY on a genuine cancel — the gesture coroutine itself
             // being cancelled. That is the ONLY cancel signal this project's
@@ -294,7 +314,11 @@ private fun dragSelect(
                     // Desktop drag-to-select is always additive when opted in. Starting on an
                     // already-selected row must not invert the gesture and erase the range.
                     // Touch long-press keeps its previous selected/unselected toggle semantics.
-                    activeShouldSelect = additiveMouseRange || !currentIsSelected(selectionAnchor)
+                    // vc203: latched from the drag-start snapshot, never from live
+                    // state (see entrySnapshot) — the value is identical at entry,
+                    // but it can no longer flip mid-drag.
+                    activeShouldSelect =
+                        additiveMouseRange || dragPaintShouldSelect(entrySnapshot, selectionAnchor)
 
                     // (a) ENDPOINT FILL, committed at entry. Touch only: a long-press
                     // on an unselected item while a selection exists fills the closed
@@ -307,11 +331,9 @@ private fun dragSelect(
                     if (down.type == PointerType.Touch && activeShouldSelect &&
                         !endpointFillApplying
                     ) {
-                        val snapshot = selectedIndicesSnapshot(
-                            totalItemCount = currentTotalItemCount(),
-                            isSelected = currentIsSelected
-                        )
-                        val fillRange = endpointFillRange(snapshot, selectionAnchor)
+                        // The fill plans over the same drag-start snapshot the
+                        // mode was latched from (vc203) — one snapshot per drag.
+                        val fillRange = endpointFillRange(entrySnapshot, selectionAnchor)
                         if (fillRange != null && fillRange != selectionAnchor..selectionAnchor) {
                             endpointFillApplying = true
                             try {
@@ -390,6 +412,23 @@ private fun dragSelect(
                     // above, so the gesture's last move position is its final range
                     // and the release adds nothing.
                     if (released && !processReleasePosition) {
+                        // vc203 (report 82 note 7): the release that ends a drag
+                        // is CONSUMED, like every move before it. It used to leak
+                        // through to the row under the finger, whose own tap
+                        // detectors are still armed for this same pointer: the
+                        // row's SelectionCheckbox is a toggleable with no
+                        // long-press of its own (SelectionCheckbox.kt), so its
+                        // tap stays pending for the whole hold, and Files/Gallery
+                        // rows' onClick in selection mode is a toggle
+                        // (toggleSelection / toggleFolderSelection). A toggle
+                        // landing on the release of an unselect drag re-checks
+                        // a row the drag just painted OFF — the second half of
+                        // the recorded off-then-on flicker, and the half vc202's
+                        // harness could not see (its rows carried empty click
+                        // handlers and no checkbox at all). Plain taps and holds
+                        // that never enter this loop are unaffected: they never
+                        // reach this code.
+                        change.consume()
                         gestureCompleted = true
                         break
                     }
@@ -415,12 +454,22 @@ private fun dragSelect(
                             anchor = it
                             activeAnchor = it
                             activeAnchorKey = currentAnchorKeyAt(it)
+                            // vc203: a late-resolved anchor latches its mode
+                            // from the DRAG-START snapshot, never from the live
+                            // painted selection (see entrySnapshot). Reading
+                            // live state here — as this fallback used to — is
+                            // what flipped an unselect drag into a select drag
+                            // once its first rows were painted off.
                             activeShouldSelect =
-                                additiveMouseRange || !currentIsSelected(it)
+                                additiveMouseRange || dragPaintShouldSelect(entrySnapshot, it)
                         }
                         currentOnRange(dragSelectionRange(start, current), activeShouldSelect)
                     }
                     if (released) {
+                        // vc203: consumed for the same reason as the
+                        // non-release-processing branch above — a drag's
+                        // release must never also land as a row tap/toggle.
+                        change.consume()
                         gestureCompleted = true
                         break
                     }
@@ -737,6 +786,38 @@ internal fun resolveAnchorIndex(
     if (visibleKeys.any { it.first == anchorIndex && it.second == anchorKey }) return anchorIndex
     return visibleKeys.firstOrNull { it.second == anchorKey }?.first ?: anchorIndex
 }
+
+/**
+ * The paint MODE of a drag, as a pure function of the drag-start [snapshot] and
+ * the [anchorIndex]: the drag selects when its anchor was NOT selected at drag
+ * start, and unselects when it was. This is the ONLY way the gesture loop in
+ * [dragSelect] derives the mode (vc203, report 82 note 7): it is latched at
+ * entry from the snapshot captured before the first paint, and a late-resolved
+ * anchor latches from that same snapshot — never from the live, already-painted
+ * selection, whose rows the drag itself has already flipped (the recorded
+ * off-then-on flicker: live re-derivation reads a just-unselected row as an
+ * unselected anchor and flips the whole drag back to selecting).
+ */
+internal fun dragPaintShouldSelect(snapshot: Set<Int>, anchorIndex: Int): Boolean =
+    anchorIndex !in snapshot
+
+/**
+ * The painted selection of a drag, as a pure function of (the latched mode
+ * [shouldSelect], the drag-start [snapshot], the anchor and the current index):
+ * the snapshot with the closed anchor..current range layered on. Re-crossing a
+ * row already inside the range changes nothing (the range is a set, not a
+ * toggle), so in unselect mode crossed rows stay OFF for as long as the range
+ * covers them — the exact mirror of select. This is the specification the
+ * gesture loop's onRange calls implement through the view models' range
+ * sessions (their base IS [snapshot]); it delegates to [ProvisionalDragSelection]
+ * so the loop and the pinned tests share one definition.
+ */
+internal fun dragPaintedSelection(
+    snapshot: Set<Int>,
+    anchorIndex: Int,
+    currentIndex: Int,
+    shouldSelect: Boolean
+): Set<Int> = ProvisionalDragSelection(snapshot, anchorIndex, shouldSelect).paintTo(currentIndex)
 
 /**
  * The slide-painting state machine, in index space: a drag-start [snapshot] of the
