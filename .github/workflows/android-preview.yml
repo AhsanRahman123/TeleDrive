@@ -217,20 +217,24 @@ jobs:
             adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/01-after-launch.png"
             adb shell pidof com.drdisagree.teledrive.preview2 > "$GITHUB_WORKSPACE/smoke-evidence/pid-after-launch.txt" || true
             adb shell dumpsys activity activities | grep -A2 "mResumedActivity" > "$GITHUB_WORKSPACE/smoke-evidence/resumed-activity.txt" || true
-            for f in smoke-book.pdf smoke-song.mp3 smoke-archive.7z; do
-              adb shell am start -a android.intent.action.SEND -t '*/*' --eu android.intent.extra.STREAM "file:///sdcard/Download/$f" || true
-              sleep 6
-              adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/02-send-$f.png" || true
-              adb shell input keyevent 4 || true
-              sleep 2
-            done
+            adb shell am start -a android.intent.action.SEND -t '*/*' --eu android.intent.extra.STREAM "file:///sdcard/Download/smoke-book.pdf" || true
+            sleep 6
+            adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/02-send-smoke-book.pdf.png" || true
+            adb shell input keyevent 4 || true
+            sleep 2
+            adb shell am start -a android.intent.action.SEND -t '*/*' --eu android.intent.extra.STREAM "file:///sdcard/Download/smoke-song.mp3" || true
+            sleep 6
+            adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/02-send-smoke-song.mp3.png" || true
+            adb shell input keyevent 4 || true
+            sleep 2
+            adb shell am start -a android.intent.action.SEND -t '*/*' --eu android.intent.extra.STREAM "file:///sdcard/Download/smoke-archive.7z" || true
+            sleep 6
+            adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/02-send-smoke-archive.7z.png" || true
+            adb shell input keyevent 4 || true
+            sleep 2
             adb shell pidof com.drdisagree.teledrive.preview2 > "$GITHUB_WORKSPACE/smoke-evidence/pid-after-probes.txt" || true
             adb logcat -d > "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" || true
-            if grep -q "FATAL EXCEPTION" "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" && grep -q "com.drdisagree.teledrive.preview2" "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt"; then
-              echo "::error::Fatal exception from the app package found in logcat during launch/share probes"
-              grep -B2 -A25 "FATAL EXCEPTION" "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" | head -100
-              exit 1
-            fi
+            grep -q "FATAL EXCEPTION" "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" && grep -q "com.drdisagree.teledrive.preview2" "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" && exit 1 || true
 
       - name: Run instrumented surface tests on the emulator
         uses: reactivecircus/android-emulator-runner@v2
