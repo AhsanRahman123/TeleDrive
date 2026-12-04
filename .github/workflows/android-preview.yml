@@ -205,34 +205,30 @@ jobs:
           disable-animations: true
           script: |
             set -x
-            WS="$GITHUB_WORKSPACE"
-            mkdir -p "$WS/smoke-evidence"
-            APK="$(find "$WS/smoke-apk" -name '*-universal-debug.apk' -print -quit)"
-            echo "Installing $APK"
-            test -n "$APK"
-            adb install -r "$APK"
+            mkdir -p "$GITHUB_WORKSPACE/smoke-evidence"
+            adb install -r "$(find "$GITHUB_WORKSPACE/smoke-apk" -name '*-universal-debug.apk' -print -quit)"
             adb logcat -c || true
-            adb push "$WS/emulator-smoke/fixtures/smoke-book.pdf" /sdcard/Download/smoke-book.pdf
-            adb push "$WS/emulator-smoke/fixtures/smoke-song.mp3" /sdcard/Download/smoke-song.mp3
-            adb push "$WS/emulator-smoke/fixtures/smoke-song.lrc" /sdcard/Download/smoke-song.lrc
-            adb push "$WS/emulator-smoke/fixtures/smoke-archive.7z" /sdcard/Download/smoke-archive.7z
+            adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-book.pdf" /sdcard/Download/smoke-book.pdf
+            adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-song.mp3" /sdcard/Download/smoke-song.mp3
+            adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-song.lrc" /sdcard/Download/smoke-song.lrc
+            adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-archive.7z" /sdcard/Download/smoke-archive.7z
             adb shell monkey -p com.drdisagree.teledrive.preview2 -c android.intent.category.LAUNCHER 1
             sleep 15
-            adb exec-out screencap -p > "$WS/smoke-evidence/01-after-launch.png"
-            adb shell pidof com.drdisagree.teledrive.preview2 > "$WS/smoke-evidence/pid-after-launch.txt" || true
-            adb shell dumpsys activity activities | grep -A2 "mResumedActivity" > "$WS/smoke-evidence/resumed-activity.txt" || true
+            adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/01-after-launch.png"
+            adb shell pidof com.drdisagree.teledrive.preview2 > "$GITHUB_WORKSPACE/smoke-evidence/pid-after-launch.txt" || true
+            adb shell dumpsys activity activities | grep -A2 "mResumedActivity" > "$GITHUB_WORKSPACE/smoke-evidence/resumed-activity.txt" || true
             for f in smoke-book.pdf smoke-song.mp3 smoke-archive.7z; do
               adb shell am start -a android.intent.action.SEND -t '*/*' --eu android.intent.extra.STREAM "file:///sdcard/Download/$f" || true
               sleep 6
-              adb exec-out screencap -p > "$WS/smoke-evidence/02-send-$f.png" || true
+              adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/02-send-$f.png" || true
               adb shell input keyevent 4 || true
               sleep 2
             done
-            adb shell pidof com.drdisagree.teledrive.preview2 > "$WS/smoke-evidence/pid-after-probes.txt" || true
-            adb logcat -d > "$WS/smoke-evidence/logcat.txt" || true
-            if grep -q "FATAL EXCEPTION" "$WS/smoke-evidence/logcat.txt" && grep -q "com.drdisagree.teledrive.preview2" "$WS/smoke-evidence/logcat.txt"; then
+            adb shell pidof com.drdisagree.teledrive.preview2 > "$GITHUB_WORKSPACE/smoke-evidence/pid-after-probes.txt" || true
+            adb logcat -d > "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" || true
+            if grep -q "FATAL EXCEPTION" "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" && grep -q "com.drdisagree.teledrive.preview2" "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt"; then
               echo "::error::Fatal exception from the app package found in logcat during launch/share probes"
-              grep -B2 -A25 "FATAL EXCEPTION" "$WS/smoke-evidence/logcat.txt" | head -100
+              grep -B2 -A25 "FATAL EXCEPTION" "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" | head -100
               exit 1
             fi
 
