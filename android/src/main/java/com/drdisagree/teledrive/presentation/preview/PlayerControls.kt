@@ -1841,6 +1841,9 @@ internal const val AUDIO_CHIPS_ROW_TAG = "audio-chips-row"
 internal const val AUDIO_TRANSPORT_REGION_TAG = "audio-transport-region"
 internal const val AUDIO_SEEK_REGION_TAG = "audio-seek-region"
 
+/** vc204: test tag of the audio More sheet's scrolling list (Gate 1 sheet proof). */
+internal const val AUDIO_MORE_SHEET_LIST_TAG = "audio-more-sheet-list"
+
 /**
  * An icon-only toggle in the audio actions row, same chip
  * height and surface as [AudioActionButton]. State reads at a glance:

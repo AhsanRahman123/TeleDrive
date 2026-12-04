@@ -1415,6 +1415,9 @@ internal fun AudioStage(
 /** Test tag of the stage's dedicated lyrics region (vc203 layout proof). */
 internal const val AUDIO_LYRICS_REGION_TAG = "audio-lyrics-region"
 
+/** vc204: test tag of the stage's artwork card (Gate 1 art-bounds proof). */
+internal const val AUDIO_ARTWORK_TAG = "audio-artwork"
+
 /** The audio stage's cover artwork card, shared by both block forms below. */
 @Composable
 private fun AudioArtworkImage(
@@ -1425,7 +1428,7 @@ private fun AudioArtworkImage(
         shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 3.dp,
-        modifier = Modifier.size(size)
+        modifier = Modifier.size(size).testTag(AUDIO_ARTWORK_TAG)
     ) {
         if (artwork != null) {
             Image(

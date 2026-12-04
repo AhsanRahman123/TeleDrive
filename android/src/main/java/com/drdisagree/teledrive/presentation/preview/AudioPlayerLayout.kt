@@ -56,6 +56,19 @@ enum class AudioLayoutRegion {
 const val AUDIO_ARTWORK_DP = 176
 
 /**
+ * vc204: the TOP reserve (dp) the audio stage must clear before its
+ * fixed artwork region starts — the preview TopAppBar (64dp) plus the
+ * player controls' top action-row zone (64dp), the same 128dp the
+ * PlayerControls top scrim box occupies. The runtime status-bar inset
+ * is added on top of this at composition time (never hardcoded). In
+ * vc203 the stage reserved space only for the bottom band, so the
+ * artwork region started at y=0 and the artwork card's top ~100dp hid
+ * behind the opaque TopAppBar — only a sliver of the photo was visible
+ * on Pranto's phone.
+ */
+const val AUDIO_TOP_RESERVE_DP = 128
+
+/**
  * Height (dp) of the artwork region: top padding + the artwork edge +
  * the title/artist/album lines at their capped line counts. Fixed so
  * the region below it (lyrics) starts at a calculated position.

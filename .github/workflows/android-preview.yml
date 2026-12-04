@@ -271,6 +271,8 @@ jobs:
           script: |
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfRenderSmokeTest
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.AudioPlayerLayoutSmokeTest
+            mkdir -p "$GITHUB_WORKSPACE/smoke-evidence"
+            adb pull /sdcard/Android/data/com.drdisagree.teledrive.preview2/files "$GITHUB_WORKSPACE/smoke-evidence/app-files" || true
 
       - name: Upload smoke evidence
         if: always()
