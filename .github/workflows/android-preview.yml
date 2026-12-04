@@ -165,9 +165,8 @@ jobs:
   emulator-smoke:
     name: Emulator smoke (launch, share probes, instrumented surface tests)
     if: github.event_name == 'workflow_dispatch'
-    needs: android
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Check out the dispatched branch
         uses: actions/checkout@v7
@@ -181,11 +180,34 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
 
-      - name: Download preview debug APK
-        uses: actions/download-artifact@v7
-        with:
-          name: TeleDrive-Android-Preview-2
-          path: smoke-apk
+      # This job builds its own debug APK instead of depending on the android
+      # job: the android job's unit-test step carries two documented timing
+      # flakes (TransferQueueControlsTest, TransfersSortMemoryTest) that kept
+      # starving this gate. assembleDebug does not run unit tests.
+      - name: Restore stable preview signing key
+        shell: bash
+        env:
+          PREVIEW_KEYSTORE_BASE64: ${{ secrets.TELEDRIVE_PREVIEW_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${PREVIEW_KEYSTORE_BASE64:-}" ]]; then
+            echo "::error::Missing TELEDRIVE_PREVIEW_KEYSTORE_BASE64."
+            exit 1
+          fi
+          printf '%s' "$PREVIEW_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/teledrive-preview-keystore.p12"
+          test -s "$RUNNER_TEMP/teledrive-preview-keystore.p12"
+
+      - name: Build FFmpeg audio decoder
+        uses: ./.github/actions/build-ffmpeg-decoder
+
+      - name: Assemble universal debug APK (no unit tests)
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/teledrive-preview-keystore.p12
+          KEYSTORE_PASSWORD: ${{ secrets.TELEDRIVE_PREVIEW_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.TELEDRIVE_PREVIEW_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.TELEDRIVE_PREVIEW_KEY_PASSWORD }}
+          ANDROID_PREVIEW_BUILD_NUMBER: ${{ github.run_number }}
+        run: ./gradlew :android:assembleDebug -PwithFfmpegDecoder -PsplitAbis=false
 
       - name: Enable KVM group access
         run: |
@@ -206,7 +228,7 @@ jobs:
           script: |
             set -x
             mkdir -p "$GITHUB_WORKSPACE/smoke-evidence"
-            adb install -r "$(find "$GITHUB_WORKSPACE/smoke-apk" -name '*-universal-debug.apk' -print -quit)"
+            adb install -r "$(find "$GITHUB_WORKSPACE/android/build/outputs/apk/debug" -name '*-universal-debug.apk' -print -quit)"
             adb logcat -c || true
             adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-book.pdf" /sdcard/Download/smoke-book.pdf
             adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-song.mp3" /sdcard/Download/smoke-song.mp3
