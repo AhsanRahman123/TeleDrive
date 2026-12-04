@@ -309,6 +309,16 @@ class SevenZEntryOpenResponsivenessTest {
         const val FIXTURE_ENTRIES: Int = 386
 
         /** A fixture cheaper than this cannot convict a main-thread extraction. */
-        const val MIN_DECODE_MS: Long = 200
+        // Fixture-validity floor only: the decode must be an order of
+        // magnitude above the ~4 ms signature of a NON-solid fixture
+        // (the trap this fixture exists to avoid) and at least two
+        // heartbeat periods, so a main-thread extraction would leave a
+        // measurable stall. The conviction itself is ratio-based (gap
+        // vs the load's own duration) and machine-independent; an
+        // absolute floor sized for one machine's speed false-fires on
+        // faster CI runners (vc206 CI attempt 3: the runner decoded
+        // below the original 200 ms floor while the ratio assertions
+        // themselves were never reached).
+        const val MIN_DECODE_MS: Long = 50
     }
 }
