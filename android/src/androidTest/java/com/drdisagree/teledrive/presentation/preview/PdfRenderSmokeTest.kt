@@ -4,14 +4,26 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
+import android.os.Debug
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeUp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -64,6 +76,53 @@ class PdfRenderSmokeTest {
 
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    /**
+     * Writes a [pages]-page PDF of LARGE dense pages (1224x1584 pt —
+     * twice the linear size of the default fixture, with several
+     * ink blocks per page) and returns its file. This is the
+     * scanned-book shape from the vc206 field report: big pages
+     * whose full-page renders are tens of MB, so a viewer that
+     * renders pages instead of viewport regions grows exactly the
+     * way vc205 did.
+     */
+    private fun generateLargeFixturePdf(pages: Int = 30): File {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File(context.cacheDir, "pdf-long-session-fixture-$pages.pdf")
+        val document = PdfDocument()
+        try {
+            val blockPaint = Paint().apply { color = Color.BLACK }
+            val textPaint = Paint().apply {
+                color = Color.BLACK
+                textSize = 64f
+                isAntiAlias = true
+            }
+            repeat(pages) { index ->
+                val pageInfo = PdfDocument.PageInfo.Builder(1224, 1584, index + 1).create()
+                val page = document.startPage(pageInfo)
+                // Four dense blocks per page: ink across the whole
+                // page, so any rendered region contains real pixels.
+                for (row in 0 until 4) {
+                    val top = 80f + row * 380f
+                    page.canvas.drawRect(RectF(80f, top, 1144f, top + 240f), blockPaint)
+                }
+                page.canvas.drawText("LONG SESSION PAGE ${index + 1}", 80f, 1560f, textPaint)
+                document.finishPage(page)
+            }
+            FileOutputStream(file).use { out -> document.writeTo(out) }
+        } finally {
+            document.close()
+        }
+        assertTrue("large fixture PDF must exist and be non-empty", file.isFile && file.length() > 0)
+        return file
+    }
+
+    /** Total PSS of this process in KB, or -1 if unavailable. */
+    private fun totalPssKb(): Int {
+        val info = Debug.MemoryInfo()
+        Debug.getMemoryInfo(info)
+        return info.totalPss
+    }
 
     /** Writes a [pages]-page PDF (612x792 pt pages, black block + text) and returns its file. */
     private fun generateFixturePdf(pages: Int = 3): File {
@@ -212,5 +271,140 @@ class PdfRenderSmokeTest {
             "expected a later page to be composed after scrolling (found $laterPages)",
             laterPages >= 1
         )
+    }
+
+    /**
+     * vc206 (report 87 note 5) — the LONG zoomed reading session +
+     * file-switch gate. vc205 crashed on the itel S23 mid-reading,
+     * zoomed into a 38.6 MB / 58-page scanned book, and again when
+     * switching PDF -> TXT. This test drives the same shape against
+     * a 30-page large-page fixture:
+     *
+     *  1. open, double-tap to the 2.5x mid level (the viewer's own
+     *     double-tap cycle), then read: repeated upward + sideways
+     *     swipes with idle waits, so settle after settle publishes
+     *     new tile regions while zoomed — the exact vc205 churn;
+     *  2. double-tap again to 6x (max), keep panning and reading;
+     *  3. switch the composed content PDF -> text -> PDF -> text ->
+     *     PDF rapidly (state-driven content swap inside one
+     *     setContent, the pager's disposal shape), each switch
+     *     disposing the whole PDF surface while tile renders may be
+     *     in flight — the vc205 use-after-close shape;
+     *  4. after the final switch back, page 1 must render again.
+     *
+     * Survival is the primary assertion: a native crash or OOM kill
+     * (the field failure) terminates the test process and fails the
+     * run. The hard memory bound itself is proven host-side by
+     * PdfViewportTilesTest (rendered pixels are viewport-capped by
+     * construction); here PSS is sampled before/after and asserted
+     * only against catastrophic growth (> 350 MB over the session),
+     * so the gate cannot flake on emulator noise.
+     *
+     * Planted failure: against the vc205 code this session is the
+     * field repro in miniature — full-page settled renders of
+     * 2448x3168 px pages at bucket 2.5 are ~31 MB per page before
+     * the region path, the switch disposes the renderer under
+     * in-flight renders, and the process dies or the PSS bound
+     * trips. See the slice report for the A/B run.
+     */
+    @Test
+    fun pdfPreviewSurvivesLongZoomedSessionAndFileSwitching() {
+        val fixture = generateLargeFixturePdf(pages = 30)
+        var showPdf by mutableStateOf(true)
+
+        composeRule.setContent {
+            MaterialTheme {
+                if (showPdf) {
+                    PdfPreview(path = fixture.absolutePath)
+                } else {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Text("PLAIN TEXT FILE CONTENT")
+                    }
+                }
+            }
+        }
+        try {
+            composeRule.waitUntil(timeoutMillis = 20_000) {
+                composeRule
+                    .onAllNodesWithContentDescription("Page 1")
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+        } catch (e: Throwable) {
+            fail("Page 1 never rendered within 20s: ${e.message}")
+        }
+        composeRule.waitForIdle()
+        val pssBeforeKb = totalPssKb()
+
+        // 1. Double-tap to 2.5x, then read while zoomed: many
+        // settle-separated swipes in both axes.
+        composeRule.onRoot().performTouchInput { doubleClick(center) }
+        composeRule.waitForIdle()
+        Thread.sleep(600)
+        repeat(10) { i ->
+            composeRule.onRoot().performTouchInput { swipeUp() }
+            composeRule.waitForIdle()
+            Thread.sleep(400)
+            if (i % 3 == 0) {
+                composeRule.onRoot().performTouchInput {
+                    swipe(Offset(center.x * 0.8f, center.y), Offset(center.x * 0.3f, center.y), 400)
+                }
+                composeRule.waitForIdle()
+                Thread.sleep(400)
+            }
+        }
+
+        // 2. Double-tap to 6x max, keep reading zoomed deep.
+        composeRule.onRoot().performTouchInput { doubleClick(center) }
+        composeRule.waitForIdle()
+        Thread.sleep(600)
+        repeat(6) {
+            composeRule.onRoot().performTouchInput { swipeUp() }
+            composeRule.waitForIdle()
+            Thread.sleep(400)
+        }
+
+        // Still alive and rendering some page after the zoomed read.
+        val anyPage = (1..30).any { page ->
+            composeRule
+                .onAllNodesWithContentDescription("Page $page")
+                .fetchSemanticsNodes()
+                .isNotEmpty()
+        }
+        assertTrue("expected a rendered page after the zoomed session", anyPage)
+
+        // 3. Rapid file switching PDF -> text -> PDF -> text -> PDF.
+        repeat(2) {
+            composeRule.runOnIdle { showPdf = false }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("PLAIN TEXT FILE CONTENT").assertExists()
+            Thread.sleep(300)
+            composeRule.runOnIdle { showPdf = true }
+            try {
+                composeRule.waitUntil(timeoutMillis = 20_000) {
+                    composeRule
+                        .onAllNodesWithContentDescription("Page 1")
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+                }
+            } catch (e: Throwable) {
+                fail("Page 1 never re-rendered after file switch: ${e.message}")
+            }
+            composeRule.waitForIdle()
+            Thread.sleep(300)
+        }
+
+        // 4. Bounded memory: no catastrophic growth across the whole
+        // session (the bound itself is proven host-side; this only
+        // trips on a runaway).
+        val pssAfterKb = totalPssKb()
+        if (pssBeforeKb > 0 && pssAfterKb > 0) {
+            val growthMb = (pssAfterKb - pssBeforeKb) / 1024
+            println("PdfLongSession PSS growth: ${growthMb}MB ($pssBeforeKb -> $pssAfterKb KB)")
+            assertTrue(
+                "PSS grew by ${growthMb}MB across the zoomed session + switches",
+                growthMb < 350
+            )
+        }
     }
 }
