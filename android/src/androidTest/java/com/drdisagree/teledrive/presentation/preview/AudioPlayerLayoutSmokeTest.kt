@@ -26,6 +26,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllRoots
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -105,15 +106,25 @@ class AudioPlayerLayoutSmokeTest {
     private fun composeAudioSurface(
         fallbackTitle: String = "Fixture Song",
         lyricsVisible: Boolean = true,
-        withLyrics: Boolean = true
+        withLyrics: Boolean = true,
+        // vc205 gate fix: a test that changes the "track" mid-test
+        // drives it through this state instead of calling setContent
+        // again (a second setContent on the same activity throws
+        // "has already set content").
+        titleState: androidx.compose.runtime.MutableState<String>? = null,
+        withLyricsState: androidx.compose.runtime.MutableState<Boolean>? = null
     ) {
-        val lyricsState = if (withLyrics) LyricsState.Found(fixtureLyrics) else null
         composeRule.setContent {
             MaterialTheme {
                 val context = LocalContext.current
                 val player = remember { ExoPlayer.Builder(context).build() }
                 val session = remember { PlayerSession() }
                 val tokens = playerTokens(PlayerTheme.DARK, true)
+                val lyricsState = if (withLyricsState?.value ?: withLyrics) {
+                    LyricsState.Found(fixtureLyrics)
+                } else {
+                    null
+                }
                 Box(modifier = Modifier.fillMaxSize()) {
                     // Production shape (MediaPlayer root, audio branch):
                     // the stage fills the screen and reserves exactly
@@ -122,7 +133,7 @@ class AudioPlayerLayoutSmokeTest {
                     // carries the band at the bottom.
                     AudioStage(
                         player = player,
-                        fallbackTitle = fallbackTitle,
+                        fallbackTitle = titleState?.value ?: fallbackTitle,
                         tokens = tokens,
                         playerTheme = PlayerTheme.DARK,
                         bottomReserve = AUDIO_CONTROLS_BAND_DP.dp,
@@ -331,7 +342,12 @@ class AudioPlayerLayoutSmokeTest {
             boundsOf(AUDIO_ARTWORK_TAG)
         )
         val list = boundsOf(AUDIO_MORE_SHEET_LIST_TAG)
-        val root = composeRule.onRoot().fetchSemanticsNode()!!.boundsInRoot
+        // vc205 gate fix: with the modal sheet open there are TWO
+        // semantics roots (activity window + sheet window), so
+        // onRoot() throws "found 2 nodes". The screen height is the
+        // tallest root's height (the activity window).
+        val root = composeRule.onAllRoots().fetchSemanticsNodes()
+            .maxByOrNull { it.boundsInRoot.height }!!.boundsInRoot
         assertTrue(
             "sheet list height ${list.height} exceeds 70% of screen ${root.height} | ${regionDump()}",
             list.height <= root.height * AUDIO_MORE_SHEET_MAX_HEIGHT_FRACTION + 2f
@@ -381,21 +397,26 @@ class AudioPlayerLayoutSmokeTest {
 
     @Test
     fun artworkBoundsAreInvariantAcrossTrackChange() {
-        composeAudioSurface(fallbackTitle = "Fixture Song")
+        // One composition; the "track change" is driven through
+        // state (a second setContent on the same activity is illegal).
+        val title = androidx.compose.runtime.mutableStateOf("Fixture Song")
+        val withLyrics = androidx.compose.runtime.mutableStateOf(true)
+        composeAudioSurface(titleState = title, withLyricsState = withLyrics)
         val first = boundsOf(AUDIO_ARTWORK_TAG)
 
         // A different track: a much longer title that wraps to two
         // lines. The artwork card must not move a pixel.
-        composeAudioSurface(
-            fallbackTitle = "A Completely Different And Much Longer Track Title " +
-                "That Wraps Onto Two Lines For Sure"
-        )
+        title.value = "A Completely Different And Much Longer Track Title " +
+            "That Wraps Onto Two Lines For Sure"
+        composeRule.waitForIdle()
         val second = boundsOf(AUDIO_ARTWORK_TAG)
         assertBoundsIdentical("artwork moved across a track change", first, second)
 
         // No lyrics wired at all (the artwork stays the null-artwork
         // placeholder card): still the same fixed bounds.
-        composeAudioSurface(fallbackTitle = "Fixture Song", withLyrics = false, lyricsVisible = false)
+        title.value = "Fixture Song"
+        withLyrics.value = false
+        composeRule.waitForIdle()
         val third = boundsOf(AUDIO_ARTWORK_TAG)
         assertBoundsIdentical("artwork moved when lyrics wiring changed", first, third)
     }
