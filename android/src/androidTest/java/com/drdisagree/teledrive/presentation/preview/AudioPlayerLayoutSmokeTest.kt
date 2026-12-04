@@ -380,11 +380,16 @@ class AudioPlayerLayoutSmokeTest {
         // scrolling inside the sheet — not cut off by the cap.
         composeRule.onNodeWithContentDescription(MORE_CONTROLS_DESCRIPTION).performClick()
         composeRule.waitForIdle()
-        // vc205 gate fix: scroll the sheet's LazyColumn with its own
-        // scroll semantics — raw swipes on the list are eaten by the
-        // sheet's drag handling (they try to expand/drag the sheet
-        // instead of scrolling the list) and the last row never
-        // arrives. performScrollToNode is the deterministic route.
+        // vc205 gate fix: the sheet opens PARTIALLY expanded (its
+        // half-height state), so the list's own viewport reaches
+        // below the sheet window — expand the sheet first, as a user
+        // does (swipe up on its title), then scroll the list with its
+        // own scroll semantics (raw swipes on the list are eaten by
+        // the sheet's drag handling). performScrollToNode is the
+        // deterministic route for the list half.
+        composeRule.onNodeWithText(MORE_CONTROLS_DESCRIPTION)
+            .performTouchInput { swipeUp() }
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag(AUDIO_MORE_SHEET_LIST_TAG)
             .performScrollToNode(hasText("Lyrics sync offset"))
         composeRule.waitForIdle()
