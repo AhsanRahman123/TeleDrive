@@ -16,10 +16,18 @@ import org.junit.Test
 class PdfHiResTest {
 
     @Test
-    fun `scales at or below 1_05 stay on the base render`() {
-        assertEquals(0, pdfZoomBucketTenths(1f))
+    fun `normal zoom settles into the 1x bucket, never base-only`() {
+        // vc207: vc206 returned bucket 0 for every scale <= 1.05, so
+        // the settled tile pipeline never ran at normal zoom and the
+        // screen kept only the fixed-width base render — blurry text
+        // at 1x by construction. Bucket 10 (1.0x) is now the floor
+        // for every reachable scale (the viewer clamps scale >= 1).
+        assertEquals(10, pdfZoomBucketTenths(1f))
+        assertEquals(10, pdfZoomBucketTenths(1.05f))
+        assertEquals(10, pdfZoomBucketTenths(0.95f))
+        // Below the viewer's minimum scale the pure function stays
+        // total: bucket 0 exists only for unreachable scales.
         assertEquals(0, pdfZoomBucketTenths(0.5f))
-        assertEquals(0, pdfZoomBucketTenths(1.05f))
     }
 
     @Test

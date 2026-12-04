@@ -190,6 +190,24 @@ import kotlin.math.floor
  * model (one scale/offset, centroid anchor, content-bounds clamp),
  * the vc203 composition fix and the settle-only render timing are
  * unchanged.
+ *
+ * vc207 (his vc206 field verdict — PDF no longer crashes, but text
+ * is blurry even at normal zoom and rendering flickers / won't stay
+ * stable): two surgical changes, nothing else. (1) The settle
+ * bucket floor is now 1.0x (pdfZoomBucketTenths): vc206 published
+ * bucket 0 at every scale <= 1.05, so at normal zoom the tile
+ * pipeline above never ran and the page stayed on the fixed-width
+ * base render forever. A 1x settle now renders the visible region
+ * at exactly the displayed pixels-per-point, like every other
+ * zoom. (2) Ledger admission may no longer drop a DISPLAYED tile
+ * set to admit another page's set (pdfTileKeysDroppableForAdmission):
+ * vc206 dropped the requesting page's own on-screen set in that
+ * case, so a sharp page fell back to the blurry base and later
+ * re-sharpened — the oscillation he filmed as flicker. A displayed
+ * set now leaves only by atomic replacement with its own page's
+ * fully-rendered successor. The render mutex, the session drain,
+ * the settle-only timing and every budget ceiling are untouched,
+ * so the vc206 crash fixes stand as they were.
  */
 @Composable
 fun PdfPreview(path: String, modifier: Modifier = Modifier) {
@@ -420,12 +438,16 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     // page's visible region at the settled bucket's pixels-per-point
     // (renderTilesForTarget, tiles <= PDF_VIEWPORT_TILE_MAX_DIM_PX),
     // sized by pdfViewportTileTargetSizePx (hard-capped per page)
-    // and admitted by the tile ledger BEFORE allocating: stale sets
-    // (pages no longer settled-visible) are dropped to make room,
-    // then the page's own previous set; a set that still does not
-    // fit is simply not rendered and the page keeps its base render
-    // — the ceiling is never exceeded and nothing degrades into a
-    // bigger allocation later. Publication is publish-or-recycle
+    // and admitted by the tile ledger BEFORE allocating: sets that
+    // are neither settled-visible nor currently composed are dropped
+    // to make room; a set that still does not fit is simply not
+    // rendered and the page keeps whatever it already shows — the
+    // ceiling is never exceeded and nothing degrades into a bigger
+    // allocation later. vc207: the vc206 step that then dropped the
+    // page's OWN previous (displayed) set to force admission is
+    // removed — a displayed render is never sacrificed for another
+    // page's set (see pdfTileKeysDroppableForAdmission).
+    // Publication is publish-or-recycle
     // exactly once under NonCancellable: a superseded or cancelled
     // render's tiles are recycled and its reservation released in
     // the same step, so the vc205-era paths where a cancelled
@@ -460,20 +482,35 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
             val bytes = pdfViewportTileSetBytes(target.first, target.second)
             var admitted = tileLedger.tryAcquire(bytes)
             if (!admitted) {
-                val staleKeys = tileSets.keys.filter { it !in settled.regions }
-                if (staleKeys.isNotEmpty()) {
-                    val stale = tileSets.filterKeys { it in staleKeys }
-                    tileSets = tileSets - staleKeys.toSet()
-                    stale.values.forEach(releaseTileSet)
+                // vc207: make room ONLY from sets that are neither
+                // settled-visible nor currently composed (the
+                // composition window below uses overscan = 1, wider
+                // than the settle window's overscan = 0 — a page can
+                // be on screen without being in settled.regions).
+                // vc206 additionally dropped THIS page's own
+                // displayed set and retried, which took a sharp page
+                // back to the blurry base render until its set was
+                // re-rendered — the sharp -> blurry -> sharp flicker
+                // in his vc206 field report. That step is GONE: a
+                // displayed set is never dropped for admission (see
+                // pdfTileKeysDroppableForAdmission). If nothing
+                // droppable frees enough room, this page keeps
+                // whatever it already shows and a later settle
+                // retries — the ceiling still never yields.
+                val displayedPages = pdfVisiblePageIndices(
+                    lay, scale, offset, currentViewport.value, overscan = 1
+                ).toSet()
+                val droppable = pdfTileKeysDroppableForAdmission(
+                    heldKeys = tileSets.keys,
+                    settledKeys = settled.regions.keys,
+                    displayedKeys = displayedPages
+                )
+                if (droppable.isNotEmpty()) {
+                    val dropped = tileSets.filterKeys { it in droppable }
+                    tileSets = tileSets - droppable
+                    dropped.values.forEach(releaseTileSet)
                     admitted = tileLedger.tryAcquire(bytes)
                 }
-            }
-            if (!admitted) {
-                tileSets[pageIndex]?.let { old ->
-                    tileSets = tileSets - pageIndex
-                    releaseTileSet(old)
-                }
-                admitted = tileLedger.tryAcquire(bytes)
             }
             if (!admitted) continue
             var entry: PdfHiResEntry? = null

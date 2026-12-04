@@ -210,6 +210,32 @@ internal fun pdfViewportTileSetBytes(widthPx: Int, heightPx: Int): Long =
     pdfBitmapBytes(widthPx, heightPx)
 
 /**
+ * vc207 — which held tile sets may be dropped to make ledger room
+ * for a new set: ONLY sets that are neither in the current settled
+ * set ([settledKeys]) nor currently composed/displayed
+ * ([displayedKeys], the viewer's composition window incl. overscan).
+ *
+ * vc206's orchestrator, when admission failed, first dropped stale
+ * sets and then dropped THE PAGE'S OWN DISPLAYED SET and retried —
+ * so a page on screen could lose its sharp layer to admit another
+ * page's set, fall back to the blurry base render, and re-sharpen
+ * when its own set was re-rendered later: the sharp -> blurry ->
+ * sharp oscillation in his vc206 field report ("flickers randomly,
+ * won't stay stable"). Under this rule a displayed set is NEVER
+ * dropped for admission; if nothing droppable frees enough room,
+ * the new set is simply not rendered yet (its page keeps whatever
+ * it already shows — its previous set, or the base render) and a
+ * later settle retries. A displayed set leaves only by being
+ * REPLACED, atomically, by its own page's fully-rendered successor,
+ * or when its page leaves the composition window entirely.
+ */
+internal fun pdfTileKeysDroppableForAdmission(
+    heldKeys: Set<Int>,
+    settledKeys: Set<Int>,
+    displayedKeys: Set<Int>
+): Set<Int> = heldKeys - settledKeys - displayedKeys
+
+/**
  * vc206 — the hard ledger for settled tile sets, the tile-side
  * sibling of [PdfBitmapBudget] with one deliberate difference in
  * contract: there is NO pin exception and NO degradation path.

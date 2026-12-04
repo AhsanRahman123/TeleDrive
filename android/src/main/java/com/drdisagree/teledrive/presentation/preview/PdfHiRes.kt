@@ -87,17 +87,32 @@ internal const val PDF_GLOBAL_BITMAP_BUDGET_BYTES = 96L * 1024 * 1024
 internal const val PDF_HIRES_MIN_PIXELS = 1_000_000L
 
 /**
- * The render bucket for a settled [scale], in tenths (0 = base render,
+ * The render bucket for a settled [scale], in tenths (10 = 1.0x,
  * 15 = 1.5x, 20 = 2.0x, ...). Buckets step by 0.5 with a -0.05 bias so a
  * settle just under a half-step (2.49x) still lands in the 2.5 bucket
  * instead of thrashing between two renders on consecutive settles.
- * Scales at or below 1.05 stay on the base render (bucket 0); the
- * result is clamped to the viewer's 6x maximum.
+ * The result is clamped to the viewer's 6x maximum.
+ *
+ * vc207: bucket 0 ("base render only") is gone from the reachable
+ * range. vc206 returned 0 for every scale <= 1.05, so at NORMAL zoom
+ * the settled-sharp tile pipeline never ran at all: the screen showed
+ * only the base render — a fixed [PDF_BASE_RENDER_WIDTH] px bitmap
+ * whose width is chosen by the base budget ladder and can only ever
+ * degrade DOWN from 1080 (see [pdfBaseRenderWidthForBudget]) — while
+ * the page's displayed size is the viewport's width, whatever that
+ * is. Text at 1x was therefore an up/down-scaled fixed bitmap, blurry
+ * by construction (his vc206 field verdict). Now a settle at ~1x
+ * lands in bucket 10 and the viewport-tile pipeline renders the
+ * visible region at exactly the displayed pixels-per-point
+ * (pdfViewportTileTargetSizePx at scale 1.0), like every other zoom.
+ * Scales below 0.95 keep bucket 0; the viewer clamps scale to >= 1
+ * (pdfZoomTarget), so that branch is unreachable in practice and
+ * exists only so the pure function stays total.
  */
 internal fun pdfZoomBucketTenths(scale: Float): Int {
-    if (scale <= 1.05f) return 0
+    if (scale < 0.95f) return 0
     val steps = ceil((scale.toDouble() - 0.05) * 2.0).toInt()
-    return (steps * 5).coerceIn(15, 60)
+    return (steps * 5).coerceIn(10, 60)
 }
 
 /** The pixel width a page is rendered at for [bucketTenths] (bucket 0 = base width). */

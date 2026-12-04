@@ -213,6 +213,65 @@ class PdfViewportTilesTest {
     }
 
     @Test
+    fun `at 1x the tile target is exactly the displayed size`() {
+        // vc207 outcome pin: at normal zoom the settled render's
+        // pixel size equals the page's on-screen pixel size — the
+        // region's fraction of the content size at scale 1.0, NOT
+        // the fixed PDF_BASE_RENDER_WIDTH the base path uses. On a
+        // 720 px-wide phone viewport the base render is 1080 px
+        // (downscaled by the Image) or a degraded ladder width
+        // (540/360, upscaled); the tile target is 720 either way.
+        val full = PdfRegionSpec(0f, 0f, 1f, 1f)
+        assertEquals(
+            1080 to 1528,
+            pdfViewportTileTargetSizePx(a4ContentWidth, a4ContentHeight, 1f, full)
+        )
+        assertEquals(
+            720 to 1018,
+            pdfViewportTileTargetSizePx(720, 1018, 1f, full)
+        )
+        // A half-page visible region at 1x renders at half the
+        // displayed height — viewport-bounded, still native scale.
+        val half = PdfRegionSpec(0f, 0f, 1f, 0.5f)
+        assertEquals(
+            1080 to 764,
+            pdfViewportTileTargetSizePx(a4ContentWidth, a4ContentHeight, 1f, half)
+        )
+        // And the bucket the settle detector publishes at 1x feeds
+        // exactly this scale into the target computation.
+        assertEquals(10, pdfZoomBucketTenths(1f))
+    }
+
+    @Test
+    fun `admission never drops a settled or displayed tile set`() {
+        // vc207: vc206's admission, when the ledger was full, dropped
+        // the requesting page's own DISPLAYED set to make room — a
+        // sharp page fell back to the blurry base render, then
+        // re-sharpened later (the field flicker). The droppable set
+        // may only ever contain pages that are neither settled nor
+        // composed/displayed.
+        val held = setOf(1, 2, 3, 4, 5)
+        val settled = setOf(1, 2)
+        val displayed = setOf(2, 3)
+        assertEquals(
+            setOf(4, 5),
+            pdfTileKeysDroppableForAdmission(held, settled, displayed)
+        )
+        // A displayed-but-not-settled page (overscan composition)
+        // keeps its set; a settled-but-not-composed page keeps its
+        // set; when everything held is protected, nothing drops and
+        // the new set simply waits for a later settle.
+        assertEquals(
+            emptySet<Int>(),
+            pdfTileKeysDroppableForAdmission(setOf(3), settled, displayed)
+        )
+        assertEquals(
+            emptySet<Int>(),
+            pdfTileKeysDroppableForAdmission(setOf(1), settled, displayed)
+        )
+    }
+
+    @Test
     fun `planted failure - the vc205 full-page path violates the per-page cap`() {
         // vc205's settled target for the same A4 page at bucket 2.5
         // (its double-tap mid level): a FULL-PAGE 2700x3820 render.

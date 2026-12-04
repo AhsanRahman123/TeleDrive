@@ -210,6 +210,228 @@ class PdfRenderSmokeTest {
     }
 
     /**
+     * Writes a PDF whose first page carries a fine vertical-stripe
+     * band (3 pt stripes, 56..556 pt across a 612 pt page) plus text.
+     * The stripes are the sharpness probe: rendered at the displayed
+     * resolution they stay near-black / near-white with hundreds of
+     * luminance transitions per row; rendered at a lower resolution
+     * and upscaled (the vc206-at-1x shape on any viewport whose width
+     * is not exactly the base render's fixed 1080 px, and the base
+     * budget ladder's degraded widths everywhere) they collapse
+     * toward mid-grey and the transition count craters.
+     */
+    private fun generateStripeFixturePdf(): File {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File(context.cacheDir, "pdf-sharpness-fixture.pdf")
+        val document = PdfDocument()
+        try {
+            val black = Paint().apply { color = Color.BLACK }
+            val white = Paint().apply { color = Color.WHITE }
+            val textPaint = Paint().apply {
+                color = Color.BLACK
+                textSize = 48f
+                isAntiAlias = true
+            }
+            repeat(3) { index ->
+                val pageInfo = PdfDocument.PageInfo.Builder(612, 792, index + 1).create()
+                val page = document.startPage(pageInfo)
+                page.canvas.drawRect(RectF(0f, 0f, 612f, 792f), white)
+                var x = 56f
+                var dark = true
+                while (x < 556f) {
+                    if (dark) page.canvas.drawRect(RectF(x, 80f, x + 3f, 320f), black)
+                    x += 3f
+                    dark = !dark
+                }
+                page.canvas.drawText("SHARPNESS PAGE ${index + 1}", 56f, 420f, textPaint)
+                page.canvas.drawText("The quick brown fox 0123456789", 56f, 500f, textPaint)
+                document.finishPage(page)
+            }
+            FileOutputStream(file).use { out -> document.writeTo(out) }
+        } finally {
+            document.close()
+        }
+        assertTrue("stripe fixture PDF must exist and be non-empty", file.isFile && file.length() > 0)
+        return file
+    }
+
+    /**
+     * Stripe-band statistics for one capture: sliding a 20-row
+     * window over the capture's central x-range (inside the stripe
+     * band horizontally wherever the page sits vertically), returns
+     * (nearBlackFraction, nearWhiteFraction, avgTransitionsPerRow)
+     * for the window with the strongest stripe signal.
+     */
+    private fun stripeStats(bitmap: android.graphics.Bitmap): Triple<Double, Double, Double> {
+        val w = bitmap.width
+        val h = bitmap.height
+        val x0 = (w * 0.15f).toInt()
+        val x1 = (w * 0.85f).toInt()
+        val span = x1 - x0
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        val darkRow = DoubleArray(h)
+        val brightRow = DoubleArray(h)
+        val transRow = DoubleArray(h)
+        for (y in 0 until h) {
+            var dark = 0
+            var bright = 0
+            var trans = 0
+            var prevAbove = -1
+            val rowOff = y * w
+            for (x in x0 until x1) {
+                val p = pixels[rowOff + x]
+                val lum = (Color.red(p) + Color.green(p) + Color.blue(p)) / 3
+                if (lum < 60) dark++
+                if (lum > 195) bright++
+                val above = if (lum > 128) 1 else 0
+                if (prevAbove >= 0 && above != prevAbove) trans++
+                prevAbove = above
+            }
+            darkRow[y] = dark.toDouble() / span
+            brightRow[y] = bright.toDouble() / span
+            transRow[y] = trans.toDouble()
+        }
+        val window = 20
+        var best = Triple(0.0, 0.0, 0.0)
+        var bestScore = -1.0
+        var dSum = 0.0
+        var bSum = 0.0
+        var tSum = 0.0
+        for (y in 0 until h) {
+            dSum += darkRow[y]
+            bSum += brightRow[y]
+            tSum += transRow[y]
+            if (y >= window) {
+                dSum -= darkRow[y - window]
+                bSum -= brightRow[y - window]
+                tSum -= transRow[y - window]
+            }
+            if (y >= window - 1) {
+                val d = dSum / window
+                val b = bSum / window
+                val score = d + b
+                if (score > bestScore) {
+                    bestScore = score
+                    best = Triple(d, b, tSum / window)
+                }
+            }
+        }
+        return best
+    }
+
+    private fun assertSharpAt1x(bitmap: android.graphics.Bitmap, label: String) {
+        val (dark, bright, transitions) = stripeStats(bitmap)
+        println("PdfSharpness[$label]: dark=$dark bright=$bright transitions/row=$transitions")
+        assertTrue(
+            "[$label] stripe band must keep near-black cores at 1x " +
+                "(dark fraction=$dark) — a low-resolution render upscaled " +
+                "washes the stripes toward grey",
+            dark > 0.25
+        )
+        assertTrue(
+            "[$label] stripe band must keep near-white cores at 1x (bright fraction=$bright)",
+            bright > 0.25
+        )
+        assertTrue(
+            "[$label] stripe band must keep its fine structure at 1x " +
+                "(transitions/row=$transitions)",
+            transitions > 120.0
+        )
+    }
+
+    /**
+     * vc207 — the 1x outcome gate. vc206 at normal zoom never ran
+     * the settled tile pipeline (bucket 0 at scale <= 1.05), so the
+     * settled page was only the fixed-1080px base render, and its
+     * admission path could drop a page's displayed tile set to admit
+     * another page's — sharp -> blurry -> sharp flicker.
+     *
+     * This test, at 1x with NO zoom and NO input after opening:
+     *  1. waits for page 1 and for the settle pipeline to land;
+     *  2. asserts the stripe band is SHARP in the capture (rendered
+     *     at the displayed resolution, not an upscale);
+     *  3. waits 4 more seconds with no input and captures again:
+     *     the frame must be pixel-stable (>= 99.9% identical) AND
+     *     still sharp — a settled page may not be replaced,
+     *     downgraded, or blanked while the user is just reading it.
+     *
+     * Planted failure: the resolution half is pinned host-side
+     * (PdfHiResTest: vc206's pdfZoomBucketTenths(1f) == 0 fails the
+     * bucket-10 assertion; PdfViewportTilesTest pins the exact
+     * displayed-size target at 720 and 1080 px widths). On the
+     * pixel_6 emulator (1080 px wide) vc206's base width coincides
+     * with the display width, so this capture alone cannot convict
+     * vc206's 1x path — the slice report says so plainly.
+     */
+    @Test
+    fun pdfPreviewAt1xSettlesSharpAndStaysStable() {
+        val fixture = generateStripeFixturePdf()
+
+        composeRule.setContent {
+            MaterialTheme {
+                PdfPreview(path = fixture.absolutePath)
+            }
+        }
+        try {
+            composeRule.waitUntil(timeoutMillis = 20_000) {
+                composeRule
+                    .onAllNodesWithContentDescription("Page 1")
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+        } catch (e: Throwable) {
+            fail("Page 1 never rendered within 20s: ${e.message}")
+        }
+        composeRule.waitForIdle()
+        // Settle delay is 300 ms; tile renders follow on IO. Give the
+        // settle pipeline ample time, polling the capture until the
+        // sharp layer is actually on screen.
+        var settledBitmap: android.graphics.Bitmap? = null
+        val deadline = System.currentTimeMillis() + 25_000
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(700)
+            composeRule.waitForIdle()
+            val capture = composeRule.onRoot().captureToImage().asAndroidBitmap()
+            val (dark, bright, transitions) = stripeStats(capture)
+            if (dark > 0.25 && bright > 0.25 && transitions > 120.0) {
+                settledBitmap = capture
+                break
+            }
+            settledBitmap = capture
+        }
+        val first = settledBitmap ?: throw AssertionError("no capture taken")
+        assertSharpAt1x(first, "settled")
+
+        // No input at all for 4 s: just reading. The settled page
+        // must not move, swap, downgrade, or blank.
+        Thread.sleep(4_000)
+        composeRule.waitForIdle()
+        val second = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        assertSharpAt1x(second, "settled+4s")
+        assertTrue(
+            "capture size changed while idle (${first.width}x${first.height} -> " +
+                "${second.width}x${second.height})",
+            first.width == second.width && first.height == second.height
+        )
+        val a = IntArray(first.width * first.height)
+        val b = IntArray(second.width * second.height)
+        first.getPixels(a, 0, first.width, 0, 0, first.width, first.height)
+        second.getPixels(b, 0, second.width, 0, 0, second.width, second.height)
+        var different = 0
+        for (i in a.indices) {
+            if (a[i] != b[i]) different++
+        }
+        val diffFraction = different.toDouble() / a.size
+        println("PdfStability: differing pixels fraction=$diffFraction")
+        assertTrue(
+            "a settled page changed under no input: $different of ${a.size} " +
+                "pixels differ ($diffFraction)",
+            diffFraction < 0.001
+        )
+    }
+
+    /**
      * vc205 (report 84 note 3) — the crash slice's scroll pass: a
      * 12-page PDF, composed for real, then driven through repeated
      * programmatic upward swipes (the viewer's own single-finger
