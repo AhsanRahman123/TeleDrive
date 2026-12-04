@@ -55,8 +55,25 @@ enum class LocalArchiveFormat {
 interface LocalArchiveReader {
     fun list(file: File): List<ArchiveEntry>
 
-    /** Writes the bytes of the entry at [entryIndex] in [list]'s order to [output]. */
-    fun extract(file: File, entryIndex: Int, output: OutputStream)
+    /**
+     * Writes the bytes of the entry at [entryIndex] in [list]'s order to [output].
+     *
+     * vc206: [shouldAbort] is polled between decode chunks (never mid-chunk).
+     * Extraction of an entry deep in a 7z solid block decompresses-and-discards
+     * everything before it in the block, so a plain copyTo cannot be stopped
+     * once started; the probe is what makes a superseded or dismissed preview
+     * load actually stop instead of running to the end of the block. When it
+     * fires, extraction throws [kotlinx.coroutines.CancellationException],
+     * which every caller on this surface already treats as cancellation, not
+     * corruption. The default never aborts (downloads keep their existing
+     * run-to-completion semantics).
+     */
+    fun extract(
+        file: File,
+        entryIndex: Int,
+        output: OutputStream,
+        shouldAbort: () -> Boolean = { false }
+    )
 }
 
 fun localArchiveReader(format: LocalArchiveFormat): LocalArchiveReader = when (format) {
@@ -66,6 +83,12 @@ fun localArchiveReader(format: LocalArchiveFormat): LocalArchiveReader = when (f
 }
 
 object SevenZLocalArchiveReader : LocalArchiveReader {
+
+    /** vc206: decode chunk for the abort-polled copy loop (see extractOnce). */
+    private const val EXTRACT_CHUNK_BYTES: Int = 512 * 1024
+
+    /** vc206: bounded zero-read tolerance, mirroring the remote reader's vc191 S10 bound. */
+    private const val MAX_ZERO_READS: Int = 10
 
     override fun list(file: File): List<ArchiveEntry> =
         // vc200: the shared memory-limit ladder (see SevenZMemoryLimitLadder
@@ -88,7 +111,12 @@ object SevenZLocalArchiveReader : LocalArchiveReader {
             }
         }
 
-    override fun extract(file: File, entryIndex: Int, output: OutputStream) {
+    override fun extract(
+        file: File,
+        entryIndex: Int,
+        output: OutputStream,
+        shouldAbort: () -> Boolean
+    ) {
         try {
             // vc200: same ladder as the remote reader. A memory failure is
             // retried at the next rung ONLY while nothing has been written
@@ -96,7 +124,7 @@ object SevenZLocalArchiveReader : LocalArchiveReader {
             // bytes have flowed it is converted to the typed failure below
             // instead of retrying into duplicated output.
             SevenZMemoryLimitLadder.withRetryBlocking { limitKiB ->
-                extractOnce(file, entryIndex, output, limitKiB)
+                extractOnce(file, entryIndex, output, limitKiB, shouldAbort)
             }
         } catch (failure: ArchiveException) {
             throw failure
@@ -131,7 +159,8 @@ object SevenZLocalArchiveReader : LocalArchiveReader {
         file: File,
         entryIndex: Int,
         output: OutputStream,
-        limitKiB: Int
+        limitKiB: Int,
+        shouldAbort: () -> Boolean
     ) {
         val counting = CountingOutputStream(output)
         try {
@@ -152,7 +181,43 @@ object SevenZLocalArchiveReader : LocalArchiveReader {
                         ArchiveErrorKind.CORRUPT,
                         "This 7z entry could not be read."
                     )
-                stream.use { it.copyTo(counting) }
+                // vc206: chunked copy instead of copyTo, for two reasons.
+                // (1) The abort probe is polled per chunk, so a superseded
+                // or dismissed load stops within one chunk instead of after
+                // the whole solid-block prefix has been decoded. (2) A
+                // decoder that stays silent forever is a typed failure
+                // after a bounded run of zero reads (the remote reader's
+                // vc191 S10 discipline), not an infinite spin — copyTo
+                // tolerated zero reads without any bound.
+                stream.use { input ->
+                    val buffer = ByteArray(EXTRACT_CHUNK_BYTES)
+                    var consecutiveZeroReads = 0
+                    while (true) {
+                        if (shouldAbort()) {
+                            throw kotlinx.coroutines.CancellationException(
+                                "7z entry extraction aborted by its caller."
+                            )
+                        }
+                        val count = input.read(buffer)
+                        when {
+                            count < 0 -> break
+                            count == 0 -> {
+                                consecutiveZeroReads++
+                                if (consecutiveZeroReads > MAX_ZERO_READS) {
+                                    throw ArchiveException(
+                                        ArchiveErrorKind.CORRUPT,
+                                        "The 7z decoder stopped producing data for " +
+                                            "\"${entry.name}\". The archive may be damaged."
+                                    )
+                                }
+                            }
+                            else -> {
+                                consecutiveZeroReads = 0
+                                counting.write(buffer, 0, count)
+                            }
+                        }
+                    }
+                }
             }
         } catch (failure: org.apache.commons.compress.MemoryLimitException) {
             if (counting.bytesWritten > 0L) {
@@ -216,12 +281,18 @@ class TarLocalArchiveReader(private val compressed: Boolean) : LocalArchiveReade
         }
     }
 
-    override fun extract(file: File, entryIndex: Int, output: OutputStream) {
+    override fun extract(
+        file: File,
+        entryIndex: Int,
+        output: OutputStream,
+        shouldAbort: () -> Boolean
+    ) {
         try {
             open(file).use { archive ->
                 // TAR has no index: extraction is a sequential scan to the
                 // target entry, so cost is O(position). The stream bounds
-                // reads to the current entry, so copyTo stops at its end.
+                // reads to the current entry, so the chunk loop stops at
+                // its end exactly like the copyTo it replaces.
                 var index = -1
                 while (true) {
                     val entry = archive.nextEntry
@@ -237,7 +308,21 @@ class TarLocalArchiveReader(private val compressed: Boolean) : LocalArchiveReade
                                 "That entry is a folder, not a file."
                             )
                         }
-                        archive.copyTo(output)
+                        // vc206: chunked copy with the abort probe polled
+                        // per chunk, like the 7z reader — a TAR scan can
+                        // also be long, and the preview caller must be able
+                        // to stop it.
+                        val buffer = ByteArray(EXTRACT_CHUNK_BYTES)
+                        while (true) {
+                            if (shouldAbort()) {
+                                throw kotlinx.coroutines.CancellationException(
+                                    "TAR entry extraction aborted by its caller."
+                                )
+                            }
+                            val count = archive.read(buffer)
+                            if (count < 0) break
+                            if (count > 0) output.write(buffer, 0, count)
+                        }
                         return
                     }
                 }
@@ -269,5 +354,8 @@ class TarLocalArchiveReader(private val compressed: Boolean) : LocalArchiveReade
     companion object {
         /** The listing cap the TAR path has always had (ZIP's reader cap is separate). */
         const val MAX_TAR_ENTRIES = 5_000
+
+        /** vc206: copy chunk for the abort-polled extraction loop. */
+        private const val EXTRACT_CHUNK_BYTES: Int = 512 * 1024
     }
 }

@@ -1153,7 +1153,12 @@ class PreviewViewModel(
             // the batch path uses per step. (Pre-queue this path attached the
             // whole launch job; with a queue that would have killed the processor.)
             val savedPath = coroutineScope {
-                val stepJob = async {
+                // vc206: the extraction child runs on Dispatchers.IO —
+                // this drain runs in viewModelScope (main thread), and the
+                // extraction is the same blocking/runBlocking work as the
+                // preview path's (see loadArchivePreview): on the main
+                // thread it wedged the UI for the whole solid-block decode.
+                val stepJob = async(Dispatchers.IO) {
                     val local = localArchives[file.id]
                     if (local != null) {
                         localArchiveService.extractEntry(
@@ -1556,6 +1561,26 @@ class PreviewViewModel(
             // its own entry (a no-op if the registration claim still holds).
             if (isCurrentLoad()) claimArchivePreviewBusy(entryIndex)
             try {
+                // vc206 ROOT-CAUSE FIX (vc205 field note 6 — ANR on entry
+                // open): everything from here to the preview build runs on
+                // Dispatchers.IO, NEVER on this scope's main thread. Before
+                // this, the extraction below ran inline in this
+                // viewModelScope (main-thread) job: for a local 7z that is a
+                // fully blocking solid-block decode (Commons Compress
+                // decompresses-and-discards the whole block prefix before
+                // the tapped entry, with no suspension point at all), and
+                // for a remote 7z the byte channel bridges its suspending
+                // reads with runBlocking — an adapter whose documented
+                // precondition is a background IO thread. Either way the
+                // main thread was occupied for the whole decode, so the
+                // spinner froze, input timed out and Android raised the
+                // ANR dialog. The publish itself stays below, on the main
+                // thread, behind the same isCurrentLoad guard as before.
+                // The local reader additionally gets this job's liveness
+                // as its abort probe, so a superseded or dismissed load
+                // stops decoding within one chunk instead of finishing
+                // the block in the background.
+                val preview = withContext(Dispatchers.IO) {
                 if (action == ArchiveEntryTapAction.PLAY_VIDEO) {
                     val tempDir = java.io.File(
                         System.getProperty("java.io.tmpdir") ?: "."
@@ -1581,7 +1606,8 @@ class PreviewViewModel(
                         local.path,
                         local.format,
                         entryIndex,
-                        entry.name
+                        entry.name,
+                        shouldAbort = { myJob?.isActive != true }
                     )
                 } else if (archiveFormats[file.id] == "7Z") {
                     // vc189 (Note 2): a remote 7z extracts by listing index —
@@ -1595,9 +1621,9 @@ class PreviewViewModel(
                 // nothing and deletes its own temp.
                 if (!isCurrentLoad()) {
                     temp.delete()
-                    return@launch
+                    return@withContext null
                 }
-                val preview = when (action) {
+                val built = when (action) {
                     ArchiveEntryTapAction.PREVIEW_IMAGE ->
                         ArchiveEntryPreview.Image(displayName, temp.absolutePath, entryIndex)
                     ArchiveEntryTapAction.PLAY_AUDIO ->
@@ -1672,6 +1698,21 @@ class PreviewViewModel(
                     }
                     ArchiveEntryTapAction.DOWNLOAD -> error("unreachable")
                 }
+                if (!isCurrentLoad()) {
+                    if (built is ArchiveEntryPreview.Image) java.io.File(built.path).delete()
+                    if (built is ArchiveEntryPreview.Audio) java.io.File(built.path).delete()
+                    if (built is ArchiveEntryPreview.Pdf) java.io.File(built.path).delete()
+                    if (built is ArchiveEntryPreview.Video) java.io.File(built.path).delete()
+                    return@withContext null
+                }
+                built
+                }
+                // vc206: back on the main thread — the publish guard is
+                // re-checked here, on the thread that owns
+                // archivePreviewJob, before anything is published. A load
+                // superseded while its extraction ran on IO publishes
+                // nothing and deletes its own temp, exactly as before.
+                if (preview == null) return@launch
                 if (!isCurrentLoad()) {
                     if (preview is ArchiveEntryPreview.Image) java.io.File(preview.path).delete()
                     if (preview is ArchiveEntryPreview.Audio) java.io.File(preview.path).delete()
@@ -2042,7 +2083,10 @@ class PreviewViewModel(
                     // record, so a stop from Transfers cancels only this step's job
                     // while this batch coroutine stays alive to continue with the rest.
                     val savedPath = coroutineScope {
-                        val stepJob = async {
+                        // vc206: IO dispatcher, same reason as the single
+                        // download path above — never extract on the main
+                        // thread this drain runs on.
+                        val stepJob = async(Dispatchers.IO) {
                             val local = localArchives[file.id]
                             if (local != null) {
                                 localArchiveService.extractEntry(
