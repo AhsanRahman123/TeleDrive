@@ -161,3 +161,99 @@ jobs:
           path: android/build/outputs/apk/release/*-universal-release.apk
           if-no-files-found: error
           retention-days: 14
+
+  emulator-smoke:
+    name: Emulator smoke (launch, share probes, instrumented surface tests)
+    if: github.event_name == 'workflow_dispatch'
+    needs: android
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out the dispatched branch
+        uses: actions/checkout@v7
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Download preview debug APK
+        uses: actions/download-artifact@v7
+        with:
+          name: TeleDrive-Android-Preview-2
+          path: smoke-apk
+
+      - name: Enable KVM group access
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Boot emulator and run smoke probes
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          arch: x86_64
+          profile: pixel_6
+          disk-size: 4096M
+          heap-size: 512M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            set -x
+            mkdir -p smoke-evidence
+            APK="$(find smoke-apk -name '*-universal-debug.apk' -print -quit)"
+            echo "Installing $APK"
+            adb install -r "$APK"
+            adb logcat -c || true
+            adb push emulator-smoke/fixtures/smoke-book.pdf /sdcard/Download/smoke-book.pdf
+            adb push emulator-smoke/fixtures/smoke-song.mp3 /sdcard/Download/smoke-song.mp3
+            adb push emulator-smoke/fixtures/smoke-song.lrc /sdcard/Download/smoke-song.lrc
+            adb push emulator-smoke/fixtures/smoke-archive.7z /sdcard/Download/smoke-archive.7z
+            adb shell monkey -p com.drdisagree.teledrive.preview2 -c android.intent.category.LAUNCHER 1
+            sleep 15
+            adb exec-out screencap -p > smoke-evidence/01-after-launch.png
+            adb shell pidof com.drdisagree.teledrive.preview2 > smoke-evidence/pid-after-launch.txt || true
+            adb shell dumpsys activity activities | grep -A2 "mResumedActivity" > smoke-evidence/resumed-activity.txt || true
+            for f in smoke-book.pdf smoke-song.mp3 smoke-archive.7z; do
+              adb shell am start -a android.intent.action.SEND -t '*/*' --eu android.intent.extra.STREAM "file:///sdcard/Download/$f" || true
+              sleep 6
+              adb exec-out screencap -p > "smoke-evidence/02-send-$f.png" || true
+              adb shell input keyevent 4 || true
+              sleep 2
+            done
+            adb shell pidof com.drdisagree.teledrive.preview2 > smoke-evidence/pid-after-probes.txt || true
+            adb logcat -d > smoke-evidence/logcat.txt || true
+            if grep -q "FATAL EXCEPTION" smoke-evidence/logcat.txt && grep -q "com.drdisagree.teledrive.preview2" smoke-evidence/logcat.txt; then
+              echo "::error::Fatal exception from the app package found in logcat during launch/share probes"
+              grep -B2 -A25 "FATAL EXCEPTION" smoke-evidence/logcat.txt | head -100
+              exit 1
+            fi
+
+      - name: Run instrumented surface tests on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          arch: x86_64
+          profile: pixel_6
+          disk-size: 4096M
+          heap-size: 512M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfRenderSmokeTest,com.drdisagree.teledrive.presentation.preview.AudioPlayerLayoutSmokeTest
+
+      - name: Upload smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: emulator-smoke-evidence
+          path: |
+            smoke-evidence/**
+            android/build/reports/androidTests/**
+            android/build/outputs/androidTest-results/**
+          if-no-files-found: warn
+          retention-days: 14
