@@ -1577,9 +1577,15 @@ class PreviewViewModel(
                 // ANR dialog. The publish itself stays below, on the main
                 // thread, behind the same isCurrentLoad guard as before.
                 // The local reader additionally gets this job's liveness
-                // as its abort probe, so a superseded or dismissed load
-                // stops decoding within one chunk instead of finishing
-                // the block in the background.
+                // as its abort probe, polled between copy chunks, so a
+                // superseded or dismissed load stops promptly once entry
+                // data is flowing. (The one phase no probe can reach is
+                // the library's own prefix skip inside
+                // SevenZFile.getInputStream — Commons Compress offers no
+                // hook into it; it is bounded by the block prefix, runs
+                // on the IO thread, and its output is discarded by the
+                // supersede guard / temp cleanup if the load was
+                // abandoned meanwhile. The UI never waits on it.)
                 val preview = withContext(Dispatchers.IO) {
                 if (action == ArchiveEntryTapAction.PLAY_VIDEO) {
                     val tempDir = java.io.File(

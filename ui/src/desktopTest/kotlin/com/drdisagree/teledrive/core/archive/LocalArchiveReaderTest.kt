@@ -203,6 +203,99 @@ class LocalArchiveReaderTest {
         assertTrue(entries[1].second.contentEquals(extractToBytes(reader, file, 1)))
     }
 
+    // ---- vc206: solid-block fixture + abort probe ----
+
+    /**
+     * A solid LZMA2 archive in the shape of Pranto's field archive: many
+     * entries written in ONE SevenZOutputFile session (one solid folder),
+     * so extracting a late entry decompresses-and-discards the whole block
+     * prefix first. Data is seeded-random (barely compressible), so the
+     * decode does real work per byte.
+     */
+    private fun buildSolidSevenZ(
+        fillerCount: Int,
+        fillerBytes: Int,
+        readme: ByteArray
+    ): File {
+        val file = File.createTempFile("local-archive-solid-", ".7z")
+        file.deleteOnExit()
+        val random = kotlin.random.Random(206)
+        SevenZOutputFile(file).use { archive ->
+            archive.setContentMethods(
+                listOf(SevenZMethodConfiguration(SevenZMethod.LZMA2))
+            )
+            repeat(fillerCount) { index ->
+                val data = ByteArray(fillerBytes)
+                random.nextBytes(data)
+                val entry = SevenZArchiveEntry()
+                entry.name = "src/file-%04d.bin".format(index)
+                entry.size = data.size.toLong()
+                archive.putArchiveEntry(entry)
+                archive.write(data)
+                archive.closeArchiveEntry()
+            }
+            val entry = SevenZArchiveEntry()
+            entry.name = "README.md"
+            entry.size = readme.size.toLong()
+            archive.putArchiveEntry(entry)
+            archive.write(readme)
+            archive.closeArchiveEntry()
+        }
+        return file
+    }
+
+    @Test
+    fun `seven z solid block late entry extracts its exact bytes`() {
+        val readme = "# TeleDrive Project\nfixture readme vc206\n".toByteArray()
+        val file = buildSolidSevenZ(fillerCount = 24, fillerBytes = 256 * 1024, readme = readme)
+        val reader = localArchiveReader(LocalArchiveFormat.SEVEN_Z)
+
+        val listing = reader.list(file)
+        assertEquals(25, listing.size)
+        assertEquals("README.md", listing.last().name)
+        // The last entry sits behind ~6 MiB of solid-block prefix: its
+        // bytes must still come out exact (the chunked vc206 copy loop
+        // changed how bytes move, not which bytes).
+        assertTrue(readme.contentEquals(extractToBytes(reader, file, listing.lastIndex)))
+    }
+
+    @Test
+    fun `seven z extraction aborts promptly when the probe fires`() {
+        // One large FIRST entry, so its own data flows for many chunks:
+        // the probe flips after a few polls and the copy must stop with a
+        // CancellationException instead of running to the entry's end.
+        val big = ByteArray(16 * 1024 * 1024)
+        kotlin.random.Random(7).nextBytes(big)
+        val file = File.createTempFile("local-archive-abort-", ".7z")
+        file.deleteOnExit()
+        SevenZOutputFile(file).use { archive ->
+            archive.setContentMethods(
+                listOf(SevenZMethodConfiguration(SevenZMethod.LZMA2))
+            )
+            val entry = SevenZArchiveEntry()
+            entry.name = "big.bin"
+            entry.size = big.size.toLong()
+            archive.putArchiveEntry(entry)
+            archive.write(big)
+            archive.closeArchiveEntry()
+        }
+        val reader = localArchiveReader(LocalArchiveFormat.SEVEN_Z)
+        var polls = 0
+        val out = ByteArrayOutputStream()
+        try {
+            reader.extract(file, 0, out) { ++polls > 3 }
+            fail("expected CancellationException from the abort probe")
+        } catch (expected: kotlinx.coroutines.CancellationException) {
+            // The contract: cancellation, never a typed corruption failure
+            // and never a silent truncation.
+        }
+        assertTrue("probe must have been polled", polls > 3)
+        assertTrue(
+            "copy must stop far short of the entry's ${big.size} bytes (wrote ${out.size()})",
+            out.size() < big.size / 2
+        )
+    }
+
     @Test
     fun `seven z empty entry lists as zero bytes and real entries keep their size`() {
         // Same library provenance as the remote reader's pin: an

@@ -58,14 +58,19 @@ interface LocalArchiveReader {
     /**
      * Writes the bytes of the entry at [entryIndex] in [list]'s order to [output].
      *
-     * vc206: [shouldAbort] is polled between decode chunks (never mid-chunk).
-     * Extraction of an entry deep in a 7z solid block decompresses-and-discards
-     * everything before it in the block, so a plain copyTo cannot be stopped
-     * once started; the probe is what makes a superseded or dismissed preview
-     * load actually stop instead of running to the end of the block. When it
-     * fires, extraction throws [kotlinx.coroutines.CancellationException],
-     * which every caller on this surface already treats as cancellation, not
-     * corruption. The default never aborts (downloads keep their existing
+     * vc206: [shouldAbort] is polled between copy chunks (never mid-chunk),
+     * so a superseded or dismissed preview load stops instead of copying to
+     * the end of the entry once data is flowing. One phase is beyond its
+     * reach by construction: for an entry deep in a 7z solid block, Commons
+     * Compress decompresses-and-discards the block prefix INSIDE
+     * getInputStream, before the first copy chunk — the library offers no
+     * hook there. That phase is bounded by the block prefix and the caller
+     * runs it off the UI thread (see PreviewViewModel vc206), so it can
+     * never wedge the app; an abandoned load's late result is discarded by
+     * the caller's supersede guard. When the probe fires, extraction
+     * throws [kotlinx.coroutines.CancellationException], which every caller
+     * on this surface already treats as cancellation, not corruption. The
+     * default never aborts (downloads keep their existing
      * run-to-completion semantics).
      */
     fun extract(
@@ -183,8 +188,10 @@ object SevenZLocalArchiveReader : LocalArchiveReader {
                     )
                 // vc206: chunked copy instead of copyTo, for two reasons.
                 // (1) The abort probe is polled per chunk, so a superseded
-                // or dismissed load stops within one chunk instead of after
-                // the whole solid-block prefix has been decoded. (2) A
+                // or dismissed load stops within one chunk once the
+                // entry's own data is flowing (the library's prefix skip
+                // inside getInputStream above is not probe-reachable —
+                // see the interface doc). (2) A
                 // decoder that stays silent forever is a typed failure
                 // after a bounded run of zero reads (the remote reader's
                 // vc191 S10 discipline), not an infinite spin — copyTo

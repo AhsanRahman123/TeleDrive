@@ -33,8 +33,9 @@ class LocalArchiveService(
         entryName: String,
         onProgress: ((transferredBytes: Long) -> Unit)? = null,
         // vc206: forwarded to the reader's chunk loop so a preview load
-        // that is superseded or dismissed stops decoding within one chunk
-        // instead of running to the end of the entry's solid block.
+        // that is superseded or dismissed stops within one copy chunk
+        // once entry data is flowing (see LocalArchiveReader.extract for
+        // the one library-internal phase the probe cannot reach).
         shouldAbort: () -> Boolean = { false }
     ): File {
         val temp = createEntryTempFile(entryName)
