@@ -164,6 +164,47 @@ internal fun pdfViewportTileRegion(
     )
 }
 
+/**
+ * vc209 (G1) — the page's STRICTLY visible fraction: the same
+ * inverse-transform computation as [pdfViewportTileRegion] but
+ * WITHOUT the pan margin and WITHOUT the outward quantization.
+ * This is the rect the user is actually looking at, used to pick
+ * the visible tile set ([pdfVisibleTileIndices]) whose coherent
+ * publication vc209 batches: the margin/quantization in the
+ * render region exist to give pans headroom, but batching to
+ * THAT rect would hold tiles the user cannot see yet and delay
+ * the wave for no benefit. A page that does not intersect the
+ * viewport yields a degenerate (zero-area) rect, which the
+ * batching rule reads as "no visible set — publish per tile".
+ * Degenerate inputs yield the full page, like the region fn.
+ */
+internal fun pdfStrictVisibleRegion(
+    viewport: androidx.compose.ui.unit.IntSize,
+    scale: Float,
+    offset: androidx.compose.ui.geometry.Offset,
+    pageLeft: Int,
+    pageTop: Int,
+    pageWidth: Int,
+    pageHeight: Int
+): PdfRegionSpec {
+    val full = PdfRegionSpec(0f, 0f, 1f, 1f)
+    if (scale <= 0f || viewport.width <= 0 || viewport.height <= 0 ||
+        pageWidth <= 0 || pageHeight <= 0
+    ) {
+        return full
+    }
+    val visibleLeft = -offset.x / scale
+    val visibleRight = (viewport.width - offset.x) / scale
+    val visibleTop = -offset.y / scale
+    val visibleBottom = (viewport.height - offset.y) / scale
+    return PdfRegionSpec(
+        left = ((visibleLeft - pageLeft) / pageWidth).coerceIn(0f, 1f),
+        top = ((visibleTop - pageTop) / pageHeight).coerceIn(0f, 1f),
+        right = ((visibleRight - pageLeft) / pageWidth).coerceIn(0f, 1f),
+        bottom = ((visibleBottom - pageTop) / pageHeight).coerceIn(0f, 1f)
+    )
+}
+
 /** The cache-key code for a sixteenth-step [region]: each edge is
  * a step count in 0..16, packed in base 32 so distinct regions
  * never share a key. (pdfRegionKey's half-step packing cannot

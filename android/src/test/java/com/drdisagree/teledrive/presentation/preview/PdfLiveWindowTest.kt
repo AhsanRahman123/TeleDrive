@@ -233,4 +233,203 @@ class PdfLiveWindowTest {
         val again = pdfBeginTilePass(state, token, expectedTiles = 1)
         assertSame(state, again)
     }
+
+    // ---------------------------------------------------------------
+    // vc209 pins (video forensics §3/§5: G1/G5 patchwork waves and
+    // late pop-ins, G3 ghost layer, G4 white flash on open).
+    //
+    // PLANTED FAILURE: every API pinned below is new in vc209 —
+    // compiled against the vc208 pure files this suite FAILS TO
+    // COMPILE (unresolved: visibleTiles/heldTiles on the state,
+    // pdfVisibleTileIndices, pdfCentreOutTileOrder,
+    // pdfPreviousLayerVisible, pdfPageShowsLoading,
+    // pdfOpenLoadingVisible, pdfStrictVisibleRegion): vc208's
+    // reducer published every tile the moment it landed, which is
+    // exactly the G1 defect. See the slice note for the A/B run.
+    // ---------------------------------------------------------------
+
+    @Test
+    fun `visible tiles are held until the visible set completes then publish as one wave`() {
+        val token = PdfTileToken(generation = 1, bucketTenths = 20, regionKey = 3)
+        // 4 tiles; tiles 0 and 1 are the strictly-visible set.
+        var state = pdfBeginTilePass<String>(
+            null, token, expectedTiles = 4, visibleTiles = setOf(0, 1)
+        )
+        state = pdfPublishTile(state, tileIndex = 0, tile = "v0", token = token)
+        // Landed but NOT published: the visible region keeps
+        // showing the previous layer/base, not a half-sharp wave.
+        assertTrue(state.tiles.isEmpty())
+        assertEquals(mapOf(0 to "v0"), state.heldTiles)
+        assertFalse(state.isComplete)
+        // An overscan tile landing mid-hold publishes immediately
+        // (per-tile publication for overscan is unchanged).
+        state = pdfPublishTile(state, tileIndex = 3, tile = "o3", token = token)
+        assertEquals(mapOf(3 to "o3"), state.tiles)
+        assertEquals(mapOf(0 to "v0"), state.heldTiles)
+        // The last visible tile flushes the whole set in one step.
+        state = pdfPublishTile(state, tileIndex = 1, tile = "v1", token = token)
+        assertEquals(mapOf(0 to "v0", 1 to "v1", 3 to "o3"), state.tiles)
+        assertTrue(state.heldTiles.isEmpty())
+        // Held tiles count as landed: only tile 2 is still missing.
+        assertEquals(listOf(2), pdfMissingTileIndices(state))
+    }
+
+    @Test
+    fun `previous layer survives the visible flush and drops only at full completion`() {
+        val token1 = PdfTileToken(generation = 1, bucketTenths = 10, regionKey = 1)
+        val token2 = PdfTileToken(generation = 2, bucketTenths = 20, regionKey = 2)
+        var first = pdfBeginTilePass<String>(null, token1, expectedTiles = 2)
+        first = pdfPublishTile(first, 0, "a0", token1)
+        first = pdfPublishTile(first, 1, "a1", token1)
+        var state = pdfBeginTilePass(first, token2, expectedTiles = 3, visibleTiles = setOf(0))
+        assertEquals(listOf("a0", "a1"), state.previous)
+        // The single visible tile completes the visible set at
+        // once (a one-tile set flushes on its own arrival)...
+        state = pdfPublishTile(state, 0, "b0", token2)
+        assertEquals(mapOf(0 to "b0"), state.tiles)
+        // ...but the previous layer still covers the overscan
+        // tiles that have not landed yet.
+        assertEquals(listOf("a0", "a1"), state.previous)
+        state = pdfPublishTile(state, 1, "b1", token2)
+        state = pdfPublishTile(state, 2, "b2", token2)
+        assertTrue(state.isComplete)
+        assertTrue(state.previous.isEmpty())
+    }
+
+    @Test
+    fun `a stale tile cannot complete the visible set`() {
+        val token = PdfTileToken(generation = 1, bucketTenths = 20, regionKey = 3)
+        val stale = PdfTileToken(generation = 2, bucketTenths = 20, regionKey = 3)
+        var state = pdfBeginTilePass<String>(
+            null, token, expectedTiles = 2, visibleTiles = setOf(0, 1)
+        )
+        state = pdfPublishTile(state, 0, "v0", token)
+        val rejected = pdfPublishTile(state, 1, "stale", stale)
+        assertSame(state, rejected)
+        assertEquals(mapOf(0 to "v0"), rejected.heldTiles)
+        assertTrue(rejected.tiles.isEmpty())
+    }
+
+    @Test
+    fun `a resumed pass releases held tiles that left the visible set`() {
+        val token = PdfTileToken(generation = 1, bucketTenths = 20, regionKey = 3)
+        var state = pdfBeginTilePass<String>(
+            null, token, expectedTiles = 3, visibleTiles = setOf(0, 1)
+        )
+        state = pdfPublishTile(state, 0, "v0", token)
+        assertEquals(mapOf(0 to "v0"), state.heldTiles)
+        // The view scrolled: tile 0 is overscan now, tile 1 still
+        // visible. The held tile must not stay stranded — it
+        // publishes as overscan, and tile 1 becomes a one-tile
+        // visible set that flushes on arrival.
+        val resumed = pdfBeginTilePass(state, token, expectedTiles = 3, visibleTiles = setOf(1))
+        assertEquals(mapOf(0 to "v0"), resumed.tiles)
+        assertTrue(resumed.heldTiles.isEmpty())
+        val done = pdfPublishTile(resumed, 1, "v1", token)
+        assertEquals(mapOf(0 to "v0", 1 to "v1"), done.tiles)
+    }
+
+    @Test
+    fun `an overscan-only page publishes per tile exactly as vc208`() {
+        val token = PdfTileToken(generation = 1, bucketTenths = 20, regionKey = 3)
+        var state = pdfBeginTilePass<String>(null, token, expectedTiles = 2)
+        state = pdfPublishTile(state, 1, "t1", token)
+        assertEquals(mapOf(1 to "t1"), state.tiles)
+        assertTrue(state.heldTiles.isEmpty())
+    }
+
+    @Test
+    fun `visible tile indices are exactly the tiles intersecting the visible rect`() {
+        // Target 2000x2000 over the full page, 1024 px tiles:
+        // a 2x2 grid (indices row-major 0,1 / 2,3).
+        val grid = pdfTileGrid(2000, 2000, 1024)
+        assertEquals(4, grid.size)
+        val full = PdfRegionSpec(0f, 0f, 1f, 1f)
+        // Visible = bottom-right quadrant only.
+        val visible = pdfVisibleTileIndices(
+            grid, 2000, 2000, full, PdfRegionSpec(0.6f, 0.6f, 1f, 1f)
+        )
+        assertEquals(setOf(3), visible)
+        // Visible = left half: tiles 0 and 2 (tile 1 starts at
+        // 1024/2000 = 0.512, just past the half).
+        assertEquals(
+            setOf(0, 2),
+            pdfVisibleTileIndices(grid, 2000, 2000, full, PdfRegionSpec(0f, 0f, 0.5f, 1f))
+        )
+        // A degenerate visible rect disables batching (empty set).
+        assertTrue(
+            pdfVisibleTileIndices(grid, 2000, 2000, full, PdfRegionSpec(0.5f, 0.5f, 0.5f, 0.9f))
+                .isEmpty()
+        )
+    }
+
+    @Test
+    fun `centre-out order serves the tiles nearest the focus first`() {
+        // 3 tiles in a row over the full page (3072x1024 target).
+        val grid = pdfTileGrid(3072, 1024, 1024)
+        assertEquals(3, grid.size)
+        val full = PdfRegionSpec(0f, 0f, 1f, 1f)
+        // Focus on the right tile: order is 2, 1, 0 — vc208's grid
+        // order would have rendered the far tile 0 first.
+        assertEquals(
+            listOf(2, 1, 0),
+            pdfCentreOutTileOrder(
+                listOf(0, 1, 2), grid, 3072, 1024, full,
+                focus = PdfRegionSpec(0.7f, 0f, 1f, 1f)
+            )
+        )
+        // Focus in the middle: the middle tile leads.
+        assertEquals(
+            1,
+            pdfCentreOutTileOrder(
+                listOf(0, 1, 2), grid, 3072, 1024, full,
+                focus = PdfRegionSpec(0.4f, 0f, 0.6f, 1f)
+            ).first()
+        )
+    }
+
+    @Test
+    fun `previous layer is clipped to the current region and covered tiles leave it`() {
+        val topHalf = PdfRegionSpec(0f, 0f, 1f, 0.5f)
+        val bottomHalf = PdfRegionSpec(0f, 0.5f, 1f, 1f)
+        val previous = listOf(topHalf, bottomHalf)
+        // Current region is the top half only (the view moved):
+        // the stale bottom-half copy is never drawn (G3).
+        assertEquals(
+            listOf(0),
+            pdfPreviousLayerVisible(previous, landedBounds = emptyList(), clip = topHalf)
+        )
+        // Once a landed tile covers the top half, its previous
+        // tile leaves the draw list too — no double-draw.
+        assertEquals(
+            emptyList<Int>(),
+            pdfPreviousLayerVisible(previous, landedBounds = listOf(topHalf), clip = topHalf)
+        )
+        // A landed tile that only PARTLY covers a previous tile
+        // does not remove it (the uncovered part is still the
+        // only copy of that area).
+        assertEquals(
+            listOf(0),
+            pdfPreviousLayerVisible(
+                previous,
+                landedBounds = listOf(PdfRegionSpec(0f, 0f, 0.5f, 0.5f)),
+                clip = topHalf
+            )
+        )
+    }
+
+    @Test
+    fun `open state shows loading until the first content lands, never bare white`() {
+        // Page area: loading while neither base nor tiles exist,
+        // gone the moment either lands (G4).
+        assertTrue(pdfPageShowsLoading(hasBase = false, hasTileContent = false))
+        assertFalse(pdfPageShowsLoading(hasBase = true, hasTileContent = false))
+        assertFalse(pdfPageShowsLoading(hasBase = false, hasTileContent = true))
+        assertFalse(pdfPageShowsLoading(hasBase = true, hasTileContent = true))
+        // Viewer level: loading for the whole open state.
+        assertTrue(pdfOpenLoadingVisible(sessionReady = false, pageSizesReady = false))
+        assertTrue(pdfOpenLoadingVisible(sessionReady = true, pageSizesReady = false))
+        assertTrue(pdfOpenLoadingVisible(sessionReady = false, pageSizesReady = true))
+        assertFalse(pdfOpenLoadingVisible(sessionReady = true, pageSizesReady = true))
+    }
 }

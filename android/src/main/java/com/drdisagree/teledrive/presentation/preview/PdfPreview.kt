@@ -245,6 +245,27 @@ import kotlin.math.floor
  * compositor reference. The session's drained close now also
  * closes the ParcelFileDescriptor (PdfRenderer.close does not own
  * it), after the renderer close, inside the same drained step.
+ *
+ * vc209 (his vc208 phone verdict + video forensics §3/§5: no
+ * crash, rest pages sharp and rock-stable, time-to-sharp median
+ * ~0.05 s — all protected — but a motion-coupled artifact family
+ * remains): (G1/G5) per-tile publication now BATCHES the
+ * strictly-visible tiles of a visible page (pdfPublishTile holds
+ * them until the visible set completes, then flushes them as one
+ * step over the previous layer) and renders each page's tiles
+ * centre-out from the visible rect (pdfCentreOutTileOrder), so a
+ * stop's sharpening lands as one coherent wave instead of
+ * instalments ~0.2–0.3 s apart with ~1 s stragglers; overscan
+ * tiles still publish per tile. (G3) the previous layer's draw
+ * list is clipped by pdfPreviousLayerVisible to the current
+ * pass's region and drops tiles a landed tile already covers,
+ * inside the same page layer/clip as the live tiles. (G4) a page
+ * whose base render and tiles have not landed yet shows
+ * LoadingState in its page area (pdfPageShowsLoading) instead of
+ * a bare white rect, and tiles now compose even before the base
+ * render lands. Budgets, ceilings, the 6-page window, the ledger
+ * admission rule, stale-token rejection and the gesture/zoom/
+ * restore/link code are unchanged.
  */
 @Composable
 fun PdfPreview(path: String, modifier: Modifier = Modifier) {
@@ -557,6 +578,7 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                 val visiblePages = pdfVisiblePageIndices(
                     lay, curScale, curOffset, vp, overscan = 0
                 )
+                val visiblePageSet = visiblePages.toSet()
                 val windowPages = pdfLiveWindowPages(
                     tops = lay.tops,
                     heights = lay.heights,
@@ -632,14 +654,53 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                     if (!admitted) continue
                     if (delta < 0L) tileLedger.release(-delta)
                     tileReservations[pageIndex] = bytes
+                    // vc209 (G1/G5): for a VISIBLE page, compute
+                    // the strictly-visible tile set (no margin, no
+                    // quantization — pdfStrictVisibleRegion): those
+                    // tiles are held by pdfPublishTile until the
+                    // set completes and then publish as one wave;
+                    // overscan pages get an empty set and keep
+                    // vc208's per-tile publication. The pass also
+                    // carries its region so PdfPage can clip the
+                    // previous layer to the current page viewport
+                    // (G3, pdfPreviousLayerVisible).
+                    val strictVisible = if (pageIndex in visiblePageSet) {
+                        pdfStrictVisibleRegion(
+                            viewport = vp,
+                            scale = curScale,
+                            offset = curOffset,
+                            pageLeft = lay.lefts[pageIndex],
+                            pageTop = lay.tops[pageIndex],
+                            pageWidth = lay.widths[pageIndex],
+                            pageHeight = lay.heights[pageIndex]
+                        )
+                    } else {
+                        null
+                    }
+                    val visibleTileSet = strictVisible?.let {
+                        pdfVisibleTileIndices(
+                            grid, target.first, target.second, region, it
+                        )
+                    } ?: emptySet()
                     // Begin (or resume) the pass: a token change
                     // moves the old tiles to the previous layer —
                     // nothing on screen is cleared.
-                    val begun = pdfBeginTilePass(existing, token, grid.size)
+                    val begun = pdfBeginTilePass(
+                        existing, token, grid.size, visibleTileSet, region
+                    )
                     if (begun !== existing) {
                         tileStates = tileStatesRef.value + (pageIndex to begun)
                     }
-                    val missing = pdfMissingTileIndices(begun)
+                    // vc209: render centre-out from the visible
+                    // rect (the region itself for overscan pages),
+                    // so the visible set finishes first, as one
+                    // fast wave, instead of grid order's
+                    // top-to-bottom instalments.
+                    val missing = pdfCentreOutTileOrder(
+                        pdfMissingTileIndices(begun),
+                        grid, target.first, target.second, region,
+                        focus = strictVisible ?: region
+                    )
                     if (missing.isEmpty()) continue
                     try {
                         withContext(Dispatchers.IO) {
@@ -1070,35 +1131,70 @@ private fun PdfPage(
     // replaces its own region as it lands.
 
     val page = rendered
-    if (page == null) {
-        // vc202: the parent viewport owns this page's rect (its size
-        // comes from the dimensions pre-pass, not the bitmap), so an
-        // unrendered page is simply its blank rect — no aspect-ratio
-        // placeholder math, and no layout shift when the bitmap lands.
-        Box(modifier = pageModifier)
-        return
-    }
-
+    // vc209 (G4): the early return this replaces drew an unrendered
+    // page as a BARE WHITE rect and hid any tiles that had already
+    // landed for it. The page now always composes its rect: tiles
+    // draw as soon as they exist (base or no base), and while the
+    // page has no content at all the page area shows the viewer's
+    // loading state (pdfPageShowsLoading) instead of white — the
+    // open/switch flash and the in-scroll blank episodes were this
+    // rect sitting empty until the base render landed.
     BoxWithConstraints(modifier = pageModifier) {
-        // vc206: the base render is ALWAYS drawn (it carries the
-        // page's content description and is the fallback everywhere
-        // the tile region does not cover). vc208: over it, the
-        // PREVIOUS pass's tiles (the placeholder layer — never
-        // cleared by a new pass), then the current pass's tiles as
-        // they individually land, each over its own page-fraction
-        // rect.
-        Image(
-            bitmap = page.bitmap.asImageBitmap(),
-            contentDescription = stringResource(Res.string.preview_page_number, pageIndex + 1),
-            modifier = Modifier.fillMaxSize()
-        )
-        tileState?.previous?.forEach { tile ->
-            PdfTileImage(tile = tile, maxWidth = maxWidth, maxHeight = maxHeight)
+        // vc206: the base render, once landed, is ALWAYS drawn (it
+        // carries the page's content description and is the
+        // fallback everywhere the tile region does not cover).
+        // vc208: over it, the PREVIOUS pass's tiles (the
+        // placeholder layer — never cleared by a new pass), then
+        // the current pass's tiles as they land, each over its own
+        // page-fraction rect.
+        if (page != null) {
+            Image(
+                bitmap = page.bitmap.asImageBitmap(),
+                contentDescription = stringResource(
+                    Res.string.preview_page_number, pageIndex + 1
+                ),
+                modifier = Modifier.fillMaxSize()
+            )
         }
-        tileState?.tiles?.values?.forEach { tile ->
-            PdfTileImage(tile = tile, maxWidth = maxWidth, maxHeight = maxHeight)
+        val state = tileState
+        if (state != null && (state.previous.isNotEmpty() || state.tiles.isNotEmpty())) {
+            // vc209 (G3): both tile layers are drawn inside ONE
+            // clipToBounds box — the page's own rect, under the
+            // same page graphicsLayer transform as the base — and
+            // the previous layer's draw list is
+            // pdfPreviousLayerVisible: only previous tiles that
+            // intersect the CURRENT pass's region (the current
+            // visible page rect) and are not yet covered by a
+            // landed current tile. vc208 drew every previous tile
+            // unconditionally for the whole pass, so a superseded
+            // region's copy could paint outside the current page
+            // viewport as an offset second copy (the ghost bands
+            // in the field frames).
+            Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                val clip = state.region ?: PdfRegionSpec(0f, 0f, 1f, 1f)
+                val landedBounds = state.tiles.values.map { it.bounds }
+                pdfPreviousLayerVisible(
+                    state.previous.map { it.bounds }, landedBounds, clip
+                ).forEach { index ->
+                    PdfTileImage(
+                        tile = state.previous[index],
+                        maxWidth = maxWidth, maxHeight = maxHeight
+                    )
+                }
+                state.tiles.values.forEach { tile ->
+                    PdfTileImage(tile = tile, maxWidth = maxWidth, maxHeight = maxHeight)
+                }
+            }
         }
-        page.links.forEach { link ->
+        if (pdfPageShowsLoading(
+                hasBase = page != null,
+                hasTileContent = state != null &&
+                    (state.tiles.isNotEmpty() || state.previous.isNotEmpty())
+            )
+        ) {
+            LoadingState(modifier = Modifier.fillMaxSize())
+        }
+        (page?.links ?: emptyList()).forEach { link ->
             val linkLabel = link.uri
                 ?: link.targetPage?.let { stringResource(Res.string.preview_page_number, it + 1) }
             Box(

@@ -314,4 +314,62 @@ class PdfViewportTilesTest {
         assertTrue(ledger.tryAcquire(PDF_TILE_PIXELS_PER_PAGE * 4))
         assertTrue(ledger.reservedBytes <= PDF_TILE_SET_BUDGET_BYTES)
     }
+
+    // vc209 (G1): the STRICTLY visible fraction — no pan margin,
+    // no outward quantization — is what the visible-set batching
+    // holds for; it must sit strictly inside the render region
+    // computed for the same transform.
+
+    private fun strictAt(scale: Float, offset: Offset, pageTop: Int = 0): PdfRegionSpec =
+        pdfStrictVisibleRegion(
+            viewport = viewport,
+            scale = scale,
+            offset = offset,
+            pageLeft = 0,
+            pageTop = pageTop,
+            pageWidth = a4ContentWidth,
+            pageHeight = a4ContentHeight
+        )
+
+    @Test
+    fun `strict visible region has no margin and no quantization`() {
+        // Scale 3, content y in [2000, 2800] over page 2 (top
+        // 1536, height 1528): the strict fraction is exactly
+        // (2000-1536)/1528 .. (2800-1536)/1528 vertically.
+        val strict = strictAt(scale = 3f, offset = Offset(-200f, -6000f), pageTop = 1536)
+        assertEquals((2000f - 1536f) / 1528f, strict.top, 0.001f)
+        assertEquals((2800f - 1536f) / 1528f, strict.bottom, 0.001f)
+        assertEquals(200f / 3f / a4ContentWidth, strict.left, 0.001f)
+        // NOT on a sixteenth step (the render region's edges are):
+        val topSteps = strict.top * PDF_TILE_REGION_STEPS
+        assertTrue(kotlin.math.abs(topSteps - kotlin.math.round(topSteps)) > 0.01f)
+        // And it is contained in the margined, quantized region.
+        val region = regionAt(scale = 3f, offset = Offset(-200f, -6000f), pageTop = 1536)
+        assertTrue(region.left <= strict.left && region.top <= strict.top)
+        assertTrue(region.right >= strict.right && region.bottom >= strict.bottom)
+    }
+
+    @Test
+    fun `strict visible region of an off-screen page is degenerate`() {
+        // Page 2 far below the viewport at scale 1 (content window
+        // [0, 2400], page top 10000): both vertical edges clamp to
+        // the same side, so the rect has no area — the batching
+        // rule reads that as "no visible set".
+        val strict = pdfStrictVisibleRegion(
+            viewport = viewport, scale = 1f, offset = Offset.Zero,
+            pageLeft = 0, pageTop = 10000,
+            pageWidth = a4ContentWidth, pageHeight = a4ContentHeight
+        )
+        assertTrue(strict.bottom <= strict.top || strict.right <= strict.left)
+        // Degenerate inputs still yield the full page, like the
+        // region function.
+        assertEquals(
+            PdfRegionSpec(0f, 0f, 1f, 1f),
+            pdfStrictVisibleRegion(
+                viewport = IntSize.Zero, scale = 1f, offset = Offset.Zero,
+                pageLeft = 0, pageTop = 0,
+                pageWidth = a4ContentWidth, pageHeight = a4ContentHeight
+            )
+        )
+    }
 }

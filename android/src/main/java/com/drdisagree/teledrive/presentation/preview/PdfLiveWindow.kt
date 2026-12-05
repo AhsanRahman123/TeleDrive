@@ -34,6 +34,36 @@ import kotlin.math.abs
  * consumes that layout's tops/heights exactly as
  * [pdfVisiblePageIndices] does.
  *
+ * vc209 (his vc208 phone verdict, video forensics §3/§5): the live
+ * model above is kept — its wins are protected (no crash, rest
+ * pages sharp and stable, median time-to-sharp ~0.05 s) — and its
+ * measured cost side is mitigated here:
+ *  - G1/G5 (patchwork sharpening in waves ~0.2–0.3 s apart, late
+ *    single-region pop-ins): per-tile publication is now BATCHED
+ *    for the strictly-visible tiles of a visible page — they land
+ *    in [PdfPageTileState.heldTiles] and publish together the
+ *    moment the visible set completes, over the previous layer
+ *    that keeps showing meanwhile — while overscan/off-screen
+ *    tiles still publish one by one the moment they land. The
+ *    hold is bounded by the visible set of ONE page (a handful of
+ *    tiles), never by the whole window. Within a page, tiles also
+ *    render CENTRE-OUT from the visible rect ([pdfCentreOutTileOrder])
+ *    instead of grid order, so the visible set finishes as one
+ *    fast wave instead of a top-to-bottom instalment plan.
+ *  - G3 (ghost/double-drawn content): the previous layer's draw
+ *    list is now a pure decision ([pdfPreviousLayerVisible]): a
+ *    previous tile is drawn only while it intersects the CURRENT
+ *    pass's region (the current visible page rect, margins
+ *    included) and is not yet fully covered by a landed current
+ *    tile — and PdfPage draws it inside the same page layer and
+ *    the same clip as the live tiles, so no stale-region copy can
+ *    paint outside the current page viewport.
+ *  - G4 (blank white flash on open/switch): the open/loading
+ *    decision is pure ([pdfPageShowsLoading] /
+ *    [pdfOpenLoadingVisible]) — a page area shows the viewer's
+ *    loading state until its first base or tile content lands,
+ *    never bare white.
+ *
  * Everything here is platform-free (no android / compose imports)
  * so the scheduling logic is host-testable (PdfLiveWindowTest),
  * following the PdfHiRes / PdfViewportTiles pattern.
@@ -190,15 +220,28 @@ internal fun pdfPagesToCancel(
  * never clears what is on screen; each region's old tile stays
  * until its replacement lands, and [previous] is dropped only
  * when the new pass is complete.
+ *
+ * vc209: [visibleTiles] is the subset of this pass's tiles that
+ * intersect the page's strictly-visible rect (empty for an
+ * overscan-only page), and [heldTiles] is where a landed visible
+ * tile waits until its visible set-mates have all landed
+ * ([pdfPublishTile] flushes the whole held set into [tiles] in
+ * one step — G1's coherent visible wave). [region] is the pass's
+ * render region, kept so the previous layer can be clipped to
+ * the current visible page rect ([pdfPreviousLayerVisible]).
  */
 internal data class PdfPageTileState<T>(
     val token: PdfTileToken,
     val tiles: Map<Int, T> = emptyMap(),
     val expectedTiles: Int = 0,
-    val previous: List<T> = emptyList()
+    val previous: List<T> = emptyList(),
+    val visibleTiles: Set<Int> = emptySet(),
+    val heldTiles: Map<Int, T> = emptyMap(),
+    val region: PdfRegionSpec? = null
 ) {
     /** True once every tile of the current pass has been published. */
-    val isComplete: Boolean get() = expectedTiles > 0 && tiles.size >= expectedTiles
+    val isComplete: Boolean
+        get() = expectedTiles > 0 && heldTiles.isEmpty() && tiles.size >= expectedTiles
 }
 
 /**
@@ -213,42 +256,76 @@ internal data class PdfPageTileState<T>(
 internal fun <T> pdfBeginTilePass(
     current: PdfPageTileState<T>?,
     token: PdfTileToken,
-    expectedTiles: Int
+    expectedTiles: Int,
+    visibleTiles: Set<Int> = emptySet(),
+    region: PdfRegionSpec? = null
 ): PdfPageTileState<T> {
     if (current != null && current.token == token) {
-        return if (current.expectedTiles == expectedTiles) {
-            current
-        } else {
-            current.copy(expectedTiles = expectedTiles)
+        if (current.expectedTiles == expectedTiles &&
+            current.visibleTiles == visibleTiles &&
+            current.region == region
+        ) {
+            return current
         }
+        // vc209: a resume under a refreshed visible set must not
+        // strand held tiles: a held tile the new set no longer
+        // counts as visible publishes immediately (it is overscan
+        // now, and overscan publishes per tile); the rest stay
+        // held for the new set's completion.
+        val released = current.heldTiles.filterKeys { it !in visibleTiles }
+        val stillHeld = current.heldTiles.filterKeys { it in visibleTiles }
+        return current.copy(
+            expectedTiles = expectedTiles,
+            visibleTiles = visibleTiles,
+            region = region,
+            tiles = current.tiles + released,
+            heldTiles = stillHeld
+        )
     }
     val previousLayer: List<T> = when {
         current == null -> emptyList()
-        current.tiles.isNotEmpty() -> current.tiles.values.toList()
+        current.tiles.isNotEmpty() || current.heldTiles.isNotEmpty() ->
+            current.tiles.values.toList() + current.heldTiles.values.toList()
         else -> current.previous
     }
     return PdfPageTileState(
         token = token,
         tiles = emptyMap(),
         expectedTiles = expectedTiles,
-        previous = previousLayer
+        previous = previousLayer,
+        visibleTiles = visibleTiles,
+        region = region
     )
 }
 
 /**
- * The per-tile publication reducer: one finished tile arrives.
- * Returns the new state with exactly that tile added — every other
- * tile (and the previous layer) untouched, so composition can show
- * this tile the moment it lands while its neighbours are still
- * rendering (blueprint §10 item 4: never hold a whole visible set
- * hostage to its slowest member).
+ * The publication reducer: one finished tile arrives.
+ *
+ * vc208's rule, kept for OVERSCAN tiles: the tile is added to
+ * [PdfPageTileState.tiles] immediately — composition can show it
+ * the moment it lands while its neighbours are still rendering.
+ *
+ * vc209's rule for VISIBLE tiles (G1/G5): a tile in the state's
+ * [PdfPageTileState.visibleTiles] set is HELD in
+ * [PdfPageTileState.heldTiles] — rendered, accepted, but not yet
+ * composed — until every visible tile of the pass has landed;
+ * the arrival that completes the visible set flushes ALL held
+ * tiles into [PdfPageTileState.tiles] in this one step, so the
+ * visible region sharpens coherently over the previous layer
+ * instead of in per-tile waves. The hold is bounded by the
+ * visible set of this one page only; overscan tiles are never
+ * held, and a page with an empty visible set (overscan-only, or
+ * a degenerate visible rect) publishes exactly as vc208 did.
  *
  * A tile whose [token] is not the state's current token is a
  * STALE result (its page left the window, or a newer bucket/region
  * superseded it): the SAME state instance is returned unchanged
- * and the caller must discard (recycle) the tile unpublished.
- * When the arriving tile completes the pass, the previous layer
- * is dropped — every region now has its replacement.
+ * and the caller must discard (recycle) the tile unpublished —
+ * including when the stale tile would have completed the visible
+ * set. A tile index already published or held is likewise a
+ * duplicate: same instance, caller recycles. When the arriving
+ * tile completes the whole pass, the previous layer is dropped —
+ * every region now has its replacement.
  */
 internal fun <T> pdfPublishTile(
     state: PdfPageTileState<T>,
@@ -257,9 +334,31 @@ internal fun <T> pdfPublishTile(
     token: PdfTileToken
 ): PdfPageTileState<T> {
     if (!pdfTileResultIsCurrent(token, state.token)) return state
-    if (state.tiles.containsKey(tileIndex)) return state
+    if (state.tiles.containsKey(tileIndex) || state.heldTiles.containsKey(tileIndex)) {
+        return state
+    }
+    val visibleSet = state.visibleTiles.filter { it in 0 until state.expectedTiles }
+    if (tileIndex in visibleSet) {
+        val landed = state.tiles.keys + state.heldTiles.keys + tileIndex
+        if (!visibleSet.all { it in landed }) {
+            // Visible set still incomplete: hold this tile. The
+            // previous layer (and the base render) keep showing
+            // the visible region meanwhile.
+            return state.copy(heldTiles = state.heldTiles + (tileIndex to tile))
+        }
+        // This arrival completes the visible set: flush every
+        // held tile plus this one as ONE publication step.
+        val nextTiles = state.tiles + state.heldTiles + (tileIndex to tile)
+        val complete = state.expectedTiles > 0 && nextTiles.size >= state.expectedTiles
+        return state.copy(
+            tiles = nextTiles,
+            heldTiles = emptyMap(),
+            previous = if (complete) emptyList() else state.previous
+        )
+    }
     val nextTiles = state.tiles + (tileIndex to tile)
-    val complete = state.expectedTiles > 0 && nextTiles.size >= state.expectedTiles
+    val complete = state.expectedTiles > 0 && state.heldTiles.isEmpty() &&
+        nextTiles.size >= state.expectedTiles
     return state.copy(
         tiles = nextTiles,
         previous = if (complete) emptyList() else state.previous
@@ -268,10 +367,134 @@ internal fun <T> pdfPublishTile(
 
 /**
  * The tile indices of a pass that still need rendering: the full
- * grid `0 until [expectedTiles]` minus the ones already published.
- * The orchestrator renders exactly these, in order, checking the
- * token between tiles — a pass resumed after a window change
- * re-renders only what is actually missing.
+ * grid `0 until [expectedTiles]` minus the ones already published
+ * OR held (a held tile has landed — re-rendering it would only
+ * produce a duplicate the reducer rejects). The orchestrator
+ * renders exactly these, checking the token between tiles — a
+ * pass resumed after a window change re-renders only what is
+ * actually missing.
  */
 internal fun pdfMissingTileIndices(state: PdfPageTileState<*>): List<Int> =
-    (0 until state.expectedTiles).filter { it !in state.tiles.keys }
+    (0 until state.expectedTiles).filter {
+        it !in state.tiles.keys && it !in state.heldTiles.keys
+    }
+
+/** Whether two page-fraction rects overlap with positive area. */
+private fun pdfRectsIntersect(a: PdfRegionSpec, b: PdfRegionSpec): Boolean =
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+
+/** Whether [outer] fully contains [inner] (page fractions, with
+ * a small epsilon for the float edges pdfTileBounds produces). */
+private fun pdfRectContains(outer: PdfRegionSpec, inner: PdfRegionSpec): Boolean {
+    val eps = 0.0001f
+    return outer.left <= inner.left + eps && outer.top <= inner.top + eps &&
+        outer.right >= inner.right - eps && outer.bottom >= inner.bottom - eps
+}
+
+/**
+ * vc209 (G1/G5) — which tiles of a pass grid intersect the page's
+ * strictly-visible rect: the batching set for [pdfPublishTile].
+ * Tile bounds come from [pdfTileBounds] (the tile's page-fraction
+ * rect inside the pass's render [area]), so this is the same
+ * page-fraction space the compositor draws in. A degenerate
+ * [visible] rect (zero area — the page is not actually on screen)
+ * yields the empty set, which disables batching for the pass:
+ * every tile publishes per tile, exactly as vc208.
+ */
+internal fun pdfVisibleTileIndices(
+    grid: List<PdfTileRect>,
+    areaWidthPx: Int,
+    areaHeightPx: Int,
+    area: PdfRegionSpec,
+    visible: PdfRegionSpec
+): Set<Int> {
+    if (visible.right <= visible.left || visible.bottom <= visible.top) return emptySet()
+    return grid.indices.filter { index ->
+        pdfRectsIntersect(
+            pdfTileBounds(area, areaWidthPx, areaHeightPx, grid[index]),
+            visible
+        )
+    }.toSet()
+}
+
+/**
+ * vc209 (G1/G5) — the render order for one page's missing tiles:
+ * CENTRE-OUT from [focus] (the strictly-visible rect for a
+ * visible page, the render region itself for an overscan page),
+ * nearest tile centre first, index order breaking ties. vc208
+ * rendered a page's tiles in grid (row-major) order, so a stop's
+ * sharpening wave walked the page top-to-bottom in instalments
+ * and the far row could land ~1 s late (the G5 pop-ins); with
+ * centre-out order the visible set is served first and finishes
+ * as one fast wave, and [pdfPublishTile]'s visible-set hold makes
+ * that wave publish coherently.
+ */
+internal fun pdfCentreOutTileOrder(
+    indices: List<Int>,
+    grid: List<PdfTileRect>,
+    areaWidthPx: Int,
+    areaHeightPx: Int,
+    area: PdfRegionSpec,
+    focus: PdfRegionSpec
+): List<Int> {
+    if (indices.size <= 1) return indices
+    val focusX = (focus.left + focus.right) / 2f
+    val focusY = (focus.top + focus.bottom) / 2f
+    return indices.sortedWith(compareBy({ index ->
+        val bounds = pdfTileBounds(area, areaWidthPx, areaHeightPx, grid[index])
+        val dx = (bounds.left + bounds.right) / 2f - focusX
+        val dy = (bounds.top + bounds.bottom) / 2f - focusY
+        dx * dx + dy * dy
+    }, { it }))
+}
+
+/**
+ * vc209 (G3) — which of the PREVIOUS pass's tiles may still be
+ * drawn, as indices into [previousBounds] (page-fraction rects,
+ * the same space the live tiles are drawn in — the previous
+ * layer shares the live layer's page-space→screen transform by
+ * construction, both being children of the one page layer).
+ *
+ * A previous tile is drawn only while BOTH hold:
+ *  - it intersects [clip], the CURRENT pass's region (the current
+ *    visible page rect, margins included): a tile from a stale
+ *    region that the view has moved away from is never painted —
+ *    vc208 drew every previous tile unconditionally for the whole
+ *    pass, so a superseded region's copy stayed on screen outside
+ *    the current page viewport, the offset second copy in the
+ *    field frames;
+ *  - no landed current tile fully covers it: once its replacement
+ *    has landed, the old tile underneath is a pure double-draw
+ *    (its uncovered slivers are exactly the ghost edges), so it
+ *    leaves the draw list the moment it is covered.
+ */
+internal fun pdfPreviousLayerVisible(
+    previousBounds: List<PdfRegionSpec>,
+    landedBounds: List<PdfRegionSpec>,
+    clip: PdfRegionSpec
+): List<Int> = previousBounds.indices.filter { index ->
+    val bounds = previousBounds[index]
+    pdfRectsIntersect(bounds, clip) &&
+        landedBounds.none { pdfRectContains(it, bounds) }
+}
+
+/**
+ * vc209 (G4) — whether one page's area shows the viewer's loading
+ * state: until the page has ANY content of its own — its base
+ * render ([hasBase]) or any tile content, current or previous
+ * ([hasTileContent]) — the page area is the loading state, never
+ * bare white. The moment either lands, the loading state leaves
+ * and never returns for that page.
+ */
+internal fun pdfPageShowsLoading(hasBase: Boolean, hasTileContent: Boolean): Boolean =
+    !hasBase && !hasTileContent
+
+/**
+ * vc209 (G4) — whether the viewer as a whole is still in its
+ * open state (session not open yet, or the page-dimensions
+ * pre-pass has not landed): the full-area loading state shows
+ * for the whole of it, so a file open/switch never presents a
+ * bare white viewer before the first page can be placed.
+ */
+internal fun pdfOpenLoadingVisible(sessionReady: Boolean, pageSizesReady: Boolean): Boolean =
+    !sessionReady || !pageSizesReady
