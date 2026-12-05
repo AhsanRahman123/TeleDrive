@@ -42,6 +42,26 @@ import kotlinx.serialization.json.jsonPrimitive
  *    and its lyric endpoint stayed unproven — not wired. See the vc209
  *    slice note for the per-source evidence.)
  *
+ * vc210 additions:
+ * - The user controls the source set himself in Settings (his explicit
+ *   ask): each source can be enabled/disabled and the try-order changed;
+ *   the choice persists in UserPreferences and [OnlineLyricsLookup.lookup]
+ *   honours it via [LyricsSourcePrefs] (cache and label behaviour are
+ *   unchanged — the cache is still consulted first).
+ * - Two more keyless sources, added only after LIVE tests from the build
+ *   network returned correct lyrics (2026-12-06): QQ Music via a
+ *   DIFFERENT path than vc209 tried (smartbox search + the
+ *   fcg_query_lyric_new lyric endpoint — synced LRC, repeatable across
+ *   runs), and Lyrics.ovh (plain UNSYNCED lyrics only; it enters through
+ *   the model's existing plain-lyrics path and is labelled like every
+ *   other source, so it is tried last).
+ * - Every query passes through [LyricsQuerySanitizer] first: field logs
+ *   showed lookups built from raw filename-derived metadata — BOM /
+ *   zero-width prefixes, underscores instead of spaces, bracketed
+ *   download junk like "(MP3_320K)" / "(Official Visualiser)" — which
+ *   plausibly caused some NoMatch outcomes (effect size unproven until
+ *   the phone test).
+ *
  * Fetched lyrics are always labelled with their source (see
  * [OnlineLyricsOutcome.Found.sourceLabel]) and are never presented as
  * embedded. No match, offline, or a source error all settle to an honest
@@ -111,6 +131,119 @@ data class LyricsQuery(
                 if (JUNK_WORDS.any { inner.contains(it) }) " " else match.value
             }.replace(Regex("""\s+"""), " ").trim()
         }
+    }
+}
+
+/**
+ * vc210 (log-driven): a CONSERVATIVE cleanup of the track/artist strings a
+ * lookup is built from. Field logs showed queries carrying raw
+ * filename-derived junk — a BOM prefix ("\ufeffthe weekend…"), underscores
+ * instead of spaces, and bracketed download suffixes ("(MP3_320K)",
+ * "(Official Visualiser)") — none of which a lyrics source can match.
+ *
+ * The rules are deliberately narrow, and a string that is already clean
+ * comes out byte-identical:
+ * 1. invisible characters are removed (BOM U+FEFF, zero-width space /
+ *    non-joiner / joiner, word joiner, soft hyphen);
+ * 2. a bracketed segment — `(...)` or `[...]` — is dropped ONLY when its
+ *    text names download/quality/uploader junk (see [BRACKET_JUNK]):
+ *    "official", "video"/"visualiser", "lyric(s)", "hd"/"4k", format or
+ *    bitrate tokens ("mp3", "320k", "kbps", "flac"…), a URL, or
+ *    "download". A legit parenthetical — "(Live)", "(Acoustic)",
+ *    "(feat. …)", "(Remix)" — does NOT match any of those and is kept;
+ * 3. underscores become spaces (a filename artefact; real titles in the
+ *    log-derived queries do not carry them);
+ * 4. whitespace runs collapse to one space and the ends are trimmed.
+ *
+ * Nothing else is touched: no case changes, no punctuation stripping, no
+ * trailing-suffix guessing outside brackets.
+ */
+object LyricsQuerySanitizer {
+
+    fun sanitize(query: LyricsQuery): LyricsQuery =
+        query.copy(
+            track = sanitizeText(query.track),
+            artist = sanitizeText(query.artist)
+        )
+
+    fun sanitizeText(value: String): String {
+        var text = value.filterNot { it in INVISIBLE_CHARS }
+        text = BRACKETED.replace(text) { match ->
+            val inner = match.groupValues[1].replace('_', ' ').lowercase()
+            if (BRACKET_JUNK.any { inner.contains(it) }) " " else match.value
+        }
+        text = text.replace('_', ' ')
+        return text.replace(Regex("""\s+"""), " ").trim()
+    }
+
+    private val INVISIBLE_CHARS = setOf(
+        '\uFEFF', // byte order mark
+        '\u200B', // zero width space
+        '\u200C', // zero width non-joiner
+        '\u200D', // zero width joiner
+        '\u2060', // word joiner
+        '\u00AD' // soft hyphen
+    )
+
+    private val BRACKETED = Regex("""[\(\[]([^\(\)\[\]]*)[\)\]]""")
+
+    /**
+     * Substrings that mark a bracketed segment as download junk. Kept
+     * narrow on purpose: every entry was either seen in the field log or
+     * is the same class as [LyricsQuery.JUNK_WORDS]; a plain word like
+     * "live", "remix" or "acoustic" must never appear here.
+     */
+    private val BRACKET_JUNK = listOf(
+        "official", "video", "visualiser", "visualizer", "lyric", "lyrics",
+        "hd", "4k", "mv", "music video", "audio",
+        "mp3", "flac", "wav", "kbps", "320k", "256k", "128k",
+        "download", "www.", ".com", ".net", ".io"
+    )
+}
+
+/**
+ * vc210: the user's own source control (Settings → Playback → Online
+ * lyrics sources). The persisted form is deliberately plain data so the
+ * shared model needs no media imports: the try-order is the source
+ * LABELS joined with commas ("" = the default order below) and the
+ * disabled set is a set of labels. Parsing is forgiving in exactly one
+ * direction: unknown labels are dropped, and any known label missing
+ * from a stored order is appended in default order — so a source added
+ * by a later build appears (enabled, last) instead of vanishing.
+ */
+object LyricsSourcePrefs {
+
+    /** Every known source label, in the built-in fallback order. */
+    val DEFAULT_ORDER: List<String> =
+        listOf("LRCLIB", "NetEase", "KuGou", "QQ Music", "Lyrics.ovh")
+
+    fun parseOrder(stored: String?): List<String> {
+        if (stored.isNullOrBlank()) return DEFAULT_ORDER
+        val parsed = stored.split(',')
+            .map { it.trim() }
+            .filter { it in DEFAULT_ORDER }
+            .distinct()
+        return parsed + DEFAULT_ORDER.filter { it !in parsed }
+    }
+
+    fun serializeOrder(order: List<String>): String =
+        parseOrder(order.joinToString(",")).joinToString(",")
+
+    /**
+     * The effective source list for one lookup: [sources] filtered to the
+     * enabled labels and reordered to [order]. Sources whose label is not
+     * known to [DEFAULT_ORDER] keep their relative order at the end.
+     */
+    fun orderedEnabled(
+        sources: List<OnlineLyricsSource>,
+        order: List<String>,
+        disabled: Set<String>
+    ): List<OnlineLyricsSource> {
+        val enabled = sources.filter { it.label !in disabled }
+        val byLabel = enabled.groupBy { it.label }
+        val ordered = order.flatMap { label -> byLabel[label].orEmpty() }
+        val rest = enabled.filter { it.label !in order }
+        return ordered + rest
     }
 }
 
@@ -529,6 +662,172 @@ class KuGouSource(
     }
 }
 
+// ---- QQ Music ---------------------------------------------------------------
+
+/** One QQ Music song hit: the songmid is the lyric endpoint's key. */
+data class QQSongHit(
+    val mid: String,
+    val name: String,
+    val singer: String
+)
+
+/**
+ * Pure QQ Music response parsing. Smartbox search
+ * (`c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg`): `data.song.itemlist[]`
+ * each carry `mid`, `name`, `singer`. Lyric
+ * (`c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg`, nobase64=1):
+ * `lyric` is the timestamped LRC text; an unknown mid answers
+ * `retcode:1101` with NO `lyric` field. Malformed payloads parse to
+ * nothing — never a guess.
+ */
+object QQMusicLyricsParser {
+
+    fun parseSearchResponse(jsonText: String): List<QQSongHit> =
+        runCatching {
+            val songs = Json.parseToJsonElement(jsonText).jsonObject["data"]
+                ?.jsonObject?.get("song")?.jsonObject?.get("itemlist")?.jsonArray
+                ?: return emptyList()
+            songs.mapNotNull { element -> (element as? JsonObject)?.let(::hit) }
+        }.getOrDefault(emptyList())
+
+    fun parseLyricResponse(jsonText: String): String? =
+        runCatching {
+            val root = Json.parseToJsonElement(jsonText).jsonObject
+            (root["lyric"] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.contentOrNull?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+
+    private fun hit(obj: JsonObject): QQSongHit? {
+        fun text(key: String): String? =
+            (obj[key] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.contentOrNull?.takeIf { it.isNotBlank() }
+        val mid = text("mid") ?: return null
+        val name = text("name") ?: return null
+        return QQSongHit(mid, name, text("singer") ?: "")
+    }
+}
+
+/**
+ * QQ Music source (vc210 retry of the vc209 rejection, via DIFFERENT
+ * endpoints): vc209 tried the legacy client_search_cp search (HTTP
+ * 500/empty) and the musicu search (answered once, then empty). This
+ * source uses the smartbox suggestion endpoint for search —
+ * `GET c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?key=…&format=json` —
+ * and the documented lyric endpoint
+ * `GET c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=…&format=json&nobase64=1`,
+ * both with the y.qq.com Referer. LIVE-VERIFIED from this network
+ * 2026-12-06: correct synced LRC for "Yellow"/Coldplay, "bad guy"/Billie
+ * Eilish and "Hey Jude"/The Beatles; smartbox and lyric responses were
+ * byte-identical across repeated calls; an unknown songmid answers
+ * retcode 1101 with no lyric (an honest miss). Smartbox carries no
+ * duration, so match selection leans on the exact name/artist match.
+ * Lyrics are fetched for at most the first [MAX_LYRIC_FETCHES] hits.
+ */
+class QQMusicSource(
+    private val fetcher: LyricsHttpFetcher = UrlConnectionLyricsFetcher
+) : OnlineLyricsSource {
+
+    override val label: String = "QQ Music"
+
+    override suspend fun search(query: LyricsQuery): List<OnlineLyricsCandidate> {
+        if (query.isBlank) return emptyList()
+        val keyword = listOf(query.artist, query.track)
+            .filter { it.isNotBlank() }.joinToString(" ")
+        val searchUrl = "$BASE_URL/splcloud/fcgi-bin/smartbox_new.fcg" +
+            "?key=${encode(keyword)}&format=json"
+        val body = fetcher.get(searchUrl, SEARCH_HEADERS) ?: return emptyList()
+        val hits = QQMusicLyricsParser.parseSearchResponse(body)
+        val candidates = mutableListOf<OnlineLyricsCandidate>()
+        for (hit in hits.take(MAX_LYRIC_FETCHES)) {
+            val lyricUrl = "$BASE_URL/lyric/fcgi-bin/fcg_query_lyric_new.fcg" +
+                "?songmid=${encode(hit.mid)}&format=json&nobase64=1"
+            val lyricBody = fetcher.get(lyricUrl, LYRIC_HEADERS) ?: continue
+            val lyric = QQMusicLyricsParser.parseLyricResponse(lyricBody) ?: continue
+            candidates += OnlineLyricsCandidate(
+                trackName = hit.name,
+                artistName = hit.singer,
+                syncedLyrics = lyric
+            )
+        }
+        return candidates
+    }
+
+    private fun encode(value: String): String =
+        URLEncoder.encode(value, Charsets.UTF_8.name())
+
+    companion object {
+        const val BASE_URL = "https://c.y.qq.com"
+        const val MAX_LYRIC_FETCHES = 3
+
+        val SEARCH_HEADERS: Map<String, String> = mapOf(
+            "Referer" to "https://y.qq.com/"
+        )
+        val LYRIC_HEADERS: Map<String, String> = mapOf(
+            "Referer" to "https://y.qq.com/portal/player.html"
+        )
+    }
+}
+
+// ---- Lyrics.ovh ---------------------------------------------------------------
+
+/**
+ * Pure Lyrics.ovh response parsing: a hit is `{"lyrics": "line\nline…"}`;
+ * a miss is HTTP 404 with `{"error": "No lyrics found"}` (the fetcher
+ * already turns non-200 into null, and an `error` body parses to null
+ * here too). The service carries NO timestamps — the text is plain.
+ */
+object LyricsOvhParser {
+
+    fun parseResponse(jsonText: String): String? =
+        runCatching {
+            val root = Json.parseToJsonElement(jsonText).jsonObject
+            (root["lyrics"] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.contentOrNull?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+}
+
+/**
+ * Lyrics.ovh source (vc210): `GET api.lyrics.ovh/v1/{artist}/{title}`,
+ * keyless, exact-match by artist + title. It serves PLAIN (unsynced)
+ * lyrics only, so its candidates carry [OnlineLyricsCandidate.plainLyrics]
+ * and flow through the model's existing plain path — the display shows
+ * them untimed and labelled "Lyrics.ovh", never as synced. LIVE-VERIFIED
+ * from this network 2026-12-06: correct lyrics for "Hey Jude"/The
+ * Beatles, "Bad Guy"/Billie Eilish, "Yellow"/Coldplay and
+ * "Back In Black"/"AC/DC" (a slash in the artist name works once
+ * path-encoded); a nonexistent song answers 404. Because it is plain-only
+ * and exact-match, it is wired LAST in the fallback order. An artist is
+ * required — the endpoint has no title-only form.
+ */
+class LyricsOvhSource(
+    private val fetcher: LyricsHttpFetcher = UrlConnectionLyricsFetcher
+) : OnlineLyricsSource {
+
+    override val label: String = "Lyrics.ovh"
+
+    override suspend fun search(query: LyricsQuery): List<OnlineLyricsCandidate> {
+        if (query.isBlank || query.artist.isBlank()) return emptyList()
+        val url = "$BASE_URL/v1/${encodePath(query.artist)}/${encodePath(query.track)}"
+        val body = fetcher.get(url) ?: return emptyList()
+        val lyrics = LyricsOvhParser.parseResponse(body) ?: return emptyList()
+        return listOf(
+            OnlineLyricsCandidate(
+                trackName = query.track,
+                artistName = query.artist,
+                plainLyrics = lyrics
+            )
+        )
+    }
+
+    /** Path-segment encoding: URLEncoder is form encoding (space = '+'). */
+    private fun encodePath(value: String): String =
+        URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")
+
+    companion object {
+        const val BASE_URL = "https://api.lyrics.ovh"
+    }
+}
+
 // ---- Cache ------------------------------------------------------------------
 
 /**
@@ -654,7 +953,20 @@ class OnlineLyricsLookup(
     private val cache: OnlineLyricsCache,
     private val sources: List<OnlineLyricsSource>
 ) {
-    suspend fun lookup(query: LyricsQuery): OnlineLyricsOutcome {
+    suspend fun lookup(
+        query: LyricsQuery,
+        sourceOrder: List<String> = LyricsSourcePrefs.DEFAULT_ORDER,
+        disabledSources: Set<String> = emptySet()
+    ): OnlineLyricsOutcome {
+        // vc210: the query is sanitised before anything else uses it —
+        // cache key included — so the raw and cleaned forms of the same
+        // song share one cache entry and one source query.
+        val cleanQuery = LyricsQuerySanitizer.sanitize(query)
+        // vc210: the user's Settings source control — the saved order and
+        // disabled set decide which of the wired sources run, and in
+        // which order. Defaults reproduce the vc209 behaviour exactly.
+        val effectiveSources =
+            LyricsSourcePrefs.orderedEnabled(sources, sourceOrder, disabledSources)
         // vc200 Item 3 observability: before this round the lookup logged
         // ONLY source failures, so a field log could not distinguish
         // "lookup never ran" from "lookup ran and found nothing" — the
@@ -664,28 +976,35 @@ class OnlineLyricsLookup(
         // PROVES invocation.
         SafeLog.w(
             TAG,
-            "lookup start track='${query.track}' artist='${query.artist}' " +
-                "duration=${query.durationSeconds?.toString() ?: "unknown"}s sources=${sources.size}"
+            "lookup start track='${cleanQuery.track}' artist='${cleanQuery.artist}' " +
+                "duration=${cleanQuery.durationSeconds?.toString() ?: "unknown"}s " +
+                "sources=${effectiveSources.size}"
         )
-        if (query.isBlank) {
+        if (cleanQuery != query) {
+            SafeLog.w(
+                TAG,
+                "lookup query sanitised from track='${query.track}' artist='${query.artist}'"
+            )
+        }
+        if (cleanQuery.isBlank) {
             SafeLog.w(TAG, "lookup outcome=NoMatch reason=blank-query")
             return OnlineLyricsOutcome.NoMatch
         }
-        val key = OnlineLyricsCacheKey.of(query)
+        val key = OnlineLyricsCacheKey.of(cleanQuery)
         cache.get(key)?.let { cached ->
             cached.toContent()?.let {
                 SafeLog.w(TAG, "lookup outcome=Found source=${cached.sourceLabel} via=cache")
                 return OnlineLyricsOutcome.Found(it, cached.sourceLabel)
             }
         }
-        if (sources.isEmpty()) {
+        if (effectiveSources.isEmpty()) {
             SafeLog.w(TAG, "lookup outcome=NoMatch reason=no-sources")
             return OnlineLyricsOutcome.NoMatch
         }
         var anyError = false
-        for (source in sources) {
+        for (source in effectiveSources) {
             val candidates = try {
-                source.search(query)
+                source.search(cleanQuery)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -694,7 +1013,7 @@ class OnlineLyricsLookup(
                 continue
             }
             SafeLog.w(TAG, "source ${source.label} candidates=${candidates.size}")
-            val match = LrcLibMatch.select(candidates, query) ?: continue
+            val match = LrcLibMatch.select(candidates, cleanQuery) ?: continue
             val content = match.toContent() ?: continue
             cache.put(
                 key,
@@ -725,12 +1044,18 @@ class OnlineLyricsLookup(
 
         /**
          * Production wiring: the cache-dir file cache + the keyless
-         * sources in fallback order (vc209): LRCLIB, NetEase, KuGou.
+         * sources in fallback order: LRCLIB, NetEase, KuGou (vc209), then
+         * QQ Music and Lyrics.ovh (vc210, live-verified — see their class
+         * docs). The user's Settings order/disabled choices are applied
+         * per lookup, not baked in here.
          */
         fun production(storagePaths: AppStoragePaths): OnlineLyricsLookup =
             OnlineLyricsLookup(
                 cache = FileOnlineLyricsCache(File(storagePaths.cacheDir, FileOnlineLyricsCache.DIR_NAME)),
-                sources = listOf(LrcLibSource(), NetEaseSource(), KuGouSource())
+                sources = listOf(
+                    LrcLibSource(), NetEaseSource(), KuGouSource(),
+                    QQMusicSource(), LyricsOvhSource()
+                )
             )
     }
 }

@@ -581,6 +581,263 @@ class OnlineLyricsTest {
         assertTrue(sources.all { it.calls == 1 })
     }
 
+    // ---- vc210: query sanitiser (log-driven) ----
+
+    @Test
+    fun sanitizerStripsBomAndZeroWidthChars() {
+        assertEquals(
+            LyricsQuery("Blinding Lights", "the weeknd"),
+            LyricsQuerySanitizer.sanitize(
+                LyricsQuery("\uFEFFBlinding Lights", "\uFEFFthe weeknd")
+            )
+        )
+        assertEquals(
+            "Yellow",
+            LyricsQuerySanitizer.sanitizeText("Yel\u200Blow\u200D")
+        )
+    }
+
+    @Test
+    fun sanitizerNormalisesUnderscoresAndDropsBracketedDownloadJunk() {
+        assertEquals(
+            LyricsQuery("Back In Black", "AC DC"),
+            LyricsQuerySanitizer.sanitize(
+                LyricsQuery("Back_In_Black (MP3_320K)", "AC_DC")
+            )
+        )
+        assertEquals(
+            "Starboy",
+            LyricsQuerySanitizer.sanitizeText("Starboy (Official Visualiser)")
+        )
+        assertEquals(
+            "Song",
+            LyricsQuerySanitizer.sanitizeText("Song [www.example.com] (HD)")
+        )
+    }
+
+    @Test
+    fun sanitizerLeavesCleanAndLegitParentheticalStringsUntouched() {
+        // Already-clean strings come out byte-identical.
+        for (clean in listOf(
+            "Yellow",
+            "Don't Stop Me Now",
+            "Song (Live)",
+            "Song (Acoustic Version)",
+            "Song (feat. Someone)",
+            "Song (Remix)",
+            "Baba Yetu (From \"Civilization IV\")"
+        )) {
+            assertEquals(clean, LyricsQuerySanitizer.sanitizeText(clean))
+        }
+        assertEquals(
+            LyricsQuery("Yellow", "Coldplay", 269),
+            LyricsQuerySanitizer.sanitize(LyricsQuery("Yellow", "Coldplay", 269))
+        )
+    }
+
+    @Test
+    fun sanitizerCollapsesWhitespaceAndCanEmptyAJunkOnlyTitle() {
+        assertEquals("a b", LyricsQuerySanitizer.sanitizeText("  a   b  "))
+        assertEquals("", LyricsQuerySanitizer.sanitizeText("(MP3_320K)"))
+    }
+
+    @Test
+    fun lookupSanitisesQueryBeforeSourcesAndCache() = runBlocking {
+        var seen: LyricsQuery? = null
+        val source = FakeSource { q ->
+            seen = q
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val outcome = OnlineLyricsLookup(InMemoryOnlineLyricsCache(), listOf(source))
+            .lookup(LyricsQuery("\uFEFFYellow (MP3_320K)", "Coldplay"))
+        assertTrue(outcome is OnlineLyricsOutcome.Found)
+        assertEquals(LyricsQuery("Yellow", "Coldplay"), seen)
+    }
+
+    // ---- vc210: user source control (order + enabled set) ----
+
+    @Test
+    fun sourcePrefsParseOrderForgivingly() {
+        assertEquals(LyricsSourcePrefs.DEFAULT_ORDER, LyricsSourcePrefs.parseOrder(null))
+        assertEquals(LyricsSourcePrefs.DEFAULT_ORDER, LyricsSourcePrefs.parseOrder(""))
+        // Stored order wins; unknown labels drop; missing known labels are
+        // appended in default order (a later build's new source appears).
+        assertEquals(
+            listOf("KuGou", "LRCLIB", "NetEase", "QQ Music", "Lyrics.ovh"),
+            LyricsSourcePrefs.parseOrder("KuGou, Bogus ,LRCLIB")
+        )
+        assertEquals(
+            "KuGou,LRCLIB,NetEase,QQ Music,Lyrics.ovh",
+            LyricsSourcePrefs.serializeOrder(listOf("KuGou", "LRCLIB"))
+        )
+    }
+
+    @Test
+    fun lookupHonoursDisabledSourcesAndCustomOrder() = runBlocking {
+        val lrcLib = FakeSource(label = "LRCLIB") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val kuGou = FakeSource(label = "KuGou") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val lookup = OnlineLyricsLookup(InMemoryOnlineLyricsCache(), listOf(lrcLib, kuGou))
+        val query = LyricsQuery("Yellow", "Coldplay", 270)
+
+        // LRCLIB disabled: KuGou wins and is labelled.
+        val disabledOutcome = lookup.lookup(query, disabledSources = setOf("LRCLIB"))
+        assertEquals(
+            "KuGou",
+            (disabledOutcome as OnlineLyricsOutcome.Found).sourceLabel
+        )
+        assertEquals(0, lrcLib.calls)
+        assertEquals(1, kuGou.calls)
+
+        // Reordered: KuGou tried first even though LRCLIB is enabled.
+        val reordered = lookup.lookup(
+            LyricsQuery("Yellow", "Coldplay", 271),
+            sourceOrder = listOf("KuGou", "LRCLIB")
+        )
+        assertEquals("KuGou", (reordered as OnlineLyricsOutcome.Found).sourceLabel)
+
+        // Everything disabled: honest NoMatch, no source consulted.
+        val callsBefore = lrcLib.calls + kuGou.calls
+        val none = lookup.lookup(
+            LyricsQuery("Yellow", "Coldplay", 272),
+            disabledSources = setOf("LRCLIB", "KuGou")
+        )
+        assertEquals(OnlineLyricsOutcome.NoMatch, none)
+        assertEquals(callsBefore, lrcLib.calls + kuGou.calls)
+    }
+
+    // ---- vc210: QQ Music fixtures (shapes recorded live 2026-12-06) ----
+
+    private val qqSearchJson = """
+        {
+          "code": 0,
+          "data": {
+            "song": {
+              "count": 2,
+              "itemlist": [
+                {"docid": "2156514", "id": "2156514", "mid": "000Z74wD1h9F10",
+                 "name": "Yellow", "singer": "Coldplay"},
+                {"docid": "253750515", "id": "253750515", "mid": "002Vj0HY4ZUCfL",
+                 "name": "Yellow(Coldplay)[Fingerstyle]", "singer": "Daniel Padim"}
+              ],
+              "name": "song", "order": 0, "type": 1
+            }
+          },
+          "subcode": 0
+        }
+    """.trimIndent()
+
+    private val qqLyricJson = """
+        {
+          "retcode": 0, "code": 0, "subcode": 0,
+          "lyric": "[ti:Yellow]\n[ar:Coldplay]\n[00:33.58]Look at the stars\n[00:36.30]Look how they shine for you"
+        }
+    """.trimIndent()
+
+    @Test
+    fun qqSearchParsesHitsAndLyricParsesLrc() {
+        val hits = QQMusicLyricsParser.parseSearchResponse(qqSearchJson)
+        assertEquals(2, hits.size)
+        assertEquals("000Z74wD1h9F10", hits[0].mid)
+        assertEquals("Yellow", hits[0].name)
+        assertEquals("Coldplay", hits[0].singer)
+        val lyric = QQMusicLyricsParser.parseLyricResponse(qqLyricJson)!!
+        val content = LyricsContent.fromText(lyric)!!
+        assertTrue(content.synced)
+        assertEquals("Look at the stars", content.lines[0].text)
+        assertEquals(33580L, content.lines[0].timeMs)
+        // Unknown songmid: retcode 1101, no lyric field — an honest miss.
+        assertNull(QQMusicLyricsParser.parseLyricResponse("{\"retcode\":1101,\"code\":1101}"))
+        assertTrue(QQMusicLyricsParser.parseSearchResponse("not json").isEmpty())
+        assertTrue(QQMusicLyricsParser.parseSearchResponse("{}").isEmpty())
+    }
+
+    @Test
+    fun qqSourceSearchesSmartboxThenFetchesLyricWithReferer() = runBlocking {
+        val requested = mutableListOf<Pair<String, Map<String, String>>>()
+        val fetcher = object : LyricsHttpFetcher {
+            override suspend fun get(url: String): String? = get(url, emptyMap())
+            override suspend fun get(url: String, headers: Map<String, String>): String? {
+                requested += url to headers
+                return when {
+                    url.contains("smartbox_new.fcg") -> qqSearchJson
+                    url.contains("fcg_query_lyric_new.fcg") -> qqLyricJson
+                    else -> null
+                }
+            }
+        }
+        val candidates = QQMusicSource(fetcher).search(LyricsQuery("Yellow", "Coldplay"))
+        assertTrue(candidates.isNotEmpty())
+        assertEquals("Yellow", candidates.first().trackName)
+        assertTrue(candidates.first().toContent()!!.synced)
+        assertTrue(requested.first().first.startsWith("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg"))
+        assertTrue(requested.any { it.first.contains("songmid=000Z74wD1h9F10") })
+        assertTrue(requested.all { it.second["Referer"]?.startsWith("https://y.qq.com") == true })
+        val offline = QQMusicSource(LyricsHttpFetcher { null })
+        assertTrue(offline.search(LyricsQuery("Yellow", "Coldplay")).isEmpty())
+    }
+
+    // ---- vc210: Lyrics.ovh fixtures (shapes recorded live 2026-12-06) ----
+
+    private val lyricsOvhJson = """
+        {"lyrics": "Hey Jude, don't make it bad.\nTake a sad song and make it better."}
+    """.trimIndent()
+
+    @Test
+    fun lyricsOvhParsesPlainLyricsAndRejectsErrorBody() {
+        val plain = LyricsOvhParser.parseResponse(lyricsOvhJson)!!
+        assertTrue(plain.startsWith("Hey Jude"))
+        assertNull(LyricsOvhParser.parseResponse("{\"error\": \"No lyrics found\"}"))
+        assertNull(LyricsOvhParser.parseResponse("not json"))
+        assertNull(LyricsOvhParser.parseResponse("{\"lyrics\": \"  \"}"))
+    }
+
+    @Test
+    fun lyricsOvhSourceReturnsPlainUnsyncedCandidate() = runBlocking {
+        val requested = mutableListOf<String>()
+        val fetcher = LyricsHttpFetcher { url ->
+            requested += url
+            lyricsOvhJson
+        }
+        val candidates = LyricsOvhSource(fetcher)
+            .search(LyricsQuery("Hey Jude", "The Beatles"))
+        assertEquals(1, candidates.size)
+        val content = candidates.single().toContent()!!
+        assertFalse("Lyrics.ovh is plain-only and must stay unsynced", content.synced)
+        assertEquals(2, content.lines.size)
+        assertEquals(
+            "https://api.lyrics.ovh/v1/The%20Beatles/Hey%20Jude",
+            requested.single()
+        )
+        // No artist -> the endpoint has no title-only form -> no fetch.
+        val noArtist = LyricsOvhSource(fetcher).search(LyricsQuery("Hey Jude", ""))
+        assertTrue(noArtist.isEmpty())
+        assertEquals(1, requested.size)
+    }
+
+    @Test
+    fun lookupFallsBackToLyricsOvhLabelledAndUnsynced() = runBlocking {
+        val syncedMiss = FakeSource(label = "LRCLIB") { emptyList() }
+        val ovh = FakeSource(label = "Lyrics.ovh") {
+            listOf(
+                OnlineLyricsCandidate(
+                    trackName = "Hey Jude",
+                    artistName = "The Beatles",
+                    plainLyrics = "Hey Jude, don't make it bad."
+                )
+            )
+        }
+        val outcome = OnlineLyricsLookup(
+            InMemoryOnlineLyricsCache(), listOf(syncedMiss, ovh)
+        ).lookup(LyricsQuery("Hey Jude", "The Beatles"))
+        val found = outcome as OnlineLyricsOutcome.Found
+        assertEquals("Lyrics.ovh", found.sourceLabel)
+        assertFalse(found.content.synced)
+    }
+
     @Test
     fun lrcLibSourceUsesGetThenSearchAndParsesBodies() = runBlocking {
         val requested = mutableListOf<String>()

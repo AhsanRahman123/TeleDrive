@@ -499,8 +499,17 @@ class PreviewViewModel(
      * source error all settle into the same honest [LyricsState.None] the
      * embedded-only build showed — never a substitute.
      */
-    private suspend fun onlineLyricsOrNone(query: LyricsQuery): LyricsState =
-        when (val outcome = onlineLyricsLookup.lookup(query)) {
+    private suspend fun onlineLyricsOrNone(query: LyricsQuery): LyricsState {
+        // vc210: the user's Settings source control (order + disabled
+        // set) is read fresh for every lookup, so a change in Settings
+        // applies to the next song without an app restart.
+        val prefs = settingsRepository.preferences.first()
+        return when (val outcome = onlineLyricsLookup.lookup(
+            query,
+            sourceOrder = com.drdisagree.teledrive.core.media.LyricsSourcePrefs
+                .parseOrder(prefs.lyricsSourceOrder),
+            disabledSources = prefs.lyricsDisabledSources
+        )) {
             is OnlineLyricsOutcome.Found -> LyricsState.Found(
                 content = outcome.content,
                 origin = LyricsOrigin.ONLINE,
@@ -508,6 +517,7 @@ class PreviewViewModel(
             )
             OnlineLyricsOutcome.NoMatch, OnlineLyricsOutcome.Failed -> LyricsState.None
         }
+    }
 
     /** The declared end of an ID3v2 tag in [head], or null when there is none. */
     private fun id3TagEnd(head: ByteArray): Int? {

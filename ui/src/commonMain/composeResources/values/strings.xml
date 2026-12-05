@@ -881,6 +881,10 @@
 
     <!-- Settings: playback -->
     <string name="settings_background_playback">Background playback</string>
+    <string name="settings_lyrics_sources">Online lyrics sources</string>
+    <string name="settings_lyrics_sources_subtitle">Sources are tried in this order until one finds the song. Turn a source off to skip it.</string>
+    <string name="settings_lyrics_source_move_up">Move up</string>
+    <string name="settings_lyrics_source_move_down">Move down</string>
     <string name="settings_picture_in_picture">Picture in picture</string>
     <string name="player_stop_background_playback">Stop background playback</string>
     <string name="settings_play_videos_load_instead">Play videos while they load instead of downloading first</string>

@@ -79,6 +79,13 @@ data class UserPreferences(
     /** vc203 (report 82 note 15): lyrics sync offset in ms, set from the
      * audio player's More sheet; persisted like the other player preferences. */
     val lyricsSyncOffsetMs: Long = 0L,
+    /** vc210: the user's online-lyrics source try-order — source labels
+     * joined with commas ("" = the built-in default order); parsed by
+     * LyricsSourcePrefs in the media core. Set in Settings → Playback. */
+    val lyricsSourceOrder: String = "",
+    /** vc210: online-lyrics sources the user turned off in Settings →
+     * Playback (source labels). Empty = every source enabled. */
+    val lyricsDisabledSources: Set<String> = emptySet(),
     val streamBeforeDownload: Boolean = true,
     val preferredAudioLanguage: String = "",
     val preferredSubtitleLanguage: String = "",

@@ -52,11 +52,16 @@ val sharedUiModule = module {
     // vc209 (vc208 Note 4): multiple online sources with fallback — the
     // lookup tries them in this order until one returns a match:
     // LRCLIB, then NetEase, then KuGou (all keyless, all synced).
+    // vc210: QQ Music (synced) and Lyrics.ovh (plain only) join the end
+    // of the list, both live-verified; the USER's Settings order/disabled
+    // choices are applied per lookup by PreviewViewModel, not here.
     single<List<OnlineLyricsSource>> {
         listOf(
             get<OnlineLyricsSource>(),
             com.drdisagree.teledrive.core.media.NetEaseSource(),
-            com.drdisagree.teledrive.core.media.KuGouSource()
+            com.drdisagree.teledrive.core.media.KuGouSource(),
+            com.drdisagree.teledrive.core.media.QQMusicSource(),
+            com.drdisagree.teledrive.core.media.LyricsOvhSource()
         )
     }
     singleOf(::OnlineLyricsLookup)

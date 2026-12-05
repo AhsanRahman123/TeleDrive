@@ -217,6 +217,10 @@ class SettingsRepositoryImpl(
                 ?: defaults.showLyrics,
             lyricsSyncOffsetMs = this[PreferenceKeys.LYRICS_SYNC_OFFSET_MS]
                 ?: defaults.lyricsSyncOffsetMs,
+            lyricsSourceOrder = this[PreferenceKeys.LYRICS_SOURCE_ORDER]
+                ?: defaults.lyricsSourceOrder,
+            lyricsDisabledSources = this[PreferenceKeys.LYRICS_DISABLED_SOURCES]
+                ?: defaults.lyricsDisabledSources,
             streamBeforeDownload = this[PreferenceKeys.STREAM_BEFORE_DOWNLOAD]
                 ?: defaults.streamBeforeDownload,
             preferredAudioLanguage = this[PreferenceKeys.PREFERRED_AUDIO_LANGUAGE]
@@ -303,6 +307,8 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.PICTURE_IN_PICTURE] = prefs.pictureInPicture
         this[PreferenceKeys.SHOW_LYRICS] = prefs.showLyrics
         this[PreferenceKeys.LYRICS_SYNC_OFFSET_MS] = prefs.lyricsSyncOffsetMs
+        this[PreferenceKeys.LYRICS_SOURCE_ORDER] = prefs.lyricsSourceOrder
+        this[PreferenceKeys.LYRICS_DISABLED_SOURCES] = prefs.lyricsDisabledSources
         this[PreferenceKeys.STREAM_BEFORE_DOWNLOAD] = prefs.streamBeforeDownload
         this[PreferenceKeys.PREFERRED_AUDIO_LANGUAGE] = prefs.preferredAudioLanguage
         this[PreferenceKeys.PREFERRED_SUBTITLE_LANGUAGE] = prefs.preferredSubtitleLanguage

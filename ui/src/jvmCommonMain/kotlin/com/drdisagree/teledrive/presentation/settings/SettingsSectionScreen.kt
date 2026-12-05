@@ -18,7 +18,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import com.drdisagree.teledrive.core.media.LyricsSourcePrefs
+import com.drdisagree.teledrive.resources.settings_lyrics_sources
+import com.drdisagree.teledrive.resources.settings_lyrics_sources_subtitle
+import com.drdisagree.teledrive.resources.settings_lyrics_source_move_down
+import com.drdisagree.teledrive.resources.settings_lyrics_source_move_up
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -1531,6 +1542,108 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                 }
             )
         }
+    }
+    // vc210: the user's own online-lyrics source control — enable/disable
+    // each source and change the try-order; persisted via
+    // lyricsSourceOrder / lyricsDisabledSources and honoured by the
+    // lookup (PreviewViewModel reads the prefs fresh per song).
+    SettingsSectionTitle(stringResource(Res.string.settings_lyrics_sources))
+    val lyricsOrder = LyricsSourcePrefs.parseOrder(prefs.lyricsSourceOrder)
+    SettingsGroup {
+        add {
+            Text(
+                text = stringResource(Res.string.settings_lyrics_sources_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = space.lg, vertical = 10.dp)
+            )
+        }
+        lyricsOrder.forEachIndexed { index, label ->
+            add {
+                LyricsSourceRow(
+                    label = label,
+                    enabled = label !in prefs.lyricsDisabledSources,
+                    canMoveUp = index > 0,
+                    canMoveDown = index < lyricsOrder.lastIndex,
+                    onEnabledChange = { enabled ->
+                        viewModel.update {
+                            it.copy(
+                                lyricsDisabledSources =
+                                    if (enabled) it.lyricsDisabledSources - label
+                                    else it.lyricsDisabledSources + label
+                            )
+                        }
+                    },
+                    onMove = { delta ->
+                        val swapped = lyricsOrder.toMutableList()
+                        val target = index + delta
+                        if (target in swapped.indices) {
+                            val moved = swapped.removeAt(index)
+                            swapped.add(target, moved)
+                            viewModel.update {
+                                it.copy(
+                                    lyricsSourceOrder =
+                                        LyricsSourcePrefs.serializeOrder(swapped)
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * vc210: one row of the online-lyrics source control — the source name, a
+ * switch for enabled/disabled, and up/down buttons for the try-order.
+ * Mirrors [SettingsSwitchRow]'s layout and semantics.
+ */
+@Composable
+private fun LyricsSourceRow(
+    label: String,
+    enabled: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
+    onMove: (Int) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(
+                value = enabled,
+                role = Role.Switch,
+                onValueChange = onEnabledChange
+            )
+            .padding(horizontal = space.lg, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(
+            onClick = { onMove(-1) },
+            enabled = canMoveUp
+        ) {
+            Icon(
+                imageVector = Icons.Filled.KeyboardArrowUp,
+                contentDescription = stringResource(Res.string.settings_lyrics_source_move_up)
+            )
+        }
+        IconButton(
+            onClick = { onMove(1) },
+            enabled = canMoveDown
+        ) {
+            Icon(
+                imageVector = Icons.Filled.KeyboardArrowDown,
+                contentDescription = stringResource(Res.string.settings_lyrics_source_move_down)
+            )
+        }
+        Spacer(Modifier.width(space.md))
+        Switch(checked = enabled, onCheckedChange = null)
     }
 }
 
