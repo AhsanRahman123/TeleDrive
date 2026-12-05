@@ -104,12 +104,25 @@ object SevenZLocalArchiveReader : LocalArchiveReader {
         // reader's mapEntry note) — proven header data, not a reader bug.
         SevenZMemoryLimitLadder.withRetryBlocking { limitKiB ->
             open(file, limitKiB).use { archive ->
-                archive.entries.map { header ->
+                val rawEntries = archive.entries.toList()
+                // vc210: real packed sizes from the SHARED recovery in
+                // :shared (SevenZPackedSizes.kt) — the same code the
+                // remote reader uses since vc209. Commons Compress
+                // exposes no public per-entry packed size; the recovery
+                // reads the parsed header's pack streams and attributes
+                // folder totals to entries (solid shares sum exactly to
+                // the folder total, so the header the UI sums from these
+                // entries shows the archive's true packed total). Any
+                // recovery failure falls back to all-zeros inside the
+                // shared function, never to a failed listing. Extraction
+                // below is untouched — this changes size reporting only.
+                val packedSizes = sevenZPackedSizes(archive, rawEntries)
+                rawEntries.mapIndexed { index, header ->
                     ArchiveEntry(
                         name = header.name.orEmpty(),
                         sizeBytes = header.size.coerceAtLeast(0L),
-                        // Commons Compress does not expose this 7z value publicly.
-                        compressedBytes = 0L,
+                        compressedBytes = packedSizes.getOrElse(index) { 0L }
+                            .coerceAtLeast(0L),
                         isDirectory = header.isDirectory
                     )
                 }

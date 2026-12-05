@@ -310,4 +310,121 @@ class LocalArchiveReaderTest {
         val listing = localArchiveReader(LocalArchiveFormat.SEVEN_Z).list(file)
         assertEquals(listOf(0L, 10L), listing.map { it.sizeBytes })
     }
+
+    // ---- vc210: packed (compressed) sizes on the local path ----
+    //
+    // The local reader hard-coded compressedBytes = 0 until vc210, so an
+    // on-device 7z showed "0 B" per entry and "0 B packed" in the header
+    // while the same archive browsed remotely (vc209) showed real sizes.
+    // The fix uses the SHARED recovery in :shared (sevenZPackedSizes) —
+    // these pins mirror the remote reader's vc209 packed-size tests.
+
+    @Test
+    fun `seven z copy listing carries packed sizes equal to unpacked sizes`() {
+        // SevenZOutputFile writes one folder per entry and COPY stores
+        // bytes uncompressed, so every streamed entry's packed size is
+        // exactly its unpacked size (the remote reader's COPY pin).
+        val entries = listOf(
+            "page1.jpg" to byteArrayOf(10, 20),
+            "page1.jpg" to byteArrayOf(30, 40, 50),
+            "notes.txt" to "text".toByteArray()
+        )
+        val file = buildSevenZ(entries)
+        val listing = localArchiveReader(LocalArchiveFormat.SEVEN_Z).list(file)
+        assertEquals(entries.map { it.second.size.toLong() }, listing.map { it.compressedBytes })
+        assertEquals(
+            listing.sumOf { it.sizeBytes },
+            listing.sumOf { it.compressedBytes }
+        )
+    }
+
+    @Test
+    fun `seven z lzma2 listing carries real per-entry packed sizes`() {
+        val file = File.createTempFile("local-archive-reader-packed-", ".7z")
+        file.deleteOnExit()
+        val entries = listOf(
+            "x.txt" to "first file content".toByteArray(),
+            "y.bin" to ByteArray(300_000) { (it % 251).toByte() },
+            "z.txt" to "third".toByteArray()
+        )
+        SevenZOutputFile(file).use { archive ->
+            archive.setContentMethods(
+                listOf(SevenZMethodConfiguration(SevenZMethod.LZMA2))
+            )
+            for ((name, data) in entries) {
+                val entry = SevenZArchiveEntry()
+                entry.name = name
+                entry.size = data.size.toLong()
+                archive.putArchiveEntry(entry)
+                archive.write(data)
+                archive.closeArchiveEntry()
+            }
+        }
+        val listing = localArchiveReader(LocalArchiveFormat.SEVEN_Z).list(file)
+        assertTrue(
+            "packed sizes were ${listing.map { it.compressedBytes }}",
+            listing.all { it.compressedBytes > 0L }
+        )
+        // The large patterned entry compresses well below its unpacked
+        // size (a tiny entry's packed size can legitimately exceed it —
+        // LZMA2 framing overhead — so the comparison uses the big entry).
+        assertTrue(listing[1].compressedBytes < listing[1].sizeBytes)
+        // Header-total semantics: the UI header sums entry packed sizes,
+        // and that sum is the archive's packed total — it can never
+        // exceed the archive file itself.
+        assertTrue(listing.sumOf { it.compressedBytes } < file.length())
+    }
+
+    @Test
+    fun `seven z solid listing packed shares sum exactly to the folder packed total`() {
+        // The same real SOLID CLI fixture the remote reader pins: ONE
+        // folder with packSizes [301] (verified against commons-compress
+        // 1.28.0's parsed header) shared by four streamed entries — the
+        // shares must sum to exactly 301, the directory (no stream) gets
+        // 0, and extraction through the local reader is unchanged.
+        val file = tempFile(".7z", solidFixture())
+        val reader = localArchiveReader(LocalArchiveFormat.SEVEN_Z)
+        val listing = reader.list(file)
+        assertEquals(
+            listOf("dir", "a.txt", "c.txt", "dir/b.bin", "dup.txt"),
+            listing.map { it.name }
+        )
+        assertEquals(301L, listing.sumOf { it.compressedBytes })
+        assertEquals(0L, listing[0].compressedBytes)
+        // The 6,000-byte entry dominates the block, so it takes nearly
+        // the whole share; tiny entries may honestly round to 0.
+        assertTrue(listing[3].compressedBytes > 250L)
+        assertTrue(listing.drop(1).all { it.compressedBytes >= 0L })
+        // Packed-size reporting changed; extraction did not.
+        assertEquals("first file content", String(extractToBytes(reader, file, 1)))
+        assertTrue(
+            ByteArray(6_000) { (it * 7 % 251).toByte() }
+                .contentEquals(extractToBytes(reader, file, 3))
+        )
+    }
+
+    @Test
+    fun `seven z empty-stream entry carries zero packed size while a streamed entry carries its own`() {
+        val entries = listOf(
+            "empty.lib" to ByteArray(0),
+            "real.lib" to "real bytes".toByteArray()
+        )
+        val file = buildSevenZ(entries)
+        val listing = localArchiveReader(LocalArchiveFormat.SEVEN_Z).list(file)
+        assertEquals(listOf(0L, 10L), listing.map { it.compressedBytes })
+    }
+
+    /**
+     * A real SOLID archive from the 7-Zip CLI (`7zz a -m0=LZMA2`, one
+     * block) — the same Base64 fixture as SevenZRemoteArchiveReaderTest:
+     * dir/, a.txt ("first file content"), c.txt ("third"),
+     * dir/b.bin (6,000 bytes, (i*7)%251), dup.txt ("one").
+     */
+    private fun solidFixture(): ByteArray =
+        java.util.Base64.getDecoder().decode(SOLID_LZMA2_BASE64)
+
+    private companion object {
+        const val SOLID_LZMA2_BASE64: String =
+            "N3q8ryccAATYrNGKvAEAAAAAAAAjAAAAAAAAAAELJGHgF4kBJV0AMxpKrAxywc9JGeUFv8oZbYE7e61ecBHbs+rUTaDpIeYVhEGC8BmG9mSkibIkWDKukJFrt41dhlE99b/DlQPTIgWk7SGcunrvv+w+8hoGm6GhUr5iy9u7AOHKGziooEJiJEOCApQWEWGtR52Ilt06ScZlF/igyg4NegEbQ8GAmXagQyAG0yG5J/l0gnPbLyiNgVlNhGKmQK2Jts7JrBpCu+ON5EzKZw/X8YL27rVCbjj9YURv6XEbiv4YJDVm9SKKZSfFRSVbKABgT/GjHas3DpHL5FI28Ynr5DtaqrVTuEx11IdmU+2Nmpii6AdIwbfs79ak4NFQKnP/8egf9Cna79ioB3z5PONx9QdspI3YC+g6Bn/LJnujHXT62hp2JJYDomEkFv8AAACBMweuD9U40RhXJNP+s3AiCMv8CUERn2PanhsyE6s64n4cYOoJYrTahTa+wpE4Jbr20IZhmTU74jBrreg3loqQFY6KeisVGZ5PpoaQZISwVzYYCSruW1G1PEsEbGYrR28Ml69/7KctUvQYjLNHpXwryadiz9ABBWqZS6yf6E7A9NNGLpvAcAPzbqgAAAAXBoEtAQmAjwAHCwEAASMDAQEFXQAQAAAMgMoKAWkVm/oAAA=="
+    }
 }
