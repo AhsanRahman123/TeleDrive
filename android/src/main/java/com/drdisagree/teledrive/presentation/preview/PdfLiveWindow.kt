@@ -64,6 +64,36 @@ import kotlin.math.abs
  *    loading state until its first base or tile content lands,
  *    never bare white.
  *
+ * vc210 (his vc209 phone verdict: "very fast, but the flickering
+ * still arrives, it's not so stable" — every remaining artifact
+ * is in the post-gesture tail, forensics §4): vc209 batched the
+ * visible set of ONE page, but the orchestrator still rendered
+ * page-by-page, so a second visible page's visible tiles waited
+ * behind the first page's MARGIN tiles, and the two pages'
+ * waves landed ~0.2–0.3 s apart — patchwork across the page
+ * boundary, plus stragglers from margin work interleaved with
+ * visible work. This round adds the blueprint's gl_sync
+ * discipline (§5, §10 item 7) as pure scheduling:
+ *  - TWO-PHASE PASS ORDER ([pdfPassRenderOrder]): phase 1 is
+ *    ONLY the strictly-visible missing tiles of ALL visible
+ *    pages (the synchronous fill); phase 2 is everything else
+ *    (margin tiles, overscan pages). No non-visible tile may
+ *    render ahead of a visible one, on any page.
+ *  - VIEWPORT-COHERENT PUBLICATION: when motion has ended
+ *    ([pdfSyncFillApplies] — no gesture in flight and the
+ *    transform did not move during the coalesce window), the
+ *    orchestrator holds phase-1 tiles and publishes them in ONE
+ *    burst through [pdfPublishTile] when the fill completes,
+ *    so every visible page's held set flushes in the same
+ *    publication step instead of page-by-page waves. During
+ *    motion nothing changes: per-tile publication as vc208/209.
+ *  - G3 residual: [pdfPreviousLayerVisible]'s coverage test is
+ *    now UNION coverage ([pdfRectCoveredByUnion]) — vc209 dropped
+ *    a previous tile only when ONE landed tile contained it, so
+ *    after a zoom change (different grid) a previous tile covered
+ *    by two or four new tiles stayed in the draw list for the
+ *    whole pass, double-drawing under its replacements.
+ *
  * Everything here is platform-free (no android / compose imports)
  * so the scheduling logic is host-testable (PdfLiveWindowTest),
  * following the PdfHiRes / PdfViewportTiles pattern.
@@ -383,12 +413,64 @@ internal fun pdfMissingTileIndices(state: PdfPageTileState<*>): List<Int> =
 private fun pdfRectsIntersect(a: PdfRegionSpec, b: PdfRegionSpec): Boolean =
     a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
 
-/** Whether [outer] fully contains [inner] (page fractions, with
- * a small epsilon for the float edges pdfTileBounds produces). */
-private fun pdfRectContains(outer: PdfRegionSpec, inner: PdfRegionSpec): Boolean {
+/**
+ * vc210 (G3) — [target] minus [cutter], as 0–4 positive-area
+ * rects (the standard rectangle difference: full-height strips
+ * left/right of the intersection, plus the intersection's own
+ * column above/below it). Disjoint rects return [target] whole.
+ */
+private fun pdfRectSubtract(
+    target: PdfRegionSpec,
+    cutter: PdfRegionSpec
+): List<PdfRegionSpec> {
+    val ix0 = maxOf(target.left, cutter.left)
+    val iy0 = maxOf(target.top, cutter.top)
+    val ix1 = minOf(target.right, cutter.right)
+    val iy1 = minOf(target.bottom, cutter.bottom)
+    if (ix0 >= ix1 || iy0 >= iy1) return listOf(target)
+    val out = ArrayList<PdfRegionSpec>(4)
+    if (target.left < ix0) {
+        out += PdfRegionSpec(target.left, target.top, ix0, target.bottom)
+    }
+    if (ix1 < target.right) {
+        out += PdfRegionSpec(ix1, target.top, target.right, target.bottom)
+    }
+    if (target.top < iy0) {
+        out += PdfRegionSpec(ix0, target.top, ix1, iy0)
+    }
+    if (iy1 < target.bottom) {
+        out += PdfRegionSpec(ix0, iy1, ix1, target.bottom)
+    }
+    return out.filter { it.right > it.left && it.bottom > it.top }
+}
+
+/**
+ * vc210 (G3) — whether the UNION of [covering] rects fully covers
+ * [target]: every point of [target] lies in at least one covering
+ * rect. Computed by successive subtraction ([pdfRectSubtract]);
+ * covering rects are expanded by a small epsilon first, absorbing
+ * the float seams between adjacent tile edges (the same epsilon
+ * discipline as the vc209 single-rect containment this replaces).
+ * This is the common case after a zoom change: the new bucket's
+ * grid differs from the old pass's, so one previous tile is
+ * typically covered by two or four new tiles TOGETHER and by no
+ * single one of them.
+ */
+internal fun pdfRectCoveredByUnion(
+    target: PdfRegionSpec,
+    covering: List<PdfRegionSpec>
+): Boolean {
+    if (target.right <= target.left || target.bottom <= target.top) return false
     val eps = 0.0001f
-    return outer.left <= inner.left + eps && outer.top <= inner.top + eps &&
-        outer.right >= inner.right - eps && outer.bottom >= inner.bottom - eps
+    var remaining = listOf(target)
+    for (rect in covering) {
+        if (remaining.isEmpty()) break
+        val expanded = PdfRegionSpec(
+            rect.left - eps, rect.top - eps, rect.right + eps, rect.bottom + eps
+        )
+        remaining = remaining.flatMap { pdfRectSubtract(it, expanded) }
+    }
+    return remaining.isEmpty()
 }
 
 /**
@@ -463,10 +545,18 @@ internal fun pdfCentreOutTileOrder(
  *    pass, so a superseded region's copy stayed on screen outside
  *    the current page viewport, the offset second copy in the
  *    field frames;
- *  - no landed current tile fully covers it: once its replacement
- *    has landed, the old tile underneath is a pure double-draw
- *    (its uncovered slivers are exactly the ghost edges), so it
- *    leaves the draw list the moment it is covered.
+ *  - the landed current tiles do not yet fully cover it: once
+ *    its replacement has landed, the old tile underneath is a
+ *    pure double-draw (its uncovered slivers are exactly the
+ *    ghost edges), so it leaves the draw list the moment it is
+ *    covered.
+ *
+ * vc210: "covered" is UNION coverage ([pdfRectCoveredByUnion]),
+ * not vc209's single-tile containment — after a zoom change the
+ * new grid rarely aligns with the old, so a previous tile is
+ * covered by several landed tiles together; under the old test
+ * it stayed in the draw list (double-drawn under opaque
+ * replacements) for the whole pass.
  */
 internal fun pdfPreviousLayerVisible(
     previousBounds: List<PdfRegionSpec>,
@@ -475,7 +565,7 @@ internal fun pdfPreviousLayerVisible(
 ): List<Int> = previousBounds.indices.filter { index ->
     val bounds = previousBounds[index]
     pdfRectsIntersect(bounds, clip) &&
-        landedBounds.none { pdfRectContains(it, bounds) }
+        !pdfRectCoveredByUnion(bounds, landedBounds)
 }
 
 /**
@@ -498,3 +588,82 @@ internal fun pdfPageShowsLoading(hasBase: Boolean, hasTileContent: Boolean): Boo
  */
 internal fun pdfOpenLoadingVisible(sessionReady: Boolean, pageSizesReady: Boolean): Boolean =
     !sessionReady || !pageSizesReady
+
+/**
+ * vc210 — one page's prepared work for a single orchestrator
+ * pass: the still-missing tiles split into the STRICTLY-VISIBLE
+ * ones ([visibleMissing], in the order they should render —
+ * centre-out, as the orchestrator computed them) and everything
+ * else ([otherMissing]: the same page's margin tiles; for an
+ * overscan-only page this is the whole list and [visibleMissing]
+ * is empty). The split is what the two-phase order below is
+ * built from.
+ */
+internal data class PdfPageRenderWork(
+    val pageIndex: Int,
+    val visibleMissing: List<Int>,
+    val otherMissing: List<Int>
+)
+
+/** vc210 — one tile render in a pass, in execution order.
+ * [syncFill] marks phase-1 (strictly-visible) work: the fill
+ * that must complete before any phase-2 tile renders. */
+internal data class PdfTileWorkItem(
+    val pageIndex: Int,
+    val tileIndex: Int,
+    val syncFill: Boolean
+)
+
+/**
+ * vc210 (G1/G5, blueprint gl_sync) — the execution order for one
+ * orchestrator pass over [work] (pages already in settle
+ * priority order: visible pages first, centre-out):
+ *
+ *  - PHASE 1 — every page's [PdfPageRenderWork.visibleMissing],
+ *    page by page in work order, each page's tiles in their
+ *    prepared (centre-out) order. This is the synchronous fill:
+ *    when motion ends, the tiles the user is actually looking at
+ *    — across ALL visible pages — render before anything else.
+ *  - PHASE 2 — every page's [PdfPageRenderWork.otherMissing],
+ *    same page order: margin tiles and overscan pages, the
+ *    pan-headroom work, which the user cannot see yet.
+ *
+ * vc209's pass rendered page-by-page through each page's FULL
+ * region, so the second visible page's visible wave waited
+ * behind the first page's margin tiles and the two waves landed
+ * apart — patchwork across the page boundary in the post-gesture
+ * tail. Under this order the visible set of the whole viewport
+ * is the first work the render thread touches after a stop, and
+ * no straggler can be queued behind off-screen work.
+ */
+internal fun pdfPassRenderOrder(work: List<PdfPageRenderWork>): List<PdfTileWorkItem> {
+    val out = ArrayList<PdfTileWorkItem>()
+    for (page in work) {
+        for (tileIndex in page.visibleMissing) {
+            out += PdfTileWorkItem(page.pageIndex, tileIndex, syncFill = true)
+        }
+    }
+    for (page in work) {
+        for (tileIndex in page.otherMissing) {
+            out += PdfTileWorkItem(page.pageIndex, tileIndex, syncFill = false)
+        }
+    }
+    return out
+}
+
+/**
+ * vc210 — whether a pass is the motion-end SYNC FILL, the pass
+ * whose phase-1 tiles the orchestrator collects and publishes in
+ * one viewport-wide burst (see the file header): motion has
+ * ended — no gesture is in flight — AND the transform did not
+ * move during the pass's coalesce window, i.e. this pass is
+ * working on the position the view actually came to rest at,
+ * not on a position a fling is still passing through. A pass
+ * that fails either test is a motion pass and keeps vc208/209's
+ * immediate per-tile publication, so nothing about scroll speed
+ * or during-motion sharpening changes.
+ */
+internal fun pdfSyncFillApplies(
+    gestureActive: Boolean,
+    transformMovedDuringCoalesce: Boolean
+): Boolean = !gestureActive && !transformMovedDuringCoalesce

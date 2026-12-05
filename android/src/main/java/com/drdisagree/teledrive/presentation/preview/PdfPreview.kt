@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -266,6 +267,32 @@ import kotlin.math.floor
  * render lands. Budgets, ceilings, the 6-page window, the ledger
  * admission rule, stale-token rejection and the gesture/zoom/
  * restore/link code are unchanged.
+ *
+ * vc210 (his vc209 phone verdict: very fast, rest sharp and
+ * stable, but flicker still arrives around movement — the whole
+ * remaining family lives in the ~1 s tail after each gesture):
+ * the pass now executes in TWO PHASES (pdfPassRenderOrder):
+ * phase 1 renders ONLY the strictly-visible missing tiles of ALL
+ * visible pages — the Moon+ gl_sync synchronous fill — before any
+ * margin or overscan tile of any page (vc209 rendered each page's
+ * full region before the next page, so the second visible page's
+ * wave waited behind the first page's margin tiles). When motion
+ * has ended (pdfSyncFillApplies: no gesture in flight, transform
+ * unmoved through the coalesce window), phase-1 tiles are
+ * collected and published in ONE burst, so every visible page's
+ * vc209 held set flushes in the same publication step instead of
+ * page-by-page waves; a superseded fill publishes what it already
+ * rendered (token-gated) rather than stranding it. Motion passes
+ * keep vc208/209's immediate per-tile publication exactly — the
+ * praised scroll speed is untouched. (G3 residual) the previous
+ * layer's coverage test is now union coverage
+ * (pdfRectCoveredByUnion — a zoom change's new grid covers an old
+ * tile by several tiles together, never one), and tile images
+ * draw with ContentScale.FillBounds so sub-pixel aspect rounding
+ * cannot open seams at tile boundaries for the layer beneath to
+ * show through. Budgets, ceilings, the window, ledger admission,
+ * stale-token rejection, never-recycle-published and the
+ * gesture/zoom/restore/link code are unchanged.
  */
 @Composable
 fun PdfPreview(path: String, modifier: Modifier = Modifier) {
@@ -548,6 +575,11 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     // keeps whatever it already shows and a later pass retries. The
     // per-page reservation is delta-adjusted when a page's target
     // changes size, so a re-render never double-reserves.
+    // vc210: execution is two-phase (see the pass body): the
+    // strictly-visible tiles of every visible page render first
+    // (the sync fill), and on a motion-ended pass they publish in
+    // one burst when the fill completes; margin/overscan work
+    // follows. Motion passes publish per tile exactly as vc208.
     var renderGeneration by remember(path) { mutableIntStateOf(0) }
     LaunchedEffect(path) {
         var lastOffsetY = offset.y
@@ -567,7 +599,19 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                 // Coalesce motion frames (drag and fling alike:
                 // offset changes every frame in both); at rest there
                 // is no delay — the settle fill starts immediately.
+                // vc210: remember where this pass STARTED; after the
+                // coalesce window, a transform that has not moved
+                // since (and no gesture in flight) means motion has
+                // ENDED at this position — the pass is the sync fill
+                // (pdfSyncFillApplies), not another motion pass.
+                val startScale = curScale
+                val startOffset = curOffset
                 if (active || direction != 0) delay(30)
+                val syncFill = pdfSyncFillApplies(
+                    gestureActive = gestureActive,
+                    transformMovedDuringCoalesce =
+                        scale != startScale || offset != startOffset
+                )
                 val bucket = pdfZoomBucketTenths(curScale)
                 if (bucket <= 0) {
                     releaseAllTileStates()
@@ -596,6 +640,15 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                 val displayedPages = pdfVisiblePageIndices(
                     lay, curScale, curOffset, vp, overscan = 1
                 ).toSet()
+                // vc210: the pass is PREPARED for every page first
+                // (admission + pass begin + the missing split), then
+                // EXECUTED in pdfPassRenderOrder's two phases — the
+                // strictly-visible tiles of ALL visible pages render
+                // before any margin/overscan tile (the gl_sync fill),
+                // instead of vc209's page-by-page walk through each
+                // page's full region.
+                val work = mutableListOf<PdfPageRenderWork>()
+                val pagePlans = mutableMapOf<Int, PdfPassPagePlan>()
                 for (pageIndex in order) {
                     sizes.getOrNull(pageIndex) ?: continue
                     val region = pdfViewportTileRegion(
@@ -695,69 +748,153 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                     // rect (the region itself for overscan pages),
                     // so the visible set finishes first, as one
                     // fast wave, instead of grid order's
-                    // top-to-bottom instalments.
+                    // top-to-bottom instalments. vc210: the ordered
+                    // missing list is SPLIT — strictly-visible tiles
+                    // vs the rest — and queued as this page's work;
+                    // execution below runs every page's visible
+                    // tiles (phase 1) before any page's rest
+                    // (phase 2).
                     val missing = pdfCentreOutTileOrder(
                         pdfMissingTileIndices(begun),
                         grid, target.first, target.second, region,
                         focus = strictVisible ?: region
                     )
                     if (missing.isEmpty()) continue
-                    try {
-                        withContext(Dispatchers.IO) {
-                            renderMutex.withLock {
-                                if (session.closed) return@withLock
-                                try {
-                                    renderer.openPage(pageIndex).use { page ->
-                                        for (tileIndex in missing) {
-                                            // Cooperative cancellation
-                                            // between tiles: the pass's
-                                            // token must still be the
-                                            // page's live token.
-                                            val live = tileStatesRef.value[pageIndex]
-                                                ?: break
-                                            if (live.token != token) break
-                                            val tile = renderTileForTarget(
-                                                page, region,
-                                                target.first, target.second,
-                                                grid[tileIndex]
-                                            )
-                                            val current =
-                                                tileStatesRef.value[pageIndex]
-                                            if (current != null &&
-                                                !session.closed &&
-                                                pdfTileResultIsCurrent(token, current.token)
-                                            ) {
-                                                val next = pdfPublishTile(
-                                                    current, tileIndex, tile, token
+                    work += PdfPageRenderWork(
+                        pageIndex = pageIndex,
+                        visibleMissing = missing.filter { it in visibleTileSet },
+                        otherMissing = missing.filter { it !in visibleTileSet }
+                    )
+                    pagePlans[pageIndex] = PdfPassPagePlan(
+                        token = token,
+                        region = region,
+                        targetWidth = target.first,
+                        targetHeight = target.second,
+                        grid = grid
+                    )
+                }
+                // ---- vc210: execute the prepared pass in the
+                // two-phase order. Publication: on a MOTION pass
+                // every tile publishes the moment it lands (vc208,
+                // unchanged). On the SYNC-FILL pass (motion ended),
+                // phase-1 tiles are COLLECTED and published in one
+                // burst when the fill completes — every visible
+                // page's held set flushes in the same publication
+                // step, so the viewport sharpens coherently instead
+                // of page-by-page waves; a cancelled fill still
+                // publishes what it rendered (the token gate inside
+                // decides), never strands it.
+                val renderOrder = pdfPassRenderOrder(work)
+                val pendingSyncFill = mutableListOf<PdfPendingTile>()
+                fun publishRenderedTile(pending: PdfPendingTile) {
+                    val current = tileStatesRef.value[pending.pageIndex]
+                    if (current != null &&
+                        !session.closed &&
+                        pdfTileResultIsCurrent(pending.token, current.token)
+                    ) {
+                        val next = pdfPublishTile(
+                            current, pending.tileIndex, pending.tile, pending.token
+                        )
+                        if (next !== current) {
+                            tileStates = tileStatesRef.value +
+                                (pending.pageIndex to next)
+                        } else {
+                            // Duplicate index: never published,
+                            // safe to recycle.
+                            pending.tile.bitmap.recycle()
+                        }
+                    } else {
+                        // Stale token / closed session: the tile was
+                        // never published — recycle it, publish
+                        // nothing.
+                        pending.tile.bitmap.recycle()
+                    }
+                }
+                fun flushSyncFill() {
+                    if (pendingSyncFill.isEmpty()) return
+                    val burst = pendingSyncFill.toList()
+                    pendingSyncFill.clear()
+                    burst.forEach { publishRenderedTile(it) }
+                }
+                try {
+                    var runStart = 0
+                    while (runStart < renderOrder.size) {
+                        val first = renderOrder[runStart]
+                        if (!first.syncFill) {
+                            // Phase boundary: the fill is complete —
+                            // publish its burst before any phase-2
+                            // tile can land.
+                            flushSyncFill()
+                        }
+                        // One run = consecutive tiles of one page in
+                        // one phase, rendered under one mutex hold
+                        // and one page open (as vc208/209 did per
+                        // page).
+                        var runEnd = runStart + 1
+                        while (runEnd < renderOrder.size &&
+                            renderOrder[runEnd].pageIndex == first.pageIndex &&
+                            renderOrder[runEnd].syncFill == first.syncFill
+                        ) {
+                            runEnd++
+                        }
+                        val plan = pagePlans.getValue(first.pageIndex)
+                        try {
+                            withContext(Dispatchers.IO) {
+                                renderMutex.withLock {
+                                    if (session.closed) return@withLock
+                                    try {
+                                        renderer.openPage(first.pageIndex).use { page ->
+                                            for (i in runStart until runEnd) {
+                                                val item = renderOrder[i]
+                                                // Cooperative cancellation
+                                                // between tiles: the pass's
+                                                // token must still be the
+                                                // page's live token.
+                                                val live =
+                                                    tileStatesRef.value[item.pageIndex]
+                                                        ?: break
+                                                if (live.token != plan.token) break
+                                                val tile = renderTileForTarget(
+                                                    page, plan.region,
+                                                    plan.targetWidth, plan.targetHeight,
+                                                    plan.grid[item.tileIndex]
                                                 )
-                                                if (next !== current) {
-                                                    tileStates =
-                                                        tileStatesRef.value +
-                                                            (pageIndex to next)
+                                                val rendered = PdfPendingTile(
+                                                    pageIndex = item.pageIndex,
+                                                    tileIndex = item.tileIndex,
+                                                    tile = tile,
+                                                    token = plan.token
+                                                )
+                                                if (item.syncFill && syncFill) {
+                                                    pendingSyncFill += rendered
                                                 } else {
-                                                    // Duplicate index: never
-                                                    // published, safe to recycle.
-                                                    tile.bitmap.recycle()
+                                                    publishRenderedTile(rendered)
                                                 }
-                                            } else {
-                                                // Stale token / closed session:
-                                                // the tile was never published —
-                                                // recycle it, publish nothing.
-                                                tile.bitmap.recycle()
                                             }
                                         }
+                                    } catch (t: Throwable) {
+                                        if (t is CancellationException) throw t
+                                        // A failed page render keeps whatever
+                                        // the page already shows; a later pass
+                                        // retries the missing tiles.
                                     }
-                                } catch (t: Throwable) {
-                                    if (t is CancellationException) throw t
-                                    // A failed page render keeps whatever
-                                    // the page already shows; a later pass
-                                    // retries the missing tiles.
                                 }
                             }
+                        } catch (ce: CancellationException) {
+                            throw ce
                         }
-                    } catch (ce: CancellationException) {
-                        throw ce
+                        runStart = runEnd
                     }
+                    flushSyncFill()
+                } catch (ce: CancellationException) {
+                    // The fill was superseded mid-flight (a new
+                    // gesture, a settle republication): publish what
+                    // it already rendered — the token gate in
+                    // publishRenderedTile recycles anything stale —
+                    // instead of stranding finished visible tiles
+                    // until the next pass re-renders them.
+                    withContext(NonCancellable) { flushSyncFill() }
+                    throw ce
                 }
             }
     }
@@ -1221,7 +1358,17 @@ private fun PdfPage(
     }
 }
 
-/** vc208: one published tile drawn over its page-fraction rect. */
+/** vc208: one published tile drawn over its page-fraction rect.
+ * vc210 (G3 residual): the tile is drawn with
+ * [ContentScale.FillBounds] — tiles partition their page rect
+ * exactly by construction (pdfTileBounds), so the bitmap must
+ * cover its rect edge to edge. The default Fit scale can
+ * letterbox a tile by a sub-pixel amount when integer rounding
+ * makes the bitmap's aspect differ hairline-far from the rect's,
+ * leaving seams at tile boundaries through which the layer
+ * beneath (previous pass / base render) shows as a faint
+ * double-image line; FillBounds closes those seams with a
+ * sub-pixel stretch that is not perceptible in page content. */
 @Composable
 private fun PdfTileImage(
     tile: PdfTileBitmap,
@@ -1231,6 +1378,7 @@ private fun PdfTileImage(
     Image(
         bitmap = tile.bitmap.asImageBitmap(),
         contentDescription = null,
+        contentScale = ContentScale.FillBounds,
         modifier = Modifier
             .offset(
                 x = maxWidth * tile.bounds.left,
@@ -1283,6 +1431,35 @@ private fun RectF.toLink(
 /** One tile of a settled render: its bitmap plus the page-fraction
  * rect it covers ([PdfRegionSpec] reused as a plain fraction rect). */
 internal data class PdfTileBitmap(val bitmap: Bitmap, val bounds: PdfRegionSpec)
+
+/**
+ * vc210 — one page's prepared render plan for a single live
+ * orchestrator pass: everything the execution phase needs to
+ * render that page's tiles without recomputing the prep (region,
+ * target size, grid, and the pass token the tiles render under).
+ */
+private data class PdfPassPagePlan(
+    val token: PdfTileToken,
+    val region: PdfRegionSpec,
+    val targetWidth: Int,
+    val targetHeight: Int,
+    val grid: List<PdfTileRect>
+)
+
+/**
+ * vc210 — a tile that has been rendered but not yet published:
+ * on the sync-fill pass, phase-1 tiles are collected as these
+ * and published in one burst when the fill completes (or, on
+ * cancellation, immediately — the publish gate recycles any
+ * whose token went stale). Never published ⇒ the bitmap may
+ * still be recycled; once published it never is (vc208 rule).
+ */
+private data class PdfPendingTile(
+    val pageIndex: Int,
+    val tileIndex: Int,
+    val tile: PdfTileBitmap,
+    val token: PdfTileToken
+)
 
 /**
  * vc206 — the owner of one opened PdfRenderer and its lifetime.

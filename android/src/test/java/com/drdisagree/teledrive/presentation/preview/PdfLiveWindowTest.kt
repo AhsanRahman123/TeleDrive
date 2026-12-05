@@ -418,6 +418,141 @@ class PdfLiveWindowTest {
         )
     }
 
+    // ---------------------------------------------------------------
+    // vc210 pins (his vc209 verdict: fast, but the flicker tail
+    // after each gesture remains — G1 across page boundaries, G5
+    // stragglers behind margin work, G3 union-coverage residual).
+    //
+    // PLANTED FAILURE: pdfPassRenderOrder / PdfPageRenderWork /
+    // PdfTileWorkItem / pdfSyncFillApplies / pdfRectCoveredByUnion
+    // are new in vc210 — this suite does not compile against the
+    // vc209 pure files. The union-coverage pin below uses ONLY
+    // the pre-existing pdfPreviousLayerVisible API, so compiled
+    // against vc209 on its own it FAILS BY ASSERTION (vc209's
+    // single-tile containment keeps the covered-by-union tile in
+    // the draw list). See the slice note for both A/B runs.
+    // ---------------------------------------------------------------
+
+    @Test
+    fun `pass order fills every visible tile of every page before any margin tile`() {
+        // Two visible pages, each with visible and margin work,
+        // plus an overscan page with only margin work. vc209's
+        // page-by-page walk produced: 5v, 5m, 6v, 6m, 7m — page
+        // 6's visible wave waited behind page 5's margin tiles.
+        val order = pdfPassRenderOrder(
+            listOf(
+                PdfPageRenderWork(pageIndex = 5, visibleMissing = listOf(1, 0), otherMissing = listOf(2, 3)),
+                PdfPageRenderWork(pageIndex = 6, visibleMissing = listOf(4), otherMissing = listOf(5)),
+                PdfPageRenderWork(pageIndex = 7, visibleMissing = emptyList(), otherMissing = listOf(0, 1))
+            )
+        )
+        assertEquals(
+            listOf(
+                PdfTileWorkItem(5, 1, syncFill = true),
+                PdfTileWorkItem(5, 0, syncFill = true),
+                PdfTileWorkItem(6, 4, syncFill = true),
+                PdfTileWorkItem(5, 2, syncFill = false),
+                PdfTileWorkItem(5, 3, syncFill = false),
+                PdfTileWorkItem(6, 5, syncFill = false),
+                PdfTileWorkItem(7, 0, syncFill = false),
+                PdfTileWorkItem(7, 1, syncFill = false)
+            ),
+            order
+        )
+        // The phase split is exact: every sync-fill item precedes
+        // every phase-2 item.
+        val lastFill = order.indexOfLast { it.syncFill }
+        val firstRest = order.indexOfFirst { !it.syncFill }
+        assertTrue("phase 1 strictly before phase 2", lastFill < firstRest)
+    }
+
+    @Test
+    fun `pass order preserves prepared order within a page and handles empty work`() {
+        // Centre-out order inside a page's visible list is the
+        // caller's (prepared) order — the phase builder must not
+        // re-sort it.
+        val order = pdfPassRenderOrder(
+            listOf(
+                PdfPageRenderWork(pageIndex = 2, visibleMissing = listOf(3, 1, 2), otherMissing = emptyList())
+            )
+        )
+        assertEquals(listOf(3, 1, 2), order.map { it.tileIndex })
+        assertTrue(pdfPassRenderOrder(emptyList()).isEmpty())
+        assertTrue(
+            pdfPassRenderOrder(
+                listOf(PdfPageRenderWork(0, emptyList(), emptyList()))
+            ).isEmpty()
+        )
+    }
+
+    @Test
+    fun `sync fill applies only when motion has ended at a stable transform`() {
+        assertTrue(pdfSyncFillApplies(gestureActive = false, transformMovedDuringCoalesce = false))
+        // A gesture in flight is a motion pass, however stable.
+        assertFalse(pdfSyncFillApplies(gestureActive = true, transformMovedDuringCoalesce = false))
+        // The transform moved during the coalesce window (a fling
+        // still passing through): motion pass, per-tile publish.
+        assertFalse(pdfSyncFillApplies(gestureActive = false, transformMovedDuringCoalesce = true))
+        assertFalse(pdfSyncFillApplies(gestureActive = true, transformMovedDuringCoalesce = true))
+    }
+
+    @Test
+    fun `previous layer drops a tile covered by the union of landed tiles`() {
+        val full = PdfRegionSpec(0f, 0f, 1f, 1f)
+        val topHalf = PdfRegionSpec(0f, 0f, 1f, 0.5f)
+        val bottomHalf = PdfRegionSpec(0f, 0.5f, 1f, 1f)
+        // The new grid covers the old full-page tile with two
+        // half tiles TOGETHER; neither contains it alone. vc209's
+        // single-tile containment kept the old tile in the draw
+        // list for the whole pass (double-draw under opaque
+        // replacements); union coverage drops it.
+        assertEquals(
+            emptyList<Int>(),
+            pdfPreviousLayerVisible(
+                previousBounds = listOf(full),
+                landedBounds = listOf(topHalf, bottomHalf),
+                clip = full
+            )
+        )
+        // A union with a gap does NOT cover: the old tile stays
+        // for the uncovered band.
+        assertEquals(
+            listOf(0),
+            pdfPreviousLayerVisible(
+                previousBounds = listOf(full),
+                landedBounds = listOf(topHalf),
+                clip = full
+            )
+        )
+    }
+
+    @Test
+    fun `rect covered by union needs every part covered`() {
+        val full = PdfRegionSpec(0f, 0f, 1f, 1f)
+        val quadrants = listOf(
+            PdfRegionSpec(0f, 0f, 0.5f, 0.5f),
+            PdfRegionSpec(0.5f, 0f, 1f, 0.5f),
+            PdfRegionSpec(0f, 0.5f, 0.5f, 1f),
+            PdfRegionSpec(0.5f, 0.5f, 1f, 1f)
+        )
+        assertTrue(pdfRectCoveredByUnion(full, quadrants))
+        // Missing one quadrant leaves its corner uncovered.
+        assertFalse(pdfRectCoveredByUnion(full, quadrants.drop(1)))
+        // A single containing rect still covers (the vc209 case).
+        assertTrue(pdfRectCoveredByUnion(PdfRegionSpec(0.2f, 0.2f, 0.4f, 0.4f), listOf(full)))
+        // Disjoint rects cover nothing; a degenerate target is
+        // never "covered" (it stays drawable, as in vc209).
+        assertFalse(
+            pdfRectCoveredByUnion(
+                full, listOf(PdfRegionSpec(2f, 2f, 3f, 3f))
+            )
+        )
+        assertFalse(
+            pdfRectCoveredByUnion(PdfRegionSpec(0.5f, 0.5f, 0.5f, 0.9f), quadrants)
+        )
+        assertFalse(pdfRectCoveredByUnion(full, emptyList()))
+    }
+
     @Test
     fun `open state shows loading until the first content lands, never bare white`() {
         // Page area: loading while neither base nor tiles exist,
