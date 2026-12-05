@@ -463,7 +463,8 @@ class PdfRenderSmokeTest {
      *  1. the `additionalTestOutputDir` instrumentation argument,
      *     when AGP supplies it — files written there are pulled
      *     back to the host under
-     *     `android/build/outputs/androidTest-results/**`, one of
+     *     `android/build/outputs/androidTest-results/` (every file
+     *     below it), one of
      *     the paths the CI `emulator-smoke-evidence` artifact
      *     collects (see .github/workflows/android-preview.yml);
      *  2. the app's external files dir — this project's existing
