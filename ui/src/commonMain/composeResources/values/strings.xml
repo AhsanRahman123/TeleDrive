@@ -592,6 +592,7 @@
     <string name="preview_pdf_open_failed">Could not open PDF</string>
     <string name="preview_playback_speed">Playback speed</string>
     <string name="preview_preparing">Preparing %1$s</string>
+    <string name="preview_entry_loading">Loading…</string>
     <string name="preview_previous">Previous file</string>
     <string name="preview_progress_bytes">%1$s of %2$s</string>
     <string name="preview_read_failed">Could not read file</string>

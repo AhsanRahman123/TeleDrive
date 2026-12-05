@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -238,7 +239,36 @@ fun LocalPreviewScreen(
 
                 is PreviewContent.Pdf -> PdfPreview(path = current.path)
 
-                is PreviewContent.Html -> HtmlPreview(html = current.text, truncated = current.truncated)
+                // vc208: the local HTML view gets the same zoom pill as
+                // every other route, stepping the same persisted
+                // textPreviewScale (read from localPrefs, written through
+                // settingsRepository like this screen's other preferences).
+                is PreviewContent.Html -> Box(modifier = Modifier.fillMaxSize()) {
+                    HtmlPreview(
+                        html = current.text,
+                        truncated = current.truncated,
+                        textScale = localPrefs.textPreviewScale
+                    )
+                    TextZoomButtons(
+                        scale = localPrefs.textPreviewScale,
+                        onZoomIn = {
+                            val next = textZoomIn(localPrefs.textPreviewScale)
+                            localScope.launch {
+                                settingsRepository.update { it.copy(textPreviewScale = next) }
+                            }
+                        },
+                        onZoomOut = {
+                            val next = textZoomOut(localPrefs.textPreviewScale)
+                            localScope.launch {
+                                settingsRepository.update { it.copy(textPreviewScale = next) }
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .navigationBarsPadding()
+                            .padding(space.lg)
+                    )
+                }
 
                 is PreviewContent.PlainText -> Column(
                     modifier = Modifier

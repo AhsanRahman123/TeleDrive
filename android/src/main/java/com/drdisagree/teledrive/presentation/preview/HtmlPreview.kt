@@ -30,6 +30,7 @@ import com.drdisagree.teledrive.core.files.HtmlTeardownPolicy
 import com.drdisagree.teledrive.core.files.HtmlWebViewPolicy
 import com.drdisagree.teledrive.core.files.htmlNavigationAllowed
 import com.drdisagree.teledrive.core.files.htmlSubresourceAllowed
+import com.drdisagree.teledrive.core.files.textZoomPercentForScale
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.preview_html_renderer_gone
 import com.drdisagree.teledrive.resources.preview_html_safe_mode
@@ -84,7 +85,17 @@ import java.io.ByteArrayInputStream
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun HtmlPreview(html: String, truncated: Boolean = false, modifier: Modifier = Modifier) {
+fun HtmlPreview(
+    html: String,
+    truncated: Boolean = false,
+    modifier: Modifier = Modifier,
+    // vc208: the shared persisted text scale (the TXT viewer's zoom-button
+    // scale), applied as the WebView's textZoom percent via
+    // textZoomPercentForScale — at creation and whenever it changes, so the
+    // HTML zoom buttons step the page exactly like the TXT buttons step
+    // text. Pinch zoom stays off (HtmlWebViewPolicy.SUPPORT_ZOOM untouched).
+    textScale: Float = 1f
+) {
     // The html most recently handed to the WebView: the AndroidView factory runs
     // once per view, so a new document arriving in the same composition slot (the
     // in-zip pager reuses the slot for the next entry) must be loaded explicitly —
@@ -156,6 +167,10 @@ fun HtmlPreview(html: String, truncated: Boolean = false, modifier: Modifier = M
                     settings.loadWithOverviewMode = HtmlWebViewPolicy.LOAD_WITH_OVERVIEW_MODE
                     settings.useWideViewPort = HtmlWebViewPolicy.USE_WIDE_VIEW_PORT
                     settings.setSupportZoom(HtmlWebViewPolicy.SUPPORT_ZOOM)
+                    // vc208: button zoom only — the shared text scale as the
+                    // page's text size; SUPPORT_ZOOM above stays false, so
+                    // no pinch gesture can change it behind the buttons.
+                    settings.textZoom = textZoomPercentForScale(textScale)
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
@@ -236,6 +251,9 @@ fun HtmlPreview(html: String, truncated: Boolean = false, modifier: Modifier = M
                 }
             },
             update = { webView ->
+                // vc208: a scale change from the zoom buttons re-applies to
+                // the live view (no reload — textZoom reflows in place).
+                webView.settings.textZoom = textZoomPercentForScale(textScale)
                 if (!rendererGone && loadedHtml != html) {
                     loadedHtml = html
                     webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)

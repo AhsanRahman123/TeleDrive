@@ -61,8 +61,6 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.ZoomIn
-import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -220,8 +218,6 @@ import com.drdisagree.teledrive.resources.preview_thumbnail_big
 import com.drdisagree.teledrive.resources.preview_thumbnail_medium
 import com.drdisagree.teledrive.resources.preview_thumbnail_size
 import com.drdisagree.teledrive.resources.preview_thumbnail_small
-import com.drdisagree.teledrive.resources.preview_zoom_in
-import com.drdisagree.teledrive.resources.preview_zoom_out
 import com.drdisagree.teledrive.resources.preview_confirm_trash_file_message
 import com.drdisagree.teledrive.resources.preview_download_view
 import com.drdisagree.teledrive.resources.preview_archive_remote_hint
@@ -233,6 +229,7 @@ import com.drdisagree.teledrive.resources.preview_move_to_trash
 import com.drdisagree.teledrive.resources.preview_no_preview
 import com.drdisagree.teledrive.resources.preview_open_with
 import com.drdisagree.teledrive.resources.preview_open_with_failed
+import com.drdisagree.teledrive.resources.preview_entry_loading
 import com.drdisagree.teledrive.resources.preview_preparing
 import com.drdisagree.teledrive.resources.preview_progress_bytes
 import com.drdisagree.teledrive.resources.preview_remove_favorites
@@ -1203,7 +1200,22 @@ private fun PreviewPage(
         }
 
         is PreviewContent.Pdf -> PdfPreview(path = content.path)
-        is PreviewContent.Html -> HtmlPreview(html = content.text, truncated = content.truncated)
+        // vc208: HTML gets the SAME zoom buttons as TXT (Pranto's ask) —
+        // same pill, same bottom-end placement, same textScale state and
+        // persistence as the PlainText branch below; HtmlPreview applies
+        // the scale as the WebView's textZoom. Pinch zoom stays off.
+        is PreviewContent.Html -> Box(modifier = Modifier.fillMaxSize()) {
+            HtmlPreview(html = content.text, truncated = content.truncated, textScale = textScale)
+            TextZoomButtons(
+                scale = textScale,
+                onZoomIn = { textScale = textZoomIn(textScale) },
+                onZoomOut = { textScale = textZoomOut(textScale) },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(space.lg)
+            )
+        }
         is PreviewContent.PlainText -> Box(modifier = Modifier.fillMaxSize()) {
             if (soleUrlOf(content.text) != null) {
             val url = normalizeUrl(soleUrlOf(content.text).orEmpty())
@@ -1335,46 +1347,6 @@ private fun PreviewPage(
         is PreviewContent.Failed -> ErrorState(
             message = content.messageText ?: stringResource(content.messageRes)
         )
-    }
-}
-
-/**
- * Zoom in/out buttons for a text viewer (vc184 P5): one press steps the
- * shared text scale by the shared step factor; the current size is shown
- * between the buttons. Buttons only — no pinch gesture is attached here.
- */
-@Composable
-private fun TextZoomButtons(
-    scale: Float,
-    onZoomIn: () -> Unit,
-    onZoomOut: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 4.dp,
-        modifier = modifier
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onZoomOut, enabled = scale > TEXT_PREVIEW_SCALE_MIN) {
-                Icon(
-                    Icons.Filled.ZoomOut,
-                    contentDescription = stringResource(Res.string.preview_zoom_out)
-                )
-            }
-            Text(
-                text = "${(scale * 100).toInt()}%",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            IconButton(onClick = onZoomIn, enabled = scale < TEXT_PREVIEW_SCALE_MAX) {
-                Icon(
-                    Icons.Filled.ZoomIn,
-                    contentDescription = stringResource(Res.string.preview_zoom_in)
-                )
-            }
-        }
     }
 }
 
@@ -1624,6 +1596,23 @@ private fun ArchiveEntryPreviewOverlay(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = space.sm, bottom = 20.dp)
                         )
+                        // vc208: this placeholder IS the video entry's
+                        // loading state (extraction starts on settle, or on
+                        // Play), but it rendered as a static screen — name,
+                        // size, Play, nothing moving — so a loading entry
+                        // looked stuck ("will it load or will it not?").
+                        // The spinner + label are part of this state, so
+                        // they show exactly while the placeholder is the
+                        // published preview and disappear when the Video
+                        // state (or an error) replaces it. No timer, no
+                        // extraction change — presentation only.
+                        CircularProgressIndicator()
+                        Text(
+                            text = stringResource(Res.string.preview_entry_loading),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = space.sm, bottom = 20.dp)
+                        )
                         Button(onClick = onPlayVideo) {
                             Text(text = stringResource(Res.string.player_play))
                         }
@@ -1639,7 +1628,15 @@ private fun ArchiveEntryPreviewOverlay(
                         // ghost over the new one, and a stale rendererGone
                         // flag from a dead entry can never block this one.
                         key(preview.entryIndex) {
-                            HtmlPreview(html = preview.text, truncated = preview.truncated)
+                            // vc208: the shared overlay text scale reaches
+                            // the in-archive HTML viewer too (its zoom
+                            // buttons are the Text ones below, now shown
+                            // for HTML entries as well).
+                            HtmlPreview(
+                                html = preview.text,
+                                truncated = preview.truncated,
+                                textScale = overlayTextScale
+                            )
                         }
                     } else {
                         // vc188 Note 5: the shared pinch holder, keyed by
@@ -1688,7 +1685,10 @@ private fun ArchiveEntryPreviewOverlay(
                 }
             }
         }
-        if (preview is ArchiveEntryPreview.Text && !preview.isHtml) {
+        // vc208: HTML text entries get the zoom buttons too (before this
+        // they were excluded — the WebView had no zoom at all); non-HTML
+        // text entries keep the exact buttons they already had.
+        if (preview is ArchiveEntryPreview.Text) {
             TextZoomButtons(
                 scale = overlayTextScale,
                 onZoomIn = { overlayTextScale = textZoomIn(overlayTextScale) },
