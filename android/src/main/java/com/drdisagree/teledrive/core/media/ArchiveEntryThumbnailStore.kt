@@ -542,7 +542,7 @@ class ArchiveEntryThumbnailStore private constructor(
         ConcurrentHashMap<String, MutableSet<String>>()
 
     /** Loads (once per archive per process) the persisted failed keys for [archiveFile]. */
-    private fun loadPersistedFailed(archiveFile: DriveFile): Set<String> =
+    private fun loadPersistedFailed(archiveFile: DriveFile): MutableSet<String> =
         loadPersistedFailedById(archiveFile.id)
 
     /**
@@ -552,7 +552,7 @@ class ArchiveEntryThumbnailStore private constructor(
      * (the pre-vc210 persist path created the set empty, and the loader's
      * early return then never read the file for that archive again).
      */
-    private fun loadPersistedFailedById(archiveId: String): Set<String> {
+    private fun loadPersistedFailedById(archiveId: String): MutableSet<String> {
         persistedFailedByArchive[archiveId]?.let { return it }
         val loaded = ConcurrentHashMap.newKeySet<String>()
         runCatching {
