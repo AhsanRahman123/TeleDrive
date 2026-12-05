@@ -36,10 +36,12 @@ import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
@@ -81,11 +83,27 @@ import org.junit.Test
 class TransferQueueControlsTest {
 
     private val workDir: File = Files.createTempDirectory("queue-controls").toFile()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    // The whole queue machinery under test (drainer + executor, driven
+    // through WorkerScheduler) runs on this scope. It used to run on
+    // Dispatchers.Default — the pool every other test in the CI fork
+    // also queues work on — and CI showed the cost: in run 47523923609
+    // this class's `pause all` wait burned exactly its full 10_000 ms
+    // bound while its sibling tests in the same suite completed in
+    // 0.001–3.4 s and the ~700-test suite ran at full speed around it.
+    // The delivery the wait depended on was starved on the shared
+    // pool; the queue logic itself was never shown slow. The scope
+    // now runs on threads this class owns and closes, so the waits
+    // measure the queue, not the fork's pool weather. awaitTrue's
+    // bounds and every assertion are unchanged.
+    private val queueDispatcher: ExecutorCoroutineDispatcher =
+        Executors.newFixedThreadPool(8).asCoroutineDispatcher()
+    private val scope = CoroutineScope(SupervisorJob() + queueDispatcher)
 
     @After
     fun tearDown() {
         scope.cancel()
+        queueDispatcher.close()
         workDir.deleteRecursively()
     }
 

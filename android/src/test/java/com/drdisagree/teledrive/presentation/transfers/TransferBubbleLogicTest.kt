@@ -7,9 +7,10 @@ import com.drdisagree.teledrive.domain.model.TransferType
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetColor
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetStyle
 import java.io.File
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -24,23 +25,36 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * Wait budget for this file's DataStore round-trip assertions.
+ * Wait budget for this file's DataStore round-trip assertions, and the
+ * dispatcher isolation that makes the budget meaningful.
  *
- * The original 5_000 ms proved to be a CI-runner latency budget, not a
- * correctness bound: across two consecutive CI runs on identical app
- * code, exactly one DataStore round-trip test per run timed out at
- * exactly 5_000 ms, with the victim rotating between files
- * (TransfersSortMemoryTest in one run, this file — the strip drag
- * delta round-trip — in the next). A store defect would fail the
- * same test deterministically; a rotating single victim is the
- * signature of contended disk IO on the shared runner (DataStore
- * persists through okio file writes, and the unit-test job runs
- * ~700 tests). 30_000 ms is 6x the observed failure point: a healthy
- * store on a loaded runner passes with room, and a genuinely wedged
- * store (the value never lands) still fails. Only the wait budget
- * changed — every assertion is as it was.
+ * History: these waits intermittently burned exactly their full bound
+ * in CI (5_000 ms, then 30_000 ms after a previous change raised the
+ * bound — the burn simply grew to fill it), with the victim rotating
+ * between the DataStore test files from run to run (this file's strip
+ * drag delta round-trip in one of them). The JUnit XML from the
+ * failing runs rules out a store defect and rules out general runner
+ * slowness: in the same class, same JVM, seconds apart, the sibling
+ * round-trip test completes in 0.017 s while one wait starves for its
+ * whole bound, and the rest of the ~700-test suite runs at full speed
+ * throughout. What the starved waits share is that the value they
+ * await is delivered by coroutines running on the JVM-wide shared
+ * Dispatchers.IO pool — DataStore's write actor and data flow, this
+ * store's edits and init collector — a pool every other test in the
+ * fork also queues work on. A wait whose delivery depends on that
+ * pool measures the fork's pool weather, not the store.
+ *
+ * The fix is isolation, not a bigger budget: each store test now
+ * builds its scope on a single-thread dispatcher the test itself owns
+ * and closes, so the whole round trip executes on a thread no other
+ * test can starve. (A single thread is safe here: DataStore's write
+ * path re-enters the caller's context only through same-dispatcher
+ * fast paths, which run inline.) The bound is back to the original
+ * 5_000 ms: a healthy round trip measures ~0.015 s, so 5 s is
+ * headroom, not a target. Every assertion is as it was; only the
+ * dispatcher the store runs on changed.
  */
-private const val STORE_ROUND_TRIP_TIMEOUT_MS = 30_000L
+private const val STORE_ROUND_TRIP_TIMEOUT_MS = 5_000L
 
 /**
  * The Android transfer widget's pure logic (item 3): summary math over the Transfers
@@ -440,7 +454,8 @@ class TransferBubbleLogicTest {
 
     @Test
     fun `store round-trips switch, style, color and position through datastore`() = runBlocking {
-        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val storeDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(storeDispatcher + SupervisorJob())
         try {
             val dataStore = PreferenceDataStoreFactory.createWithPath(scope = scope) {
                 File(folder.newFolder(), "settings.preferences_pb").toOkioPath()
@@ -470,6 +485,7 @@ class TransferBubbleLogicTest {
             assertEquals(BubbleOffset(123f, 456f), fresh.loadPosition())
         } finally {
             scope.cancel()
+            storeDispatcher.close()
         }
     }
 
@@ -477,7 +493,8 @@ class TransferBubbleLogicTest {
     fun `store round-trips the strip drag delta through datastore`() = runBlocking {
         // vc208 F3: the strip's persisted delta follows the bubble position's
         // mechanism exactly — same store, float keys, fresh-store restore.
-        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val storeDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(storeDispatcher + SupervisorJob())
         try {
             val dataStore = PreferenceDataStoreFactory.createWithPath(scope = scope) {
                 File(folder.newFolder(), "settings.preferences_pb").toOkioPath()
@@ -503,6 +520,7 @@ class TransferBubbleLogicTest {
             assertEquals(BubbleOffset(12f, -34f), store.loadStripPosition())
         } finally {
             scope.cancel()
+            storeDispatcher.close()
         }
     }
 }

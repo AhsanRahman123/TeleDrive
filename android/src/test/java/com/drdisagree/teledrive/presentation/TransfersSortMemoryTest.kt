@@ -10,15 +10,17 @@ import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.repository.TransferRepository
 import com.drdisagree.teledrive.presentation.transfers.TransfersViewModel
 import java.io.File
+import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
@@ -31,22 +33,35 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
- * Wait budget for this file's DataStore round-trip assertions.
+ * Wait budget for this file's DataStore round-trip assertions, and the
+ * dispatcher isolation that makes the budget meaningful.
  *
- * The original 5_000 ms proved to be a CI-runner latency budget, not a
- * correctness bound: across two consecutive CI runs on identical app
- * code, exactly one DataStore round-trip test per run timed out at
- * exactly 5_000 ms, with the victim rotating between files (this file
- * in one run, TransferBubbleLogicTest in the next). A store defect
- * would fail the same test deterministically; a rotating single
- * victim is the signature of contended disk IO on the shared runner
- * (DataStore persists through okio file writes, and the unit-test job
- * runs ~700 tests). 30_000 ms is 6x the observed failure point: a
- * healthy store on a loaded runner passes with room, and a genuinely
- * wedged store (the value never lands) still fails. Only the wait
- * budget changed — every assertion is as it was.
+ * History: these waits intermittently burned exactly their full bound
+ * in CI (5_000 ms, then 30_000 ms after a previous change raised the
+ * bound — the burn simply grew to fill it), with the victim rotating
+ * between the DataStore test files from run to run. The JUnit XML from
+ * the failing runs rules out a store defect and rules out general
+ * runner slowness: in the same class, same JVM, seconds apart,
+ * functionally identical round trips complete in 0.005–0.017 s while
+ * one wait starves for its whole bound, and the rest of the ~700-test
+ * suite runs at full speed throughout. What the starved waits share
+ * is that the value they await is delivered by coroutines running on
+ * JVM-wide shared dispatcher pools — DataStore's write actor and data
+ * flow on Dispatchers.IO, the ViewModel's writes on Dispatchers.Main —
+ * pools that every other test in the fork also queues work on. A wait
+ * whose delivery depends on those pools measures the fork's pool
+ * weather, not the store.
+ *
+ * The fix is isolation, not a bigger budget: the store's scope and
+ * Dispatchers.Main (installed in setUp) now run on two single-thread
+ * dispatchers this class owns and closes in tearDown, so the whole
+ * round trip — ViewModel launch, DataStore actor, file write, flow
+ * read — executes on threads no other test can starve. The bound is
+ * back to the original 5_000 ms: a healthy round trip measures
+ * ~0.015 s, so 5 s is headroom, not a target. Every assertion is as
+ * it was; only the dispatchers the work runs on changed.
  */
-private const val STORE_ROUND_TRIP_TIMEOUT_MS = 30_000L
+private const val STORE_ROUND_TRIP_TIMEOUT_MS = 5_000L
 
 /**
  * Pins the Transfers sort memory: the chosen sort is written to the same
@@ -60,15 +75,25 @@ class TransfersSortMemoryTest {
 
     private val scopes = mutableListOf<CoroutineScope>()
 
+    // Dedicated threads owned by this class (see the note on
+    // STORE_ROUND_TRIP_TIMEOUT_MS): Main and the DataStore scope run
+    // here, never on the fork's shared Dispatchers.IO / test-Main.
+    private val mainDispatcher: ExecutorCoroutineDispatcher =
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val storeDispatcher: ExecutorCoroutineDispatcher =
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+
     @Before
     fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        Dispatchers.setMain(mainDispatcher)
     }
 
     @After
     fun tearDown() {
         scopes.forEach { it.cancel() }
         Dispatchers.resetMain()
+        mainDispatcher.close()
+        storeDispatcher.close()
     }
 
     @Test
@@ -127,7 +152,7 @@ class TransfersSortMemoryTest {
     }
 
     private fun newStore() = PreferenceDataStoreFactory.createWithPath(
-        scope = CoroutineScope(Dispatchers.IO + SupervisorJob()).also { scopes += it }
+        scope = CoroutineScope(storeDispatcher + SupervisorJob()).also { scopes += it }
     ) {
         // The file must not exist yet: DataStore treats a pre-created empty
         // file as corrupt.
