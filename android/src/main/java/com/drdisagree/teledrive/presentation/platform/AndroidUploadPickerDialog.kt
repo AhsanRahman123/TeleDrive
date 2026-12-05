@@ -157,7 +157,10 @@ private data class UploadPickerEntry(
     val file: File,
     val isDirectory: Boolean,
     val size: Long,
-    val modified: Long
+    val modified: Long,
+    /** vc209 Note 1: set only for universal-search results — the containing
+     *  folder's absolute path, shown so same-named matches are distinguishable. */
+    val parentPathLabel: String? = null
 )
 
 @Composable
@@ -188,6 +191,7 @@ fun AndroidUploadPickerDialog(
     var filterExpanded by remember { mutableStateOf(false) }
     var gridView by remember { mutableStateOf(false) }
     var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var searchingStorage by remember { mutableStateOf(false) }
 
     val roots = remember(context, refreshToken, accessRefreshToken) {
         discoverUploadStorageRoots(context)
@@ -198,6 +202,13 @@ fun AndroidUploadPickerDialog(
     val hasStorageAccess = remember(context, refreshToken, accessRefreshToken) {
         canBrowseAllFiles(context)
     }
+    // vc209 Note 1 (universal format search): a non-ALL type filter at a storage
+    // root searches that whole storage recursively instead of filtering just the
+    // root folder. Anywhere else — or with the filter cleared — browsing is the
+    // unchanged folder load below.
+    val searchMode = filter != UploadPickerFilter.ALL &&
+        currentRoot != null && currentPath != null && currentPath == currentRoot.path
+
     val parentPath = remember(currentPath, currentRoot) {
         val path = currentPath ?: return@remember null
         val root = currentRoot?.path ?: return@remember null
@@ -239,6 +250,11 @@ fun AndroidUploadPickerDialog(
             loading = false
             return@LaunchedEffect
         }
+        if (searchMode) {
+            // The universal-search effect below owns `entries` in this mode.
+            loading = false
+            return@LaunchedEffect
+        }
         loading = true
         unreadable = false
         val loadResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -270,6 +286,63 @@ fun AndroidUploadPickerDialog(
         entries = loadResult.first
         unreadable = loadResult.second
         loading = false
+    }
+
+    // vc209 Note 1: recursive whole-storage search. Keyed on everything that can
+    // change the result set, so changing the filter, leaving/switching the root,
+    // toggling hidden files or closing the dialog cancels the running walk (this
+    // effect's coroutine is cancelled, the producer job with it, and the walk
+    // polls its isCancelled flag). Batches arrive over a channel and are appended
+    // on the main thread — one state write per batch, never per file — so first
+    // matches show while the walk is still running.
+    LaunchedEffect(searchMode, currentPath, filter, showHiddenFiles, search, sort, descending, refreshToken, hasStorageAccess) {
+        if (!searchMode || !hasStorageAccess) {
+            searchingStorage = false
+            return@LaunchedEffect
+        }
+        val rootPath = currentPath ?: return@LaunchedEffect
+        searchingStorage = true
+        unreadable = false
+        entries = emptyList()
+        val channel = kotlinx.coroutines.channels.Channel<List<UploadPickerSearchHit>>(
+            kotlinx.coroutines.channels.Channel.UNLIMITED
+        )
+        val producer = launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                searchUploadPickerStorage(
+                    root = File(rootPath),
+                    showHiddenFiles = showHiddenFiles,
+                    matches = { file ->
+                        val entry = UploadPickerEntry(
+                            file = file,
+                            isDirectory = file.isDirectory,
+                            size = if (file.isFile) file.length().coerceAtLeast(0L) else 0L,
+                            modified = file.lastModified()
+                        )
+                        matchesUploadPickerFilter(entry, filter) &&
+                            (search.isBlank() || file.name.contains(search.trim(), ignoreCase = true))
+                    },
+                    isCancelled = { !isActive },
+                    onBatch = { batch -> channel.trySend(batch) }
+                )
+            } finally {
+                channel.close()
+            }
+        }
+        for (batch in channel) {
+            val newEntries = batch.map { hit ->
+                UploadPickerEntry(
+                    file = hit.file,
+                    isDirectory = hit.file.isDirectory,
+                    size = if (hit.file.isFile) hit.file.length().coerceAtLeast(0L) else 0L,
+                    modified = hit.file.lastModified(),
+                    parentPathLabel = hit.parentPath
+                )
+            }
+            entries = (entries + newEntries).sortedWith(uploadPickerComparator(sort, descending))
+        }
+        producer.join()
+        searchingStorage = false
     }
 
     val allVisibleSelected = entries.isNotEmpty() && entries.all { it.file.absolutePath in selectedPaths }
@@ -547,7 +620,37 @@ fun AndroidUploadPickerDialog(
                         }
                     }
 
+                    if (searchingStorage && entries.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp))
+                            Text(
+                                "Searching entire storage…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
                     when {
+                        searchingStorage && entries.isEmpty() -> Box(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator()
+                                Text(
+                                    "Searching entire storage…",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                         loading -> Box(
                             modifier = Modifier.fillMaxWidth().weight(1f),
                             contentAlignment = Alignment.Center
@@ -762,6 +865,7 @@ private fun UploadPickerListItem(
                     }
                     if (entry.modified > 0L) append(" · ").append(formatUploadDate(entry.modified))
                     if (!entry.isDirectory) append(" · ").append(entry.file.extension.ifBlank { "file" }.uppercase())
+                    entry.parentPathLabel?.let { append(" · ").append(it) }
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -829,6 +933,15 @@ private fun UploadPickerGridItem(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            entry.parentPathLabel?.let { label ->
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
