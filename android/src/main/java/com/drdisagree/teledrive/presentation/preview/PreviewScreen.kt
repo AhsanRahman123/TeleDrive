@@ -583,6 +583,24 @@ fun PreviewScreen(
                 )
             }
 
+            // vc208 NAV: in-viewer Previous/Next side arrows over the
+            // pager, wired to the SAME stepViewerPage action as the header
+            // < > pair (viewerStepTarget, linear, no wrap — NOT the media
+            // player's shuffle/repeat skip callbacks the pages receive).
+            // Visibility is chromeShown itself, the state the TopAppBar
+            // below already follows: image/video pages show and hide the
+            // arrows with their tap-to-toggle chrome, every other page
+            // type keeps its chrome (and so its arrows) on screen, and PiP
+            // hides both. Composed only while visible (ViewerSideArrows),
+            // so a hidden arrow can never eat a zoom or pan gesture.
+            ViewerSideArrows(
+                visible = chromeShown,
+                hasPrevious = viewerHasPreviousFile(pagerState.currentPage),
+                hasNext = viewerHasNextFile(pagerState.currentPage, state.files.size),
+                onPrevious = { stepViewerPage(-1) },
+                onNext = { stepViewerPage(1) }
+            )
+
             AnimatedVisibility(
                 visible = chromeShown,
                 enter = slideInVertically { height -> -height } + fadeIn(),
@@ -1685,6 +1703,28 @@ private fun ArchiveEntryPreviewOverlay(
                 }
             }
         }
+        // vc208 NAV: in-viewer Previous/Next side arrows over the overlay
+        // pager, stepping through the SAME onPageSelected path the header
+        // < > pair and a settled swipe use (viewerStepTarget, linear, no
+        // wrap). Visibility follows the header's own rule —
+        // archiveOverlayHeaderVisible: media entries show/hide the arrows
+        // with overlayControlsVisible, every other entry keeps them
+        // always. That is what gives PDF entries working arrows at last:
+        // a PDF entry's header never hides, so its arrows are always
+        // composed while it is settled, and because they are small edge
+        // targets composed only while visible, they never consume the
+        // PDF page's own pan/pinch gestures.
+        ViewerSideArrows(
+            visible = archiveOverlayHeaderVisible(preview, overlayControlsVisible),
+            hasPrevious = viewerHasPreviousFile(pagerPosition),
+            hasNext = viewerHasNextFile(pagerPosition, pagerCount),
+            onPrevious = {
+                viewerStepTarget(pagerPosition, pagerCount, -1)?.let(onPageSelected)
+            },
+            onNext = {
+                viewerStepTarget(pagerPosition, pagerCount, 1)?.let(onPageSelected)
+            }
+        )
         // vc208: HTML text entries get the zoom buttons too (before this
         // they were excluded — the WebView had no zoom at all); non-HTML
         // text entries keep the exact buttons they already had.

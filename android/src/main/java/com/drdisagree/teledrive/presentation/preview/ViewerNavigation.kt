@@ -90,6 +90,27 @@ fun archivePagerUserScrollEnabled(preview: ArchiveEntryPreview): Boolean =
     !(preview is ArchiveEntryPreview.Text && preview.isHtml)
 
 /**
+ * vc208 NAV — whether the viewer's in-content Previous/Next side arrows
+ * (ViewerSideArrows) show. Pranto's rule (2026-12-05): the arrows are part
+ * of the viewer's chrome, not a separate layer — one tap shows them
+ * together with the surface's other controls, one tap hides them. So the
+ * arrows' visibility IS the calling surface's own controls/chrome
+ * visibility, passed through unchanged: the Files pager passes its
+ * chromeShown (chromeVisible, or always-on for non-immersive pages, and
+ * never in PiP), the in-zip overlay passes archiveOverlayHeaderVisible for
+ * its settled entry (overlayControlsVisible on media entries, always-on
+ * for the rest — so a PDF entry, whose header never hides, always offers
+ * its arrows). There is deliberately no second state and no auto-hide
+ * timer of their own: whatever state drives the surface's header/controls
+ * drives the arrows, so the two can never disagree.
+ *
+ * Composition contract (enforced in ViewerSideArrows): when this returns
+ * false the arrows are not composed at all — hidden arrows take no
+ * touches and cannot interfere with zoom/pan gestures.
+ */
+fun sideArrowsVisible(controlsVisible: Boolean): Boolean = controlsVisible
+
+/**
  * A7 (text viewers) — the scale a pinch settles into when the gesture ends.
  * During the gesture only a transient graphicsLayer transform changes (see
  * PreviewPage), so no text is re-measured per frame; on release the gesture's
