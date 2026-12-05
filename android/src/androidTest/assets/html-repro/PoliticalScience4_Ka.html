@@ -1,0 +1,666 @@
+<!doctype html>
+<html lang="bn">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="light" />
+<link rel="icon" href="data:," />
+<title>রাষ্ট্রবিজ্ঞান ৪র্থ পত্র — ক-বিভাগ</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<style>
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: #F6F4EE; color: #21302A; font-family: "Hind Siliguri", "Noto Sans Bengali", system-ui, sans-serif; font-size: 17px; line-height: 1.8; -webkit-text-size-adjust: 100%; }
+header { background: #F6F4EE; border-bottom: 1px solid #E7E0CF; padding: 12px 16px 4px; }
+.stickybar { position: sticky; top: 0; z-index: 20; background: rgba(246,244,238,.93); backdrop-filter: blur(10px); border-bottom: 1px solid #E7E0CF; padding: 7px 16px 8px; }
+header h1 { margin: 0; font-size: 19px; font-weight: 800; color: #26221C; line-height: 1.5; }
+header .sub { font-size: 12.5px; color: #8A7D6B; margin-top: 0; }
+.bar { height: 6px; background: #CFE8D8; border-radius: 99px; margin-top: 7px; overflow: hidden; }
+.bar > i { display: block; height: 100%; width: 0; background: linear-gradient(90deg,#1E7A46,#35A45B); border-radius: 99px; transition: width .35s; }
+.pmeta { display: flex; justify-content: space-between; font-size: 12px; color: #8A7D6B; margin-top: 5px; }
+.tools { display: flex; gap: 8px; margin-top: 8px; }
+.tools button { padding: 10px 13px; border: 1px solid #E7E0CF; border-radius: 99px; background: #fff; color: #1E7A46; font-family: inherit; font-size: 13.5px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+@media (max-width: 480px) { header h1 { font-size: 16.5px; } .tools button { padding: 10px 10px; font-size: 12.5px; } }
+.jumpnav { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; margin-top: 8px; padding-bottom: 1px; }
+.jumpnav::-webkit-scrollbar { display: none; }
+.secnav-btn { flex: 0 0 auto; padding: 2px 13px; min-height: 29px; border: 1px solid #1E7A46; border-radius: 99px; background: #fff; color: #14532D; font: inherit; font-weight: 700; font-size: 13px; cursor: pointer; white-space: nowrap; }
+main { max-width: 860px; margin: 0 auto; padding: 14px 14px 48px; }
+.note { background: #EAF6EE; border: 1px solid #BFE3CC; border-radius: 16px; padding: 12px 15px; font-size: 14.5px; line-height: 1.7; margin: 6px 0 4px; color: #2C4A38; }
+.sec-head { display: flex; align-items: center; gap: 12px; margin: 20px 0 4px; padding: 13px 15px; border-radius: 16px; scroll-margin-top: 110px; background: #14532D; }
+.sec-head h2 { font-size: 21px; margin: 0; line-height: 1.6; color: #fff; }
+.sec-head .sec-text { flex: 1; min-width: 160px; }
+.sec-head .sub { display: block; font-size: 13.5px; margin-top: 1px; color: #CFE8D6; }
+.sec-letter { flex: 0 0 auto; width: 44px; height: 44px; border-radius: 13px; display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 800; background: #F6F4EE; color: #14532D; }
+.sec-count { flex: 0 0 auto; border-radius: 99px; padding: 4px 12px; font-weight: 700; font-size: 14px; white-space: nowrap; background: #1E7A46; color: #fff; }
+.noresult { display: none; background: #fff; border-radius: 16px; padding: 22px; text-align: center; color: #5A6B62; margin-top: 18px; }
+footer { text-align: center; color: #5A6B62; font-size: 14px; padding: 10px 16px 34px; }
+@media (max-width: 560px) { body { font-size: 16px; } .sec-head { padding: 11px 13px; } .sec-head h2 { font-size: 18.5px; } .sec-letter { width: 40px; height: 40px; font-size: 22px; } }
+.card { background: #fff; border-radius: 20px; padding: 22px 20px 18px; margin: 20px 0; box-shadow: 0 2px 10px rgba(30,60,40,.08); transition: opacity .3s ease; }
+.card.imp { border-left: 7px solid #E3A008; }
+.card.done { opacity: .5; }
+.cardhead { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
+.badge { flex: 0 0 auto; min-width: 42px; height: 42px; padding: 0 8px; background: #1E7A46; color: #fff; border-radius: 13px; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 17px; }
+.qwrap { flex: 1; min-width: 0; }
+.q { font-size: 18.5px; font-weight: 700; margin: 4px 0; line-height: 1.7; color: #1B2A22; }
+.tagrow { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.tag { background: #EAF6EE; color: #14532D; border-radius: 99px; padding: 2px 10px; font-size: 13.5px; font-weight: 600; }
+.imp-label { color: #B57E00; font-weight: 700; font-size: 14px; }
+.mul { background: #FBFAF5; border: 1px solid #E9E5D8; border-radius: 12px; padding: 14px 16px; margin-top: 14px; line-height: 1.85; }
+.mul .lbl, .buj .lbl { display: block; font-size: 13px; font-weight: 700; letter-spacing: .02em; margin-bottom: 5px; }
+.mul .lbl { color: #1E7A46; }
+.mul p { margin: 0; }
+.buj { background: #FFF3C4; border-left: 5px solid #E3A008; border-radius: 10px; padding: 14px 16px; margin-top: 10px; line-height: 1.85; }
+.buj .lbl { color: #8A6100; }
+.buj p { margin: 0; }
+.tickrow { display: flex; align-items: center; gap: 10px; margin-top: 14px; padding: 10px 4px 2px; border-top: 1px dashed #DDD8C8; font-weight: 600; color: #14532D; cursor: pointer; min-height: 44px; user-select: none; }
+.tickrow input[type="checkbox"] { width: 24px; height: 24px; accent-color: #1E7A46; flex: 0 0 auto; cursor: pointer; }
+@media (max-width: 560px) { .q { font-size: 17.5px; } .card { padding: 18px 16px 15px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>রাষ্ট্রবিজ্ঞান ৪র্থ পত্র — বাংলাদেশের রাজনৈতিক অর্থনীতি</h1>
+  <div class="sub">ডিগ্রি ২য় বর্ষ · বিষয় কোড: ১২১৯০৩ · ক-বিভাগ · প্রতিটা উত্তরের নিচে সহজ ব্যাখ্যা</div>
+  <div class="tools">
+    <button id="btn-imp" type="button">★ গুরুত্বপূর্ণ</button>
+    <button id="btn-all" type="button">সব</button>
+  </div>
+</header>
+<div class="stickybar">
+  <div class="bar"><i id="pfill"></i></div>
+  <div class="pmeta"><span id="pcount">০ / ৮৭ পড়া শেষ</span><span>টিক দিলে অগ্রগতি সেভ থাকবে</span></div>
+  <nav class="jumpnav" aria-label="বিভাগ অনুযায়ী যান">
+    <button class="secnav-btn" type="button" data-goto="sec-ka">ক</button>
+  </nav>
+</div>
+<main>
+  <div class="note">সব ৮৭টা প্রশ্নই তোমার পাঠানো ছবি থেকে দুবার করে মিলিয়ে তোলা — মূল উত্তরে বইয়ের লেখা হুবহু আছে, বইয়ের ছাপার ভুলও বদলাইনি (যেমন ৪৩ নম্বরে 'Gendar')। শুধু দুই জায়গায় বইয়ের ছাপাতেই tag অদ্ভুত ছিল — ৫১ নম্বরে 'জা' ছাড়াই '.বি.' ছাপা, আর ৮৪ নম্বরে '(ডিগ্রি)' ছাড়াই শুধু [জা.বি. ২০১৫] — তুমি close-up পাঠানোর পর দুটোই নিশ্চিত হয়ে ওই card-এ লিখে দিয়েছি, বানিয়ে কিছু যোগ করিনি। ★ ৯৯% = বইয়ে ৯৯% mark দেওয়া প্রশ্ন, মোট ৪৬টা।</div>
+  <div class="sec-head" data-part="ka" id="sec-ka">
+    <span class="sec-letter">ক</span>
+    <div class="sec-text">
+      <h2>ক-বিভাগ — অতি সংক্ষিপ্ত প্রশ্নোত্তর</h2>
+      <span class="sub">এক লাইনের উত্তর · এগুলো নিশ্চিত নম্বর, আগে মুখস্থ করুন</span>
+    </div>
+    <span class="sec-count">৮৭টি প্রশ্ন</span>
+  </div>
+  <section data-part="ka">
+<article class="card imp" id="ka-1" data-imp="1">
+  <div class="cardhead"><span class="badge">১</span><div class="qwrap"><p class="q">রাজনৈতিক অর্থনীতির জনক কে?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১২, ২০১৬, ২০২১ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>রাজনৈতিক অর্থনীতির জনক <b>এডাম স্মিথ (Adam Smith)</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>এই পুরো বিষয়টার প্রথম নামটাই এটা — জনক মানেই যিনি শুরু করলেন। এডাম স্মিথ নামটা ০৩ নম্বরের বইয়ের সঙ্গেও জোড়া, একসঙ্গে মনে রাখো।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-1" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-2" data-imp="1">
+  <div class="cardhead"><span class="badge">২</span><div class="qwrap"><p class="q">&#x27;রাজনৈতিক অর্থনীতি&#x27; শব্দটি প্রথম কে ব্যবহার করেন?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১১, ২০১৫ (অনার্স); ২০১৬, ২০১৮, ২০২২ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>ফরাসি অর্থনীতিবিদ <b>এন্টনিক ডি. মনটেরোসিটিন</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>জনক এডাম স্মিথ, কিন্তু শব্দটা প্রথম ব্যবহার করেন একজন ফরাসি অর্থনীতিবিদ — এই পার্থক্যটাই পরীক্ষায় ধরতে চায়। নামটা ভেঙে পড়ো: এন্টনিক ডি. মনটেরোসিটিন।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-2" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-3" data-imp="1">
+  <div class="cardhead"><span class="badge">৩</span><div class="qwrap"><p class="q">&#x27;The Wealth of Nations&#x27; গ্রন্থের লেখক কে?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১১, ২০১৩ (অনার্স); ২০১৫, ২০১৬, ২০১৯, ২০২২ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>'The Wealth of Nations' গ্রন্থের লেখক <b>এডাম স্মিথ (Adam Smith)</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>Wealth মানে সম্পদ — জাতির সম্পদ নিয়ে বই, লেখক সেই জনক এডাম স্মিথই। ০১ আর ০৩ একই উত্তর, দুটো একসঙ্গে বাঁধা।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-3" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-4" data-imp="0">
+  <div class="cardhead"><span class="badge">৪</span><div class="qwrap"><p class="q">“Political economy deals with the nature and causes of wealth of states.”— উক্তিটি কার?</p><div class="tagrow"><span class="tag">২০২৪ সালে যা এসেছিল · জা.বি. ২০২৪ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>“Political economy deals with the nature and causes of wealth of states.”— উক্তিটি <b>এডাম স্মিথ (Adam Smith)</b>-এর।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>উক্তিটায় wealth of states — জাতির সম্পদের কথা, আর সম্পদের বই (০৩) যার, উক্তিটাও তারই — এডাম স্মিথ। এইটা ২০২৪ সালে এসেছিল।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-4" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-5" data-imp="1">
+  <div class="cardhead"><span class="badge">৫</span><div class="qwrap"><p class="q">&#x27;The Economic Basis of Politics&#x27;-গ্রন্থটির রচয়িতা কে?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৪, ২০১৬, ২০২৩ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>চার্লস এ-বিয়ার্ড</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>বইয়ের নামে Politics আছে, কিন্তু লেখক এডাম স্মিথ নন — চার্লস এ-বিয়ার্ড। বইয়ে নামটা &#x27;Poliitcs&#x27; বানানে ছাপা ছিল, সেটা বইয়ের ছাপা; সঠিক বানান Politics।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-5" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-6" data-imp="0">
+  <div class="cardhead"><span class="badge">৬</span><div class="qwrap"><p class="q">উৎপাদনের প্রধান উপাদানগুলো কী কী?</p><div class="tagrow"><span class="tag">জা.বি. ২০১৮, ২০২২ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>ভূমি, শ্রম, মূলধন ও সংগঠন</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>চারটা উপাদান, ক্রমটা মনে রাখো — ভূমি (জায়গা), শ্রম (মানুষের কাজ), মূলধন (টাকা/যন্ত্র), সংগঠন (যিনি সব মিলিয়ে চালান)। মোট ৪টা।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-6" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-7" data-imp="0">
+  <div class="cardhead"><span class="badge">৭</span><div class="qwrap"><p class="q">উৎপাদনের প্রধান উপাদান কী?</p><div class="tagrow"><span class="tag">জা.বি. ২০১৫ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>উৎপাদনের প্রধান উপাদান হলো <b>ভূমি</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>০৬-তে চারটার list, আর ০৭-তে তার মধ্যে প্রধান একটা — ভূমি। ভূমি ছাড়া বাকি তিনটা দাঁড়ানোর জায়গাই পায় না, তাই এটাই প্রধান।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-7" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-8" data-imp="1">
+  <div class="cardhead"><span class="badge">৮</span><div class="qwrap"><p class="q">“অর্থনীতি রাজনীতিকে নিয়ন্ত্রণ করে”—কার উক্তি?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৮ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>এইচ, জে, লাস্কি</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>নামটা initials দিয়ে মনে রাখো — এইচ, জে, লাস্কি। উক্তির ভাব: টাকা-অর্থনীতিই রাজনীতিকে চালায়, উল্টোটা নয়।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-8" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-9" data-imp="1">
+  <div class="cardhead"><span class="badge">৯</span><div class="qwrap"><p class="q">&#x27;Political Power always follows Economic Power&#x27; উক্তিটি কার?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১১, ২০১৫, ২০১৭, ২০১৯ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>উক্তিটি <b>হ্যারিংটনের</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>Power দুটো — Political আর Economic। কথাটা: রাজনৈতিক ক্ষমতা সবসময় অর্থনৈতিক ক্ষমতার পেছন পেছন যায়। বলেছেন হ্যারিংটন। ০৮-এর লাস্কির সঙ্গে গুলিয়ে ফেলো না।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-9" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-10" data-imp="1">
+  <div class="cardhead"><span class="badge">১০</span><div class="qwrap"><p class="q">কল্যাণমূলক রাষ্ট্র কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০২১ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>জনগণের সর্বনিম্ন প্রয়োজন মেটাতে <b>খাদ্য, বস্ত্র, বাসস্থান, স্বাস্থ্যরক্ষা, শিক্ষা</b> প্রভৃতি মৌলিক চাহিদা পূরণ করার পাশাপাশি <b>ব্যক্তিত্ব বিকাশের পরিবেশ</b> সৃষ্টির কাজে যে রাষ্ট্র নিয়োজিত থাকে তাই হলো <b>কল্যাণমূলক রাষ্ট্র</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>কল্যাণ মানে মানুষের ভালো। যে রাষ্ট্র শুধু শাসন করে না, মানুষের ৫টা মৌলিক চাহিদা (খাদ্য, বস্ত্র, বাসস্থান, স্বাস্থ্য, শিক্ষা) মেটায় আর বেড়ে ওঠার পরিবেশ দেয় — সেটাই কল্যাণমূলক রাষ্ট্র।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-10" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-11" data-imp="0">
+  <div class="cardhead"><span class="badge">১১</span><div class="qwrap"><p class="q">&#x27;Development Planning in Bangladesh&#x27; এবং &#x27;Development Strategy of Bangladesh&#x27; গ্রন্থ দু&#x27;টির লেখক কে?</p><div class="tagrow"><span class="tag">জা.বি. ২০১৩ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>আতিউর রহমান এবং এম. কে. আলমগীর</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>দুটো বই, দুজন লেখক — আতিউর রহমান + এম. কে. আলমগীর। দুটো বইয়ের নামেই Bangladesh আছে, লেখক দুজনকে জোড়া হিসেবে মনে রাখো।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-11" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-12" data-imp="1">
+  <div class="cardhead"><span class="badge">১২</span><div class="qwrap"><p class="q">পুঁজিবাদ কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১১, ২০১৭ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>পুঁজিবাদ এমন এক ধরনের অর্থব্যবস্থা যাতে দেশের সকল উৎপাদনের উপাদানের ওপর <b>ব্যক্তিমালিকানা</b> বজায় থাকে এবং উৎপাদন কার্যক্রম পরিচালিত হয় <b>মুনাফা লাভের উদ্দেশ্যে</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>দুটো মূল শব্দ — ব্যক্তিমালিকানা (সরকারের নয়, ব্যক্তির) আর মুনাফা (লাভের জন্য উৎপাদন)। এই দুটো থাকলেই পুঁজিবাদ। ১৬ নম্বর সমাজতন্ত্র এর ঠিক উল্টো।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-12" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-13" data-imp="1">
+  <div class="cardhead"><span class="badge">১৩</span><div class="qwrap"><p class="q">বাংলাদেশে কোন ধরনের অর্থব্যবস্থা চালু আছে?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০২১, ২০২৩ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>বাংলাদেশে <b>মিশ্র অর্থব্যবস্থা</b> চালু রয়েছে।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>মিশ্র মানে মেশানো — সরকারি আর বেসরকারি দুটোই আছে। বাংলাদেশের উত্তর সবসময় এইটাই। ২০ নম্বরে এর সংজ্ঞা আছে।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-13" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-14" data-imp="1">
+  <div class="cardhead"><span class="badge">১৪</span><div class="qwrap"><p class="q">পুঁজিবাদী সমাজের প্রথম বৈশিষ্ট্য কোনটি?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৮, ২০২২ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>সম্পদের ব্যক্তিগত মালিকানা</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>প্রথম মানে সবার আগে যেটা — সম্পদ ব্যক্তির নিজের হবে। ১২ নম্বরের সংজ্ঞার প্রথম কথাটাই এখানে উত্তর।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-14" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-15" data-imp="1">
+  <div class="cardhead"><span class="badge">১৫</span><div class="qwrap"><p class="q">ভোক্তার স্বাধীনতা কোন অর্থনীতিতে বিদ্যমান?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০২৩ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>ভোক্তার স্বাধীনতা <b>পুঁজিবাদী বা ধনতান্ত্রিক</b> অর্থনীতিতে বিদ্যমান।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>ভোক্তা মানে যিনি কিনে খায়/ব্যবহার করে। সে নিজের ইচ্ছেমতো কিনতে পারবে — এই স্বাধীনতা পুঁজিবাদেই থাকে। পুঁজিবাদ আর ধনতন্ত্র একই জিনিসের দুই নাম।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-15" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-16" data-imp="0">
+  <div class="cardhead"><span class="badge">১৬</span><div class="qwrap"><p class="q">সমাজতন্ত্র কী?</p><div class="tagrow"></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>যে অর্থব্যবস্থায় <b>উৎপাদন ও বণ্টনের সকল উৎস রাষ্ট্রের নিয়ন্ত্রণে</b> এনে অর্থনৈতিক সুযোগ সুবিধার <b>সুষম বণ্টন</b> করা হয় তাকে <b>সমাজতন্ত্র</b> বলে।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>পুঁজিবাদের (১২) ঠিক উল্টো — এখানে ব্যক্তি নয়, সবকিছুর নিয়ন্ত্রণ রাষ্ট্রের হাতে, আর লক্ষ্য হলো সুযোগ সবার মধ্যে সমানভাবে ভাগ করা (সুষম বণ্টন)।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-16" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-17" data-imp="1">
+  <div class="cardhead"><span class="badge">১৭</span><div class="qwrap"><p class="q">বৈজ্ঞানিক সমাজতন্ত্রের জনক কে?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১১, ২০১৩, ২০১৫, ২০১৬, ২০১৭, ২০১৯, ২০২১, ২০২৩ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>বৈজ্ঞানিক সমাজতন্ত্রের জনক <b>কার্ল মার্কস (Karl Marx)</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>সমাজতন্ত্রের সঙ্গে মার্কসের নাম বাঁধা। &#x27;বৈজ্ঞানিক&#x27; শব্দটা দেখলেই উত্তর কার্ল মার্কস। ১৯ নম্বর উক্তিটাও তাঁরই।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-17" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-18" data-imp="1">
+  <div class="cardhead"><span class="badge">১৮</span><div class="qwrap"><p class="q">সমাজতন্ত্রে মূল মালিকানা কার থাকে?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০২৩ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>সমাজতন্ত্রে মূল মালিকানা থাকে <b>সমাজ বা রাষ্ট্রের</b> হাতে।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>১৬ নম্বরের সংজ্ঞা থেকেই উত্তর — সমাজতন্ত্রে মালিক ব্যক্তি নয়, সমাজ/রাষ্ট্র। পুঁজিবাদে ব্যক্তি, সমাজতন্ত্রে রাষ্ট্র — এই জোড়াটা মনে রাখলেই দুটোই পারবে।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-18" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-19" data-imp="1">
+  <div class="cardhead"><span class="badge">১৯</span><div class="qwrap"><p class="q">“রাষ্ট্র শ্রেণি শোষণের হাতিয়ার” –উক্তিটি কার?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১২ (অনার্স); ২০১৫, ২০২৩ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>“রাষ্ট্র শোষণের হাতিয়ার” – উক্তিটি <b>কার্ল মার্কসের</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>শোষণ শব্দটা দেখলেই মার্কস। তাঁর মতে রাষ্ট্র ধনী শ্রেণির হাতে গরিবকে শোষণের যন্ত্র। বইয়ের উত্তরে উদ্ধৃতিটা &#x27;রাষ্ট্র শোষণের হাতিয়ার&#x27; এভাবে ছাপা — যেমন আছে তেমনই রাখা হলো।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-19" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-20" data-imp="0">
+  <div class="cardhead"><span class="badge">২০</span><div class="qwrap"><p class="q">মিশ্র অর্থনীতি কী?</p><div class="tagrow"><span class="tag">জা.বি. ২০১৩ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>যে অর্থনৈতিক ব্যবস্থায় <b>রাষ্ট্রীয় মালিকানা ও বেসরকারি মালিকানা পাশাপাশি</b> অবস্থান করে, তাকে <b>মিশ্র অর্থনীতি/মিশ্র অর্থনৈতিক ব্যবস্থা</b> বলে।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>মিশ্র = পুঁজিবাদ (ব্যক্তি) + সমাজতন্ত্র (রাষ্ট্র) দুটোর মিশেল। দুই ধরনের মালিকানা পাশাপাশি থাকলেই মিশ্র অর্থনীতি। বাংলাদেশে এটাই চালু (১৩)।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-20" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-21" data-imp="0">
+  <div class="cardhead"><span class="badge">২১</span><div class="qwrap"><p class="q">মিশ্র অর্থনীতির দু&#x27;টি বৈশিষ্ট্য লিখ।</p><div class="tagrow"><span class="tag">২০২৪ সালে যা এসেছিল · জা.বি. ২০১৫, ২০২০, ২০২২, ২০২৪ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>ব্যক্তিগত মালিকানা, সরকারি মালিকানা, স্বয়ংক্রিয় মূল্য ব্যবস্থা</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>প্রশ্নে দু&#x27;টি চাইলেও বইয়ে তিনটি দেওয়া — তিনটাই লিখে দেবে, ক্ষতি নেই। মনে রাখো: ব্যক্তিগত + সরকারি মালিকানা (দুই মালিকানাই আছে বলেই মিশ্র), আর দাম নিজে নিজে ঠিক হওয়া (স্বয়ংক্রিয় মূল্য ব্যবস্থা)। ২০২৪ সালে এসেছিল।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-21" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-22" data-imp="1">
+  <div class="cardhead"><span class="badge">২২</span><div class="qwrap"><p class="q">মধ্যবর্তী শাসনব্যবস্থা কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৮, ২০২০ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>ইন্টারমিডিয়েট রেজিম</b> বা মধ্যবর্তী শাসনব্যবস্থা বলতে এমন এক রাজনৈতিক ব্যবস্থাকে বোঝায় যা <b>মধ্যবিত্ত ও নিম্নবিত্ত শ্রেণির রাজনীতিবিদ দ্বারা পরিচালিত</b> শাসনব্যবস্থা।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>ইংরেজি নামটা মনে রাখো — Intermediate Regime। চালায় কারা? বড়লোক বা একদম উপরতলা নয় — মধ্যবিত্ত ও নিম্নবিত্ত শ্রেণি থেকে ওঠা রাজনীতিবিদরা।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-22" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-23" data-imp="0">
+  <div class="cardhead"><span class="badge">২৩</span><div class="qwrap"><p class="q">মুক্তবাজার অর্থনীতি কী?</p><div class="tagrow"><span class="tag">জা.বি. ২০১৮ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>যে অর্থনীতিতে <b>উৎপাদন ও ভোগের স্বাধীনতার</b> নিশ্চয়তা প্রদান করা হয় তাকে <b>মুক্তবাজার অর্থনীতি</b> বলে।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>মুক্ত মানে খোলা/স্বাধীন — কে কী বানাবে আর কে কী কিনবে, তাতে সরকার বাধা দেয় না। স্বাধীনতা শব্দটাই চাবি।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-23" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-24" data-imp="1">
+  <div class="cardhead"><span class="badge">২৪</span><div class="qwrap"><p class="q">মুক্তবাজার অর্থনীতির তিনটি বৈশিষ্ট্য লিখ।</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৭, ২০১৯ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>ব্যক্তিগত সম্পত্তি, অবাধ বাণিজ্য ও উদ্যোগের স্বাধীনতা</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>তিনটা — নিজের সম্পত্তি, বাধাহীন বাণিজ্য (অবাধ), আর নিজে উদ্যোগ নেওয়ার স্বাধীনতা। সবগুলোতেই &#x27;স্বাধীন/নিজের&#x27; ভাবটা আছে, সেটাই মুক্তবাজার।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-24" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-25" data-imp="0">
+  <div class="cardhead"><span class="badge">২৫</span><div class="qwrap"><p class="q">অর্থনৈতিক উন্নয়নের সূচক কী?</p><div class="tagrow"><span class="tag">২০২৪ সালে যা এসেছিল · জা.বি. ২০১১, ২০২০, ২০২৪ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>অর্থনৈতিক উন্নয়নের সূচকসমূহ হলো– <b>১. প্রকৃত জাতীয় আয়, ২. প্রকৃত মাথাপিছু আয়, ৩. আর্থিক কল্যাণ ও ৪. মানব উন্নয়ন সূচক</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>সূচক মানে যা দেখে মাপা যায় দেশ এগোচ্ছে কিনা। চারটা — জাতীয় আয়, মাথাপিছু আয়, আর্থিক কল্যাণ, মানব উন্নয়ন সূচক। প্রথম দুটোতে &#x27;প্রকৃত&#x27; শব্দটা ভুলো না। ২০২৪ সালে এসেছিল।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-25" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-26" data-imp="1">
+  <div class="cardhead"><span class="badge">২৬</span><div class="qwrap"><p class="q">বাংলাদেশে প্রথম পঞ্চবার্ষিকী পরিকল্পনা প্রণীত হয় কখন?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০২০ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>বাংলাদেশে প্রথম পঞ্চবার্ষিকী পরিকল্পনা প্রণীত হয় <b>১৯৭৩ সালে</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>পঞ্চবার্ষিকী মানে ৫ বছরের পরিকল্পনা। স্বাধীনতার (১৯৭১) দুই বছর পর, ১৯৭৩ — প্রথম পরিকল্পনা। ৬৩ নম্বরে পঞ্চমটার মেয়াদ আছে, গুলিয়ো না।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-26" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-27" data-imp="1">
+  <div class="cardhead"><span class="badge">২৭</span><div class="qwrap"><p class="q">অর্থনৈতিক উন্নয়নের তিনটি পূর্বশর্ত উল্লেখ কর।</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১২, ২০১৪, ২০১৬ (অনার্স); ২০১৮, ২০২১ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>উন্নত অর্থনৈতিক অবকাঠামো, প্রাকৃতিক সম্পদ, দক্ষ জনশক্তি</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>পূর্বশর্ত মানে আগে থেকে যা লাগবেই। তিনটা — অবকাঠামো (রাস্তা, বিদ্যুৎ জাতীয়), প্রাকৃতিক সম্পদ, আর কাজ জানা মানুষ (দক্ষ জনশক্তি)।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-27" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-28" data-imp="0">
+  <div class="cardhead"><span class="badge">২৮</span><div class="qwrap"><p class="q">অর্থনৈতিক প্রবৃদ্ধি বলতে কী বুঝ?</p><div class="tagrow"></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>অর্থনৈতিক প্রবৃদ্ধি বলতে <b>আর্থসামাজিক কাঠামোর পরিবর্তন ছাড়াই</b> দেশের <b>প্রকৃত জাতীয় আয় ও মাথাপিছু আয়ের বৃদ্ধি</b> এবং তার ফলে জনগণের জীবনযাত্রার মানের বৃদ্ধিকে বোঝায়।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>চাবি কথা — কাঠামো বদলায় না, শুধু আয় বাড়ে। উন্নয়ন হলে কাঠামোসহ বদলায়, প্রবৃদ্ধিতে শুধু সংখ্যা বাড়ে — এই পার্থক্যটাই আসল পয়েন্ট।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-28" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-29" data-imp="1">
+  <div class="cardhead"><span class="badge">২৯</span><div class="qwrap"><p class="q">সরকারি আয়ের দু&#x27;টি প্রধান উৎস উল্লেখ কর।</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০২০ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>সরকারি আয়ের দু'টি প্রধান উৎস হলো– <b>১. আয়কর, ২. মূল্য সংযোজন কর ও ৩. আবগারি শুল্ক</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>প্রশ্নে দু&#x27;টি, বইয়ে তিনটি দেওয়া — তিনটাই লিখবে। তিনটাই করের নাম: আয়কর, মূল্য সংযোজন কর (VAT), আবগারি শুল্ক। ৩০, ৩১, ৩৫ — পরের তিনটা প্রশ্ন এই list থেকেই এসেছে।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-29" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-30" data-imp="1">
+  <div class="cardhead"><span class="badge">৩০</span><div class="qwrap"><p class="q">সরকারি আয়ের উৎস কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১২, ২০১৫, ২০২৩ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>সরকারি আয়ের প্রধান উৎস হলো <b>রাজস্ব কর</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>এক কথায় — রাজস্ব কর। সরকারের ঘরে টাকা আসার প্রধান রাস্তা কর। ২৯-এর list-এর সবগুলোই এই রাজস্ব করের অংশ।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-30" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-31" data-imp="0">
+  <div class="cardhead"><span class="badge">৩১</span><div class="qwrap"><p class="q">আবগারি শুল্ক কী?</p><div class="tagrow"><span class="tag">জা.বি. ২০১১, ২০১৩, ২০১৬</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>দেশের <b>অভ্যন্তরে উৎপাদিত ও ব্যবহৃত</b> দ্রব্যের ওপর আরোপিত করকে <b>আবগারি শুল্ক</b> বলে।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>আবগারি = দেশের ভিতরে তৈরি আর ভিতরেই ব্যবহার হওয়া জিনিসের ওপর কর। বাইরে থেকে আনা জিনিসের কর (আমদানি শুল্ক) এর থেকে আলাদা — &#x27;অভ্যন্তরে&#x27; শব্দটাই চাবি।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-31" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-32" data-imp="1">
+  <div class="cardhead"><span class="badge">৩২</span><div class="qwrap"><p class="q">বাজেট কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১১, ২০১৪, ২০১৬, ২০১৯ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>একটি দেশের কোনো নির্দিষ্ট সময়ে, সাধারণত <b>১ বছরে</b> সরকারের <b>সম্ভাব্য আয়-ব্যয়ের হিসাব-নিকাশকে</b> বাজেট বলে।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>বাজেট মানে আগাম হিসাব — এই বছরে সরকার কত আয় করবে আর কত খরচ করবে, তার পরিকল্পনা। &#x27;সম্ভাব্য&#x27; শব্দটা রাখবে, কারণ এটা আগাম অনুমান।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-32" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-33" data-imp="0">
+  <div class="cardhead"><span class="badge">৩৩</span><div class="qwrap"><p class="q">ঘাটতি বাজেট কী?</p><div class="tagrow"></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>যে বাজেটে সম্ভাব্য <b>ব্যয়ের পরিমাণ যদি আয়ের পরিমাণ অপেক্ষা বেশি</b> হয় তাকে <b>ঘাটতি বাজেট</b> বলে।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>ঘাটতি মানে কম পড়া। আয়ের চেয়ে খরচ বেশি হলেই ঘাটতি বাজেট। নিজের পকেটের হিসাবের মতো — আয় ১০০, খরচ ১২০ হলে ২০ ঘাটতি।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-33" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-34" data-imp="1">
+  <div class="cardhead"><span class="badge">৩৪</span><div class="qwrap"><p class="q">বাংলাদেশে কোন সময়কালকে অর্থবছর হিসেবে গণ্য করা হয়?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০২৩ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>বাংলাদেশে অর্থবছর হিসেবে <b>১ জুলাই থেকে ৩০ জুন</b> সময়কালকে গণ্য করা হয়।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>ক্যালেন্ডার বছর জানুয়ারি–ডিসেম্বর, কিন্তু অর্থবছর জুলাই–জুন। ১ জুলাই শুরু, ৩০ জুন শেষ — এই দুটো তারিখই উত্তর।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-34" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-35" data-imp="1">
+  <div class="cardhead"><span class="badge">৩৫</span><div class="qwrap"><p class="q">VAT কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৪, ২০১৬, ২০২১ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>VAT হলো– <b>Value Added Tax</b> অর্থাৎ, <b>মূল্য সংযোজন কর</b>। পণ্যের উৎপাদন মূল্যের ওপর যে কর আরোপ করা হয় তাই VAT।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>VAT-এর পুরো নামটাই অর্ধেক উত্তর — Value Added Tax = মূল্য সংযোজন কর। ২৯ আর ৩৬ দুটো প্রশ্নের সঙ্গেই জোড়া।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-35" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-36" data-imp="1">
+  <div class="cardhead"><span class="badge">৩৬</span><div class="qwrap"><p class="q">ভ্যাট কোন ধরনের কর?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৯, ২০২২ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>ভ্যাট একটি <b>মূল্য সংযোজন কর</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>৩৫-এরই ছোট রূপ — ভ্যাট মানেই মূল্য সংযোজন কর। আলাদা করে মুখস্থের কিছু নেই, ৩৫ পারলেই এটা পারবে।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-36" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-37" data-imp="0">
+  <div class="cardhead"><span class="badge">৩৭</span><div class="qwrap"><p class="q">করের প্রকারগুলো কী কী?</p><div class="tagrow"><span class="tag">জা.বি. ২০১৫, ২০২০ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>কর <b>দুই প্রকার</b>। যথা– <b>প্রত্যক্ষ কর ও পরোক্ষ কর</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>প্রত্যক্ষ = সরাসরি যার আয় তার কাছ থেকে (যেমন আয়কর)। পরোক্ষ = জিনিস কেনার দামের ভিতরে লুকিয়ে (যেমন VAT)। মোট ২ প্রকার।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-37" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-38" data-imp="0">
+  <div class="cardhead"><span class="badge">৩৮</span><div class="qwrap"><p class="q">অনুন্নত দেশের ২টি বৈশিষ্ট্য লিখ।</p><div class="tagrow"><span class="tag">জা.বি. ২০১৭, ২০১৯</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>কৃষির ওপর নির্ভরশীলতা, স্বল্প মাথাপিছু আয় এবং পুঁজির স্বল্পতা</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>২টি চাইলেও বইয়ে ৩টি — তিনটাই লিখবে। অনুন্নত মানে পিছিয়ে থাকা: চাষের ওপর ভরসা, মাথাপিছু আয় কম, পুঁজি (টাকা) কম। ৪১ নম্বর উন্নত দেশের বৈশিষ্ট্য এর উল্টো।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-38" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-39" data-imp="1">
+  <div class="cardhead"><span class="badge">৩৯</span><div class="qwrap"><p class="q">উন্নয়নশীল দেশ কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৮ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>যেসব দেশ তাদের অর্থনৈতিক উন্নতির বাধাসমূহ দূর করে <b>ক্রমশ অর্থনৈতিক উন্নয়নের দিকে ধাবিত হচ্ছে</b> সেসব দেশই হলো <b>উন্নয়নশীল দেশ</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>উন্নয়নশীল মানে &#x27;হচ্ছে&#x27; — এখনো উন্নত হয়নি, কিন্তু বাধা সরিয়ে এগিয়ে চলেছে। চলমান প্রক্রিয়াটাই চাবি। অনুন্নত (৩৮) = পিছিয়ে, উন্নয়নশীল = এগোচ্ছে, উন্নত (৪১) = এগিয়ে গেছে।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-39" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-40" data-imp="0">
+  <div class="cardhead"><span class="badge">৪০</span><div class="qwrap"><p class="q">কয়েকটি উন্নয়নশীল দেশের নাম লেখ। অথবা, দুটি উন্নয়নশীল দেশের নাম লেখ।</p><div class="tagrow"><span class="tag">২০২৪ সালে যা এসেছিল · জা.বি. ২০২৪ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>কয়েকটি উন্নয়নশীল দেশের নাম হলো– <b>বাংলাদেশ, ইন্দোনেশিয়া, পাকিস্তান, নাইজেরিয়া</b> প্রভৃতি।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>নিজের দেশটাই প্রথমে — বাংলাদেশ। তারপর ইন্দোনেশিয়া, পাকিস্তান, নাইজেরিয়া। চারটার যেকোনো দুটো চাইলেও চারটাই লিখতে পারো। ২০২৪ সালে এসেছিল।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-40" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-41" data-imp="1">
+  <div class="cardhead"><span class="badge">৪১</span><div class="qwrap"><p class="q">উন্নত দেশের দুইটি বৈশিষ্ট্য উল্লেখ কর।</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৬, ২০২২ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>অধিক জাতীয় ও মাথাপিছু আয়, উচ্চ জীবনযাত্রার মান ও মূলধনের প্রাচুর্য</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>উন্নত = সব বেশি: আয় বেশি, জীবনযাত্রার মান উঁচু, মূলধন প্রচুর (প্রাচুর্য মানে অনেক থাকা)। ৩৮-এর অনুন্নতের ঠিক উল্টো ছবি।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-41" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-42" data-imp="1">
+  <div class="cardhead"><span class="badge">৪২</span><div class="qwrap"><p class="q">G.D.P-এর পূর্ণরূপ কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১১, ২০১৪, ২০১৬ (অনার্স); ২০১৫, ২০২০, ২০২৩ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>G.D.P-এর পূর্ণরূপ হলো– <b>Gross Domestic Product</b>। যার বাংলা অর্থ <b>মোট দেশজ উৎপাদন</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>Gross = মোট, Domestic = দেশজ, Product = উৎপাদন। ইংরেজি আর বাংলা দুটোই বইয়ে আছে, দুটোই লিখবে।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-42" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-43" data-imp="0">
+  <div class="cardhead"><span class="badge">৪৩</span><div class="qwrap"><p class="q">GAD-এর পূর্ণরূপ কী?</p><div class="tagrow"><span class="tag">জা.বি. ২০১৯ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>GAD-এর পূর্ণরূপ হলো <b>Gendar And Development</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>সাবধান — বইয়ে &#x27;Gendar&#x27; এভাবেই ছাপা (সাধারণত Gender লেখা হয়)। পরীক্ষার খাতায় বইয়েরটাই লিখবে; ছাপাটা যেমন আছে তেমনই এখানে রাখা হলো, বদলাইনি।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-43" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-44" data-imp="1">
+  <div class="cardhead"><span class="badge">৪৪</span><div class="qwrap"><p class="q">বাংলাদেশের কোন জেলায় জনসংখ্যার ঘনত্ব বেশি?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৭, ২০১৯ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>ঢাকা</b> জেলায়।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>ঘনত্ব মানে প্রতি এলাকায় কত মানুষ গাদাগাদি করে থাকে। রাজধানী ঢাকাতেই সবচেয়ে বেশি — এক লাইনের সহজ উত্তর।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-44" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-45" data-imp="1">
+  <div class="cardhead"><span class="badge">৪৫</span><div class="qwrap"><p class="q">খাদ্যে স্বয়ংসম্পূর্ণ কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০২১ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>দেশে উৎপাদিত মোট খাদ্যসামগ্রী দ্বারা দেশের মোট খাদ্য চাহিদা পূরণ করাকে <b>খাদ্য স্বয়ংসম্পূর্ণ</b> বলে।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>স্বয়ংসম্পূর্ণ মানে নিজেরটায় নিজের চলা — বাইরে থেকে খাবার আনতে হয় না, দেশের উৎপাদনেই দেশের চাহিদা মেটে।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-45" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-46" data-imp="0">
+  <div class="cardhead"><span class="badge">৪৬</span><div class="qwrap"><p class="q">TCB-এর পূর্ণরূপ কী?</p><div class="tagrow"><span class="tag">২০২৪ সালে যা এসেছিল · জা.বি. ২০২৪ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>Trading corporation of Bangladesh</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>TCB — সরকারি প্রতিষ্ঠান যারা ন্যায্য দামে পণ্য বিক্রি করে। বইয়ে &#x27;corporation&#x27; ছোট হাতের c দিয়ে ছাপা, হুবহু রাখা হলো। ২০২৪ সালে এসেছিল।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-46" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-47" data-imp="0">
+  <div class="cardhead"><span class="badge">৪৭</span><div class="qwrap"><p class="q">&quot;Bangladesh Equitable Growth&quot; গ্রন্থটির লেখক কে?</p><div class="tagrow"><span class="tag">জা.বি. ২০১২, ২০১৩ (অনার্স)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>"Bangladesh Equitable Growth" গ্রন্থটির লেখক <b>জোসেফ এফ. স্তেপানিক</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>নামটা ভালো করে দেখে নাও — জোসেফ এফ. স্তেপানিক। &#x27;স্তেপানিক&#x27; বানানটা ছবি বড় করে যাচাই করা হয়েছে।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-47" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-48" data-imp="1">
+  <div class="cardhead"><span class="badge">৪৮</span><div class="qwrap"><p class="q">বাংলাদেশে প্রথম কত সালে ভূমি সংস্কার আইন গৃহীত হয়?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১১, ২০২৩ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>স্বাধীন বাংলাদেশে <b>১৯৭২ সালে</b> প্রথম ভূমি সংস্কার আইন গৃহীত হয়।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>স্বাধীনতার পরের বছরই — ১৯৭১-এর পর ১৯৭২। ভূমি সংস্কার মানে জমির মালিকানা/বণ্টনের নিয়ম বদলানো। সালটা স্বাধীনতার সঙ্গে জুড়ে মনে রাখো।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-48" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-49" data-imp="1">
+  <div class="cardhead"><span class="badge">৪৯</span><div class="qwrap"><p class="q">বাংলাদেশে কত &#x27;বিঘা&#x27; পর্যন্ত জমির খাজনা মওকুফ নির্ধারিত?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৩ (অনার্স); ২০১৫, ২০২২ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>বাংলাদেশে <b>২৫ বিঘা</b> পর্যন্ত জমির খাজনা।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>সংখ্যাটা শুধু ২৫ বিঘা — এর নিচে জমি থাকলে খাজনা মওকুফ (মাফ)। বইয়ের উত্তরটা ছাপায় এতটুকুই, যেমন আছে তেমন রাখা হলো।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-49" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-50" data-imp="0">
+  <div class="cardhead"><span class="badge">৫০</span><div class="qwrap"><p class="q">কৃষি ঋণ কী?</p><div class="tagrow"><span class="tag">২০২৪ সালে যা এসেছিল · জা.বি. ২০১৬, ২০২৪ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>কৃষির বিভিন্ন উপকরণ ক্রয় ও উৎপাদন কার্য পরিচালনার জন্য কৃষকেরা বিভিন্ন উৎস থেকে যে ঋণ গ্রহণ করে তাকে <b>কৃষিঋণ</b> বলা হয়।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>কৃষক বীজ, সার, যন্ত্র কেনার জন্য যে ধার নেয় — সেটাই কৃষি ঋণ। উদ্দেশ্যটা মনে রাখো: উপকরণ কেনা + উৎপাদন চালানো। ২০২৪ সালে এসেছিল।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-50" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-51" data-imp="0">
+  <div class="cardhead"><span class="badge">৫১</span><div class="qwrap"><p class="q">বাংলাদেশের কৃষি ঋণের উৎসগুলোকে কয় ভাগে ভাগ করা যায়?</p><div class="tagrow"><span class="tag">জা.বি. ২০১৫ (ডিগ্রি) — বইয়ে &#x27;জা&#x27; ছাড়া &#x27;.বি.&#x27; ছাপা</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>দুই ভাগে</b>। যথা–১. <b>প্রাতিষ্ঠানিক উৎস</b> ও ২. <b>অপ্রাতিষ্ঠানিক উৎস</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>প্রাতিষ্ঠানিক = ব্যাংক জাতীয় প্রতিষ্ঠান থেকে। অপ্রাতিষ্ঠানিক = মহাজন, আত্মীয় জাতীয় ব্যক্তিগত উৎস। মোট ২ ভাগ। ছোট্ট নোট: এই প্রশ্নের tag-টা বইয়ে &#x27;জা&#x27; ছাড়াই &#x27;.বি. ২০১৫ (ডিগ্রি)&#x27; ছাপা — ছাপার ভুল, তুমি close-up পাঠানোর পর নিশ্চিত হয়েছি। মানেটা একই, সাল ২০১৫।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-51" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-52" data-imp="0">
+  <div class="cardhead"><span class="badge">৫২</span><div class="qwrap"><p class="q">কৃষিঋণের একটি প্রাতিষ্ঠানিক উৎসের উল্লেখ কর।</p><div class="tagrow"><span class="tag">জা.বি. ২০১৭ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>বাংলাদেশ কৃষি ব্যাংক</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>৫১-এর প্রাতিষ্ঠানিক উৎসের উদাহরণ — নামেই &#x27;কৃষি&#x27; আছে, বাংলাদেশ কৃষি ব্যাংক। এক লাইনের উত্তর।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-52" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-53" data-imp="1">
+  <div class="cardhead"><span class="badge">৫৩</span><div class="qwrap"><p class="q">BADC-এর পূর্ণরূপ লিখ।</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৬, ২০১৮, ২০২০ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>BADC-এর পূর্ণরূপ হলো– <b>Bangladesh Agricultural Development Corporation</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>ভেঙে পড়ো: Bangladesh + Agricultural (কৃষি) + Development (উন্নয়ন) + Corporation। ৫২-এর কৃষি ব্যাংকের সঙ্গে গুলিয়ো না — এটা Corporation।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-53" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-54" data-imp="0">
+  <div class="cardhead"><span class="badge">৫৪</span><div class="qwrap"><p class="q">কখন কৃষি উন্নয়ন ব্যাংক প্রতিষ্ঠিত হয়?</p><div class="tagrow"><span class="tag">জা.বি. ২০১১ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>১৯৫৭ সালে</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>শুধু সাল — ১৯৫৭। ৫৫ নম্বরের গ্রামীণ ব্যাংক ১৯৮৩-এর সঙ্গে পাশাপাশি রেখে পড়ো, দুটো সাল গুলিয়ে যায়।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-54" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-55" data-imp="0">
+  <div class="cardhead"><span class="badge">৫৫</span><div class="qwrap"><p class="q">কত সালে গ্রামীণ ব্যাংক প্রতিষ্ঠিত হয়।</p><div class="tagrow"></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>১৯৮৩ সালে</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>গ্রামীণ ব্যাংক = ১৯৮৩। ৮৭ নম্বরের ড. মুহাম্মদ ইউনূসের সঙ্গেই এর নাম জোড়া — ক্ষুদ্র ঋণের ব্যাংক। ৫৪-এর ১৯৫৭ থেকে আলাদা করে মনে রাখো।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-55" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-56" data-imp="0">
+  <div class="cardhead"><span class="badge">৫৬</span><div class="qwrap"><p class="q">সবুজ বিপ্লব কী?</p><div class="tagrow"><span class="tag">২০২৪ সালে যা এসেছিল · জা.বি. ২০২১, ২০২৪ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>উচ্চ ফলনশীল ধান ও গমের বীজ</b> কৃষি ক্ষেত্রে প্রবর্তনের মাধ্যমে কৃষি উৎপাদন বৃদ্ধিকে <b>সবুজ বিপ্লব</b> বলে।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>সবুজ মানে ফসলের মাঠ। নতুন বেশি-ফলন বীজ এসে উৎপাদন হঠাৎ বেড়ে যাওয়াটাই বিপ্লব। পরের প্রশ্ন ৫৭-এর HYV-ই এই &#x27;উচ্চ ফলনশীল&#x27; কথাটা। ২০২৪ সালে এসেছিল।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-56" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-57" data-imp="1">
+  <div class="cardhead"><span class="badge">৫৭</span><div class="qwrap"><p class="q">HYV-এর পূর্ণরূপ কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৭ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>HYV-এর পূর্ণরূপ হলো– <b>High-Yielding Variety</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>High-Yielding = উচ্চ ফলনশীল, Variety = জাত। ৫৬-এর সবুজ বিপ্লবের বীজই HYV বীজ — দুটো প্রশ্ন একসঙ্গে বাঁধা।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-57" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-58" data-imp="0">
+  <div class="cardhead"><span class="badge">৫৮</span><div class="qwrap"><p class="q">চিরস্থায়ী বন্দোবস্ত কী?</p><div class="tagrow"></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>চিরস্থায়ী বন্দোবস্ত হলো এমন এক ধরনের জমিদারি ব্যবস্থা যে ব্যবস্থায় <b>জমিদারগণ চিরদিনের জন্য জমির মালিক</b> হয়েছিলেন।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>চিরস্থায়ী মানে চিরদিনের। জমিদাররা চিরদিনের জন্য জমির মালিক হয়ে গেল — এটাই মূল কথা। ৫৮, ৫৯, ৬০, ৬১ — চারটা প্রশ্ন একই বিষয়ে, একসঙ্গে পড়ো।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-58" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-59" data-imp="1">
+  <div class="cardhead"><span class="badge">৫৯</span><div class="qwrap"><p class="q">চিরস্থায়ী বন্দোবস্ত প্রবর্তন হয় কত সালে?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৭, ২০১৯, ২০২৩</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>চিরস্থায়ী বন্দোবস্ত প্রবর্তন হয় <b>১৭৯৩ সালে</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>সাল — ১৭৯৩। এই set-এর সবচেয়ে পুরনো সাল, তাই আলাদা করে চোখে পড়ে। বইয়ে এই প্রশ্নের tag-টা &#x27;(ডিগ্রি)&#x27; ছাড়াই ছাপা শেষ হয়েছে — যেমন আছে তেমন রাখা হলো।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-59" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-60" data-imp="1">
+  <div class="cardhead"><span class="badge">৬০</span><div class="qwrap"><p class="q">&#x27;চিরস্থায়ী বন্দোবস্ত&#x27; ব্যবস্থা চালু করেন কে?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৬, ২০২০, ২০২২ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>গভর্নর লর্ড কর্নওয়ালিশ</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>নাম — লর্ড কর্নওয়ালিশ। ১৭৯৩ (৫৯) আর কর্নওয়ালিশ (৬০) জোড়া বেঁধে মনে রাখো: সাল + লোক।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-60" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-61" data-imp="0">
+  <div class="cardhead"><span class="badge">৬১</span><div class="qwrap"><p class="q">চিরস্থায়ী বন্দোবস্তের প্রধান বৈশিষ্ট্য কী ছিল?</p><div class="tagrow"><span class="tag">জা.বি. ২০১৮ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>ভূমি ইজারার ব্যবস্থা</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>ইজারা মানে নির্দিষ্ট শর্তে জমি ব্যবহারের অধিকার দেওয়া। বইয়ের উত্তর এক লাইনের — ভূমি ইজারার ব্যবস্থা।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-61" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-62" data-imp="0">
+  <div class="cardhead"><span class="badge">৬২</span><div class="qwrap"><p class="q">&#x27;Social Security&#x27; — গ্রন্থের লেখক কে? অথবা, &#x27;Social Security&#x27; গ্রন্থটির রচয়িতা কে?</p><div class="tagrow"><span class="tag">২০২৪ সালে যা এসেছিল · জা.বি. ২০২০, ২০২৪ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>ডব্লিউ এ. রবসন (W. A. Robson)</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>Social Security মানে সামাজিক নিরাপত্তা। লেখক — W. A. Robson, বাংলায় ডব্লিউ এ. রবসন। initials-সহ মনে রাখো। ২০২৪ সালে এসেছিল।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-62" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-63" data-imp="0">
+  <div class="cardhead"><span class="badge">৬৩</span><div class="qwrap"><p class="q">পঞ্চম পঞ্চবার্ষিকী পরিকল্পনার মেয়াদকাল উল্লেখ কর।</p><div class="tagrow"><span class="tag">জা.বি. ২০১২ (অনার্স)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>পঞ্চম পঞ্চবার্ষিকী পরিকল্পনার মেয়াদকাল <b>(১৯৯৭-২০০২)</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>পঞ্চম = পাঁচ নম্বরটা। মেয়াদ ১৯৯৭ থেকে ২০০২ — ঠিক ৫ বছর, নামের সঙ্গেই মিলে যায় (পঞ্চবার্ষিকী = ৫ বছর)। ২৬ নম্বরের প্রথম পরিকল্পনা ১৯৭৩-এর সঙ্গে গুলিয়ো না।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-63" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-64" data-imp="1">
+  <div class="cardhead"><span class="badge">৬৪</span><div class="qwrap"><p class="q">বিনিয়োগ বোর্ডের প্রধান কাজ কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৬ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>বিনিয়োগ বোর্ডের প্রধান কাজ হচ্ছে <b>বিনিয়োগ বৃদ্ধি করা ও কার্যক্রম তদারকি করা</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>দুটো কাজ — বিনিয়োগ বাড়ানো, আর কাজকর্ম দেখাশোনা (তদারকি) করা। বোর্ডের নামের মধ্যেই প্রথম কাজটা আছে।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-64" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-65" data-imp="0">
+  <div class="cardhead"><span class="badge">৬৫</span><div class="qwrap"><p class="q">কত সালে প্রাইভেটাইজেশন বোর্ড গঠন করা হয়?</p><div class="tagrow"><span class="tag">জা.বি. ২০১১, ২০১৪, ২০১৭</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>বেসরকারিকরণ বোর্ড/প্রাইভেটাইজেশন কমিশন <b>১৯৯৩ সালে</b> গঠিত হয়।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>প্রাইভেটাইজেশন মানে বেসরকারিকরণ — সরকারি প্রতিষ্ঠান বেসরকারি হাতে দেওয়া। সাল ১৯৯৩। বইয়ের নিচে তথ্য সূত্র হিসেবে &#x27;উইকিপিডিয়া- ২০২৫&#x27; ছাপা আছে।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-65" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-66" data-imp="1">
+  <div class="cardhead"><span class="badge">৬৬</span><div class="qwrap"><p class="q">EPZ-এর পূর্ণরূপ কী? অথবা, EPZ-এর অর্থ কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১১, ২০১৩, ২০১৬ (অনার্স); ২০১৫, ২০২১ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>Export Processing Zone</b>। যার বাংলা অর্থ <b>রপ্তানি প্রক্রিয়াকরণ এলাকা</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>Export = রপ্তানি, Processing = প্রক্রিয়াকরণ, Zone = এলাকা। রপ্তানির জন্য পণ্য তৈরি/প্রক্রিয়া করার বিশেষ এলাকা। ইংরেজি + বাংলা দুটোই লিখবে।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-66" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-67" data-imp="0">
+  <div class="cardhead"><span class="badge">৬৭</span><div class="qwrap"><p class="q">GATT এর পূর্ণরূপ কী?</p><div class="tagrow"><span class="tag">জা.বি. ২০১৩ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>GATT-এর পূর্ণরূপ হলো— <b>General Agreement on Tariffs and Trade</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>Tariffs মানে শুল্ক, Trade মানে বাণিজ্য — শুল্ক ও বাণিজ্য নিয়ে সাধারণ চুক্তি। শেষের দুটো শব্দ Tariffs and Trade মনে রাখলেই হবে।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-67" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-68" data-imp="0">
+  <div class="cardhead"><span class="badge">৬৮</span><div class="qwrap"><p class="q">বাংলাদেশের রপ্তানি আয়ের প্রধান খাত কোনটি?</p><div class="tagrow"><span class="tag">২০২৪ সালে যা এসেছিল · জা.বি. ২০১৬, ২০১৮, ২০২২, ২০২৪ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>বাংলাদেশের রপ্তানি আয়ের প্রধান খাত হলো— <b>তৈরি পোশাক</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>একটাই উত্তর — তৈরি পোশাক (garments)। দেশের রপ্তানি আয়ের সবচেয়ে বড় উৎস এটাই। ২০২৪ সালে এসেছিল।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-68" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-69" data-imp="0">
+  <div class="cardhead"><span class="badge">৬৯</span><div class="qwrap"><p class="q">GSP কী?</p><div class="tagrow"><span class="tag">২০২৪ সালে যা এসেছিল · জা.বি. ২০২০, ২০২৪ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>GSP বা (<b>Generalized system of Preferences</b>) এর অর্থ <b>শুল্কমুক্ত প্রবেশাধিকার</b>। এটি স্বল্পোন্নত দেশগুলোর জন্য পোশাক বা অন্যান্য দ্রব্য রপ্তানির ক্ষেত্রে একটি বিশেষ সুবিধাজনক ব্যবস্থা।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>মূল কথাটা — শুল্ক না দিয়ে অন্য দেশের বাজারে পণ্য ঢোকানোর সুবিধা, গরিব/স্বল্পোন্নত দেশগুলোর জন্য। ৬৮-এর তৈরি পোশাক রপ্তানির সঙ্গেই এর সম্পর্ক। ২০২৪ সালে এসেছিল।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-69" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-70" data-imp="0">
+  <div class="cardhead"><span class="badge">৭০</span><div class="qwrap"><p class="q">বিশ্বায়ন কী?</p><div class="tagrow"><span class="tag">জা.বি. ২০১১ (অনার্স)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>পুঁজি, অর্থ, সম্পদ ও প্রযুক্তির</b> এক স্থান থেকে অপর স্থানে <b>চলাচলই</b> হলো বিশ্বায়ন।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>বিশ্বায়ন মানে সারা বিশ্ব জুড়ে চলাচল — টাকা, সম্পদ, প্রযুক্তি এক দেশ থেকে আরেক দেশে যাওয়া। চারটা জিনিসের list: পুঁজি, অর্থ, সম্পদ, প্রযুক্তি।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-70" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-71" data-imp="1">
+  <div class="cardhead"><span class="badge">৭১</span><div class="qwrap"><p class="q">WTO কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৪, ২০১৬ (অনার্স)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>WTO-এর পূর্ণরূপ হলো— <b>World Trade Organization</b>। যা বিশ্ববাণিজ্য ও অর্থনীতির উদারিকরণ এবং বিশ্বায়নের লক্ষ্যে পরিচালিত একটি সংস্থা।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>World Trade = বিশ্ববাণিজ্য। নামের পরের অংশটাও মনে রাখো — লক্ষ্য হলো বিশ্ববাণিজ্যের উদারিকরণ (বাধা কমানো) আর বিশ্বায়ন। ৭০ নম্বর বিশ্বায়নের সঙ্গে জোড়া।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-71" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-72" data-imp="1">
+  <div class="cardhead"><span class="badge">৭২</span><div class="qwrap"><p class="q">UNDP-এর পূর্ণরূপ কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৭, ২০২২ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>UNDP-এর পূর্ণরূপ হলো— <b>United Nations Development Programme</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>UN = United Nations (জাতিসংঘ), D = Development (উন্নয়ন), P = Programme। জাতিসংঘের উন্নয়ন কর্মসূচি — ভেঙে পড়লেই মনে থাকবে।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-72" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-73" data-imp="0">
+  <div class="cardhead"><span class="badge">৭৩</span><div class="qwrap"><p class="q">BRDB এর পূর্ণরূপ কী?</p><div class="tagrow"><span class="tag">জা.বি. ২০২১ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>BRDB এর পূর্ণরূপ হলো <b>Bangladesh Rural Development Board</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>Rural মানে গ্রামীণ/পল্লী। Bangladesh + Rural + Development + Board। ৫৩ নম্বর BADC-এর সঙ্গে গুলিয়ো না — ওটা Corporation, এটা Board।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-73" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-74" data-imp="0">
+  <div class="cardhead"><span class="badge">৭৪</span><div class="qwrap"><p class="q">IMF কী?</p><div class="tagrow"><span class="tag">জা.বি. ২০১৩ (অনার্স); ২০১৫ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>IMF হলো— <b>International Monetary Fund</b>। যা একটি আন্তর্জাতিক আর্থিক প্রতিষ্ঠান।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>Monetary মানে অর্থ/মুদ্রা সংক্রান্ত, Fund মানে তহবিল। ৭৪ আর ৭৫ প্রায় একই প্রশ্ন — দুটোর উত্তরই এই full form।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-74" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-75" data-imp="1">
+  <div class="cardhead"><span class="badge">৭৫</span><div class="qwrap"><p class="q">I. M. F-এর পূর্ণরূপ কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০২৩ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>I. M. F-এর পূর্ণরূপ হলো— <b>International Monetary Fund</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>৭৪-এরই পুনরাবৃত্তি — একই উত্তর। একটা পারলেই দুটো পারবে। শুধু খেয়াল রাখো, এখানে নামটা ফাঁক ফাঁক করে I. M. F লেখা।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-75" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-76" data-imp="1">
+  <div class="cardhead"><span class="badge">৭৬</span><div class="qwrap"><p class="q">IMF-এর সদর দপ্তর কোথায়?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৯ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>ওয়াশিংটন ডিসি, যুক্তরাষ্ট্র</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>IMF = ওয়াশিংটন ডিসি (আমেরিকার রাজধানী)। পরের প্রশ্ন ADB-এর সদর দপ্তর ম্যানিলা — দুটো জোড়া বেঁধে পড়ো, গুলিয়ে যায়।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-76" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-77" data-imp="0">
+  <div class="cardhead"><span class="badge">৭৭</span><div class="qwrap"><p class="q">ADB-এর সদর দপ্তর কোথায়?</p><div class="tagrow"><span class="tag">২০২৪ সালে যা এসেছিল · জা.বি. ২০১১, ২০১৫, ২০২৪ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>ADB-এর সদর দপ্তর <b>ফিলিপাইন এর রাজধানী ম্যানিলায়</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>ADB = ম্যানিলা, ফিলিপাইন। ৭৬-এর IMF (ওয়াশিংটন)-এর সঙ্গে জোড়া: একটা আমেরিকায়, একটা এশিয়ায়। ২০২৪ সালে এসেছিল।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-77" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-78" data-imp="1">
+  <div class="cardhead"><span class="badge">৭৮</span><div class="qwrap"><p class="q">ADB-এর পূর্ণরূপ কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৩ (অনার্স); ২০১৬, ২০২২ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>ADB-এর পূর্ণরূপ হলো— <b>Asian Development Bank</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>Asian = এশীয়, Development = উন্নয়ন, Bank = ব্যাংক। এশিয়ার উন্নয়ন ব্যাংক, সদর দপ্তর ম্যানিলায় (৭৭)।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-78" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-79" data-imp="0">
+  <div class="cardhead"><span class="badge">৭৯</span><div class="qwrap"><p class="q">বেকারত্ব অর্থ কী?</p><div class="tagrow"><span class="tag">জা.বি. ২০১৮ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>বেকারত্ব শব্দের অর্থ হলো <b>কর্মহীনতা</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>বেকার মানে কাজ নেই — কর্মহীনতা। ৭৯ শুধু শব্দের অর্থ, ৮০-তে আসল সংজ্ঞা। দুটো আলাদা প্রশ্ন, আলাদা উত্তর।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-79" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-80" data-imp="1">
+  <div class="cardhead"><span class="badge">৮০</span><div class="qwrap"><p class="q">বেকারত্ব কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১৬, ২০১৯ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>যখন কোনো দেশের <b>কর্মক্ষম ব্যক্তি</b> প্রচলিত মজুরি ও শর্তে <b>কাজ করতে ইচ্ছুক থাকা সত্ত্বেও</b> যোগ্যতা অনুযায়ী <b>কাজ পায় না</b> তাকে বেকারত্ব বলে।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>তিনটা শর্ত একসঙ্গে — কাজ করার ক্ষমতা আছে, ইচ্ছাও আছে, তবু কাজ পায় না। ইচ্ছা না থাকলে সেটা বেকারত্ব নয় — এই &#x27;ইচ্ছুক থাকা সত্ত্বেও&#x27; অংশটাই মূল পয়েন্ট।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-80" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-81" data-imp="1">
+  <div class="cardhead"><span class="badge">৮১</span><div class="qwrap"><p class="q">মৌসুমি বেকারত্ব কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০২০ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>ঋতু বা মৌসুমের পরিবর্তনের</b> ফলে যে <b>সাময়িক বেকারত্বের</b> সৃষ্টি হয় তাকে মৌসুমি বেকারত্ব বলে।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>মৌসুমি মানে ঋতু-ভিত্তিক। কাজটা শুধু এক মৌসুমে থাকে, মৌসুম শেষ হলেই কাজ শেষ — তাই সাময়িক। উদাহরণটা পরের প্রশ্নে (৮২)।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-81" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-82" data-imp="0">
+  <div class="cardhead"><span class="badge">৮২</span><div class="qwrap"><p class="q">মৌসুমি বেকারত্বের একটি উদাহরণ দাও।</p><div class="tagrow"><span class="tag">জা.বি. ২০১১, ২০১৫ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>মৌসুমি বেকারত্বের একটি উদাহরণ হলো <b>পাট শিল্পের শ্রমিকরা</b>। তারা একটি নির্দিষ্ট মৌসুমে কাজের জন্য নিয়োজিত হয় এবং অন্যান্য মৌসুমে বসে থাকে।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>উদাহরণ — পাট শিল্পের শ্রমিক। পাটের মৌসুমে কাজ, বাকি সময় বসে থাকা। ৮১-এর সংজ্ঞার সঙ্গে এই উদাহরণটা জুড়ে মনে রাখো।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-82" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-83" data-imp="1">
+  <div class="cardhead"><span class="badge">৮৩</span><div class="qwrap"><p class="q">NGO-এর পূর্ণরূপ কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১২, ২০১৬ (অনার্স); ২০১৫ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>N.G.O-এর পূর্ণরূপ হলো—<b>Non-Governmental Organization</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>Non-Governmental মানে বেসরকারি — সরকার নয় এমন সংস্থা। তিনটা শব্দ: Non + Governmental + Organization।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-83" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-84" data-imp="0">
+  <div class="cardhead"><span class="badge">৮৪</span><div class="qwrap"><p class="q">দারিদ্র্য কয় প্রকার?</p><div class="tagrow"><span class="tag">জা.বি. ২০১৫ — বইয়ে &#x27;(ডিগ্রি)&#x27; ছাড়াই ছাপা</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>দারিদ্র্যকে প্রধানত <b>দুই ভাগে</b> ভাগ করা যায়। যথা— <b>১. অনপেক্ষ দারিদ্র্য ও ২. আপেক্ষিক দারিদ্র্য</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>২ প্রকার। অনপেক্ষ = নির্দিষ্ট মাপকাঠিতে গরিব (আয় একদম কম)। আপেক্ষিক = অন্যের তুলনায় গরিব। নাম দুটো মনে রাখো। ছোট্ট নোট: এই প্রশ্নের tag বইয়ে &#x27;[জা.বি. ২০১৫]&#x27; পর্যন্তই ছাপা, &#x27;(ডিগ্রি)&#x27; অংশটা নেই — তুমি close-up পাঠানোর পর নিশ্চিত হয়েছি, বানিয়ে যোগ করিনি।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-84" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card imp" id="ka-85" data-imp="1">
+  <div class="cardhead"><span class="badge">৮৫</span><div class="qwrap"><p class="q">VGF-এর পূর্ণরূপ কী?</p><div class="tagrow"><span class="imp-label">★ ৯৯%</span><span class="tag">জা.বি. ২০১২, ২০১৪, ২০১৭ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p>VGF -এর পূর্ণরূপ হলো- <b>Vulnerable Group Feeding</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>Vulnerable মানে ঝুঁকিতে থাকা/দুর্বল, Group মানে দল, Feeding মানে খাওয়ানো — দুস্থ দলকে খাদ্য দেওয়ার কর্মসূচি। শব্দে শব্দে ভাঙলেই মনে থাকবে।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-85" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-86" data-imp="0">
+  <div class="cardhead"><span class="badge">৮৬</span><div class="qwrap"><p class="q">&quot;A country is poor because it is poor&quot; উক্তিটি কার?</p><div class="tagrow"><span class="tag">জা.বি. ২০১৪ (অনার্স)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>অধ্যাপক র‍্যাগনার নার্কস</b>- এর।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>উক্তিটার ভাব — দেশ গরিব বলেই গরিব থেকে যায় (গরিবির চক্র)। নাম — র‍্যাগনার নার্কস। &#x27;নার্কস&#x27; নামটা আলাদা করে দুবার পড়ে নাও।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-86" /> পড়া শেষ — টিক দিন</label>
+</article>
+<article class="card" id="ka-87" data-imp="0">
+  <div class="cardhead"><span class="badge">৮৭</span><div class="qwrap"><p class="q">ক্ষুদ্র ঋণের জন্য কোন বাংলাদেশী বিশ্বে সমাদৃত?</p><div class="tagrow"><span class="tag">২০২৪ সালে যা এসেছিল · জা.বি. ২০২২, ২০২৪ (ডিগ্রি)</span></div></div></div>
+  <div class="mul"><span class="lbl">মূল উত্তর — বইয়ের</span><p><b>ড. মুহাম্মদ ইউনূস</b>।</p></div>
+  <div class="buj"><span class="lbl">💡 সহজে বুঝুন</span><p>ক্ষুদ্র ঋণ মানেই ড. মুহাম্মদ ইউনূস — গ্রামীণ ব্যাংক (৫৫, ১৯৮৩) তাঁরই। ক-বিভাগের শেষ প্রশ্ন, সবচেয়ে সহজ উত্তরগুলোর একটা। ২০২৪ সালে এসেছিল।</p></div>
+  <label class="tickrow"><input type="checkbox" data-tick="ka-87" /> পড়া শেষ — টিক দিন</label>
+</article>
+  </section>
+  <div class="noresult" id="noresult">এই filter-এ কোনো প্রশ্ন নেই।</div>
+</main>
+<footer>রাষ্ট্রবিজ্ঞান ৪র্থ পত্র · বিষয় কোড ১২১৯০৩ · ডিগ্রি ২য় বর্ষ পরীক্ষা · খ ও গ বিভাগ পরে এই একই ফাইলে যোগ হবে</footer>
+<script>
+(function () {
+  var KEY = "polsci4-ka-v1";
+  var BN = "০১২৩৪৫৬৭৮৯";
+  function toBn(n) { return String(n).replace(/[0-9]/g, function (d) { return BN[+d]; }); }
+  var boxes = Array.prototype.slice.call(document.querySelectorAll("input[data-tick]"));
+  var cards = Array.prototype.slice.call(document.querySelectorAll(".card"));
+  var saved = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { saved = {}; }
+  function cardOf(b) { var el = b; while (el && !(el.classList && el.classList.contains("card"))) el = el.parentElement; return el; }
+  function updateProgress() {
+    var done = boxes.filter(function (b) { return b.checked; }).length;
+    document.getElementById("pfill").style.width = (boxes.length ? (done / boxes.length) * 100 : 0) + "%";
+    document.getElementById("pcount").textContent = toBn(done) + " / " + toBn(boxes.length) + " পড়া শেষ";
+  }
+  boxes.forEach(function (b) {
+    var id = b.getAttribute("data-tick"); var card = cardOf(b);
+    if (saved[id]) { b.checked = true; if (card) card.classList.add("done"); }
+    b.addEventListener("change", function () {
+      saved[id] = b.checked;
+      try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) {}
+      if (card) card.classList.toggle("done", b.checked);
+      updateProgress();
+    });
+  });
+  updateProgress();
+  var mode = "all";
+  var noresult = document.getElementById("noresult");
+  function applyFilter() {
+    var visibleTotal = 0;
+    cards.forEach(function (c) {
+      var show = mode === "all" || c.getAttribute("data-imp") === "1";
+      c.style.display = show ? "" : "none";
+      if (show) visibleTotal++;
+    });
+    noresult.style.display = visibleTotal === 0 ? "block" : "none";
+  }
+  document.getElementById("btn-all").addEventListener("click", function () { mode = "all"; applyFilter(); });
+  document.getElementById("btn-imp").addEventListener("click", function () { mode = "imp"; applyFilter(); });
+  var headerEl = document.querySelector(".stickybar");
+  Array.prototype.forEach.call(document.querySelectorAll(".secnav-btn"), function (btn) {
+    btn.addEventListener("click", function () {
+      var target = document.getElementById(btn.getAttribute("data-goto"));
+      if (!target) return;
+      var y = target.getBoundingClientRect().top + window.pageYOffset - (headerEl ? headerEl.offsetHeight : 0) - 8;
+      window.scrollTo({ top: Math.max(y, 0), behavior: "smooth" });
+    });
+  });
+})();
+</script>
+</body>
+</html>
