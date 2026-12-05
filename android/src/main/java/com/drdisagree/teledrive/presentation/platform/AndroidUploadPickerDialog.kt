@@ -71,6 +71,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -98,6 +99,7 @@ import android.content.pm.PackageManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.drdisagree.teledrive.core.files.folderSizeBytes
+import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.picker_folder_mode_title
@@ -375,6 +377,27 @@ fun AndroidUploadPickerDialog(
 
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
+    // vc210 Note 9: jump-to-top / jump-to-bottom pill for the universal-search
+    // results, reusing the Files screen's pill (DesktopScrollEdgeControls:
+    // translucent row, top button animateScrollToItem(0), bottom button
+    // animateScrollToItem(last)). The scroll-edge pairs are read through
+    // derivedStateOf (the Files screen's own reading pattern) so scrolling
+    // does not recompose the whole dialog; whether the pill is shown at all
+    // is the host-tested rule in UploadPickerScrollEdge.kt — search results
+    // only, and only when they actually scroll (results that fit on one
+    // screen show no pill, and unfiltered browsing is untouched).
+    val listScrollEdges by remember {
+        derivedStateOf { listState.canScrollBackward to listState.canScrollForward }
+    }
+    val gridScrollEdges by remember {
+        derivedStateOf { gridState.canScrollBackward to gridState.canScrollForward }
+    }
+    val showListScrollPill = uploadPickerScrollPillVisible(
+        searchMode, listScrollEdges.first, listScrollEdges.second
+    )
+    val showGridScrollPill = uploadPickerScrollPillVisible(
+        searchMode, gridScrollEdges.first, gridScrollEdges.second
+    )
     var dragBase by remember { mutableStateOf<Set<String>?>(null) }
 
     // The same long-press drag-painting the Files screen uses (#64), shared via
@@ -667,40 +690,79 @@ fun AndroidUploadPickerDialog(
                             modifier = Modifier.fillMaxWidth().weight(1f),
                             contentAlignment = Alignment.Center
                         ) { Text(stringResource(Res.string.picker_no_items), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        gridView -> LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Adaptive(minSize = 156.dp),
-                            modifier = Modifier.weight(1f).fillMaxWidth()
-                                .then(if (folderMode) Modifier else gridDragSelect),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(entries, key = { it.file.absolutePath }) { entry ->
-                                UploadPickerGridItem(
-                                    entry = entry,
-                                    selected = entry.file.absolutePath in selectedPaths,
-                                    showSelection = !folderMode,
-                                    onClick = { entryTap(entry) },
-                                    onToggle = { toggleEntry(entry) }
+                        gridView -> Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Adaptive(minSize = 156.dp),
+                                modifier = Modifier.fillMaxSize()
+                                    .then(if (folderMode) Modifier else gridDragSelect),
+                                // vc210 Note 9: in search mode the results pill
+                                // floats TopEnd over this grid (same anchor and
+                                // offsets as Files), so the top content padding
+                                // grows to UPLOAD_PICKER_SCROLL_PILL_TOP_CLEARANCE
+                                // and the first row rests fully clear of it.
+                                // Outside search mode there is no pill and the
+                                // padding is the previous 12.dp, unchanged.
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                    start = 12.dp,
+                                    top = if (searchMode) UPLOAD_PICKER_SCROLL_PILL_TOP_CLEARANCE else 12.dp,
+                                    end = 12.dp,
+                                    bottom = 12.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(entries, key = { it.file.absolutePath }) { entry ->
+                                    UploadPickerGridItem(
+                                        entry = entry,
+                                        selected = entry.file.absolutePath in selectedPaths,
+                                        showSelection = !folderMode,
+                                        onClick = { entryTap(entry) },
+                                        onToggle = { toggleEntry(entry) }
+                                    )
+                                }
+                            }
+                            if (showGridScrollPill) {
+                                DesktopScrollEdgeControls(
+                                    state = gridState,
+                                    modifier = Modifier.align(Alignment.TopEnd)
+                                        .padding(end = 14.dp, top = 8.dp)
                                 )
                             }
                         }
-                        else -> LazyColumn(
-                            state = listState,
-                            modifier = Modifier.weight(1f).fillMaxWidth()
-                                .then(if (folderMode) Modifier else listDragSelect),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            items(entries, key = { it.file.absolutePath }) { entry ->
-                                UploadPickerListItem(
-                                    entry = entry,
-                                    selected = entry.file.absolutePath in selectedPaths,
-                                    showSelection = !folderMode,
-                                    onClick = { entryTap(entry) },
-                                    onOpen = { openEntry(entry) },
-                                    onToggle = { toggleEntry(entry) }
+                        else -> Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize()
+                                    .then(if (folderMode) Modifier else listDragSelect),
+                                // vc210 Note 9: same top clearance as the grid
+                                // branch above — 64.dp in search mode so the
+                                // first result row rests clear of the pill,
+                                // the previous 6.dp outside search mode.
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                    start = 12.dp,
+                                    top = if (searchMode) UPLOAD_PICKER_SCROLL_PILL_TOP_CLEARANCE else 6.dp,
+                                    end = 12.dp,
+                                    bottom = 6.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                items(entries, key = { it.file.absolutePath }) { entry ->
+                                    UploadPickerListItem(
+                                        entry = entry,
+                                        selected = entry.file.absolutePath in selectedPaths,
+                                        showSelection = !folderMode,
+                                        onClick = { entryTap(entry) },
+                                        onOpen = { openEntry(entry) },
+                                        onToggle = { toggleEntry(entry) }
+                                    )
+                                }
+                            }
+                            if (showListScrollPill) {
+                                DesktopScrollEdgeControls(
+                                    state = listState,
+                                    modifier = Modifier.align(Alignment.TopEnd)
+                                        .padding(end = 14.dp, top = 8.dp)
                                 )
                             }
                         }
@@ -1214,6 +1276,20 @@ private fun filterLabel(filter: UploadPickerFilter): String = stringResource(
         UploadPickerFilter.OTHER -> Res.string.picker_filter_other
     }
 )
+
+/**
+ * vc210 Note 9: top content padding for the search-results list/grid so its
+ * first row rests fully clear of the scroll edge pill — the picker's twin of
+ * the Files screen's FILES_SCROLL_PILL_TOP_CLEARANCE (64.dp, vc209 ITEM 9),
+ * with the same derivation: the pill (DesktopScrollEdgeControls) is anchored
+ * Alignment.TopEnd over the results with padding(top = 8.dp, end = 14.dp),
+ * and its footprint is two default Material 3 IconButtons side by side —
+ * 48 dp tall. Its bottom edge therefore floats 8 + 48 = 56 dp below the
+ * results' top edge; 64 dp clears it with the same 8 dp of air the pill's
+ * own top offset uses. Applied only in search mode (the only mode with a
+ * pill); browsing keeps its previous top padding.
+ */
+private val UPLOAD_PICKER_SCROLL_PILL_TOP_CLEARANCE = 64.dp
 
 private fun formatUploadBytes(bytes: Long): String {
     if (bytes < 1024L) return "$bytes B"
