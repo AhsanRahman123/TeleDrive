@@ -319,6 +319,98 @@ class TransferBubbleLogicTest {
     }
 
     @Test
+    fun `strip clamp keeps the whole bar on screen at all four edges`() {
+        // vc208 F3: the dragged bar must never leave any part of itself
+        // off-screen, at any edge.
+        val width = TransferStripLayout.stripWidth(400f)
+        val topLeft = TransferStripLayout.clampStripOffset(-50f, -20f, 400f, 800f, width)
+        assertEquals(0f, topLeft.x, 0.001f)
+        assertEquals(0f, topLeft.y, 0.001f)
+        val bottomRight = TransferStripLayout.clampStripOffset(10_000f, 10_000f, 400f, 800f, width)
+        assertEquals(400f - width, bottomRight.x, 0.001f)
+        assertEquals(800f - TransferStripLayout.BAR_HEIGHT_DP, bottomRight.y, 0.001f)
+        // A drag step from an edge stays at that edge (no wrap, no escape).
+        val moved = TransferStripLayout.stripMovedBy(bottomRight, 500f, 500f, 400f, 800f)
+        assertEquals(bottomRight, moved)
+        val movedBack = TransferStripLayout.stripMovedBy(topLeft, -500f, -500f, 400f, 800f)
+        assertEquals(topLeft, movedBack)
+    }
+
+    @Test
+    fun `strip zero or missing delta is exactly the default position`() {
+        // vc208 F3: zero offset = today's default position behaviour, and
+        // never-dragged (null) is the same spot.
+        val default = TransferStripLayout.stripOffset(400f, 800f)
+        assertEquals(default, TransferStripLayout.resolveStripOffset(null, 400f, 800f))
+        assertEquals(
+            default,
+            TransferStripLayout.resolveStripOffset(BubbleOffset(0f, 0f), 400f, 800f)
+        )
+        assertEquals(
+            BubbleOffset(0f, 0f),
+            TransferStripLayout.sanitizeStripDelta(BubbleOffset(0f, 0f), 400f, 800f)
+        )
+    }
+
+    @Test
+    fun `strip stored delta beyond current bounds is re-clamped on restore`() {
+        // vc208 F3: a delta saved on a bigger window (or dragged hard to an
+        // edge) comes back fully on screen in the current window — partly
+        // inside is clamped into view, wholly outside heals to the default.
+        val partly = TransferStripLayout.resolveStripOffset(BubbleOffset(380f, 0f), 400f, 800f)
+        assertEquals(400f - TransferStripLayout.stripWidth(400f), partly.x, 0.001f)
+        assertEquals(TransferStripLayout.stripOffset(400f, 800f).y, partly.y, 0.001f)
+
+        val default = TransferStripLayout.stripOffset(400f, 800f)
+        val whollyOut = TransferStripLayout.resolveStripOffset(BubbleOffset(10_000f, 0f), 400f, 800f)
+        assertEquals(default, whollyOut)
+        val aboveOut = TransferStripLayout.resolveStripOffset(BubbleOffset(0f, -10_000f), 400f, 800f)
+        assertEquals(default, aboveOut)
+        // Corruption heals the same way.
+        val corrupt = TransferStripLayout.resolveStripOffset(
+            BubbleOffset(Float.NaN, 5f), 400f, 800f
+        )
+        assertEquals(default, corrupt)
+    }
+
+    @Test
+    fun `strip delta round-trips through an effective offset`() {
+        // vc208 F3: what a drag persists (deltaForOffset) must resolve back
+        // to the very spot the user left the bar in.
+        val delta = BubbleOffset(10f, -100f)
+        val effective = TransferStripLayout.resolveStripOffset(delta, 400f, 800f)
+        assertEquals(
+            delta,
+            TransferStripLayout.deltaForOffset(effective, 400f, 800f)
+        )
+        assertEquals(
+            effective,
+            TransferStripLayout.resolveStripOffset(
+                TransferStripLayout.deltaForOffset(effective, 400f, 800f), 400f, 800f
+            )
+        )
+    }
+
+    @Test
+    fun `strip panel follows the bar and matches the old anchor at the default spot`() {
+        // vc208 F3: at the default spot the panel lands exactly where the
+        // pre-drag placement put it; after a drag it follows the bar.
+        val legacy = TransferStripLayout.panelOffset(300f, 300f, 400f, 800f)
+        val atDefault = TransferStripLayout.panelOffset(
+            strip = TransferStripLayout.stripOffset(400f, 800f),
+            panelWidth = 300f, panelHeight = 300f,
+            windowWidth = 400f, windowHeight = 800f
+        )
+        assertEquals(legacy, atDefault)
+        val movedUp = TransferStripLayout.panelOffset(
+            strip = BubbleOffset(16f, 400f),
+            panelWidth = 300f, panelHeight = 300f,
+            windowWidth = 400f, windowHeight = 800f
+        )
+        assertEquals(400f - TransferStripLayout.PANEL_GAP_DP - 300f, movedUp.y, 0.001f)
+    }
+
+    @Test
     fun `color presets resolve like windows`() {
         assertNull(widgetAccent(TransferWidgetColor.APP_ACCENT))
         assertEquals(
@@ -357,6 +449,39 @@ class TransferBubbleLogicTest {
             }
             assertEquals(TransferWidgetStyle.BOTTOM_STRIP, fresh.widgetStyle())
             assertEquals(BubbleOffset(123f, 456f), fresh.loadPosition())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `store round-trips the strip drag delta through datastore`() = runBlocking {
+        // vc208 F3: the strip's persisted delta follows the bubble position's
+        // mechanism exactly — same store, float keys, fresh-store restore.
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val dataStore = PreferenceDataStoreFactory.createWithPath(scope = scope) {
+                File(folder.newFolder(), "settings.preferences_pb").toOkioPath()
+            }
+            val store = AndroidTransferBubbleStore(dataStore, scope)
+            assertNull(store.loadStripPosition())
+
+            store.saveStripPosition(12f, -34f)
+            withTimeout(5_000) {
+                store.stripPosition.first { it == BubbleOffset(12f, -34f) }
+            }
+            // A fresh store over the same DataStore sees the persisted delta.
+            val fresh = AndroidTransferBubbleStore(dataStore, scope)
+            withTimeout(5_000) {
+                fresh.stripPosition.first { it == BubbleOffset(12f, -34f) }
+            }
+            assertEquals(BubbleOffset(12f, -34f), fresh.loadStripPosition())
+            // The bubble position and the strip delta are independent keys:
+            // neither was disturbed by the other's save.
+            assertNull(fresh.loadPosition())
+            // A non-finite save is refused, like the bubble position's.
+            store.saveStripPosition(Float.NaN, 0f)
+            assertEquals(BubbleOffset(12f, -34f), store.loadStripPosition())
         } finally {
             scope.cancel()
         }

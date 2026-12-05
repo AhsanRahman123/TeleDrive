@@ -301,8 +301,26 @@ object TransferStripLayout {
         panelHeight: Float,
         windowWidth: Float,
         windowHeight: Float
+    ): BubbleOffset = panelOffset(
+        strip = stripOffset(windowWidth, windowHeight),
+        panelWidth = panelWidth,
+        panelHeight = panelHeight,
+        windowWidth = windowWidth,
+        windowHeight = windowHeight
+    )
+
+    /**
+     * vc208 F3: the same panel placement, anchored on the strip's CURRENT
+     * top-left (the strip is draggable now, so the panel follows the bar
+     * instead of the first-run spot).
+     */
+    fun panelOffset(
+        strip: BubbleOffset,
+        panelWidth: Float,
+        panelHeight: Float,
+        windowWidth: Float,
+        windowHeight: Float
     ): BubbleOffset {
-        val strip = stripOffset(windowWidth, windowHeight)
         val margin = TransferBubbleLayout.PANEL_MARGIN_DP
         return BubbleOffset(
             x = (strip.x + stripWidth(windowWidth) / 2f - panelWidth / 2f).coerceIn(
@@ -314,6 +332,101 @@ object TransferStripLayout {
                 (windowHeight - panelHeight - margin).coerceAtLeast(margin)
             )
         )
+    }
+
+    // vc208 F3: the strip is FREE — the user drags it wherever they want
+    // (field complaint vc207: the fixed spot sat too high to reach
+    // comfortably, so the bar kept having to be closed with its (x)).
+    // The persisted value is a DELTA from the default [stripOffset]:
+    // a zero delta is exactly today's default position behaviour, and a
+    // delta survives window-size changes sanely (the bar keeps its
+    // displacement from home instead of an absolute spot that may no
+    // longer exist). All math here is pure, mirroring the bubble's
+    // clamp / sanitize / movedBy discipline above.
+
+    /** Keeps the whole bar inside the window at the given [stripWidth]. */
+    fun clampStripOffset(
+        x: Float,
+        y: Float,
+        windowWidth: Float,
+        windowHeight: Float,
+        stripWidth: Float
+    ): BubbleOffset = BubbleOffset(
+        x = x.coerceIn(0f, (windowWidth - stripWidth).coerceAtLeast(0f)),
+        y = y.coerceIn(0f, (windowHeight - BAR_HEIGHT_DP).coerceAtLeast(0f))
+    )
+
+    /**
+     * The bar's effective top-left for a persisted [delta] (null = never
+     * dragged): the default spot displaced by the delta, validated by
+     * [sanitizeStripDelta] and clamped fully inside the current window.
+     */
+    fun resolveStripOffset(
+        delta: BubbleOffset?,
+        windowWidth: Float,
+        windowHeight: Float
+    ): BubbleOffset {
+        val base = stripOffset(windowWidth, windowHeight)
+        if (delta == null) return base
+        val clean = sanitizeStripDelta(delta, windowWidth, windowHeight)
+        return clampStripOffset(
+            base.x + clean.x, base.y + clean.y,
+            windowWidth, windowHeight, stripWidth(windowWidth)
+        )
+    }
+
+    /**
+     * Read-time validation for a persisted strip delta, the strip analogue
+     * of [TransferBubbleLayout.sanitizePosition]: a non-finite delta is
+     * corruption, and a delta that would put the bar wholly outside the
+     * current window (saved on a bigger window, say) falls back to zero —
+     * the default spot — instead of stranding the bar off-screen. A delta
+     * landing the bar at least partly inside passes through, re-clamped so
+     * the whole bar is on screen, expressed again as a delta.
+     */
+    fun sanitizeStripDelta(
+        raw: BubbleOffset,
+        windowWidth: Float,
+        windowHeight: Float
+    ): BubbleOffset {
+        if (!raw.x.isFinite() || !raw.y.isFinite()) return BubbleOffset(0f, 0f)
+        val base = stripOffset(windowWidth, windowHeight)
+        val width = stripWidth(windowWidth)
+        val candidateX = base.x + raw.x
+        val candidateY = base.y + raw.y
+        val partlyInside = candidateX + width > 0f && candidateX < windowWidth &&
+            candidateY + BAR_HEIGHT_DP > 0f && candidateY < windowHeight
+        if (!partlyInside) return BubbleOffset(0f, 0f)
+        val clamped = clampStripOffset(
+            candidateX, candidateY, windowWidth, windowHeight, width
+        )
+        return BubbleOffset(clamped.x - base.x, clamped.y - base.y)
+    }
+
+    /**
+     * One drag step for the strip: the delta lands on the *effective*
+     * (visible, clamped) offset, never on raw stored state — the same
+     * discipline as [TransferBubbleLayout.movedBy].
+     */
+    fun stripMovedBy(
+        effective: BubbleOffset,
+        dxDp: Float,
+        dyDp: Float,
+        windowWidth: Float,
+        windowHeight: Float
+    ): BubbleOffset = clampStripOffset(
+        effective.x + dxDp, effective.y + dyDp,
+        windowWidth, windowHeight, stripWidth(windowWidth)
+    )
+
+    /** The delta to persist for an effective (visible) top-left. */
+    fun deltaForOffset(
+        effective: BubbleOffset,
+        windowWidth: Float,
+        windowHeight: Float
+    ): BubbleOffset {
+        val base = stripOffset(windowWidth, windowHeight)
+        return BubbleOffset(effective.x - base.x, effective.y - base.y)
     }
 }
 

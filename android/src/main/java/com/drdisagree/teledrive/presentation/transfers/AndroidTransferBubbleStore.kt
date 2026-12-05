@@ -19,8 +19,9 @@ import kotlinx.coroutines.launch
 
 /**
  * Android store for the floating transfer widget: the master switch from Settings, the
- * shell style (bubble / bottom strip) and colour preset, and the bubble's dragged
- * position — the same shape as the Windows store, backed by the app's DataStore settings
+ * shell style (bubble / bottom strip) and colour preset, the bubble's dragged
+ * position and (vc208 F3) the strip's dragged delta — the same shape as the
+ * Windows store, backed by the app's DataStore settings
  * store with its own keys (the pattern the app's other DataStore-backed stores use).
  * Every value is also exposed as a [StateFlow] so the overlay reacts the moment Settings
  * changes it — style and colour switch live, without a restart.
@@ -46,6 +47,12 @@ class AndroidTransferBubbleStore(
     private val _position = MutableStateFlow<BubbleOffset?>(null)
     val position: StateFlow<BubbleOffset?> = _position.asStateFlow()
 
+    // vc208 F3: the bottom strip's dragged position, persisted the same way
+    // as the bubble's — except the strip stores a DELTA from its default
+    // centred spot (see TransferStripLayout), so zero = default behaviour.
+    private val _stripPosition = MutableStateFlow<BubbleOffset?>(null)
+    val stripPosition: StateFlow<BubbleOffset?> = _stripPosition.asStateFlow()
+
     init {
         scope.launch {
             dataStore.data.collect { prefs ->
@@ -61,6 +68,16 @@ class AndroidTransferBubbleStore(
                 // A non-finite stored value is corruption, never a position.
                 _position.value = if (x != null && y != null && x.isFinite() && y.isFinite()) {
                     BubbleOffset(x, y)
+                } else {
+                    null
+                }
+                val stripX = prefs[KEY_STRIP_POSITION_X]
+                val stripY = prefs[KEY_STRIP_POSITION_Y]
+                // Same corruption rule as the bubble position above.
+                _stripPosition.value = if (
+                    stripX != null && stripY != null && stripX.isFinite() && stripY.isFinite()
+                ) {
+                    BubbleOffset(stripX, stripY)
                 } else {
                     null
                 }
@@ -103,12 +120,28 @@ class AndroidTransferBubbleStore(
         }
     }
 
+    /** The remembered strip delta, or null when the bar was never dragged. */
+    fun loadStripPosition(): BubbleOffset? = _stripPosition.value
+
+    fun saveStripPosition(xDp: Float, yDp: Float) {
+        if (!xDp.isFinite() || !yDp.isFinite()) return
+        _stripPosition.value = BubbleOffset(xDp, yDp)
+        scope.launch {
+            dataStore.edit {
+                it[KEY_STRIP_POSITION_X] = xDp
+                it[KEY_STRIP_POSITION_Y] = yDp
+            }
+        }
+    }
+
     companion object {
         internal val KEY_ENABLED = booleanPreferencesKey("transfer_bubble_enabled")
         internal val KEY_STYLE = stringPreferencesKey("transfer_bubble_style")
         internal val KEY_COLOR = stringPreferencesKey("transfer_bubble_color")
         internal val KEY_POSITION_X = floatPreferencesKey("transfer_bubble_position_x_dp")
         internal val KEY_POSITION_Y = floatPreferencesKey("transfer_bubble_position_y_dp")
+        internal val KEY_STRIP_POSITION_X = floatPreferencesKey("transfer_strip_position_x_dp")
+        internal val KEY_STRIP_POSITION_Y = floatPreferencesKey("transfer_strip_position_y_dp")
         internal const val DEFAULT_ENABLED = true
     }
 }

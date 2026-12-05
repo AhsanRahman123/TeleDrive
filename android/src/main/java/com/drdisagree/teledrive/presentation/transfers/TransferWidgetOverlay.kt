@@ -169,6 +169,7 @@ fun TransferWidgetOverlay(
             nowMillis = nowMillis,
             actions = actions,
             accent = accent,
+            store = store,
             mediaViewerOpen = mediaViewerOpen,
             onOpenTransfers = onOpenTransfers
         )
@@ -982,6 +983,10 @@ private fun bubbleTransferSublabel(task: TransferTask, nowMillis: Long): String 
  * speeds, the active count, the overall progress bar and the session totals — that
  * expands upward into the SAME panel the bubble opens and hides to a small centred
  * handle tab. A second shell over the shared panel, not a second implementation.
+ *
+ * vc208 F3: the bar is draggable (bubbleGestures drag-vs-tap, like the bubble) and
+ * its displacement from the default spot persists in the store; the centred bottom
+ * spot above is only the first-run / zero-delta position.
  */
 @Composable
 private fun StripShell(
@@ -990,6 +995,7 @@ private fun StripShell(
     nowMillis: Long,
     actions: TransferWidgetActions,
     accent: WidgetAccent?,
+    store: AndroidTransferBubbleStore,
     mediaViewerOpen: Boolean,
     onOpenTransfers: () -> Unit
 ) {
@@ -998,6 +1004,20 @@ private fun StripShell(
     // vc191 S11: measured panel size at shell level, not inside the panel-open
     // conditional (same reset-on-every-open re-anchor as the bubble shell had).
     var panelSize by remember { mutableStateOf(IntSize.Zero) }
+    // vc208 F3: the strip's dragged delta from its default spot (null = never
+    // dragged), restored from the store once, exactly like the bubble's
+    // position in BubbleShell; the visible offset is always the sanitized,
+    // clamped resolution of this raw state (TransferStripLayout).
+    var stripDelta by remember { mutableStateOf<BubbleOffset?>(null) }
+    var stripPositionApplied by remember { mutableStateOf(false) }
+    val storedStripPosition by store.stripPosition.collectAsState()
+    LaunchedEffect(storedStripPosition) {
+        if (!stripPositionApplied && storedStripPosition != null) {
+            stripDelta = storedStripPosition
+            stripPositionApplied = true
+        }
+    }
+    val stripDrag = remember { BubbleDragSession() }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // vc188 Note 8: the strip has no bubbleVisibility seam, so this is its
@@ -1053,6 +1073,13 @@ private fun StripShell(
         }
 
         val stripWidth = TransferStripLayout.stripWidth(windowWidth)
+        // vc208 F3: the bar's visible top-left — the default spot displaced
+        // by the persisted drag delta, sanitized and clamped into the
+        // current window on every frame (raw delta state survives a
+        // transient shrink untouched, same discipline as the bubble shell).
+        val strip = TransferStripLayout.resolveStripOffset(
+            stripDelta, windowWidth, windowHeight
+        )
         if (panelOpen) {
             val panelHeightDp = if (panelSize == IntSize.Zero) {
                 estimatePanelHeightDp((state.active + state.paused).size)
@@ -1068,7 +1095,10 @@ private fun StripShell(
                 state = state,
                 summary = summary,
                 nowMillis = nowMillis,
+                // vc208 F3: the panel anchors on the bar's CURRENT spot,
+                // so it follows the bar wherever it was dragged.
                 offset = TransferStripLayout.panelOffset(
+                    strip = strip,
                     panelWidth = panelWidthDp,
                     panelHeight = panelHeightDp,
                     windowWidth = windowWidth,
@@ -1089,7 +1119,6 @@ private fun StripShell(
             )
         }
 
-        val strip = TransferStripLayout.stripOffset(windowWidth, windowHeight)
         Surface(
             modifier = Modifier
                 .offset {
@@ -1100,7 +1129,60 @@ private fun StripShell(
                 }
                 .width(stripWidth.dp)
                 .height(TransferStripLayout.BAR_HEIGHT_DP.dp)
-                .clickable { panelOpen = !panelOpen },
+                // vc208 F3: the bar is FREE — drag it anywhere. It reuses the
+                // bubble's drag-vs-tap gesture (bubbleGestures): movement
+                // past the touch slop is a drag, anything less is the tap
+                // the bar has always had (toggle the panel), so no tap or
+                // button behaviour is stolen — the bar carries no buttons of
+                // its own, its whole row IS the tap target, and the drag
+                // lives on that same row's background. The panel's own list
+                // scrolling is untouched: the gesture sits on the bar only,
+                // never on the panel. Persist happens ONCE on release, as a
+                // delta from the default spot; a cancelled drag restores
+                // the pre-drag delta and persists nothing.
+                .bubbleGestures(
+                    onDragStart = {
+                        stripPositionApplied = true
+                        stripDrag.begin(
+                            TransferStripLayout.resolveStripOffset(
+                                stripDelta, windowWidth, windowHeight
+                            )
+                        )
+                    },
+                    onDragDelta = { dxDp, dyDp ->
+                        // Deltas accumulate from the EFFECTIVE (visible)
+                        // offset, derived from live state here — the same
+                        // discipline as the bubble shell's drag.
+                        val effective = TransferStripLayout.resolveStripOffset(
+                            stripDelta, windowWidth, windowHeight
+                        )
+                        val moved = TransferStripLayout.stripMovedBy(
+                            effective, dxDp, dyDp, windowWidth, windowHeight
+                        )
+                        stripDelta = TransferStripLayout.deltaForOffset(
+                            moved, windowWidth, windowHeight
+                        )
+                    },
+                    onDragFinished = {
+                        val effective = TransferStripLayout.resolveStripOffset(
+                            stripDelta, windowWidth, windowHeight
+                        )
+                        stripDrag.complete(effective)?.let { final ->
+                            val delta = TransferStripLayout.deltaForOffset(
+                                final, windowWidth, windowHeight
+                            )
+                            store.saveStripPosition(delta.x, delta.y)
+                        }
+                    },
+                    onDragCancelled = {
+                        stripDrag.cancel()?.let { restore ->
+                            stripDelta = TransferStripLayout.deltaForOffset(
+                                restore, windowWidth, windowHeight
+                            )
+                        }
+                    },
+                    onClick = { panelOpen = !panelOpen }
+                ),
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             shadowElevation = 8.dp
