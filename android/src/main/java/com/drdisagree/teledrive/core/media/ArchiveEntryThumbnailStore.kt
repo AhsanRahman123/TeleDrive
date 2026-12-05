@@ -283,6 +283,13 @@ internal fun planArchiveBatchTargets(
  * directory; per-entry invalidation is the disk revalidation in [state].
  * Failures are remembered for the process session only and never
  * retried until the app restarts; a failure leaves the row on its generic icon.
+ * vc209 (ITEM 5): failures settled by a BATCH run additionally persist in
+ * the archive's `genfail-*.txt` sidecar (see [persistedFailedByArchive]),
+ * so after a process death the AUTO pass still skips them and the
+ * cumulative progress (settled-before + this run's targets) resumes
+ * instead of restarting — the vc208 field shape was three process deaths
+ * between visits, each resetting "Generating thumbnails…" to a full
+ * total. Lazy per-row failures stay process-session-only, as before.
  * Two failures are NOT remembered, because they say nothing about the entry:
  * a fetch whose session was superseded mid-flight when another archive was
  * opened (the closed-session race), and a Ready key whose cache file was
@@ -391,6 +398,93 @@ class ArchiveEntryThumbnailStore private constructor(
     private val sessionLock = Any()
     private var session: ArchiveThumbnailSession? = null
     private var sessionArchiveId: String? = null
+
+    // vc209 (ITEM 5): the PERSISTED failed-key ledger, one sidecar file per
+    // archive inside thumbsDir (`genfail-<sha256(archiveId)>.txt`, one cache
+    // key per line). Before vc209, remembered failures lived only in the
+    // in-memory [failedKeys] set: every process death (the vc208 field
+    // session crashed three times between archive visits) forgot them, the
+    // planner re-queued every failed entry, and the progress line restarted
+    // from a full total — "7/26", then "2/26", then "5/26", never finishing.
+    // Now a batch run's failures are written through to the archive's
+    // sidecar as they settle (on the batch's IO scope), [generateBatch]
+    // re-seeds [failedKeys] from the sidecar before planning, and the AUTO
+    // planner skips those entries across process restarts exactly as it
+    // skips in-process failures. A key whose JPEG exists is never seeded
+    // (the disk cache is the success record; a stale sidecar line for a
+    // since-generated entry is ignored and dropped on the next rewrite).
+    // The sidecar lives in thumbsDir, so the user's Free up space →
+    // Thumbnails clear removes it with the JPEGs it describes. SELECTION
+    // runs keep their rescue semantics: they clear the target's in-memory
+    // AND persisted failure before retrying it.
+    private val persistedFailedLock = Any()
+    private val persistedFailedByArchive =
+        ConcurrentHashMap<String, MutableSet<String>>()
+
+    /** Loads (once per archive per process) the persisted failed keys for [archiveFile]. */
+    private fun loadPersistedFailed(archiveFile: DriveFile): Set<String> {
+        persistedFailedByArchive[archiveFile.id]?.let { return it }
+        val loaded = ConcurrentHashMap.newKeySet<String>()
+        runCatching {
+            val file = persistedFailedFile(archiveFile.id)
+            if (file.isFile) {
+                file.useLines(Charsets.UTF_8) { lines ->
+                    lines.take(MAX_PERSISTED_FAILED_KEYS)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .forEach { loaded += it }
+                }
+            }
+        }
+        // A key with a JPEG on disk is a success, whatever the sidecar says.
+        loaded.removeIf { key ->
+            val cached = cacheFile(key)
+            cached.isFile && cached.length() > 0L
+        }
+        synchronized(persistedFailedLock) {
+            return persistedFailedByArchive.getOrPut(archiveFile.id) { loaded }
+        }
+    }
+
+    /** Records [cacheKey] as a persisted failure of [archiveId] (write-through append). */
+    private fun persistFailedKey(archiveId: String, cacheKey: String) {
+        val set = synchronized(persistedFailedLock) {
+            persistedFailedByArchive.getOrPut(archiveId) {
+                ConcurrentHashMap.newKeySet()
+            }
+        }
+        if (!set.add(cacheKey)) return
+        runCatching {
+            thumbsDir.mkdirs()
+            persistedFailedFile(archiveId).appendText("$cacheKey\n", Charsets.UTF_8)
+        }
+    }
+
+    /** Drops [cacheKey] from [archiveId]'s persisted failures, rewriting the sidecar. */
+    private fun unpersistFailedKey(archiveId: String, cacheKey: String) {
+        val set = persistedFailedByArchive[archiveId] ?: return
+        if (!set.remove(cacheKey)) return
+        rewritePersistedFailed(archiveId, set)
+    }
+
+    private fun rewritePersistedFailed(archiveId: String, keys: Set<String>) {
+        runCatching {
+            val file = persistedFailedFile(archiveId)
+            if (keys.isEmpty()) {
+                file.delete()
+            } else {
+                thumbsDir.mkdirs()
+                file.writeText(keys.joinToString("\n", postfix = "\n"), Charsets.UTF_8)
+            }
+        }
+    }
+
+    private fun persistedFailedFile(archiveId: String): File {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(archiveId.toByteArray(Charsets.UTF_8))
+        val hash = digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        return File(thumbsDir, "$PERSISTED_FAILED_PREFIX$hash.txt")
+    }
 
     init {
         // Extraction temps live inside thumbsDir and are deleted in a finally on
@@ -545,6 +639,14 @@ class ArchiveEntryThumbnailStore private constructor(
         mode: ArchiveBatchMode,
         visibleEntryIndices: List<Int> = emptyList()
     ): Int {
+        // vc209 (ITEM 5): re-seed remembered failures from the archive's
+        // persisted sidecar BEFORE planning, so an AUTO pass after a
+        // process death resumes where the last run left off instead of
+        // re-queueing entries that already failed (and re-counting them
+        // in the progress total).
+        for (key in loadPersistedFailed(archiveFile)) {
+            failedKeys += key
+        }
         val targets = planArchiveBatchTargets(
             entries = entries,
             archiveFileId = archiveFile.id,
@@ -574,6 +676,10 @@ class ArchiveEntryThumbnailStore private constructor(
         // scroll-away cancellation for the run's lifetime.
         for (target in targets) {
             if (mode == ArchiveBatchMode.SELECTION && failedKeys.remove(target.cacheKey)) {
+                // vc209: the rescue also clears the PERSISTED failure, so
+                // a later AUTO pass does not re-seed (and re-skip) an entry
+                // the deliberate tap is about to retry.
+                unpersistFailedKey(archiveFile.id, target.cacheKey)
                 failureReasons.remove(target.cacheKey)
                 states[target.cacheKey]?.let { flow ->
                     if (flow.value is ArchiveThumbState.Failed) {
@@ -590,12 +696,42 @@ class ArchiveEntryThumbnailStore private constructor(
             }
         }
 
-        generationState.value =
-            ArchiveThumbnailGeneration(done = 0, total = targets.size, archiveId = archiveFile.id)
+        // vc209 (ITEM 5): CUMULATIVE progress. Before vc209 every run
+        // published done = 0 and total = this run's remaining targets, so
+        // the header line restarted on every visit even when the disk
+        // cache had kept earlier work (and the total silently shrank).
+        // The published progress now counts the archive's whole eligible
+        // set: entries already settled before this run (JPEG on disk, or
+        // a remembered/persisted failure the AUTO planner skipped) start
+        // in `done`, and `total` is settled-before + this run's targets —
+        // the same total on every visit, with done only ever moving
+        // forward across visits. Ineligible entries are never counted
+        // (the planner's own eligibility rules decide, via the target /
+        // settled classification below).
+        val targetKeys = targets.mapTo(HashSet()) { it.cacheKey }
+        var settledBefore = 0
+        for (ref in entries) {
+            val key = ArchiveEntryThumbnailPolicy.cacheKey(
+                archiveFileId = archiveFile.id,
+                entryIndex = ref.entryIndex,
+                sizeBytes = ref.sizeBytes,
+                compressedBytes = ref.compressedBytes,
+                modifiedAtMillis = ref.modifiedAtMillis
+            )
+            if (key in targetKeys) continue
+            val cached = cacheFile(key)
+            val isSettled = (cached.isFile && cached.length() > 0L) ||
+                (mode == ArchiveBatchMode.AUTO && key in failedKeys)
+            if (isSettled) settledBefore += 1
+        }
+        val progressTotal = settledBefore + targets.size
+        generationState.value = ArchiveThumbnailGeneration(
+            done = settledBefore, total = progressTotal, archiveId = archiveFile.id
+        )
         val job = scope.launch {
             val settledKeys = mutableSetOf<String>()
             try {
-                runBatchPass(archiveFile, targets, settledKeys, targets.size)
+                runBatchPass(archiveFile, targets, settledKeys, progressTotal, settledBefore)
                 // Requeue pass: entries left on Placeholder were superseded
                 // mid-flight (their session was closed by another archive
                 // opening), not failed — give exactly those one more pass.
@@ -605,7 +741,7 @@ class ArchiveEntryThumbnailStore private constructor(
                         states[target.cacheKey]?.value is ArchiveThumbState.Placeholder
                 }
                 if (pending.isNotEmpty()) {
-                    runBatchPass(archiveFile, pending, settledKeys, targets.size)
+                    runBatchPass(archiveFile, pending, settledKeys, progressTotal, settledBefore)
                 }
             } finally {
                 for (target in targets) {
@@ -636,7 +772,8 @@ class ArchiveEntryThumbnailStore private constructor(
         archiveFile: DriveFile,
         targets: List<ArchiveBatchTarget>,
         settledKeys: MutableSet<String>,
-        total: Int
+        total: Int,
+        baseDone: Int = 0
     ) {
         for (target in targets) {
             currentCoroutineContext().ensureActive()
@@ -657,11 +794,21 @@ class ArchiveEntryThumbnailStore private constructor(
                 // app): the entry stays unsettled, the run goes on.
                 SafeLog.w(TAG, "Archive thumbnail batch target failed hard", failure)
             }
+            // vc209 (ITEM 5): write the settled outcome through to the
+            // archive's persisted ledger as it happens (this loop runs on
+            // the store's IO scope): a failure becomes a persisted failure
+            // the next process's AUTO pass will skip; a success clears any
+            // stale persisted line for the key.
+            when (states[target.cacheKey]?.value) {
+                is ArchiveThumbState.Failed -> persistFailedKey(archiveFile.id, target.cacheKey)
+                is ArchiveThumbState.Ready -> unpersistFailedKey(archiveFile.id, target.cacheKey)
+                else -> Unit
+            }
             if (states[target.cacheKey]?.value !is ArchiveThumbState.Placeholder &&
                 settledKeys.add(target.cacheKey)
             ) {
                 generationState.value = ArchiveThumbnailGeneration(
-                    done = settledKeys.size, total = total, archiveId = archiveFile.id
+                    done = baseDone + settledKeys.size, total = total, archiveId = archiveFile.id
                 )
             }
         }
@@ -1593,6 +1740,12 @@ class ArchiveEntryThumbnailStore private constructor(
         private const val PART_SUFFIX = ".part"
         private const val JPEG_SUFFIX = ".jpg"
         private const val MAX_TEMP_EXTENSION_LENGTH = 16
+
+        /** vc209: file prefix of the per-archive persisted-failure sidecars in thumbsDir. */
+        private const val PERSISTED_FAILED_PREFIX = "genfail-"
+
+        /** vc209: a persisted-failure sidecar never legitimately holds more keys than the listing cap. */
+        private const val MAX_PERSISTED_FAILED_KEYS = 200_000
 
         /** A .lrc companion larger than this is not a lyrics file in any real library; it is not read. */
         private const val LRC_MAX_BYTES: Int = 1024 * 1024

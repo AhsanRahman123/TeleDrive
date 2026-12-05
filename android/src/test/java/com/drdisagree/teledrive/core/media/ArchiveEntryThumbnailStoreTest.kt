@@ -1177,6 +1177,61 @@ class ArchiveEntryThumbnailStoreTest {
     }
 
     @Test
+    fun `batch failures persist across store instances and are not re-queued`() {
+        // vc209 (ITEM 5): the vc208 field shape — a batch run's failures
+        // were remembered only in memory, so every process death (three
+        // in that session) re-queued them and the progress line restarted
+        // at a full total. Host fetches always end Failed (the bitmap
+        // stubs cannot decode), which is exactly the outcome being
+        // persisted here: after the first store's AUTO run settles, a
+        // BRAND-NEW store over the same cache dir (the process-restart
+        // simulation) must queue ZERO targets for the same listing and
+        // touch Telegram zero times.
+        val cacheDir = Files.createTempDirectory("archive-thumbs-genfail").toFile()
+        try {
+            val image = "fake jpg bytes".toByteArray()
+            val telegram = CountingTelegram(
+                storedZip(listOf("a.jpg" to image, "b.jpg" to image))
+            )
+            val refs = listOf(
+                ArchiveThumbnailEntryRef(0, "a.jpg", image.size.toLong(), image.size.toLong(), 0),
+                ArchiveThumbnailEntryRef(1, "b.jpg", image.size.toLong(), image.size.toLong(), 0)
+            )
+            val first = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            assertEquals(2, first.generateBatch(driveFile(), refs, ArchiveBatchMode.AUTO))
+            awaitGenerationDone(first)
+            assertTrue("first run never fetched", telegram.readCalls.get() > 0)
+
+            // The persisted ledger exists inside the thumbs dir.
+            val thumbsDir = File(cacheDir, ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME)
+            assertTrue(
+                "no persisted-failure sidecar was written",
+                thumbsDir.listFiles()?.any { it.name.startsWith("genfail-") } == true
+            )
+
+            val callsBefore = telegram.totalCalls.get()
+            val rebuilt = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
+            assertEquals(
+                "persisted failures were re-queued after a process restart",
+                0, rebuilt.generateBatch(driveFile(), refs, ArchiveBatchMode.AUTO)
+            )
+            assertEquals(
+                "re-queued failures touched telegram",
+                callsBefore, telegram.totalCalls.get()
+            )
+
+            // The SELECTION rescue still works over persisted failures:
+            // a deliberate run re-queues them (and they fail again here).
+            assertEquals(
+                2, rebuilt.generateBatch(driveFile(), refs, ArchiveBatchMode.SELECTION)
+            )
+            awaitGenerationDone(rebuilt)
+        } finally {
+            cacheDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `clearing the thumbnail cache closes the lifecycle loop and the batch regenerates`() {
         // The unified lifecycle (Note 34): thumbnails live until the user
         // clears them (Free up space -> Thumbnails deletes this directory —

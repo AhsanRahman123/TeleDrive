@@ -2008,9 +2008,20 @@ private fun ArchiveList(
         val visibleEntryIndices = visibleItemIndices.mapNotNull { itemIndex ->
             rows.getOrNull(itemIndex - 1)?.node?.entryIndex
         }
-        store.generateBatch(
-            file, allThumbnailRefs, ArchiveBatchMode.AUTO, visibleEntryIndices
-        )
+        // vc209 (ITEM 1c): batch PLANNING is O(entries) disk/CPU work —
+        // one SHA-256 cache key plus one cache-file stat per entry, plus
+        // the persisted-failure sidecar read — and LaunchedEffect runs on
+        // the main dispatcher, so planning a large archive at open time
+        // was main-thread work in the list's first frames. Planning now
+        // runs on IO; the batch itself already lived in the store's IO
+        // scope. (The SELECTION Generate call below keeps its synchronous
+        // form: it is one deliberate tap and its toast needs the queued
+        // count immediately.)
+        withContext(kotlinx.coroutines.Dispatchers.IO) {
+            store.generateBatch(
+                file, allThumbnailRefs, ArchiveBatchMode.AUTO, visibleEntryIndices
+            )
+        }
     }
 
     // Note 33 (selection-based Generate, the Gallery/Files shape): the
