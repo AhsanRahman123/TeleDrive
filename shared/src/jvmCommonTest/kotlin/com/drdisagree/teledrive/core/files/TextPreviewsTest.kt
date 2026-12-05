@@ -122,6 +122,83 @@ class TextPreviewsTest {
         assertFalse(htmlNavigationAllowed(""))
     }
 
+    // ---- vc209 item 6a: link routing — real links leave, fragments stay, the rest stays blocked ----
+
+    @Test
+    fun htmlLinkRoutingSendsWebMailAndTelLinksExternal() {
+        assertEquals(HtmlLinkDecision.EXTERNAL, HtmlLinkRouting.decide("https://example.com/page"))
+        assertEquals(HtmlLinkDecision.EXTERNAL, HtmlLinkRouting.decide("http://example.com"))
+        assertEquals(HtmlLinkDecision.EXTERNAL, HtmlLinkRouting.decide("mailto:someone@example.com"))
+        assertEquals(HtmlLinkDecision.EXTERNAL, HtmlLinkRouting.decide("tel:+123456"))
+        // Scheme matching is case-insensitive and trims, like the navigation policy.
+        assertEquals(HtmlLinkDecision.EXTERNAL, HtmlLinkRouting.decide("  HTTPS://example.com  "))
+        assertEquals(HtmlLinkDecision.EXTERNAL, HtmlLinkRouting.decide("MailTo:someone@example.com"))
+    }
+
+    @Test
+    fun htmlLinkRoutingKeepsSameDocumentNavigationInternal() {
+        assertEquals(HtmlLinkDecision.INTERNAL, HtmlLinkRouting.decide("about:blank"))
+        assertEquals(HtmlLinkDecision.INTERNAL, HtmlLinkRouting.decide("about:blank#item-52"))
+        assertEquals(HtmlLinkDecision.INTERNAL, HtmlLinkRouting.decide("data:text/html,<p>hi</p>"))
+    }
+
+    @Test
+    fun htmlLinkRoutingFragmentOnForeignOriginIsExternalNotInternal() {
+        // A fragment does not keep a foreign URL inside the document: the
+        // navigation leaves the loaded page, so it routes like any web link.
+        assertEquals(
+            HtmlLinkDecision.EXTERNAL,
+            HtmlLinkRouting.decide("https://example.com/page#item-52")
+        )
+    }
+
+    @Test
+    fun htmlLinkRoutingBlocksEverythingElse() {
+        assertEquals(HtmlLinkDecision.BLOCKED, HtmlLinkRouting.decide("file:///etc/passwd"))
+        assertEquals(HtmlLinkDecision.BLOCKED, HtmlLinkRouting.decide("content://com.example.provider/file"))
+        assertEquals(HtmlLinkDecision.BLOCKED, HtmlLinkRouting.decide("intent://scan#Intent;scheme=zxing;end"))
+        assertEquals(HtmlLinkDecision.BLOCKED, HtmlLinkRouting.decide("javascript:alert(1)"))
+        assertEquals(HtmlLinkDecision.BLOCKED, HtmlLinkRouting.decide("about:blanket#item-52"))
+        assertEquals(HtmlLinkDecision.BLOCKED, HtmlLinkRouting.decide(null))
+        assertEquals(HtmlLinkDecision.BLOCKED, HtmlLinkRouting.decide(""))
+        assertEquals(HtmlLinkDecision.BLOCKED, HtmlLinkRouting.decide("   "))
+    }
+
+    @Test
+    fun htmlLinkRoutingInternalIsExactlyTheNavigationPolicy() {
+        // The INTERNAL set must never drift from htmlNavigationAllowed: the
+        // client's onPageStarted defence and the subresource/teardown
+        // contracts are all pinned against that one set.
+        val samples = listOf(
+            "about:blank", "about:blank#x", "data:text/html,hi",
+            "https://example.com", "http://example.com", "mailto:a@b.c",
+            "tel:+1", "file:///x", "intent://x", "javascript:x", "", "about:blanket"
+        )
+        for (sample in samples) {
+            assertEquals(
+                "internal mismatch for $sample",
+                htmlNavigationAllowed(sample),
+                HtmlLinkRouting.decide(sample) == HtmlLinkDecision.INTERNAL
+            )
+        }
+    }
+
+    // ---- vc209 item 1a: render policy — software layer + bounded renderer recreation ----
+
+    @Test
+    fun htmlRenderPolicyBoundsRasterAndRendererRecreation() {
+        assertTrue(HtmlRenderPolicy.SOFTWARE_LAYER)
+        assertEquals(1, HtmlRenderPolicy.MAX_RENDERER_RECREATIONS)
+    }
+
+    // ---- vc209 item 6b: selection contract — long-press reaches the WebView unconsumed ----
+
+    @Test
+    fun htmlSelectionPolicyKeepsLongPressUnconsumed() {
+        assertTrue(HtmlSelectionPolicy.LONG_CLICKABLE)
+        assertFalse(HtmlSelectionPolicy.CONSUMING_LONG_CLICK_LISTENER_INSTALLED)
+    }
+
     // ---- Round 3 A10: subresource policy ----
 
     @Test

@@ -305,6 +305,107 @@ object HtmlWebViewPolicy {
 }
 
 /**
+ * vc209 item 6a: where a tap on a link inside the previewed HTML document goes.
+ * Until vc209 EVERY navigation out of the document was refused, so a real
+ * http(s) link in a previewed page was simply dead. Now the three outcomes
+ * are decided here, as a pure function, and the Android client only executes
+ * the decision (an `ACTION_VIEW` intent for [EXTERNAL], letting the WebView
+ * handle [INTERNAL], swallowing [BLOCKED]).
+ */
+enum class HtmlLinkDecision {
+    /** Same-document navigation only: the WebView handles it itself (initial load, fragment jumps). */
+    INTERNAL,
+
+    /** Handed to the OS: opened by the default browser / mail / dialer app via `ACTION_VIEW`. */
+    EXTERNAL,
+
+    /** Neither loaded nor handed out: the tap is consumed and nothing happens. */
+    BLOCKED
+}
+
+/**
+ * vc209 item 6a: the link-routing decision for the HTML viewer.
+ *
+ * - [HtmlLinkDecision.EXTERNAL] — `http:`/`https:` (a real web link leaves
+ *   the preview for the default browser), `mailto:` and `tel:` (the mail /
+ *   dialer app). Scheme matching is case-insensitive and ignores surrounding
+ *   whitespace, like [htmlNavigationAllowed].
+ * - [HtmlLinkDecision.INTERNAL] — exactly the set [htmlNavigationAllowed]
+ *   already allowed: the initial `about:blank` / `data:text/html` load and
+ *   same-document fragment jumps (`about:blank#section`). A fragment on a
+ *   FOREIGN origin (`https://…#section`) is NOT internal — it leaves the
+ *   document, so it is external.
+ * - [HtmlLinkDecision.BLOCKED] — everything else (`file:`, `content:`,
+ *   `intent:`, `javascript:`, unknown schemes, null/blank): the safe-mode
+ *   posture is unchanged for these; they are never loaded and never handed
+ *   to another app.
+ */
+object HtmlLinkRouting {
+    fun decide(url: String?): HtmlLinkDecision {
+        val value = url?.trim()?.lowercase() ?: return HtmlLinkDecision.BLOCKED
+        if (value.isEmpty()) return HtmlLinkDecision.BLOCKED
+        return when {
+            htmlNavigationAllowed(value) -> HtmlLinkDecision.INTERNAL
+            value.startsWith("http://") || value.startsWith("https://") ||
+                value.startsWith("mailto:") || value.startsWith("tel:") ->
+                HtmlLinkDecision.EXTERNAL
+            else -> HtmlLinkDecision.BLOCKED
+        }
+    }
+}
+
+/**
+ * vc209 item 1a: how the HTML viewer's WebView renders, as pure values so
+ * host tests can pin them (the view itself is not host-testable).
+ *
+ * The vc208 field deaths (dense single-file HTML "apps", ~100–115 KB,
+ * hundreds of script-driven cards, textZoom 126–157%): the app died DURING
+ * scrolling/interaction inside the one live WebView — once with the system
+ * crash dialog, twice silently to a black frame. The vc189 lifecycle
+ * hardening (quiesce-then-destroy on release, `onRenderProcessGone`
+ * returning true) was already in place and the deaths are NOT on entry
+ * switches, so the remaining credible pressure is the hardware-accelerated
+ * compositor: a dense DOM at >100% text zoom produces very large raster
+ * tiles, and on a low-end GPU that is native memory the app process dies
+ * with — no Java exception, matching the silent black-frame signature.
+ * INFERENCE, not proof (no tombstone was captured): the mitigation is to
+ * render this viewer in a SOFTWARE layer, which bounds the raster to one
+ * view-sized bitmap instead of a tile grid over the whole page. Scrolling
+ * a dense page gets slower; the app staying alive is the priority.
+ */
+object HtmlRenderPolicy {
+    /** Render the preview WebView in a software layer (see above). */
+    const val SOFTWARE_LAYER = true
+
+    /**
+     * How many times a dead renderer is replaced by a fresh WebView in
+     * place before the viewer gives up and shows its "renderer gone"
+     * fallback text. One recreation covers the field case (a single
+     * renderer death on a heavy page); the bound exists so a page that
+     * kills every renderer it gets cannot loop recreations forever.
+     */
+    const val MAX_RENDERER_RECREATIONS = 1
+}
+
+/**
+ * vc209 item 6b: the HTML viewer's text-selection contract, as pure values.
+ * Android WebView starts its native text selection (handles + the floating
+ * Cut/Copy/Paste/Select-all toolbar) from a long-press ONLY when the press
+ * actually reaches the WebView and is not consumed on the way: the view
+ * must be long-clickable, and no `OnLongClickListener` returning true may
+ * be installed on it (such a listener swallows the press the selection
+ * start hangs off). `HtmlPreview` therefore pins long-clickable ON and
+ * installs NO long-click listener at all — and no parent of the HTML
+ * branch (pager, chrome overlay, side arrows, zoom pill) installs a
+ * long-press consumer over the page area either (verified by inspection
+ * of PreviewScreen / LocalPreviewScreen for vc209).
+ */
+object HtmlSelectionPolicy {
+    const val LONG_CLICKABLE = true
+    const val CONSUMING_LONG_CLICK_LISTENER_INSTALLED = false
+}
+
+/**
  * vc208: the WebView `textZoom` percent for the shared text-preview scale —
  * the same persisted scale the TXT viewer's zoom buttons step (0.7×–3.0×,
  * clamped by `clampTextPreviewScale` in the ui module's TextZoom.kt), so an
