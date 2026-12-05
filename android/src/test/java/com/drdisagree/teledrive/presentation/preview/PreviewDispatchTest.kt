@@ -96,7 +96,7 @@ class PreviewDispatchTest {
     // ---- The auto-fetch gate follows the same classification ----
 
     @Test
-    fun `remote epub and ooxml with a container mime still auto-fetch within the document cap`() {
+    fun `remote epub and ooxml with a container mime auto-fetch at any size`() {
         assertTrue(
             isAutoFetchable(ZIP_MIME, FileCategory.ARCHIVE, "novel.epub", 10 * MIB)
         )
@@ -105,8 +105,12 @@ class PreviewDispatchTest {
                 "application/octet-stream", FileCategory.OTHER, "report.docx", 10 * MIB
             )
         )
-        assertFalse(
+        // vc210: the old 20 MiB document cap is gone — size no longer gates.
+        assertTrue(
             isAutoFetchable(ZIP_MIME, FileCategory.ARCHIVE, "novel.epub", 21 * MIB)
+        )
+        assertTrue(
+            isAutoFetchable(ZIP_MIME, FileCategory.ARCHIVE, "novel.epub", 2_000 * MIB)
         )
     }
 

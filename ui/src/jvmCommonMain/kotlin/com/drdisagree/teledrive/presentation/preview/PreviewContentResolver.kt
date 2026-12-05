@@ -193,9 +193,15 @@ class PreviewContentResolver(
             }
         }
 
-        // Only small files are fetched on open, so browsing stays instant and a large transfer
-        // never starts unasked. PDF and EPUB/OOXML documents get their own larger caps
-        // (see isAutoFetchable) so a remote copy previews exactly like an in-zip entry.
+        // vc210 (Notes 21 + 10a): every viewable type is fetched on open, at
+        // any size — the fetch reports DownloadProgress while it runs, so a
+        // large file opens slowly instead of refusing. The old ~10 MiB
+        // auto-fetch caps made a remote copy refuse where the identical
+        // local copy (which has never had a size gate) opened fine, and
+        // they are what bounced a just-uploaded large image out of
+        // Transfers' "View in Pranto Drive" into the Download-to-view gate
+        // once its local upload copy was gone. Only types with no viewer
+        // at all keep the gate (see isAutoFetchable).
         val autoFetchable = isAutoFetchable(
             mimeType = file.mimeType,
             category = file.category,
@@ -437,10 +443,13 @@ class PreviewContentResolver(
      * [TEXT_LIMIT]. A real-world HTML page carries its CSS and scripts inline, so
      * 256 KiB cut a long checklist page off part-way down — the viewer faithfully
      * rendered everything it was handed, and everything past the cap never existed
-     * as far as it was concerned. The budget is [HTML_PREVIEW_LIMIT] (10 MiB, the
-     * same value as the remote auto-fetch gate for text, so a remote HTML file is
-     * never fetched at one size and read at a smaller one); past it the viewer
-     * still shows the truncated notice via [PreviewContent.Html.truncated].
+     * as far as it was concerned. The budget is [HTML_PREVIEW_LIMIT] (10 MiB);
+     * past it the viewer still shows the truncated notice via
+     * [PreviewContent.Html.truncated] — a bounded read, never a refusal:
+     * the page opens and shows everything up to the budget. (vc210: the
+     * remote auto-fetch gate no longer caps HTML by size either, so a
+     * larger remote HTML file is fetched whole and read at this budget,
+     * exactly like a local one.)
      */
     private fun readHtml(path: String): PreviewContent = runCatching {
         val (raw, truncated) = readTextBytes(path, HTML_LIMIT)
@@ -605,37 +614,30 @@ class PreviewContentResolver(
     companion object {
         private const val TAG = "PreviewContent"
 
-        // Public (not private) only so the top-level pure isAutoFetchable seam
-        // in this file — and its host tests — can use the same values.
-        const val AUTO_PREVIEW_LIMIT = 10L * 1024 * 1024
-
         /**
-         * Largest remote PDF fetched on open: 50 MiB. Deliberately equal to the
-         * in-zip cap ARCHIVE_PDF_PREVIEW_MAX_BYTES (ArchiveSelection.kt), as a
-         * literal with this parity note — the same way the in-zip cap itself is
-         * defined — rather than a new cross-reference.
+         * Largest text read into the viewer as one string: 32 MiB
+         * (vc210, raised from 256 KiB). This is a bounded READ, not a
+         * size refusal: a larger text file still opens, showing the
+         * first 32 MiB with the truncated notice. The wall it protects
+         * is real — [PreviewContent.PlainText] carries the whole text
+         * as a single String (≈2 bytes/char on the JVM, plus the
+         * pretty-print and chunk copies), so the read must stop
+         * somewhere a phone heap (largeHeap is on) can hold several
+         * copies. Layout is no longer the constraint: vc209's chunked
+         * large-text renderer (LargeTextPreview) lays out bounded
+         * chunks in a LazyColumn, so 32 MiB renders progressively.
+         * Public only so host tests can pin the value.
          */
-        const val PDF_AUTO_PREVIEW_LIMIT = 50L * 1024 * 1024
-
-        /**
-         * Largest remote EPUB/OOXML document fetched on open: 20 MiB.
-         * Deliberately equal to the in-zip cap
-         * ARCHIVE_DOCUMENT_PREVIEW_MAX_BYTES (ArchiveSelection.kt), as a
-         * literal with this parity note, for the same reason as
-         * [PDF_AUTO_PREVIEW_LIMIT].
-         */
-        const val DOCUMENT_AUTO_PREVIEW_LIMIT = 20L * 1024 * 1024
-
-        private const val TEXT_LIMIT = 256 * 1024
+        const val TEXT_LIMIT = 32 * 1024 * 1024
 
         /** Head size for the typeless-file text sniff (X1): one small read, never the whole file. */
         private const val TEXT_SNIFF_BYTES = 8 * 1024
         /**
-         * Largest HTML document read whole for the viewer: 10 MiB, deliberately
-         * equal to [AUTO_PREVIEW_LIMIT] (the remote auto-fetch cap that already
-         * applies to `text/html` through `MimeTypes.isText`) as a literal with
-         * this parity note, the same way [PDF_AUTO_PREVIEW_LIMIT] is defined.
-         * Public only so host tests can pin the value, like the other limits.
+         * Largest HTML document read whole for the viewer: 10 MiB.
+         * Like [TEXT_LIMIT] this bounds the in-memory read (the viewer
+         * carries the page as one String), never the file: a larger
+         * HTML file opens truncated with its notice. Public only so
+         * host tests can pin the value.
          */
         const val HTML_PREVIEW_LIMIT = 10L * 1024 * 1024
 
@@ -713,16 +715,29 @@ fun previewDispatch(
  * Whether a remote-only file is fetched automatically on open instead of
  * showing the Download-to-view gate (PreviewContent.RequiresDownload).
  *
- * The original rule is unchanged: images, text and APKs fetch only up to
- * [PreviewContentResolver.AUTO_PREVIEW_LIMIT] (10 MiB). vc182 adds parity for
- * the document types that already preview in place inside a ZIP: a PDF
- * fetches up to [PreviewContentResolver.PDF_AUTO_PREVIEW_LIMIT] and an EPUB
- * or OOXML document up to
- * [PreviewContentResolver.DOCUMENT_AUTO_PREVIEW_LIMIT] — exactly the in-zip
- * caps — so the same file is not gated on the normal-file route while being
- * previewable in-zip. Everything else (unsupported types, images/text/APKs
- * over 10 MiB, documents over their caps) keeps the gate exactly as before.
- * Pure and side-effect free so host tests can pin the boundaries.
+ * vc210 (Notes 21 + 10a): the decision is by TYPE only — size no longer
+ * gates any viewable type. The pre-vc210 caps (10 MiB images/text/APK,
+ * 50 MiB PDF, 20 MiB EPUB/OOXML, mirroring the old in-zip caps) refused
+ * remote copies of files that open without any size check from a local
+ * copy, and they bounced Transfers' "View in Pranto Drive" for a
+ * just-uploaded large image into this gate. Each viewable type's cost
+ * is bounded by its viewer, not by the file's byte size:
+ *  - images decode through Coil/Telephoto, downsampled to the display
+ *    size — file bytes never become a full-size bitmap;
+ *  - PDFs render page-at-a-time from the fetched file (the PdfPreview
+ *    page/tile caches carry their own byte budgets);
+ *  - EPUB/OOXML extraction output is already char-capped
+ *    (DOCUMENT_TEXT_MAX_CHARS / EPUB_TEXT_MAX_CHARS);
+ *  - text is read through the bounded [PreviewContentResolver.TEXT_LIMIT]
+ *    read and rendered by vc209's chunked large-text renderer;
+ *  - an APK preview only extracts its icon (bounded by
+ *    ApkIconExtractor's own byte cap).
+ * The fetch itself reports DownloadProgress, so a very large file opens
+ * slowly rather than not at all. Types with no viewer (and media, which
+ * is streamed or gated by its own earlier route in resolve()) still
+ * return false, exactly as before. [sizeBytes] is kept in the signature
+ * for the existing call site and host tests; it no longer decides.
+ * Pure and side-effect free so host tests can pin the type matrix.
  */
 fun isAutoFetchable(
     mimeType: String,
@@ -730,15 +745,13 @@ fun isAutoFetchable(
     fileName: String,
     sizeBytes: Long
 ): Boolean =
-    (sizeBytes <= PreviewContentResolver.AUTO_PREVIEW_LIMIT &&
-        (MimeTypes.isImage(mimeType) ||
-            category == FileCategory.IMAGE ||
-            MimeTypes.isText(mimeType) ||
-            MimeTypes.isText(MimeTypes.fromFileName(fileName)) ||
-            MimeTypes.isApk(mimeType, fileName))) ||
-        (MimeTypes.isPdf(mimeType) && sizeBytes <= PreviewContentResolver.PDF_AUTO_PREVIEW_LIMIT) ||
-        (isDocumentPreviewType(mimeType, fileName) &&
-            sizeBytes <= PreviewContentResolver.DOCUMENT_AUTO_PREVIEW_LIMIT)
+    MimeTypes.isImage(mimeType) ||
+        category == FileCategory.IMAGE ||
+        MimeTypes.isText(mimeType) ||
+        MimeTypes.isText(MimeTypes.fromFileName(fileName)) ||
+        MimeTypes.isApk(mimeType, fileName) ||
+        MimeTypes.isPdf(mimeType) ||
+        isDocumentPreviewType(mimeType, fileName)
 
 /**
  * Lists a local ZIP file with the app's own ranged [ZipArchiveReader] over a

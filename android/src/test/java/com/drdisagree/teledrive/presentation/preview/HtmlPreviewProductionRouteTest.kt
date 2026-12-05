@@ -250,9 +250,13 @@ class HtmlPreviewProductionRouteTest {
     }
 
     @Test
-    fun `html read budget equals the remote auto-fetch cap for text`() {
+    fun `html read budget stays at its accepted 10 MiB`() {
+        // vc210: the remote auto-fetch cap this used to be pinned against
+        // (AUTO_PREVIEW_LIMIT) is gone — viewable types fetch at any size.
+        // The HTML read budget itself is unchanged: it bounds the
+        // in-memory read (truncated notice past it), never the file.
         assertEquals(
-            PreviewContentResolver.AUTO_PREVIEW_LIMIT,
+            10L * 1024 * 1024,
             PreviewContentResolver.HTML_PREVIEW_LIMIT
         )
     }
@@ -261,7 +265,10 @@ class HtmlPreviewProductionRouteTest {
     fun `neighbour unchanged - a plain text file past the text cap still truncates there`() {
         val root = freshRoot()
         // Pure ASCII, so byte count and decoded char count agree exactly.
-        val bytes = "a".repeat(300 * 1024).toByteArray(Charsets.UTF_8)
+        // vc210: the text read cap rose from 256 KiB to 32 MiB, so the
+        // fixture must pass the NEW cap to exercise the same truncation.
+        val bytes = "a".repeat(PreviewContentResolver.TEXT_LIMIT + 1024)
+            .toByteArray(Charsets.UTF_8)
         val diskCopy = File(root, "notes.txt").apply { writeBytes(bytes) }
         val file = driveFile(
             name = "notes.txt",
@@ -275,7 +282,7 @@ class HtmlPreviewProductionRouteTest {
         }
         assertTrue("expected PlainText, was $content", content is PreviewContent.PlainText)
         val text = content as PreviewContent.PlainText
-        assertTrue("plain text keeps its 256 KiB truncation flag", text.truncated)
-        assertEquals(256 * 1024, text.text.length)
+        assertTrue("plain text keeps its truncation flag past the read cap", text.truncated)
+        assertEquals(PreviewContentResolver.TEXT_LIMIT, text.text.length)
     }
 }

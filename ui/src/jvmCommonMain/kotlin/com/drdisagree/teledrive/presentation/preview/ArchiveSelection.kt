@@ -65,9 +65,9 @@ fun archiveEntryTapAction(entry: ArchiveEntry): ArchiveEntryTapAction {
 
 /**
  * Whether [entry] can appear in the in-zip preview pager at all: it must open in place
- * (image / audio / text / pdf / document / video) rather than download, and a text entry
- * must be within the preview size cap — an oversized text entry only ever shows the
- * too-large message on tap, so it has no page to swipe to.
+ * (image / audio / text / pdf / document / video) rather than download. Since vc210
+ * no entry size removes a previewable type from the pager (see the vc210 note at
+ * [archiveEntryTextPreviewable]).
  *
  * vc183 (Pranto's vc182 field order): video IS a pager page now — the unified
  * sequence is the Files-pager model, one page per previewable entry of every
@@ -285,36 +285,33 @@ fun archivePreviewPagerTarget(pagerSize: Int, position: Int, delta: Int): Int? {
 }
 
 /**
- * Largest entry offered an in-archive text preview: 10 MiB of extracted text
- * (vc189, Note 27 — raised from 2 MiB after Pranto hit the cap on a 6.0 MB
- * in-zip JSON). Extraction is cheap at any size; the guarded cost is the text
- * viewer loading and laying out the full text, and giant single-line JSON is
- * where layout cost explodes — 10 MiB is 5x headroom over the old cap, covers
- * his file, and stays clear of viewer-slowness territory on his phone class.
- * Above the cap the behaviour is unchanged: no preview, "Download it instead".
+ * vc210 (Notes 21 + 10a): the in-archive size caps are GONE. Text entries
+ * were capped at 10 MiB (vc189, Note 27 — itself raised from 2 MiB after
+ * Pranto hit that cap on a 6.0 MB in-zip JSON), PDFs at 50 MiB and
+ * EPUB/OOXML documents at 20 MiB, each refusing with "Download it
+ * instead". Entry size was never the real cost for any of them:
+ * extraction streams the entry to a temp file on disk, a PDF then
+ * renders page-at-a-time, document extraction output is char-capped,
+ * and a text entry is read through the ViewModel's bounded read
+ * (ARCHIVE_TEXT_PREVIEW_LIMIT — a truncated read with an on-screen
+ * notice past it, never a refusal) and rendered by vc209's chunked
+ * large-text renderer. Images, audio and video entries were already
+ * previewable at any size here; text/PDF/document entries now match.
+ * The three predicates below are therefore type checks only, kept as
+ * named seams so call sites and host tests keep their shape.
  */
-const val ARCHIVE_TEXT_PREVIEW_MAX_BYTES: Long = 10L * 1024 * 1024
 
-/** Largest entry offered an in-archive PDF preview: 50 MiB of extracted PDF. */
-const val ARCHIVE_PDF_PREVIEW_MAX_BYTES: Long = 50L * 1024 * 1024
-
-/** True when [entry] may be previewed as a PDF: right type AND within the size cap. */
+/** True when [entry] may be previewed as a PDF: right type, any size (vc210). */
 fun archiveEntryPdfPreviewable(entry: ArchiveEntry): Boolean =
-    archiveEntryTapAction(entry) == ArchiveEntryTapAction.PREVIEW_PDF &&
-        entry.sizeBytes <= ARCHIVE_PDF_PREVIEW_MAX_BYTES
+    archiveEntryTapAction(entry) == ArchiveEntryTapAction.PREVIEW_PDF
 
-/** Largest entry offered an in-archive document (EPUB/OOXML) text extraction: 20 MiB. */
-const val ARCHIVE_DOCUMENT_PREVIEW_MAX_BYTES: Long = 20L * 1024 * 1024
-
-/** True when [entry] may be extracted as document text: right type AND within the cap. */
+/** True when [entry] may be extracted as document text: right type, any size (vc210). */
 fun archiveEntryDocumentPreviewable(entry: ArchiveEntry): Boolean =
-    archiveEntryTapAction(entry) == ArchiveEntryTapAction.PREVIEW_DOCUMENT &&
-        entry.sizeBytes <= ARCHIVE_DOCUMENT_PREVIEW_MAX_BYTES
+    archiveEntryTapAction(entry) == ArchiveEntryTapAction.PREVIEW_DOCUMENT
 
-/** True when [entry] may be previewed as text: right type AND within the size cap. */
+/** True when [entry] may be previewed as text: right type, any size (vc210). */
 fun archiveEntryTextPreviewable(entry: ArchiveEntry): Boolean =
-    archiveEntryTapAction(entry) == ArchiveEntryTapAction.PREVIEW_TEXT &&
-        entry.sizeBytes <= ARCHIVE_TEXT_PREVIEW_MAX_BYTES
+    archiveEntryTapAction(entry) == ArchiveEntryTapAction.PREVIEW_TEXT
 
 /** One planned download: the entry at [entryIndex], saved under [subFolderPath] ("" = flat). */
 data class ArchiveDownloadStep(

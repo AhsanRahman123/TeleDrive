@@ -287,8 +287,14 @@ class PreviewViewModel(
     // tag read lands — loadLyricsFromText with the entry's cached metadata.
 
     private companion object {
-        /** vc203: archive-entry text preview cap (see loadArchivePreview's PREVIEW_TEXT branch). */
-        const val ARCHIVE_TEXT_PREVIEW_LIMIT = 10 * 1024 * 1024
+        /**
+         * vc203: archive-entry text preview read cap (see loadArchivePreview's
+         * PREVIEW_TEXT branch). vc210: raised 10 MiB → 32 MiB, matching
+         * PreviewContentResolver.TEXT_LIMIT — it bounds the in-memory read
+         * (past it the viewer shows the truncated notice), never the entry:
+         * a text entry of any size now opens (see ArchiveSelection's vc210 note).
+         */
+        const val ARCHIVE_TEXT_PREVIEW_LIMIT = 32 * 1024 * 1024
         const val LYRICS_HEAD_BYTES = 1_048_576
         const val LYRICS_MAX_TAG_BYTES = 16_777_216
         const val LYRICS_MAX_SIDECAR_BYTES = 524_288
@@ -1308,8 +1314,8 @@ class PreviewViewModel(
 
     /**
      * Extracts the entry at [entryIndex] to a verified temp file (never Downloads) and
-     * publishes it as the in-archive preview. Text entries over the preview cap are refused
-     * before any extraction, with a message that points at the normal download instead.
+     * publishes it as the in-archive preview. Since vc210 no entry is refused by size:
+     * extraction is streamed, and each viewer's bounded mechanism bounds the cost.
      */
     fun previewArchiveEntry(file: DriveFile, entryIndex: Int) {
         if (_uiState.value.archiveEntryBusyIndex != null) return
@@ -1325,38 +1331,14 @@ class PreviewViewModel(
             downloadArchiveEntry(file, entryIndex)
             return
         }
-        if (action == ArchiveEntryTapAction.PREVIEW_TEXT && !archiveEntryTextPreviewable(entry)) {
-            _messages.tryEmit(
-                UiText.Plain(
-                    "\"${archiveEntryDisplayName(entry)}\" is too large to preview here " +
-                        "(${com.drdisagree.teledrive.presentation.common.Formatters.bytes(entry.sizeBytes)}). " +
-                        "Download it instead."
-                )
-            )
-            return
-        }
-        if (action == ArchiveEntryTapAction.PREVIEW_DOCUMENT &&
-            !archiveEntryDocumentPreviewable(entry)
-        ) {
-            _messages.tryEmit(
-                UiText.Plain(
-                    "\"${archiveEntryDisplayName(entry)}\" is too large to preview here " +
-                        "(${com.drdisagree.teledrive.presentation.common.Formatters.bytes(entry.sizeBytes)}). " +
-                        "Download it instead."
-                )
-            )
-            return
-        }
-        if (action == ArchiveEntryTapAction.PREVIEW_PDF && !archiveEntryPdfPreviewable(entry)) {
-            _messages.tryEmit(
-                UiText.Plain(
-                    "\"${archiveEntryDisplayName(entry)}\" is too large to preview here " +
-                        "(${com.drdisagree.teledrive.presentation.common.Formatters.bytes(entry.sizeBytes)}). " +
-                        "Download it instead."
-                )
-            )
-            return
-        }
+        // vc210: no size refusal remains here. The pre-vc210 blocks that
+        // refused text entries over 10 MiB, documents over 20 MiB and PDFs
+        // over 50 MiB with "too large to preview here … Download it
+        // instead" are gone: the archiveEntry*Previewable predicates are
+        // type-only now (extraction is streamed to a temp file, and each
+        // viewer's own bounded mechanism — page-at-a-time PDF rendering,
+        // char-capped document extraction, the bounded text read below —
+        // is what actually bounds the cost).
         // vc183: ONE unified sequence for every previewable type (video
         // included), in display order — a direct list tap on a video is a
         // deliberate open, so it extracts and plays immediately (with the
@@ -1670,8 +1652,8 @@ class PreviewViewModel(
                         // 7z could OutOfMemoryError on this line, an
                         // Error no catch on this path contained (the
                         // vc202 entry-open force-close class). The cap
-                        // matches the resolver's HTML budget (10 MiB);
-                        // past it the viewer shows the truncated
+                        // matches the resolver's TEXT_LIMIT (32 MiB,
+                        // vc210); past it the viewer shows the truncated
                         // notice, like every other text preview.
                         val truncated = temp.length() > ARCHIVE_TEXT_PREVIEW_LIMIT
                         val rawText = temp.inputStream().use { stream ->

@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Pure logic behind the ZIP viewer's tap routing, text preview cap, multi-selection,
+ * Pure logic behind the ZIP viewer's tap routing, text preview routing, multi-selection,
  * folder download, search filter and sort composition. Everything is keyed by listing
  * index, so the tests pin identity under duplicates, filtering and re-sorting.
  */
@@ -45,14 +45,15 @@ class ArchiveSelectionTest {
     }
 
     @Test
-    fun `pdf entries preview in place within the size cap and join the pager`() {
+    fun `pdf entries preview in place at any size and join the pager`() {
         assertEquals(ArchiveEntryTapAction.PREVIEW_PDF, archiveEntryTapAction(entry("docs/book.pdf")))
-        assertTrue(archiveEntryPdfPreviewable(entry("docs/book.pdf", size = ARCHIVE_PDF_PREVIEW_MAX_BYTES)))
-        assertFalse(
-            archiveEntryPdfPreviewable(entry("docs/book.pdf", size = ARCHIVE_PDF_PREVIEW_MAX_BYTES + 1))
+        // vc210: the old 50 MiB in-zip PDF cap is gone — size no longer gates.
+        assertTrue(archiveEntryPdfPreviewable(entry("docs/book.pdf", size = 50L * 1024 * 1024)))
+        assertTrue(
+            archiveEntryPdfPreviewable(entry("docs/book.pdf", size = 50L * 1024 * 1024 + 1))
         )
         assertTrue(archiveEntryPreviewable(entry("docs/book.pdf")))
-        assertFalse(archiveEntryPreviewable(entry("docs/book.pdf", size = ARCHIVE_PDF_PREVIEW_MAX_BYTES + 1)))
+        assertTrue(archiveEntryPreviewable(entry("docs/book.pdf", size = 500L * 1024 * 1024)))
         // Subtitles route as text now (B7).
         assertEquals(ArchiveEntryTapAction.PREVIEW_TEXT, archiveEntryTapAction(entry("subs/movie.srt")))
         assertEquals(ArchiveEntryTapAction.PREVIEW_TEXT, archiveEntryTapAction(entry("subs/movie.vtt")))
@@ -62,9 +63,10 @@ class ArchiveSelectionTest {
         assertEquals(ArchiveEntryTapAction.PREVIEW_DOCUMENT, archiveEntryTapAction(entry("docs/sheet.xlsx")))
         assertEquals(ArchiveEntryTapAction.PREVIEW_DOCUMENT, archiveEntryTapAction(entry("docs/deck.pptx")))
         assertTrue(archiveEntryPreviewable(entry("books/novel.epub")))
-        assertFalse(
+        // vc210: the old 20 MiB in-zip document cap is gone.
+        assertTrue(
             archiveEntryPreviewable(
-                entry("books/novel.epub", size = ARCHIVE_DOCUMENT_PREVIEW_MAX_BYTES + 1)
+                entry("books/novel.epub", size = 20L * 1024 * 1024 + 1)
             )
         )
         assertEquals(ArchiveEntryTapAction.DOWNLOAD, archiveEntryTapAction(entry("docs/old.doc")))
@@ -73,21 +75,23 @@ class ArchiveSelectionTest {
     }
 
     @Test
-    fun `text entries preview only within the size cap`() {
-        // vc189 (Note 27): the cap itself is pinned at 10 MiB (was 2 MiB) —
-        // the boundary assertions below follow the constant, this one pins
-        // the value Pranto's 6.0 MB in-zip JSON required.
-        assertEquals(10L * 1024 * 1024, ARCHIVE_TEXT_PREVIEW_MAX_BYTES)
+    fun `text entries preview at any size`() {
+        // vc210: the in-zip text cap (10 MiB at vc189, Note 27 — itself
+        // raised from 2 MiB after Pranto hit it on a 6.0 MB JSON) is gone.
+        // The ViewModel's bounded read truncates past 32 MiB with a
+        // notice; the entry itself is never refused.
         assertEquals(ArchiveEntryTapAction.PREVIEW_TEXT, archiveEntryTapAction(entry("notes.txt")))
         assertEquals(ArchiveEntryTapAction.PREVIEW_TEXT, archiveEntryTapAction(entry("readme.md")))
         assertEquals(ArchiveEntryTapAction.PREVIEW_TEXT, archiveEntryTapAction(entry("run.log")))
-        assertTrue(archiveEntryTextPreviewable(entry("notes.txt", size = ARCHIVE_TEXT_PREVIEW_MAX_BYTES)))
-        assertFalse(
-            archiveEntryTextPreviewable(entry("notes.txt", size = ARCHIVE_TEXT_PREVIEW_MAX_BYTES + 1))
+        assertTrue(archiveEntryTextPreviewable(entry("notes.txt", size = 10L * 1024 * 1024)))
+        assertTrue(
+            archiveEntryTextPreviewable(entry("notes.txt", size = 10L * 1024 * 1024 + 1))
         )
-        // The field case: a 6.0 MB JSON (over the old 2 MiB cap) previews now.
         assertTrue(
             archiveEntryTextPreviewable(entry("library_files.json", size = 6L * 1024 * 1024))
+        )
+        assertTrue(
+            archiveEntryTextPreviewable(entry("huge.log", size = 2L * 1024 * 1024 * 1024))
         )
         // A huge image is not a text preview candidate at any size.
         assertFalse(archiveEntryTextPreviewable(entry("photo.png", size = 1)))
@@ -445,12 +449,13 @@ class ArchiveSelectionTest {
     // ---- Preview pager data source (vc180) ----
 
     @Test
-    fun `previewable means image, audio, or text within the cap`() {
+    fun `previewable means image, audio, or text at any size`() {
         assertTrue(archiveEntryPreviewable(entry("photo.png")))
         assertTrue(archiveEntryPreviewable(entry("song.mp3")))
-        assertTrue(archiveEntryPreviewable(entry("notes.txt", size = ARCHIVE_TEXT_PREVIEW_MAX_BYTES)))
-        // An oversized text entry has no page: on tap it only shows the too-large message.
-        assertFalse(archiveEntryPreviewable(entry("notes.txt", size = ARCHIVE_TEXT_PREVIEW_MAX_BYTES + 1)))
+        assertTrue(archiveEntryPreviewable(entry("notes.txt", size = 10L * 1024 * 1024)))
+        // vc210: an oversized text entry HAS a page now — it opens with
+        // the bounded read's truncated notice instead of a refusal.
+        assertTrue(archiveEntryPreviewable(entry("notes.txt", size = 10L * 1024 * 1024 + 1)))
         // vc183: video IS previewable (as a placeholder page in the unified
         // sequence — settling on it extracts nothing; see InZipVideoTest).
         assertTrue(archiveEntryPreviewable(entry("movie.mp4")))
@@ -466,14 +471,15 @@ class ArchiveSelectionTest {
             entry("b/movie.mp4", 3),                                         // 2 video: unified page (vc183)
             entry("a/notes.txt", 4),                                         // 3 text
             entry("root.gif", 5),                                            // 4 image
-            entry("big.txt", ARCHIVE_TEXT_PREVIEW_MAX_BYTES + 1),            // 5 oversized text: skipped
+            entry("big.txt", 500L * 1024 * 1024),                            // 5 oversized text: vc210 — has a page
             entry("a/", 0, isDirectory = true)                               // 6 directory: no page
         )
         // Fully expanded NAME-ascending rows: a/notes(3), a/song(1), b/movie(2),
         // b/photo2(0), big(5), root(4) — folders first per level, files by name.
         // vc183 unified sequence: the video (2) keeps its display-order page;
-        // only the oversized text (5) and the directory (6) have no page.
-        assertEquals(listOf(3, 1, 2, 0, 4), archivePreviewPagerIndices(listing))
+        // vc210: the oversized text (5) joins too; only the directory (6)
+        // has no page.
+        assertEquals(listOf(3, 1, 2, 0, 5, 4), archivePreviewPagerIndices(listing))
     }
 
     @Test
