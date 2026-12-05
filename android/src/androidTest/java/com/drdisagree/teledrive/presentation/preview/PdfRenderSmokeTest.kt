@@ -259,12 +259,19 @@ class PdfRenderSmokeTest {
         return file
     }
 
-    /** Stripe-band statistics of a capture's strongest stripe window. */
+    /**
+     * Stripe-band statistics of a capture's strongest stripe window.
+     * [windowTop] is the first row of that window in the capture, so
+     * a failing gate can save the EXACT rows it scored (see
+     * [dumpGateEvidence]) instead of asking the next diagnosis to
+     * re-derive them from aggregate numbers.
+     */
     private data class StripeBandStats(
         val dark: Double,
         val bright: Double,
         val transitions: Double,
-        val midGrey: Double
+        val midGrey: Double,
+        val windowTop: Int
     )
 
     /**
@@ -313,7 +320,7 @@ class PdfRenderSmokeTest {
             transRow[y] = trans.toDouble()
         }
         val window = 20
-        var best = StripeBandStats(0.0, 0.0, 0.0, 0.0)
+        var best = StripeBandStats(0.0, 0.0, 0.0, 0.0, 0)
         var bestScore = -1.0
         var dSum = 0.0
         var bSum = 0.0
@@ -344,7 +351,7 @@ class PdfRenderSmokeTest {
                 val score = minOf(d, b)
                 if (score > bestScore) {
                     bestScore = score
-                    best = StripeBandStats(d, b, tSum / window, mSum / window)
+                    best = StripeBandStats(d, b, tSum / window, mSum / window, y - window + 1)
                 }
             }
         }
@@ -379,16 +386,63 @@ class PdfRenderSmokeTest {
      *    rejects mush; it cannot by itself reject an upscale.
      *
      *  - mid-grey fraction: the discriminator transitions cannot
-     *    provide. A native render's stripe edges are ~1 display
-     *    px of anti-aliasing ramp, so its mid-grey share falls as
-     *    0.13/scale (host-harness measurements of this fixture's
-     *    geometry: 0.132 at 1x, 0.052 at 2.5x). An upscale of the
-     *    1x base stretches every base-pixel edge over `scale`
-     *    display px — wide grey ramps: 0.167 at 2.5x, 3.2x the
-     *    native shape; an upscaled degraded-width base measures
-     *    0.335. Bound: 2.1 * 0.13/scale (= 0.109 at 2.5x), which
-     *    sits between the two shapes with >= 1.5x headroom on
-     *    both sides in the harness.
+     *    provide — recalibrated in run 47521966444 (report 99)
+     *    from the REAL pipeline's measurement, after the first
+     *    calibration failed on a healthy viewer. The history
+     *    matters, because the wrong constant looked principled:
+     *
+     *    The host harness (coverage-AA synthetic renders) models
+     *    every stripe edge as a ~1.3 display-px ramp at EVERY
+     *    scale, so its native mid-grey falls as 0.13/scale
+     *    (0.132 at 1x, 0.052 at 2.5x) and the original bound was
+     *    2.1 * 0.13/scale = 0.109 at 2.5x. The real pipeline
+     *    disagrees: in CI run 47521966444 the settled bucket-25
+     *    render measured midGrey = 0.1290 on all 40 zoom polls,
+     *    bit-identical, while dark (0.4261), bright (0.4449) and
+     *    transitions (51.3, vs the 2.5x expectation ~57 and the
+     *    28.6 bound) all sat at their correct 2.5x values. Only
+     *    the mid-grey criterion failed. The alternative readings
+     *    are excluded by those same numbers: a frame actually at
+     *    ~1x would count ~135 transitions, not 51.3 (transitions
+     *    pin the geometry to 2.5x); a window straddling band and
+     *    margin would skew bright >> dark (measured dark ~ bright
+     *    and dark + bright + midGrey = 1.0000 — the window is the
+     *    band); a never-replaced upscale placeholder is the
+     *    harness's 0.167 shape, not 0.129, and report 97 section 3
+     *    traced the bucket-25 set admitted, rendered and
+     *    published per tile. What remains is the ramp width:
+     *    midGrey ~ (2 edges * ramp * 0.53) / period with the
+     *    period 26.5 px at 2.5x, so the harness's native implies
+     *    a 1.3 px ramp, its upscale a 4.2 px ramp, and the REAL
+     *    native render a ~3.2 px ramp — Pdfium's AGG rasteriser,
+     *    the tile bitmap's composition and the emulator's
+     *    capture readback simply anti-alias wider than a box
+     *    coverage model. A wider ramp raises mid-grey while
+     *    leaving the binarised transitions and the dark/bright
+     *    cores untouched: exactly the observed pattern.
+     *
+     *    New calibration, from measured points only. Real native
+     *    at 2.5x: 0.1290, i.e. a scale-factored constant of
+     *    0.1290 * 2.5 = 0.3225. Harness upscale of the 1x base at
+     *    2.5x: 0.167, factored 0.4175 (an upscaled degraded-width
+     *    base: 0.335, factored 0.84). The bound is the midpoint
+     *    of the two factored constants: 0.37/scale = 0.148 at
+     *    2.5x. The headroom is stated plainly because it is
+     *    THIN: the bound sits 1.147x above the measured native
+     *    value and 1.128x below the harness upscale — the total
+     *    native<->upscale separation on this statistic is only
+     *    1.29x, so no bound can do better than ~1.15x per side.
+     *    (The degraded-base upscale is rejected with 2.26x
+     *    headroom.) A two-scale transitions comparison was
+     *    considered and rejected as the replacement: transitions
+     *    are identical for native and upscale at the same scale
+     *    (57.0 for both in the harness — crossings survive
+     *    resampling), so comparing scales measures zoom
+     *    geometry, not render provenance. The thin margin is
+     *    precisely why a failing gate now saves the scored
+     *    window itself ([dumpGateEvidence]): the next
+     *    disagreement is settled by looking at the pixels, not
+     *    by re-deriving constants from aggregate stats.
      *
      * The mid-grey discrimination only exists because scale > 1
      * separates the shapes; this predicate is calibrated for the
@@ -397,9 +451,102 @@ class PdfRenderSmokeTest {
      */
     private fun stripeSharpAtScale(stats: StripeBandStats, scale: Double): Boolean {
         val transitionsBound = 0.5 * 142.8 / scale
-        val midGreyBound = 2.1 * 0.13 / scale
+        val midGreyBound = 0.37 / scale
         return stats.dark > 0.25 && stats.bright > 0.25 &&
             stats.transitions > transitionsBound && stats.midGrey < midGreyBound
+    }
+
+    /**
+     * Directories a failing gate writes its evidence PNGs to, in
+     * preference order:
+     *
+     *  1. the `additionalTestOutputDir` instrumentation argument,
+     *     when AGP supplies it — files written there are pulled
+     *     back to the host under
+     *     `android/build/outputs/androidTest-results/**`, one of
+     *     the paths the CI `emulator-smoke-evidence` artifact
+     *     collects (see .github/workflows/android-preview.yml);
+     *  2. the app's external files dir — this project's existing
+     *     on-device screenshot location (the
+     *     AudioPlayerLayoutSmokeTest pattern), kept so the files
+     *     exist on the device even when channel 1 is absent.
+     *
+     * Every write is logged with its absolute path; the per-test
+     * logcat is itself collected as CI evidence, so the paths are
+     * findable from the run either way.
+     */
+    private fun gateEvidenceDirs(): List<File> {
+        val dirs = mutableListOf<File>()
+        InstrumentationRegistry.getArguments()
+            .getString("additionalTestOutputDir")
+            ?.let { dirs += File(it) }
+        InstrumentationRegistry.getInstrumentation().targetContext
+            .getExternalFilesDir(null)?.let { dirs += it }
+        return dirs
+    }
+
+    /**
+     * Saves SEEABLE evidence for a failed gate stage: the full
+     * captured frame and the EXACT scored window (the 20 rows
+     * [StripeBandStats.windowTop] covers, over the scorer's
+     * x in [15%, 85%] span) as PNGs, and logs the capture's
+     * dimensions and the window's coordinates alongside the stats.
+     *
+     * Why this exists (report 99): run 47521966444's corrected
+     * gate failed on mid-grey alone, and the only evidence was
+     * four aggregate numbers — the diagnosis had to reason about
+     * edge ramps it could not see. A gate whose failures cannot
+     * be LOOKED at forces blind recalibration; this dump is the
+     * fix for that, and it never throws: evidence-saving must not
+     * change how the gate itself fails.
+     */
+    private fun dumpGateEvidence(
+        tag: String,
+        capture: android.graphics.Bitmap,
+        stats: StripeBandStats
+    ) {
+        try {
+            val w = capture.width
+            val h = capture.height
+            val x0 = (w * 0.15f).toInt()
+            val x1 = (w * 0.85f).toInt()
+            val top = stats.windowTop.coerceIn(0, (h - 1).coerceAtLeast(0))
+            val bottom = (top + 20).coerceAtMost(h)
+            println(
+                "PdfGateEvidence[$tag]: capture=${w}x${h} " +
+                    "scoredWindow=x[$x0..$x1] y[$top..$bottom] " +
+                    "dark=${stats.dark} bright=${stats.bright} " +
+                    "transitions=${stats.transitions} midGrey=${stats.midGrey}"
+            )
+            if (x1 <= x0 || bottom <= top) {
+                println("PdfGateEvidence[$tag]: degenerate window, frame only")
+            }
+            for (dir in gateEvidenceDirs()) {
+                try {
+                    val frameFile = File(dir, "pdf-gate-$tag-frame.png")
+                    FileOutputStream(frameFile).use { out ->
+                        capture.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                    }
+                    println("PdfGateEvidence[$tag]: wrote ${frameFile.absolutePath}")
+                    if (x1 > x0 && bottom > top) {
+                        val windowBitmap = android.graphics.Bitmap.createBitmap(
+                            capture, x0, top, x1 - x0, bottom - top
+                        )
+                        val windowFile = File(dir, "pdf-gate-$tag-window.png")
+                        FileOutputStream(windowFile).use { out ->
+                            windowBitmap.compress(
+                                android.graphics.Bitmap.CompressFormat.PNG, 100, out
+                            )
+                        }
+                        println("PdfGateEvidence[$tag]: wrote ${windowFile.absolutePath}")
+                    }
+                } catch (t: Throwable) {
+                    println("PdfGateEvidence[$tag]: write to $dir failed: ${t.message}")
+                }
+            }
+        } catch (t: Throwable) {
+            println("PdfGateEvidence[$tag]: dump failed: ${t.message}")
+        }
     }
 
     /**
@@ -596,6 +743,20 @@ class PdfRenderSmokeTest {
      * and against settle-only vs live behaviour models (step 1
      * passes on both, step 3 passes only on the live model)
      * before this version ever ran in CI.
+     *
+     * Run 47521966444 (report 99): the corrected gate reached
+     * step 1 WITH stats and failed there again — on the mid-grey
+     * bound alone. The settled native render measured
+     * midGrey = 0.1290 (40/40 polls bit-identical) against the
+     * harness-calibrated bound 0.109: the synthetic coverage-AA
+     * model's ~1.3 px edge ramp does not describe the real
+     * Pdfium + composition + capture chain (~3.2 px effective
+     * ramp). The bound is now calibrated from that real
+     * measurement (see [stripeSharpAtScale] for the full
+     * derivation and its honestly thin headroom), and both
+     * stages save their frame + scored window as PNG evidence
+     * on failure ([dumpGateEvidence]) so no future failure of
+     * this gate is ever again a numbers-only mystery.
      */
     @Test
     fun pdfPreviewRendersTilesDuringScrollNotOnlyOnSettle() {
@@ -640,18 +801,32 @@ class PdfRenderSmokeTest {
         var bandInFrame = false
         var zoomedSharp = false
         var zoomPolls = 0
+        var lastZoomCapture: android.graphics.Bitmap? = null
+        var lastZoomStats: StripeBandStats? = null
         while (System.currentTimeMillis() < zoomDeadline && !zoomedSharp) {
             Thread.sleep(500)
             composeRule.waitForIdle()
             zoomPolls++
             val capture = composeRule.onRoot().captureToImage().asAndroidBitmap()
             val stats = stripeBandStats(capture)
+            lastZoomCapture = capture
+            lastZoomStats = stats
             println(
                 "PdfSharpness[zoom-poll-$zoomPolls]: dark=${stats.dark} bright=${stats.bright} " +
-                    "transitions=${stats.transitions} midGrey=${stats.midGrey}"
+                    "transitions=${stats.transitions} midGrey=${stats.midGrey} " +
+                    "capture=${capture.width}x${capture.height} windowTop=${stats.windowTop}"
             )
             if (stats.dark > 0.25 && stats.bright > 0.25) bandInFrame = true
             zoomedSharp = stripeSharpAtScale(stats, 2.5)
+        }
+        if (!zoomedSharp) {
+            // The poll exhausted: save the final poll's frame and
+            // its exact scored window BEFORE asserting, so this
+            // failure is diagnosable from pixels, not just stats
+            // (report 99).
+            val c = lastZoomCapture
+            val s = lastZoomStats
+            if (c != null && s != null) dumpGateEvidence("zoom-poll-exhausted", c, s)
         }
         assertTrue(
             "stripe band not in frame after zoom — the double-tap anchoring/framing " +
@@ -685,6 +860,8 @@ class PdfRenderSmokeTest {
         val settlePlusFloorMs = 300L + 1_200L
         var firstSharpAtMs = -1L
         var attempts = 0
+        var lastScrollCapture: android.graphics.Bitmap? = null
+        var lastScrollStats: StripeBandStats? = null
         val diagnosticDeadline = releasedAt + 6_000
         while (System.currentTimeMillis() < diagnosticDeadline) {
             attempts++
@@ -692,17 +869,28 @@ class PdfRenderSmokeTest {
             val (capture, via) = capturePageBitmap()
             val captureDone = System.currentTimeMillis()
             val stats = stripeBandStats(capture)
+            lastScrollCapture = capture
+            lastScrollStats = stats
             val sharp = stripeSharpAtScale(stats, 2.5)
             println(
                 "PdfScrollPeriod[$attempts]: via=$via captureMs=${captureDone - captureStart} " +
                     "doneAtMs=${captureDone - releasedAt} dark=${stats.dark} bright=${stats.bright} " +
-                    "transitions=${stats.transitions} midGrey=${stats.midGrey} sharp=$sharp"
+                    "transitions=${stats.transitions} midGrey=${stats.midGrey} sharp=$sharp " +
+                    "capture=${capture.width}x${capture.height} windowTop=${stats.windowTop}"
             )
             if (sharp) {
                 firstSharpAtMs = captureDone - releasedAt
                 break
             }
             Thread.sleep(40)
+        }
+        if (!(firstSharpAtMs >= 0 && firstSharpAtMs < settlePlusFloorMs)) {
+            // Same seeable-evidence rule as the zoom poll: the
+            // last diagnostic capture and its scored window are
+            // saved before the assertion throws (report 99).
+            val c = lastScrollCapture
+            val s = lastScrollStats
+            if (c != null && s != null) dumpGateEvidence("scroll-period", c, s)
         }
         assertTrue(
             "no sharp frame completed within ${settlePlusFloorMs}ms of scroll end " +

@@ -32,6 +32,26 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
+ * Wait budget for this file's DataStore round-trip assertions.
+ *
+ * The original 5_000 ms proved to be a CI-runner latency budget, not a
+ * correctness bound: across two consecutive CI runs on identical app
+ * code, exactly one DataStore round-trip test per run timed out at
+ * exactly 5_000 ms, with the victim rotating between files
+ * (TransfersSortMemoryTest in one run, TransferBubbleLogicTest in
+ * the next — same PreferenceDataStoreFactory + withTimeout pattern
+ * as here). A store defect would fail the same test
+ * deterministically; a rotating single victim is the signature of
+ * contended disk IO on the shared runner (DataStore persists
+ * through okio file writes, and the unit-test job runs ~700
+ * tests). 30_000 ms is 6x the observed failure point: a healthy
+ * store on a loaded runner passes with room, and a genuinely wedged
+ * store (the value never lands) still fails. Only the wait budget
+ * changed — every assertion is as it was.
+ */
+private const val STORE_ROUND_TRIP_TIMEOUT_MS = 30_000L
+
+/**
  * Pins the player-theme preference (design-system spec §7, Slice 9 ledger):
  * default DARK, DataStore round-trip through [SettingsRepositoryImpl],
  * unknown stored values fall back to the default, toggling touches no
@@ -64,7 +84,7 @@ class PlayerThemePreferenceTest {
 
         settings.update { it.copy(playerTheme = PlayerTheme.LIGHT) }
 
-        val stored = withTimeout(5_000) {
+        val stored = withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
             settings.preferences.first { it.playerTheme == PlayerTheme.LIGHT }
         }
         assertEquals(PlayerTheme.LIGHT, stored.playerTheme)

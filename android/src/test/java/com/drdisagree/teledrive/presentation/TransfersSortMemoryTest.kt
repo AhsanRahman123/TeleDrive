@@ -31,6 +31,24 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
+ * Wait budget for this file's DataStore round-trip assertions.
+ *
+ * The original 5_000 ms proved to be a CI-runner latency budget, not a
+ * correctness bound: across two consecutive CI runs on identical app
+ * code, exactly one DataStore round-trip test per run timed out at
+ * exactly 5_000 ms, with the victim rotating between files (this file
+ * in one run, TransferBubbleLogicTest in the next). A store defect
+ * would fail the same test deterministically; a rotating single
+ * victim is the signature of contended disk IO on the shared runner
+ * (DataStore persists through okio file writes, and the unit-test job
+ * runs ~700 tests). 30_000 ms is 6x the observed failure point: a
+ * healthy store on a loaded runner passes with room, and a genuinely
+ * wedged store (the value never lands) still fails. Only the wait
+ * budget changed — every assertion is as it was.
+ */
+private const val STORE_ROUND_TRIP_TIMEOUT_MS = 30_000L
+
+/**
  * Pins the Transfers sort memory: the chosen sort is written to the same
  * DataStore-backed preferences store that already persists the Files and
  * Gallery sorts, and a fresh screen/ViewModel restores it.
@@ -70,7 +88,7 @@ class TransfersSortMemoryTest {
 
         viewModel.setSortOrder("NAME")
 
-        val stored = withTimeout(5_000) {
+        val stored = withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
             settings.preferences.first { it.transfersSortOrder == "NAME" }
         }
         assertEquals("NAME", stored.transfersSortOrder)
@@ -84,7 +102,7 @@ class TransfersSortMemoryTest {
         // A new ViewModel over the same store stands in for re-entering the
         // Transfers screen (or relaunching the app): the sort comes back.
         val viewModel = TransfersViewModel(FakeTransferRepository, settings)
-        val restored = withTimeout(5_000) {
+        val restored = withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
             viewModel.sortOrder.first { it == "NEWEST" }
         }
         assertEquals("NEWEST", restored)
@@ -102,7 +120,7 @@ class TransfersSortMemoryTest {
         assertEquals("OLDEST", reader.preferences.first().transfersSortOrder)
 
         val viewModel = TransfersViewModel(FakeTransferRepository, reader)
-        val restored = withTimeout(5_000) {
+        val restored = withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
             viewModel.sortOrder.first { it == "OLDEST" }
         }
         assertEquals("OLDEST", restored)

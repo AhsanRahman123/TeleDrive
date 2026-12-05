@@ -24,6 +24,25 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 /**
+ * Wait budget for this file's DataStore round-trip assertions.
+ *
+ * The original 5_000 ms proved to be a CI-runner latency budget, not a
+ * correctness bound: across two consecutive CI runs on identical app
+ * code, exactly one DataStore round-trip test per run timed out at
+ * exactly 5_000 ms, with the victim rotating between files
+ * (TransfersSortMemoryTest in one run, this file — the strip drag
+ * delta round-trip — in the next). A store defect would fail the
+ * same test deterministically; a rotating single victim is the
+ * signature of contended disk IO on the shared runner (DataStore
+ * persists through okio file writes, and the unit-test job runs
+ * ~700 tests). 30_000 ms is 6x the observed failure point: a healthy
+ * store on a loaded runner passes with room, and a genuinely wedged
+ * store (the value never lands) still fails. Only the wait budget
+ * changed — every assertion is as it was.
+ */
+private const val STORE_ROUND_TRIP_TIMEOUT_MS = 30_000L
+
+/**
  * The Android transfer widget's pure logic (item 3): summary math over the Transfers
  * screen's own state, layout clamping/sanitizing, the drag-session persist-once /
  * restore-on-cancel contract, and the DataStore-backed preference store.
@@ -435,7 +454,7 @@ class TransferBubbleLogicTest {
             store.setWidgetColor(TransferWidgetColor.PURPLE)
             store.savePosition(123f, 456f)
 
-            withTimeout(5_000) {
+            withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
                 store.enabled.first { !it }
                 store.style.first { it == TransferWidgetStyle.BOTTOM_STRIP }
                 store.color.first { it == TransferWidgetColor.PURPLE }
@@ -443,7 +462,7 @@ class TransferBubbleLogicTest {
             }
             // A fresh store over the same DataStore sees the persisted values.
             val fresh = AndroidTransferBubbleStore(dataStore, scope)
-            withTimeout(5_000) {
+            withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
                 fresh.style.first { it == TransferWidgetStyle.BOTTOM_STRIP }
                 fresh.position.first { it == BubbleOffset(123f, 456f) }
             }
@@ -467,12 +486,12 @@ class TransferBubbleLogicTest {
             assertNull(store.loadStripPosition())
 
             store.saveStripPosition(12f, -34f)
-            withTimeout(5_000) {
+            withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
                 store.stripPosition.first { it == BubbleOffset(12f, -34f) }
             }
             // A fresh store over the same DataStore sees the persisted delta.
             val fresh = AndroidTransferBubbleStore(dataStore, scope)
-            withTimeout(5_000) {
+            withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
                 fresh.stripPosition.first { it == BubbleOffset(12f, -34f) }
             }
             assertEquals(BubbleOffset(12f, -34f), fresh.loadStripPosition())
