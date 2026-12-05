@@ -440,6 +440,103 @@ class PdfRenderSmokeTest {
     }
 
     /**
+     * vc208 — the SCROLL-PERIOD gate (CI-only; NOT run in the VM —
+     * no emulator there, exactly like the rest of this class; the
+     * scheduling logic itself is pinned host-side by
+     * PdfLiveWindowTest).
+     *
+     * vc207's defect: tiles were requested ONLY by the settle
+     * detector (300 ms of quiet, gesture-free), then rendered
+     * sequentially and swapped in whole — 0.26–1.37 s of blur after
+     * every stop on Pranto's phone. vc208 requests tiles for the
+     * LIVE window during motion and publishes them per tile.
+     *
+     * This test separates the two pipelines by TIME, at 2.5x (where
+     * the base render is an upscale and the stripe probe can tell
+     * base from tiles — at 1x on a 1080 px emulator they coincide,
+     * see the vc207 gate's note):
+     *  1. open the stripe fixture, double-tap to 2.5x, wait until
+     *     page 1's band is sharp (the zoomed settle landed);
+     *  2. drag up ~1.2 viewport heights in one gesture, bringing
+     *     page 2's stripe band into view, and release;
+     *  3. capture in a tight loop for the first 250 ms after
+     *     release — INSIDE PDF_SETTLE_DELAY_MS (300 ms), so the
+     *     settle detector cannot even have published yet, let alone
+     *     rendered — and require a sharp frame in that window.
+     * On vc207 no sharp frame can exist that early (settle 300 ms
+     * + a whole-set render still ahead of it); on vc208 the live
+     * pass rendered page 2's tiles during the drag / in the
+     * immediate stop pass, so the band is already sharp.
+     */
+    @Test
+    fun pdfPreviewRendersTilesDuringScrollNotOnlyOnSettle() {
+        val fixture = generateStripeFixturePdf()
+
+        composeRule.setContent {
+            MaterialTheme {
+                PdfPreview(path = fixture.absolutePath)
+            }
+        }
+        try {
+            composeRule.waitUntil(timeoutMillis = 20_000) {
+                composeRule
+                    .onAllNodesWithContentDescription("Page 1")
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+        } catch (e: Throwable) {
+            fail("Page 1 never rendered within 20s: ${e.message}")
+        }
+        composeRule.waitForIdle()
+
+        // 1. Zoom to 2.5x and wait for the sharp tile layer.
+        composeRule.onRoot().performTouchInput { doubleClick(center) }
+        composeRule.waitForIdle()
+        val zoomDeadline = System.currentTimeMillis() + 25_000
+        var zoomedSharp = false
+        while (System.currentTimeMillis() < zoomDeadline && !zoomedSharp) {
+            Thread.sleep(500)
+            composeRule.waitForIdle()
+            val capture = composeRule.onRoot().captureToImage().asAndroidBitmap()
+            val (dark, bright, transitions) = stripeStats(capture)
+            zoomedSharp = dark > 0.25 && bright > 0.25 && transitions > 120.0
+        }
+        assertTrue("page 1 band never became sharp at 2.5x", zoomedSharp)
+
+        // 2. One long drag up: page 2's band enters the viewport.
+        composeRule.onRoot().performTouchInput {
+            swipe(
+                Offset(center.x, center.y * 1.6f),
+                Offset(center.x, center.y * 0.4f),
+                900
+            )
+        }
+
+        // 3. Sharp must already be there within the settle delay.
+        val windowDeadline = System.currentTimeMillis() + 250
+        var sharpDuringWindow = false
+        var attempts = 0
+        while (System.currentTimeMillis() < windowDeadline) {
+            attempts++
+            val capture = composeRule.onRoot().captureToImage().asAndroidBitmap()
+            val (dark, bright, transitions) = stripeStats(capture)
+            println(
+                "PdfScrollPeriod[$attempts]: dark=$dark bright=$bright transitions=$transitions"
+            )
+            if (dark > 0.25 && bright > 0.25 && transitions > 120.0) {
+                sharpDuringWindow = true
+                break
+            }
+            Thread.sleep(40)
+        }
+        assertTrue(
+            "no sharp frame within 250ms of scroll end ($attempts captures) — " +
+                "tiles were not rendered during the scroll (vc207 settle-only shape)",
+            sharpDuringWindow
+        )
+    }
+
+    /**
      * vc205 (report 84 note 3) — the crash slice's scroll pass: a
      * 12-page PDF, composed for real, then driven through repeated
      * programmatic upward swipes (the viewer's own single-finger
