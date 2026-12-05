@@ -1,15 +1,18 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import androidx.lifecycle.viewModelScope
 import com.drdisagree.teledrive.core.archive.LocalArchiveFormat
 import com.drdisagree.teledrive.core.archive.localArchiveReader
 import com.drdisagree.teledrive.domain.model.FileCategory
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -86,6 +89,10 @@ class SevenZEntryOpenResponsivenessTest {
     }
     private val mainDispatcher = mainExecutor.asCoroutineDispatcher()
 
+    // Every view model this class builds, registered so [tearDown] can
+    // stop the class's own Main traffic deterministically (below).
+    private val viewModels = mutableListOf<PreviewViewModel>()
+
     @Before
     fun setUp() {
         Dispatchers.setMain(mainDispatcher)
@@ -93,8 +100,34 @@ class SevenZEntryOpenResponsivenessTest {
 
     @After
     fun tearDown() {
-        Dispatchers.resetMain()
+        // vc210 CI flake (run 47559224805, 745 tests / 1 failed — this
+        // class's dismiss test, in this method, after its body had
+        // passed): resetMain() threw IllegalStateException
+        // "Dispatchers.Main is used concurrently with setting it".
+        // coroutines-test 1.11 stores the Main delegate in a
+        // concurrency-guarded cell: a set (setMain/resetMain) throws if
+        // any thread is inside a get at that instant, with the getter's
+        // marker Throwable as the cause (TestMainDispatcher.kt:76).
+        // The dismiss test legitimately leaves such a reader in flight:
+        // dismissArchivePreview clears the busy index SYNCHRONOUSLY
+        // while the cancelled load's blocking solid-block decode is
+        // still unwinding on Dispatchers.IO, and that coroutine's
+        // completion still posts a final resume to Main after the test
+        // body has returned. Whether the read lands inside the reset's
+        // check window is scheduling luck — the sibling test, which
+        // waits for its load to publish (nothing left in flight),
+        // passed in the same run. The remedy is the vc208 per-class
+        // isolation shape (see TransfersSortMemoryTest): this class's
+        // own Main consumers are stopped BEFORE the reset — view-model
+        // scopes cancelled, then the class-owned main executor drained
+        // — so no class-owned dispatch can race the write. No assertion
+        // in either test is touched.
+        for (viewModel in viewModels) {
+            viewModel.viewModelScope.cancel()
+        }
         mainExecutor.shutdownNow()
+        mainExecutor.awaitTermination(MAIN_DRAIN_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        Dispatchers.resetMain()
     }
 
     /** Copies the committed solid fixture out of the test resources. */
@@ -175,6 +208,7 @@ class SevenZEntryOpenResponsivenessTest {
             )
             val file = localSevenZFile(fixture)
             val viewModel = buildPreviewViewModel(file, folder.root)
+            viewModels += viewModel
             val contentJob = launch { viewModel.contentFor(file).collect {} }
             awaitPreviewCondition("the local 7z listing is stored") {
                 viewModel.uiState.value.archiveListings[file.id]?.size == FIXTURE_ENTRIES
@@ -247,6 +281,7 @@ class SevenZEntryOpenResponsivenessTest {
             val decodeMs = measureFixtureDecodeMs(fixture)
             val file = localSevenZFile(fixture)
             val viewModel = buildPreviewViewModel(file, folder.root)
+            viewModels += viewModel
             val contentJob = launch { viewModel.contentFor(file).collect {} }
             awaitPreviewCondition("the local 7z listing is stored") {
                 viewModel.uiState.value.archiveListings[file.id]?.size == FIXTURE_ENTRIES
@@ -304,6 +339,9 @@ class SevenZEntryOpenResponsivenessTest {
 
     private companion object {
         const val HEARTBEAT_MS: Long = 25
+
+        /** Bound for draining the class's main executor in [tearDown]. */
+        const val MAIN_DRAIN_TIMEOUT_SECONDS: Long = 5
 
         /** Folder + 384 fillers + zz-readme.txt, per the fixture doc above. */
         const val FIXTURE_ENTRIES: Int = 386
