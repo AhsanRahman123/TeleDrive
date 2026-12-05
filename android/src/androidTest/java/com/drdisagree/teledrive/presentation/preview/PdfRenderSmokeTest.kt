@@ -661,10 +661,15 @@ class PdfRenderSmokeTest {
         assertTrue("page 1 band never became sharp at 2.5x", zoomedSharp)
 
         // 2. One long drag up: page 2's band enters the viewport.
+        // The swipe heights come from the root node's own bounds:
+        // this project's TouchInjectionScope exposes `center` but
+        // no `size`, so `size.height` inside performTouchInput
+        // does not resolve here (CI, after b40f6936).
+        val rootHeightPx = composeRule.onRoot().fetchSemanticsNode().boundsInRoot.height
         composeRule.onRoot().performTouchInput {
             swipe(
-                Offset(center.x, size.height * 0.85f),
-                Offset(center.x, size.height * 0.22f),
+                Offset(center.x, rootHeightPx * 0.85f),
+                Offset(center.x, rootHeightPx * 0.22f),
                 900
             )
         }
