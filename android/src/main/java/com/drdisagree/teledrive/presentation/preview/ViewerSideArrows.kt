@@ -6,8 +6,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ChevronLeft
-import androidx.compose.material.icons.automirrored.filled.ChevronRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -64,7 +64,7 @@ fun ViewerSideArrows(
     if (!hasPrevious && !hasNext) return
     Box(modifier = modifier.fillMaxSize()) {
         ViewerSideArrowButton(
-            icon = Icons.AutoMirrored.Filled.ChevronLeft,
+            icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
             contentDescription = stringResource(Res.string.preview_previous),
             onClick = onPrevious,
             enabled = hasPrevious,
@@ -73,7 +73,7 @@ fun ViewerSideArrows(
                 .padding(start = space.sm)
         )
         ViewerSideArrowButton(
-            icon = Icons.AutoMirrored.Filled.ChevronRight,
+            icon = Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = stringResource(Res.string.preview_next),
             onClick = onNext,
             enabled = hasNext,
