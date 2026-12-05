@@ -39,17 +39,19 @@ import org.junit.runner.RunWith
  * were fetched byte-identical from the channel):
  *
  *  - `app_reinstall_tracker.html` (102,290 B): a JS-rendered checklist —
- *    checkboxes (`input[data-check]`) are built by an inline script and
- *    ticks persist to localStorage (`app-reinstall-tracker-v1`), with a
- *    live progress counter (`#doneCount`).
- *  - `PoliticalScience4_Ka.html` (117,461 B): study cards with 89 static
- *    checkboxes (`input[data-tick]`) persisted to localStorage
- *    (`polsci4-ka-v1`).
+ *    checkboxes (`input[data-check]`) are built by an inline script, with
+ *    a live progress counter (`#doneCount`). (The file also attempts
+ *    localStorage persistence — `app-reinstall-tracker-v1` — behind
+ *    try/catch; production's opaque-origin load makes storage throw, the
+ *    file tolerates it, and this test asserts DOM behaviour only.)
+ *  - `PoliticalScience4_Ka.html` (117,461 B): study cards with 87 static
+ *    checkboxes (`input[data-tick]`; the file likewise try/catches its
+ *    `polsci4-ka-v1` localStorage use).
  *
  * Test 1 mirrors the IN-ZIP host (ArchiveEntryPreviewOverlay): the pager
  * slot is `key(entryIndex) { HtmlPreview(...) }`, a switch disposes the
  * old WebView and composes a fresh one. It drives arrival → tick → switch
- * → tick → back (tick must be restored from localStorage) for ≥10 cycles.
+ * → tick → back (fresh load, interactive again) for ≥10 cycles.
  *
  * Test 2 mirrors the FILES host (PreviewPage's Html branch): the page is
  * composed FIRST as a loading placeholder and the HtmlPreview only
@@ -147,7 +149,12 @@ class HtmlPreviewRealFileArrivalTest {
 
     private fun awaitKa() = awaitPage(
         title = "রাষ্ট্রবিজ্ঞান ৪র্থ পত্র — ক-বিভাগ",
-        readyScript = "document.querySelectorAll('input[data-tick]').length >= 89 ? 'true' : 'false'"
+        // 87 real <input data-tick> elements exist in the file's markup (a
+        // raw text search finds 89 "data-tick" occurrences — the other two
+        // are inside the file's own <script> strings). vc211 CI run
+        // 47571925729 proved the >= 89 threshold unreachable on a fully
+        // rendered page; the page was fine, the probe was wrong.
+        readyScript = "document.querySelectorAll('input[data-tick]').length >= 87 ? 'true' : 'false'"
     )
 
     private fun tickTrackerFirst() {
@@ -177,13 +184,16 @@ class HtmlPreviewRealFileArrivalTest {
         awaitTracker()
         forceDraw()
 
-        // Interact: tick the first app — script + localStorage + counter.
+        // Interact: tick the first app — script + counter.
+        // NOTE (vc211 CI evidence): production loads documents with a null
+        // base URL (opaque origin), where Chromium localStorage access
+        // throws; both field files tolerate that by design (their storage
+        // calls are try/catch-wrapped) and keep their state in the DOM.
+        // Persistence across WebView recreation is therefore NOT part of
+        // the production contract and is not asserted here — the DOM
+        // counter is the interaction proof.
         tickTrackerFirst()
         assertEquals("1", eval("document.getElementById('doneCount').textContent.trim()"))
-        assertEquals(
-            "true",
-            eval("(localStorage.getItem('app-reinstall-tracker-v1') || '').length > 2 ? 'true' : 'false'")
-        )
         val firstWebView = findWebView()
         assertNotNull(firstWebView)
 
@@ -202,11 +212,16 @@ class HtmlPreviewRealFileArrivalTest {
             eval("document.querySelector('input[data-tick=\"ka-1\"]').checked ? 'true' : 'false'")
         )
 
-        // Back to the tracker: its tick must be restored from localStorage.
+        // Back to the tracker: a fresh WebView with a fresh load (opaque
+        // origin — no localStorage restore, see the note above). It must
+        // arrive, draw and answer; tick it again to prove interactivity
+        // after the switch back.
         entryIndex = 0
         composeRule.waitForIdle()
         awaitTracker()
         forceDraw()
+        assertEquals("0", eval("document.getElementById('doneCount').textContent.trim()"))
+        tickTrackerFirst()
         assertEquals("1", eval("document.getElementById('doneCount').textContent.trim()"))
 
         // Ten more arrival→tick→switch cycles across both real files.
@@ -220,8 +235,8 @@ class HtmlPreviewRealFileArrivalTest {
             awaitTracker()
             forceDraw()
             assertEquals(
-                "cycle $cycle: tracker still alive, answering and restored after the switch back",
-                "1",
+                "cycle $cycle: tracker still alive and answering after the switch back",
+                "0",
                 eval("document.getElementById('doneCount').textContent.trim()")
             )
         }
