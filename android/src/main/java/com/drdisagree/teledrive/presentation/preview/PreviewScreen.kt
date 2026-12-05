@@ -175,6 +175,8 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.drdisagree.teledrive.core.archive.ArchiveEntryThumbnailPolicy
+import com.drdisagree.teledrive.core.archive.ArchiveThumbJobStatus
+import com.drdisagree.teledrive.core.archive.isActive
 import com.drdisagree.teledrive.core.media.ArchiveBatchMode
 import com.drdisagree.teledrive.core.media.ArchiveEntryThumbnailStore
 import com.drdisagree.teledrive.core.media.ArchiveThumbnailEntryRef
@@ -2037,9 +2039,13 @@ private fun ArchiveList(
     }
     // vc189 (Note 33): the force-generate run's progress, shown in the header
     // card while the archive's thumbnails generate.
+    // vc210 (Note 16): PER-ARCHIVE — this screen reads only ITS archive's
+    // snapshot from the store's per-archive map. The pre-vc210 code rendered
+    // the one global run here, so archive A's "178/257" was drawn on every
+    // other archive's header (the NAVELLA screenshot: 111 files, "/257").
     val generationProgress = thumbnailStore?.let { store ->
-        val progress by store.generationProgress.collectAsStateWithLifecycle()
-        progress
+        val byArchive by store.generationProgressByArchive.collectAsStateWithLifecycle()
+        archiveFile?.id?.let { byArchive[it] }
     }
 
     // vc189 (Notes 33+34): the unified thumbnail system in this viewer.
@@ -2482,15 +2488,20 @@ private fun ArchiveList(
                                 modifier = Modifier.padding(top = space.xs)
                             )
                         }
-                        if (generationProgress != null) {
+                        if (generationProgress != null && generationProgress.status.isActive) {
                             // vc189 (Notes 33+34): batch progress (automatic
                             // pass or selection Generate), in the same
                             // small-line style as the batch progress above;
                             // the rows themselves fill in live as fetches
-                            // land. A run for THIS archive can be stopped —
-                            // the automatic pass is cancellable by design;
-                            // fetches already in flight still settle into
-                            // the cache.
+                            // land. vc210 (Notes 15, 16, 19): this snapshot
+                            // is THIS archive's own job (see the per-archive
+                            // lookup above), and the header carries the
+                            // same Pause / Resume / Cancel controls as the
+                            // generation notification — Pause parks the run
+                            // between targets, Resume continues it (also
+                            // from the honest STALLED state), Cancel stops
+                            // it; fetches already in flight still settle
+                            // into the cache in every case.
                             LinearProgressIndicator(
                                 progress = {
                                     if (generationProgress.total > 0) {
@@ -2506,23 +2517,66 @@ private fun ArchiveList(
                             )
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = "Generating thumbnails… " +
-                                        "${generationProgress.done}/${generationProgress.total}",
+                                    text = when (generationProgress.status) {
+                                        ArchiveThumbJobStatus.QUEUED ->
+                                            "Thumbnail generation queued… "
+                                        ArchiveThumbJobStatus.PAUSED ->
+                                            "Thumbnail generation paused "
+                                        ArchiveThumbJobStatus.STALLED ->
+                                            "Thumbnail generation stalled "
+                                        else -> "Generating thumbnails… "
+                                    } + "${generationProgress.done}/${generationProgress.total}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier
                                         .padding(top = space.xs)
                                         .weight(1f)
                                 )
-                                if (archiveFile != null &&
-                                    generationProgress.archiveId == archiveFile.id
-                                ) {
+                                if (archiveFile != null) {
+                                    if (generationProgress.status ==
+                                        ArchiveThumbJobStatus.RUNNING
+                                    ) {
+                                        TextButton(
+                                            onClick = {
+                                                thumbnailStore?.pauseGeneration(archiveFile.id)
+                                            }
+                                        ) {
+                                            Text(stringResource(Res.string.common_pause))
+                                        }
+                                    }
+                                    if (generationProgress.status ==
+                                        ArchiveThumbJobStatus.PAUSED ||
+                                        generationProgress.status ==
+                                        ArchiveThumbJobStatus.STALLED
+                                    ) {
+                                        TextButton(
+                                            onClick = {
+                                                thumbnailStore?.resumeGeneration(archiveFile.id)
+                                            }
+                                        ) {
+                                            Text(stringResource(Res.string.common_resume))
+                                        }
+                                    }
                                     TextButton(
-                                        onClick = { thumbnailStore?.cancelGeneration() }
+                                        onClick = {
+                                            thumbnailStore?.cancelGeneration(archiveFile.id)
+                                        }
                                     ) {
                                         Text(stringResource(Res.string.common_cancel))
                                     }
                                 }
+                            }
+                            // vc210 (Note 20): the current file and its
+                            // size, the same line the notification shows —
+                            // the cost of the running generation at a glance.
+                            if (generationProgress.currentEntryName.isNotBlank()) {
+                                Text(
+                                    text = generationProgress.currentEntryName + " • " +
+                                        Formatters.bytes(generationProgress.currentEntrySizeBytes),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = space.xs)
+                                )
                             }
                         }
                         if (queuedDownloads > 0) {

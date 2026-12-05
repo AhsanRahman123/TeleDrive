@@ -9,6 +9,15 @@ import android.os.Build
 import android.util.Size
 import com.drdisagree.teledrive.core.archive.ArchiveEntryThumbnailPolicy
 import com.drdisagree.teledrive.core.archive.ArchiveException
+import com.drdisagree.teledrive.core.archive.ArchiveThumbJobEvent
+import com.drdisagree.teledrive.core.archive.ArchiveThumbJobMachine
+import com.drdisagree.teledrive.core.archive.ArchiveThumbJobSnapshot
+import com.drdisagree.teledrive.core.archive.ArchiveThumbJobStatus
+import com.drdisagree.teledrive.core.archive.ArchiveThumbnailProgressStore
+import com.drdisagree.teledrive.core.archive.archiveExtractFailureTag
+import com.drdisagree.teledrive.core.archive.archiveFailureTagIsTransient
+import com.drdisagree.teledrive.core.archive.archiveThumbStallDetected
+import com.drdisagree.teledrive.core.archive.isActive
 import com.drdisagree.teledrive.core.archive.ArchiveLyricsSupport
 import com.drdisagree.teledrive.core.archive.ArchiveThumbnailSession
 import com.drdisagree.teledrive.core.archive.EmbeddedLyricsParser
@@ -19,12 +28,14 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +45,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Runs [block] under a [timeoutMs] deadline for a video thumbnail fetch
@@ -74,8 +86,24 @@ data class ArchiveThumbnailEntryRef(
     val modifiedAtMillis: Long
 )
 
-/** Progress of a batch generation run: [done] of [total] targets settled, for archive [archiveId]. */
-data class ArchiveThumbnailGeneration(val done: Int, val total: Int, val archiveId: String = "")
+/**
+ * Progress of a batch generation run: [done] of [total] targets settled, for
+ * archive [archiveId]. vc210 (Notes 15, 16, 19, 20): the snapshot is keyed
+ * per archive (see [ArchiveEntryThumbnailStore.generationProgressByArchive]),
+ * carries the job's [status] (queued / running / paused / stalled /
+ * completed / cancelled) and names the entry being generated right now —
+ * [currentEntryName] + [currentEntrySizeBytes] are what the system
+ * notification shows, because the cost of a generation is judged from the
+ * current file's name and size ("it could be a 1 GB file").
+ */
+data class ArchiveThumbnailGeneration(
+    val done: Int,
+    val total: Int,
+    val archiveId: String = "",
+    val status: ArchiveThumbJobStatus = ArchiveThumbJobStatus.RUNNING,
+    val currentEntryName: String = "",
+    val currentEntrySizeBytes: Long = 0L
+)
 
 /**
  * The result of an in-zip embedded-lyrics read (vc189, Note 37): [Found]
@@ -381,18 +409,110 @@ class ArchiveEntryThumbnailStore private constructor(
 
     private val generationState = MutableStateFlow<ArchiveThumbnailGeneration?>(null)
 
-    /** The running batch run's progress, or null when idle (vc189, Notes 33+34). */
+    /**
+     * The ACTIVE batch run's progress, or null when no run is active
+     * (vc189, Notes 33+34). vc210: kept for the existing callers/tests, but
+     * screens must read [generationProgressByArchive] — this flow alone is
+     * what let one archive's counter bleed onto every other archive's
+     * header in the vc209 field screenshots.
+     */
     val generationProgress: StateFlow<ArchiveThumbnailGeneration?> =
         generationState.asStateFlow()
 
-    // The one live batch run (vc189, Note 34): at most one run at a time,
-    // owned by the store's scope so it survives the archive viewer. Starting
-    // a run for another archive (or a selection run) cancels the previous
-    // run's LOOP — never its in-flight fetches, which are pinned and settle
-    // into the cache regardless.
+    // vc210 (Notes 15, 16, 19, 20): PER-ARCHIVE job state. Every archive's
+    // snapshot lives in the pure progress store under its own id; the map
+    // flow below is the Compose/notification view of it. A screen renders
+    // only its own archive's snapshot.
+    private val progressStore = ArchiveThumbnailProgressStore()
+    private val generationByArchiveState =
+        MutableStateFlow<Map<String, ArchiveThumbnailGeneration>>(emptyMap())
+
+    /** Every archive's latest generation snapshot, keyed by archive id (vc210). */
+    val generationProgressByArchive: StateFlow<Map<String, ArchiveThumbnailGeneration>> =
+        generationByArchiveState.asStateFlow()
+
+    /**
+     * vc210 (Note 20): the notification seam. The android app wires this to
+     * ArchiveThumbnailNotifier (AppNotifications' thumbnails channel);
+     * tests leave it null. Called on the store's IO scope whenever a job's
+     * snapshot changes materially (start, new current file, pause, resume,
+     * stall, settle) — the notifier throttles its own posts.
+     */
+    @Volatile
+    var generationListener: ((ArchiveThumbnailGeneration) -> Unit)? = null
+
+    /**
+     * One archive's batch run (vc210): everything needed to pause it,
+     * resume it after a pause/stall, and start it when its turn in the
+     * queue comes. [settledKeys] and [nextPassTargets] survive a relaunch,
+     * so a resumed run continues where it stopped instead of redoing
+     * settled work.
+     */
+    private class BatchRunContext(
+        val archiveFile: DriveFile,
+        val mode: ArchiveBatchMode,
+        val targets: List<ArchiveBatchTarget>,
+        val total: Int,
+        val baseDone: Int
+    ) {
+        val settledKeys: MutableSet<String> = mutableSetOf()
+        @Volatile var pauseRequested: Boolean = false
+        @Volatile var job: kotlinx.coroutines.Job? = null
+    }
+
+    // vc210: runs are QUEUED per archive instead of cancelling each other.
+    // The store's single archive session (see sessionFor) means two
+    // archives can never truly generate at once — a second archive's
+    // session would close the first's mid-fetch — so the honest shape is:
+    // one ACTIVE run, further runs QUEUED with their own snapshots, each
+    // starting by itself when the active run settles. Leaving the archive
+    // screen touches none of this: the runs live in the store's scope,
+    // and the store is an app-wide singleton.
     private val batchLock = Any()
-    private var batchJob: kotlinx.coroutines.Job? = null
-    private var batchArchiveId: String? = null
+    private var activeRun: BatchRunContext? = null
+    private val queuedRuns = ArrayDeque<BatchRunContext>()
+    private val runsByArchive = mutableMapOf<String, BatchRunContext>()
+
+    /** Publishes [snapshot] to the per-archive store, the map flow, the legacy flow and the listener. */
+    private fun publishProgress(snapshot: ArchiveThumbJobSnapshot) {
+        progressStore.put(snapshot)
+        val generation = snapshot.toGeneration()
+        generationByArchiveState.value = progressStore.all().mapValues { it.value.toGeneration() }
+        synchronized(batchLock) {
+            if (activeRun?.archiveFile?.id == snapshot.archiveId) {
+                generationState.value =
+                    if (snapshot.status.isActive) generation else null
+            }
+        }
+        generationListener?.invoke(generation)
+    }
+
+    /** Updates one archive's snapshot through the pure machine/store and republishes it. */
+    private fun updateProgress(
+        archiveId: String,
+        change: (ArchiveThumbJobSnapshot) -> ArchiveThumbJobSnapshot
+    ) {
+        progressStore.update(archiveId, change)
+        progressStore.snapshot(archiveId)?.let { publishProgress(it) }
+    }
+
+    private fun transitionProgress(archiveId: String, event: ArchiveThumbJobEvent) {
+        updateProgress(archiveId) { snapshot ->
+            snapshot.copy(
+                status = ArchiveThumbJobMachine.transition(snapshot.status, event)
+            )
+        }
+    }
+
+    private fun ArchiveThumbJobSnapshot.toGeneration(): ArchiveThumbnailGeneration =
+        ArchiveThumbnailGeneration(
+            done = done,
+            total = total,
+            archiveId = archiveId,
+            status = status,
+            currentEntryName = currentEntryName,
+            currentEntrySizeBytes = currentEntrySizeBytes
+        )
 
     // The single live session (most recent archive only), guarded by sessionLock.
     private val sessionLock = Any()
@@ -422,11 +542,21 @@ class ArchiveEntryThumbnailStore private constructor(
         ConcurrentHashMap<String, MutableSet<String>>()
 
     /** Loads (once per archive per process) the persisted failed keys for [archiveFile]. */
-    private fun loadPersistedFailed(archiveFile: DriveFile): Set<String> {
-        persistedFailedByArchive[archiveFile.id]?.let { return it }
+    private fun loadPersistedFailed(archiveFile: DriveFile): Set<String> =
+        loadPersistedFailedById(archiveFile.id)
+
+    /**
+     * The by-id loader (vc210): [persistFailedKey] also goes through here,
+     * so a failure persisted before any batch ever loaded the sidecar
+     * cannot shadow the sidecar's existing keys with a fresh empty set
+     * (the pre-vc210 persist path created the set empty, and the loader's
+     * early return then never read the file for that archive again).
+     */
+    private fun loadPersistedFailedById(archiveId: String): Set<String> {
+        persistedFailedByArchive[archiveId]?.let { return it }
         val loaded = ConcurrentHashMap.newKeySet<String>()
         runCatching {
-            val file = persistedFailedFile(archiveFile.id)
+            val file = persistedFailedFile(archiveId)
             if (file.isFile) {
                 file.useLines(Charsets.UTF_8) { lines ->
                     lines.take(MAX_PERSISTED_FAILED_KEYS)
@@ -442,17 +572,13 @@ class ArchiveEntryThumbnailStore private constructor(
             cached.isFile && cached.length() > 0L
         }
         synchronized(persistedFailedLock) {
-            return persistedFailedByArchive.getOrPut(archiveFile.id) { loaded }
+            return persistedFailedByArchive.getOrPut(archiveId) { loaded }
         }
     }
 
     /** Records [cacheKey] as a persisted failure of [archiveId] (write-through append). */
     private fun persistFailedKey(archiveId: String, cacheKey: String) {
-        val set = synchronized(persistedFailedLock) {
-            persistedFailedByArchive.getOrPut(archiveId) {
-                ConcurrentHashMap.newKeySet()
-            }
-        }
+        val set = loadPersistedFailedById(archiveId)
         if (!set.add(cacheKey)) return
         runCatching {
             thumbsDir.mkdirs()
@@ -487,6 +613,16 @@ class ArchiveEntryThumbnailStore private constructor(
     }
 
     init {
+        // vc210: the stall watchdog — a slow tick over the per-archive
+        // snapshots for the life of the process (the store is an app-wide
+        // singleton). The per-target deadline is the primary supervision;
+        // this flips a wedged RUNNING job to the honest STALLED state.
+        scope.launch {
+            while (true) {
+                delay(WATCHDOG_INTERVAL_MS)
+                runCatching { superviseGeneration() }
+            }
+        }
         // Extraction temps live inside thumbsDir and are deleted in a finally on
         // every fetch; only a process death mid-fetch can orphan one. Sweep those
         // here, once, at store creation (first archive open) instead of extending
@@ -619,7 +755,7 @@ class ArchiveEntryThumbnailStore private constructor(
      * - The run lives in the STORE's scope (the store is an app-wide
      *   singleton), so leaving the archive viewer — even closing the
      *   archive entirely — does not stop it; only [cancelGeneration], a
-     *   newer run, or process death does.
+     *   SELECTION run for the SAME archive, or process death does.
      * - Every target's fetch is PINNED ([forcedKeys]): row scroll-away
      *   cannot cancel and restart it.
      * - Completed entries land in the persistent disk cache and are never
@@ -632,6 +768,16 @@ class ArchiveEntryThumbnailStore private constructor(
      *   (the sometimes-never rescue); AUTO runs never retry failures.
      *
      * Progress is published on [generationProgress] until the run settles.
+     *
+     * vc210 (Notes 15, 16, 19, 20): a run is now a per-archive JOB (see
+     * BatchRunContext): opening another archive no longer cancels this
+     * run — it QUEUES behind the active run (the store's single session
+     * makes true concurrency impossible) and starts by itself when the
+     * active run settles. Each job can be paused, resumed and cancelled
+     * per archive ([pauseGeneration], [resumeGeneration],
+     * [cancelGeneration]), is supervised against stalls (per-target
+     * deadline in the loop + [superviseGeneration]'s watchdog), and
+     * publishes its own snapshot on [generationProgressByArchive].
      */
     internal fun generateBatch(
         archiveFile: DriveFile,
@@ -661,14 +807,24 @@ class ArchiveEntryThumbnailStore private constructor(
         if (targets.isEmpty()) return 0
 
         synchronized(batchLock) {
-            val running = batchJob
-            if (running != null && running.isActive &&
-                batchArchiveId == archiveFile.id && mode == ArchiveBatchMode.AUTO
-            ) {
-                // The unprompted pass never restarts or duplicates itself.
+            val existing = runsByArchive[archiveFile.id]
+            if (existing != null && mode == ArchiveBatchMode.AUTO) {
+                // The unprompted pass never restarts or duplicates itself:
+                // a queued/running/paused run for this archive already owns
+                // this work (vc210 — before, this check only saw the ONE
+                // global run, and any other archive's run was cancelled to
+                // make room, which is part of why runs died mid-way).
                 return 0
             }
-            running?.cancel()
+            if (existing != null) {
+                // A SELECTION run supersedes this archive's own earlier run
+                // (never another archive's): cancel its loop; its pinned
+                // in-flight fetches still settle into the cache.
+                existing.job?.cancel()
+                queuedRuns.remove(existing)
+                if (activeRun === existing) activeRun = null
+                runsByArchive.remove(archiveFile.id)
+            }
         }
 
         // Rescue pass (selection trigger only): clear remembered failures so
@@ -725,60 +881,195 @@ class ArchiveEntryThumbnailStore private constructor(
             if (isSettled) settledBefore += 1
         }
         val progressTotal = settledBefore + targets.size
-        generationState.value = ArchiveThumbnailGeneration(
-            done = settledBefore, total = progressTotal, archiveId = archiveFile.id
+        // vc210: the run becomes a per-archive job. It starts now when no
+        // other archive's run is active, otherwise it QUEUES with its own
+        // snapshot (the header of its archive shows "Queued" with its own
+        // counter) and starts by itself when the active run settles.
+        val context = BatchRunContext(
+            archiveFile = archiveFile,
+            mode = mode,
+            targets = targets,
+            total = progressTotal,
+            baseDone = settledBefore
         )
-        val job = scope.launch {
-            val settledKeys = mutableSetOf<String>()
-            try {
-                runBatchPass(archiveFile, targets, settledKeys, progressTotal, settledBefore)
-                // Requeue pass: entries left on Placeholder were superseded
-                // mid-flight (their session was closed by another archive
-                // opening), not failed — give exactly those one more pass.
-                // Completed and failed entries are never redone.
-                val pending = targets.filter { target ->
-                    target.cacheKey !in settledKeys &&
-                        states[target.cacheKey]?.value is ArchiveThumbState.Placeholder
-                }
-                if (pending.isNotEmpty()) {
-                    runBatchPass(archiveFile, pending, settledKeys, progressTotal, settledBefore)
-                }
-            } finally {
-                for (target in targets) {
-                    forcedKeys -= target.cacheKey
-                    deliberatePartialKeys -= target.cacheKey
-                }
-                synchronized(batchLock) {
-                    if (batchArchiveId == archiveFile.id) {
-                        generationState.value = null
-                    }
-                }
+        val startNow = synchronized(batchLock) {
+            runsByArchive[archiveFile.id] = context
+            if (activeRun == null) {
+                activeRun = context
+                true
+            } else {
+                queuedRuns.addLast(context)
+                false
             }
         }
-        synchronized(batchLock) {
-            batchJob = job
-            batchArchiveId = archiveFile.id
-        }
+        publishProgress(
+            ArchiveThumbJobSnapshot(
+                archiveId = archiveFile.id,
+                done = settledBefore,
+                total = progressTotal,
+                status = if (startNow) {
+                    ArchiveThumbJobStatus.RUNNING
+                } else {
+                    ArchiveThumbJobStatus.QUEUED
+                },
+                lastProgressAtMillis = System.currentTimeMillis()
+            )
+        )
+        if (startNow) launchRun(context)
         return targets.size
     }
 
     /**
-     * One pass over [targets]: awaits each target's (shared, pinned) fetch
-     * in plan order and publishes progress as targets settle. A cancelled
-     * run stops between targets — the in-flight fetch itself is pinned and
-     * settles into the cache regardless.
+     * Starts (or restarts, after a pause/stall resume) [context]'s loop.
+     * The job is created LAZY and registered on the context BEFORE it
+     * starts — the pre-vc210 code assigned the job field after launch{},
+     * so a cancel landing in that window cancelled nothing and a fast
+     * run's finally could clear the NEXT run's progress state.
+     */
+    private fun launchRun(context: BatchRunContext) {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                runBatchLoop(context)
+                // A pause landing after the last target settled leaves the
+                // snapshot PAUSED with no work left; the machine refuses
+                // COMPLETE from PAUSED (a parked job must resume first),
+                // so resume it in place before completing.
+                if (progressStore.snapshot(context.archiveFile.id)?.status ==
+                    ArchiveThumbJobStatus.PAUSED
+                ) {
+                    context.pauseRequested = false
+                    transitionProgress(context.archiveFile.id, ArchiveThumbJobEvent.RESUME)
+                }
+                transitionProgress(context.archiveFile.id, ArchiveThumbJobEvent.COMPLETE)
+            } catch (cancelled: CancellationException) {
+                transitionProgress(context.archiveFile.id, ArchiveThumbJobEvent.CANCEL)
+                throw cancelled
+            } finally {
+                for (target in context.targets) {
+                    forcedKeys -= target.cacheKey
+                    deliberatePartialKeys -= target.cacheKey
+                }
+                val next = synchronized(batchLock) {
+                    if (activeRun === context) activeRun = null
+                    if (runsByArchive[context.archiveFile.id] === context) {
+                        runsByArchive.remove(context.archiveFile.id)
+                    }
+                    // Promote only into a FREE slot: cancelGeneration may
+                    // already have promoted the next run while this job's
+                    // cancellation was still landing.
+                    if (activeRun == null) {
+                        queuedRuns.removeFirstOrNull()?.also { activeRun = it }
+                    } else {
+                        null
+                    }
+                }
+                // The finished run's snapshot stays in the per-archive
+                // store with its terminal status (its archive's header
+                // shows the outcome, not another archive's run); the
+                // legacy global flow clears when the active run ends.
+                synchronized(batchLock) {
+                    if (activeRun == null) generationState.value = null
+                }
+                if (next != null) {
+                    transitionProgress(next.archiveFile.id, ArchiveThumbJobEvent.START)
+                    launchRun(next)
+                }
+            }
+        }
+        context.job = job
+        job.start()
+    }
+
+    /**
+     * The supervised batch loop (vc210): passes over the run's targets
+     * until every target is settled or honestly deferred. Supervision
+     * rules, replacing the pre-vc210 loop that could freeze silently:
+     * - PAUSE: between targets the loop parks while [BatchRunContext.pauseRequested]
+     *   is set; the in-flight fetch (pinned) settles into the cache.
+     * - PER-TARGET DEADLINE: each target's fetch is awaited with
+     *   [BATCH_TARGET_TIMEOUT_MS]. The pre-vc210 loop awaited one fetch
+     *   with NO deadline — and whole-entry extraction is deliberately
+     *   not under the frame-grab deadline (vc189 Note 19) — so a byte
+     *   source that neither delivered nor errored froze the run at its
+     *   current count forever (the 178/257 field stall). A timed-out
+     *   target is cancelled, remembered as a STALL_TIMEOUT failure
+     *   (persisted like any batch failure), and the run moves on.
+     * - REQUEUE: entries left on Placeholder (session superseded
+     *   mid-flight) get further passes while a pass keeps settling new
+     *   work, bounded by [MAX_BATCH_PASSES]; entries still unsettled
+     *   after that stay Placeholder for the next visit — the snapshot
+     *   completes with done < total rather than claiming them.
+     */
+    private suspend fun runBatchLoop(context: BatchRunContext) {
+        // On a relaunch (resume after the loop died) settled targets are
+        // skipped outright; on the first launch settledKeys is empty and
+        // this is the full target list, exactly as before.
+        var passTargets = context.targets.filter { it.cacheKey !in context.settledKeys }
+        var pass = 0
+        while (passTargets.isNotEmpty() && pass < MAX_BATCH_PASSES) {
+            pass += 1
+            val settledBeforePass = context.settledKeys.size
+            runBatchPass(context, passTargets)
+            if (context.settledKeys.size == settledBeforePass && pass > 1) break
+            passTargets = context.targets.filter { target ->
+                target.cacheKey !in context.settledKeys &&
+                    states[target.cacheKey]?.value is ArchiveThumbState.Placeholder
+            }
+        }
+    }
+
+    /** Parks while [context]'s pause is requested; cancellation still lands immediately. */
+    private suspend fun awaitWhilePaused(context: BatchRunContext) {
+        while (context.pauseRequested) {
+            currentCoroutineContext().ensureActive()
+            delay(PAUSE_POLL_MS)
+        }
+    }
+
+    /**
+     * One pass over [targets] of [context]'s run: awaits each target's
+     * (shared, pinned) fetch in plan order, under the per-target deadline,
+     * and publishes the run's per-archive progress as targets settle. A
+     * cancelled run stops between targets — the in-flight fetch itself is
+     * pinned and settles into the cache regardless.
      */
     private suspend fun runBatchPass(
-        archiveFile: DriveFile,
-        targets: List<ArchiveBatchTarget>,
-        settledKeys: MutableSet<String>,
-        total: Int,
-        baseDone: Int = 0
+        context: BatchRunContext,
+        targets: List<ArchiveBatchTarget>
     ) {
+        val archiveFile = context.archiveFile
         for (target in targets) {
             currentCoroutineContext().ensureActive()
+            awaitWhilePaused(context)
+            // vc210 (Note 20): the snapshot names the current file before
+            // its fetch starts — the notification and the header both read
+            // "which file, how big" from here.
+            updateProgress(archiveFile.id) { snapshot ->
+                snapshot.copy(
+                    currentEntryName = target.ref.entryName,
+                    currentEntrySizeBytes = target.ref.sizeBytes
+                )
+            }
+            val fetch = startOrJoinFetch(target.cacheKey, archiveFile, target.ref.entryIndex)
             try {
-                startOrJoinFetch(target.cacheKey, archiveFile, target.ref.entryIndex).await()
+                val finished = withTimeoutOrNull(BATCH_TARGET_TIMEOUT_MS) { fetch.await() }
+                if (finished == null) {
+                    // vc210 supervision: the fetch neither settled nor
+                    // errored inside the deadline — cancel it, remember
+                    // the entry as a STALL_TIMEOUT failure (persisted
+                    // below like any batch failure; a SELECTION rescue can
+                    // still retry it deliberately), and MOVE ON. The run
+                    // can no longer freeze silently on one entry.
+                    fetch.cancel()
+                    states[target.cacheKey]?.let { flow ->
+                        markFailed(target.cacheKey, flow, "STALL_TIMEOUT")
+                    }
+                    SafeLog.w(
+                        TAG,
+                        "Archive thumbnail target exceeded ${BATCH_TARGET_TIMEOUT_MS}ms; " +
+                            "marked STALL_TIMEOUT and the run continues"
+                    )
+                }
             } catch (cancelled: CancellationException) {
                 // The batch itself being cancelled stops the run; a shared
                 // fetch cancelled by a scroll-away that raced this run's pin
@@ -798,34 +1089,149 @@ class ArchiveEntryThumbnailStore private constructor(
             // archive's persisted ledger as it happens (this loop runs on
             // the store's IO scope): a failure becomes a persisted failure
             // the next process's AUTO pass will skip; a success clears any
-            // stale persisted line for the key.
+            // stale persisted line for the key. vc210 (item f): a TRANSIENT
+            // failure (an online-read failure — it says nothing about the
+            // entry) is NOT persisted, so a bad network minute cannot
+            // poison an entry until a deliberate rescue.
             when (states[target.cacheKey]?.value) {
-                is ArchiveThumbState.Failed -> persistFailedKey(archiveFile.id, target.cacheKey)
+                is ArchiveThumbState.Failed -> {
+                    val tag = failureReason(target.cacheKey).orEmpty()
+                    if (!archiveFailureTagIsTransient(tag)) {
+                        persistFailedKey(archiveFile.id, target.cacheKey)
+                    }
+                }
                 is ArchiveThumbState.Ready -> unpersistFailedKey(archiveFile.id, target.cacheKey)
                 else -> Unit
             }
             if (states[target.cacheKey]?.value !is ArchiveThumbState.Placeholder &&
-                settledKeys.add(target.cacheKey)
+                context.settledKeys.add(target.cacheKey)
             ) {
-                generationState.value = ArchiveThumbnailGeneration(
-                    done = baseDone + settledKeys.size, total = total, archiveId = archiveFile.id
-                )
+                updateProgress(archiveFile.id) { snapshot ->
+                    snapshot.copy(
+                        done = context.baseDone + context.settledKeys.size,
+                        lastProgressAtMillis = System.currentTimeMillis()
+                    )
+                }
             }
         }
     }
 
     /**
-     * Stops the live batch run's loop (vc189, Note 34: the automatic pass is
-     * cancellable). In-flight fetches are pinned and still settle into the
-     * cache; no further targets are started.
+     * Pauses [archiveId]'s run (vc210, Notes 15+19): the loop parks between
+     * targets; the in-flight fetch is pinned and settles into the cache.
+     * The snapshot keeps the run's counter, so its archive's header and the
+     * notification offer Resume. A queued run has nothing to pause.
      */
-    fun cancelGeneration() {
-        synchronized(batchLock) {
-            batchJob?.cancel()
-            batchJob = null
-            batchArchiveId = null
+    fun pauseGeneration(archiveId: String) {
+        val context = synchronized(batchLock) { runsByArchive[archiveId] } ?: return
+        if (!ArchiveThumbJobMachine.canPause(
+                progressStore.snapshot(archiveId)?.status ?: return
+            )
+        ) {
+            return
         }
-        generationState.value = null
+        context.pauseRequested = true
+        transitionProgress(archiveId, ArchiveThumbJobEvent.PAUSE)
+    }
+
+    /**
+     * Resumes [archiveId]'s paused or stalled run (vc210): a parked loop is
+     * released; a loop that ended (a stall the watchdog surfaced, or a
+     * pause that outlived its job) is relaunched from the run's remaining
+     * targets — settled work is never redone.
+     */
+    fun resumeGeneration(archiveId: String) {
+        val context = synchronized(batchLock) { runsByArchive[archiveId] } ?: return
+        val status = progressStore.snapshot(archiveId)?.status ?: return
+        if (!ArchiveThumbJobMachine.canResume(status)) return
+        context.pauseRequested = false
+        transitionProgress(archiveId, ArchiveThumbJobEvent.RESUME)
+        val job = context.job
+        if (job == null || !job.isActive) {
+            // The loop is gone but the run's context survived: relaunch it
+            // as the active run when the slot is free, else re-queue it.
+            val startNow = synchronized(batchLock) {
+                if (activeRun == null || activeRun === context) {
+                    activeRun = context
+                    true
+                } else {
+                    if (context !in queuedRuns) queuedRuns.addLast(context)
+                    false
+                }
+            }
+            if (startNow) launchRun(context)
+        }
+    }
+
+    /**
+     * Stops [archiveId]'s batch run (vc210: per archive; vc189, Note 34:
+     * the automatic pass is cancellable). In-flight fetches are pinned and
+     * still settle into the cache; no further targets are started. The
+     * run's snapshot keeps its counter with status CANCELLED.
+     */
+    fun cancelGeneration(archiveId: String) {
+        val context = synchronized(batchLock) {
+            runsByArchive.remove(archiveId)?.also {
+                queuedRuns.remove(it)
+                if (activeRun === it) activeRun = null
+            }
+        }
+        context?.job?.cancel()
+        transitionProgress(archiveId, ArchiveThumbJobEvent.CANCEL)
+        progressStore.snapshot(archiveId)?.let { snapshot ->
+            if (snapshot.status == ArchiveThumbJobStatus.CANCELLED) {
+                generationByArchiveState.value =
+                    progressStore.all().mapValues { it.value.toGeneration() }
+            }
+        }
+        synchronized(batchLock) {
+            if (activeRun == null) generationState.value = null
+        }
+        // Promote the next queued run, if any: cancelling one archive's
+        // job must not strand another archive's queued job forever.
+        val next = synchronized(batchLock) {
+            if (activeRun == null) {
+                queuedRuns.removeFirstOrNull()?.also { activeRun = it }
+            } else {
+                null
+            }
+        }
+        if (next != null) {
+            transitionProgress(next.archiveFile.id, ArchiveThumbJobEvent.START)
+            launchRun(next)
+        }
+    }
+
+    /** Stops the ACTIVE run, whichever archive it belongs to (the pre-vc210 call shape). */
+    fun cancelGeneration() {
+        val activeId = synchronized(batchLock) { activeRun?.archiveFile?.id }
+        if (activeId != null) {
+            cancelGeneration(activeId)
+        } else {
+            generationState.value = null
+        }
+    }
+
+    /**
+     * The stall watchdog (vc210): one pass over the per-archive snapshots,
+     * flipping a RUNNING job that has made no progress for the threshold
+     * to STALLED (honest, resumable) and logging it. The per-target
+     * deadline in [runBatchPass] is the primary defence; this is the
+     * backstop for a loop that is alive but not settling anything (e.g.
+     * parked on the fetch semaphore by lazy fetches that never settle).
+     * Called by the app's supervisor wiring and by tests.
+     */
+    internal fun superviseGeneration(nowMillis: Long = System.currentTimeMillis()) {
+        for ((archiveId, snapshot) in progressStore.all()) {
+            if (archiveThumbStallDetected(snapshot, nowMillis)) {
+                SafeLog.w(
+                    TAG,
+                    "Archive thumbnail generation stalled for $archiveId at " +
+                        "${snapshot.done}/${snapshot.total}; surfacing STALLED"
+                )
+                transitionProgress(archiveId, ArchiveThumbJobEvent.STALL)
+            }
+        }
     }
 
     /**
@@ -1197,14 +1603,29 @@ class ArchiveEntryThumbnailStore private constructor(
                 flow.value = ArchiveThumbState.Placeholder
             } else {
                 // vc189: extraction/session failures carry their kind so the
-                // log names the drop point (ArchiveException kinds are the
-                // archive vocabulary; anything else reports its class name).
-                val reason = if (failure is ArchiveException) {
-                    "EXTRACT:${failure.kind}"
-                } else {
-                    "EXTRACT:${failure.javaClass.simpleName}"
-                }
-                markFailed(cacheKey, flow, reason)
+                // log names the drop point. vc210 (item f): the tag comes
+                // from archiveExtractFailureTag, which reads the cause
+                // chain — the 7z reader wraps memory-limit refusals,
+                // unsupported methods, encryption and transient online-read
+                // failures all as ArchiveErrorKind.CORRUPT, and logging
+                // them all as EXTRACT:CORRUPT (351 field lines) hid that
+                // most were not corruption at all.
+                markFailed(cacheKey, flow, archiveExtractFailureTag(failure))
+            }
+        }
+        // vc210 (item f): a failure this fetch remembered is written to the
+        // archive's persisted sidecar HERE, at the one funnel every fetch
+        // (lazy row, AUTO batch, SELECTION batch) passes through — before
+        // vc210 only failures a batch loop happened to observe were
+        // persisted, so a failure that settled after its batch was
+        // cancelled or superseded, or on the lazy path, was re-attempted
+        // on every later visit despite vc209's persistence. Transient
+        // tags (online-read) are excluded: they say nothing about the
+        // entry. A cancelled fetch rethrows above and never reaches here.
+        if (flow.value is ArchiveThumbState.Failed) {
+            val tag = failureReason(cacheKey).orEmpty()
+            if (!archiveFailureTagIsTransient(tag)) {
+                persistFailedKey(archiveFile.id, cacheKey)
             }
         }
     }
@@ -1445,7 +1866,8 @@ class ArchiveEntryThumbnailStore private constructor(
                 )
                 return
             } catch (failure: ArchiveException) {
-                markFailed(cacheKey, flow, "EXTRACT:${failure.kind}")
+                // vc210 (item f): cause-chain tag, as in fetch().
+                markFailed(cacheKey, flow, archiveExtractFailureTag(failure))
                 return
             }
             if (written <= 0L) {
@@ -1743,6 +2165,24 @@ class ArchiveEntryThumbnailStore private constructor(
 
         /** vc209: file prefix of the per-archive persisted-failure sidecars in thumbsDir. */
         private const val PERSISTED_FAILED_PREFIX = "genfail-"
+
+        /**
+         * vc210: the batch loop's per-target deadline — see runBatchLoop.
+         * Matches the stall watchdog's threshold
+         * (ARCHIVE_THUMB_STALL_THRESHOLD_MS): the slowest honest AUTO
+         * target (50 MiB ceiling) needs ~100 s at a poor 0.5 MB/s, so
+         * 180 s only ever fires on a fetch that is truly stuck.
+         */
+        private const val BATCH_TARGET_TIMEOUT_MS: Long = 180_000L
+
+        /** vc210: requeue passes over superseded (Placeholder) targets before the run settles. */
+        private const val MAX_BATCH_PASSES: Int = 3
+
+        /** vc210: how often a paused batch loop re-checks its pause flag. */
+        private const val PAUSE_POLL_MS: Long = 200L
+
+        /** vc210: the stall watchdog's tick (the threshold it enforces is 180 s). */
+        private const val WATCHDOG_INTERVAL_MS: Long = 30_000L
 
         /** vc209: a persisted-failure sidecar never legitimately holds more keys than the listing cap. */
         private const val MAX_PERSISTED_FAILED_KEYS = 200_000

@@ -37,7 +37,15 @@ val mediaModule = module {
     // vc182 item 6: on-demand archive-entry thumbnails. Explicit lambda because
     // the store's public constructor is its (Context, RemoteArchiveService) one
     // while the primary constructor takes the resolved cache dir (test seam).
-    single { ArchiveEntryThumbnailStore(androidContext(), get()) }
+    single {
+        ArchiveEntryThumbnailStore(androidContext(), get()).also { store ->
+            // vc210 (Note 20): the generation notification follows the
+            // store's per-archive snapshots; the notifier throttles and
+            // clears the banner on terminal states.
+            val notifier = ArchiveThumbnailNotifier(get())
+            store.generationListener = { generation -> notifier.onSnapshot(generation) }
+        }
+    }
     singleOf(::AndroidMediaMetadataExtractor) bind MediaMetadataExtractor::class
     factoryOf(::TelegramDataSourceFactory)
     single<ThumbnailMemoryCache> { CoilThumbnailMemoryCache(get()) }

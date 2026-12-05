@@ -13,6 +13,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.drdisagree.teledrive.R
+import com.drdisagree.teledrive.core.archive.ArchiveThumbJobStatus
 import com.drdisagree.teledrive.presentation.MainActivity
 import com.drdisagree.teledrive.core.update.UpdateSkipReceiver
 
@@ -103,6 +104,125 @@ class AppNotifications(
                 ) == PackageManager.PERMISSION_GRANTED
 
     /**
+     * vc210 (Note 20): the archive-thumbnail generation banner — an ongoing
+     * progress notification on its own channel, following the transfers
+     * banner's pattern (small icon, only-alert-once, tap opens the place
+     * the work is happening). It names the CURRENT file and its size, so
+     * the cost of the running generation can be judged at a glance, and
+     * carries Pause / Resume / Cancel actions routed to
+     * ArchiveThumbnailActionReceiver. Tapping opens the archive's own
+     * preview screen through the existing preview:<fileId> destination —
+     * the same seam the mini-player uses — so other generation contexts
+     * can plug in by posting their own destination the same way.
+     * Generation itself lives in the app-singleton thumbnail store's
+     * scope (it runs while the app is open, independent of any screen),
+     * so this is a plain ongoing notification, not a foreground service:
+     * the transfers FGS exists because WorkManager must survive process
+     * death, which thumbnail generation deliberately does not promise —
+     * vc209's persisted cache/failures are its resume mechanism.
+     */
+    @SuppressLint("MissingPermission")
+    fun notifyThumbnailGeneration(
+        archiveId: String,
+        done: Int,
+        total: Int,
+        status: ArchiveThumbJobStatus,
+        currentEntryName: String,
+        currentEntrySizeBytes: Long
+    ) {
+        if (!hasPermission()) return
+        val title = when (status) {
+            ArchiveThumbJobStatus.PAUSED ->
+                context.getString(R.string.notification_thumbnails_paused, done, total)
+            ArchiveThumbJobStatus.QUEUED ->
+                context.getString(R.string.notification_thumbnails_queued, done, total)
+            ArchiveThumbJobStatus.STALLED ->
+                context.getString(R.string.notification_thumbnails_stalled, done, total)
+            else -> context.getString(R.string.notification_thumbnails_title, done, total)
+        }
+        val builder = NotificationCompat.Builder(context, CHANNEL_THUMBNAILS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(total.coerceAtLeast(1), done, false)
+            .setContentIntent(
+                screenIntent(NotificationDestinations.preview(archiveId), REQUEST_THUMBNAILS)
+            )
+        if (currentEntryName.isNotBlank()) {
+            builder.setContentText(
+                context.getString(
+                    R.string.notification_thumbnails_current,
+                    currentEntryName,
+                    formatBytes(currentEntrySizeBytes)
+                )
+            )
+        }
+        val resumable = status == ArchiveThumbJobStatus.PAUSED ||
+            status == ArchiveThumbJobStatus.STALLED
+        if (resumable) {
+            builder.addAction(
+                0,
+                context.getString(R.string.notification_thumbnails_resume),
+                thumbnailActionIntent(ACTION_THUMBNAIL_RESUME, archiveId, REQUEST_THUMBNAIL_RESUME)
+            )
+        } else {
+            builder.addAction(
+                0,
+                context.getString(R.string.notification_thumbnails_pause),
+                thumbnailActionIntent(ACTION_THUMBNAIL_PAUSE, archiveId, REQUEST_THUMBNAIL_PAUSE)
+            )
+        }
+        builder.addAction(
+            0,
+            context.getString(R.string.notification_thumbnails_cancel),
+            thumbnailActionIntent(ACTION_THUMBNAIL_CANCEL, archiveId, REQUEST_THUMBNAIL_CANCEL)
+        )
+        runCatching {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_THUMBNAILS, builder.build())
+        }
+    }
+
+    /** Removes the thumbnail-generation banner (the run settled or was cancelled). */
+    fun cancelThumbnails() {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(NOTIFICATION_ID_THUMBNAILS)
+        }
+    }
+
+    private fun thumbnailActionIntent(
+        action: String,
+        archiveId: String,
+        requestCode: Int
+    ): PendingIntent {
+        val intent = Intent(context, com.drdisagree.teledrive.core.media.ArchiveThumbnailActionReceiver::class.java)
+            .setAction(action)
+            .putExtra(EXTRA_ARCHIVE_ID, archiveId)
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        if (bytes < 1024L) return "$bytes B"
+        val units = arrayOf("KB", "MB", "GB", "TB")
+        var value = bytes.toDouble()
+        var unit = -1
+        while (value >= 1024.0 && unit < units.lastIndex) {
+            value /= 1024.0
+            unit += 1
+        }
+        return if (unit < 0) {
+            "$bytes B"
+        } else {
+            String.format(java.util.Locale.US, "%.1f %s", value, units[unit])
+        }
+    }
+
+    /**
      * Removes the publish worker's foreground banner. That banner is posted only by
      * PublishOutboxWorker and nothing else in the app ever removes it, so the worker
      * clears it on every exit — a run that ended without draining (or a process that
@@ -154,6 +274,13 @@ class AppNotifications(
         )
         manager.createNotificationChannel(
             NotificationChannel(
+                CHANNEL_THUMBNAILS,
+                context.getString(R.string.notification_channel_thumbnails),
+                NotificationManager.IMPORTANCE_LOW
+            ).apply { description = context.getString(R.string.notification_channel_thumbnails_desc) }
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(
                 CHANNEL_FAILURES,
                 context.getString(R.string.notification_channel_failures),
                 NotificationManager.IMPORTANCE_DEFAULT
@@ -178,10 +305,20 @@ class AppNotifications(
         const val CHANNEL_BACKUP = "backup"
         const val CHANNEL_FAILURES = "failures"
         const val CHANNEL_UPDATES = "updates"
+        const val CHANNEL_THUMBNAILS = "thumbnails"
         const val NOTIFICATION_ID_TRANSFER_QUEUE = 1001
         const val NOTIFICATION_ID_BACKUP = 1002
         const val NOTIFICATION_ID_FAILURE = 1003
         const val NOTIFICATION_ID_UPDATE = 1004
         const val NOTIFICATION_ID_PUBLISH = 1005
+        const val NOTIFICATION_ID_THUMBNAILS = 1006
+        const val EXTRA_ARCHIVE_ID = "archive_id"
+        const val ACTION_THUMBNAIL_PAUSE = "com.drdisagree.teledrive.THUMBNAILS_PAUSE"
+        const val ACTION_THUMBNAIL_RESUME = "com.drdisagree.teledrive.THUMBNAILS_RESUME"
+        const val ACTION_THUMBNAIL_CANCEL = "com.drdisagree.teledrive.THUMBNAILS_CANCEL"
+        private const val REQUEST_THUMBNAILS = 6
+        private const val REQUEST_THUMBNAIL_PAUSE = 7
+        private const val REQUEST_THUMBNAIL_RESUME = 8
+        private const val REQUEST_THUMBNAIL_CANCEL = 9
     }
 }

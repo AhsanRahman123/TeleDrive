@@ -111,5 +111,9 @@
             android:name=".core.update.UpdateSkipReceiver"
             android:exported="false" />
 
+        <receiver
+            android:name=".core.media.ArchiveThumbnailActionReceiver"
+            android:exported="false" />
+
     </application>
 </manifest>

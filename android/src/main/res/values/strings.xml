@@ -59,4 +59,14 @@
     <string name="notification_upload_failed">Upload failed</string>
     <string name="notification_uploading_many">Uploading %1$d of %2$d files</string>
     <string name="notification_uploading_one">Uploading a file</string>
+    <string name="notification_channel_thumbnails">Thumbnail generation</string>
+    <string name="notification_channel_thumbnails_desc">Progress of archive thumbnail generation</string>
+    <string name="notification_thumbnails_title">Generating thumbnails %1$d/%2$d</string>
+    <string name="notification_thumbnails_paused">Thumbnail generation paused %1$d/%2$d</string>
+    <string name="notification_thumbnails_queued">Thumbnail generation queued %1$d/%2$d</string>
+    <string name="notification_thumbnails_stalled">Thumbnail generation stalled %1$d/%2$d — tap Resume</string>
+    <string name="notification_thumbnails_current">%1$s • %2$s</string>
+    <string name="notification_thumbnails_pause">Pause</string>
+    <string name="notification_thumbnails_resume">Resume</string>
+    <string name="notification_thumbnails_cancel">Cancel</string>
 </resources>
