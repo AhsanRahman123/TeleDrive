@@ -310,7 +310,15 @@ class PdfRenderSmokeTest {
             if (y >= window - 1) {
                 val d = dSum / window
                 val b = bSum / window
-                val score = d + b
+                // Score by the weaker of the two fractions: the stripe
+                // band is the only region where BOTH near-black and
+                // near-white are plentiful (~0.5 each). Scoring by
+                // d + b instead was a bug — dark and bright are disjoint
+                // classes, so d + b <= 1.0 everywhere and an all-white
+                // margin window scores a perfect 1.0 and, being scanned
+                // first, always won, reporting dark=0 no matter how
+                // sharp the stripes below it were (CI run 47491922604).
+                val score = minOf(d, b)
                 if (score > bestScore) {
                     bestScore = score
                     best = Triple(d, b, tSum / window)
