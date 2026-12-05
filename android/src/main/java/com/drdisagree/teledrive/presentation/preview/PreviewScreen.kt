@@ -1253,6 +1253,21 @@ private fun PreviewPage(
                     loadMetadata = loadLinkMetadata
                 )
             }
+        } else if (isLargeText(content.text)) {
+            // vc209 (1b): large text renders chunked in a lazy list
+            // (LargeTextPreview) instead of one giant Text whose layout
+            // blocked the main thread into the vc208 Death-4 ANR. Small
+            // text keeps the exact Column path below.
+            val largeLinkContext = LocalContext.current
+            LargeTextPreview(
+                text = content.text,
+                isMarkdown = MimeTypes.isMarkdown(file.mimeType, file.name),
+                truncated = content.truncated,
+                textScale = textScale,
+                pinch = textPinch,
+                contentPadding = previewContentPadding(),
+                onOpenUrl = { url -> openUrl(largeLinkContext, url) }
+            )
         } else Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1667,7 +1682,32 @@ private fun ArchiveEntryPreviewOverlay(
                             currentScale = { overlayTextScale },
                             onSettle = { overlayTextScale = it }
                         )
-                        Column(
+                        // vc209 (1b): this overlay route is the one the
+                        // vc208 Death-4 ANR actually travelled (side-arrow
+                        // into the 1.1 MB teledrive-log.txt inside the ZIP):
+                        // extraction ran on Dispatchers.IO, then the whole
+                        // string was laid out as ONE Text in the scrolling
+                        // Column below on the main thread. Large entries
+                        // now take the same chunked lazy renderer as the
+                        // Files route; small entries keep the Column below
+                        // exactly as before.
+                        if (isLargeText(preview.text)) {
+                            val largeOverlayContext = LocalContext.current
+                            LargeTextPreview(
+                                text = preview.text,
+                                isMarkdown = preview.isMarkdown,
+                                truncated = preview.truncated,
+                                textScale = overlayTextScale,
+                                pinch = entryPinch,
+                                contentPadding = previewContentPadding(),
+                                onOpenUrl = { url -> openUrl(largeOverlayContext, url) },
+                                // The overlay's small path renders plain
+                                // text with a bare Text (no link annotation);
+                                // markdown ignores this flag (its own
+                                // branch renders first, as above).
+                                renderLinks = false
+                            )
+                        } else Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
