@@ -431,6 +431,124 @@ object TransferStripLayout {
 }
 
 /**
+ * vc210: pure layout math for the OPENED transfers panel's own drag.
+ *
+ * vc208 made the collapsed STRIP draggable — the wrong element: the user's
+ * clarification (2026-12-05 23:55) is that the OPENED PANEL is what they grab
+ * and move. The panel therefore gets the strip's exact discipline, extended:
+ * the persisted value is a DELTA from the panel's anchor (the spot the owning
+ * shell — bubble or strip — would have placed it at untouched), so a zero /
+ * absent delta is exactly the pre-vc210 anchored behaviour, and the delta
+ * survives anchor and window-size changes sanely. The visible offset is the
+ * sanitized, clamped resolution of anchor + delta on every frame; raw delta
+ * state is never snapped by a transient shrink (the vc191 S11 discipline).
+ */
+object TransferPanelLayout {
+
+    /** Keeps the whole panel inside the window, with the panel margin to spare. */
+    fun clampPanelOffset(
+        x: Float,
+        y: Float,
+        panelWidth: Float,
+        panelHeight: Float,
+        windowWidth: Float,
+        windowHeight: Float
+    ): BubbleOffset {
+        val margin = TransferBubbleLayout.PANEL_MARGIN_DP
+        return BubbleOffset(
+            x = x.coerceIn(
+                margin,
+                (windowWidth - panelWidth - margin).coerceAtLeast(margin)
+            ),
+            y = y.coerceIn(
+                margin,
+                (windowHeight - panelHeight - margin).coerceAtLeast(margin)
+            )
+        )
+    }
+
+    /**
+     * The panel's effective top-left for a persisted [delta] (null = never
+     * dragged): the [anchor] displaced by the delta, validated by
+     * [sanitizePanelDelta] and clamped fully inside the current window.
+     */
+    fun resolvePanelOffset(
+        anchor: BubbleOffset,
+        delta: BubbleOffset?,
+        panelWidth: Float,
+        panelHeight: Float,
+        windowWidth: Float,
+        windowHeight: Float
+    ): BubbleOffset {
+        if (delta == null) {
+            return clampPanelOffset(
+                anchor.x, anchor.y, panelWidth, panelHeight, windowWidth, windowHeight
+            )
+        }
+        val clean = sanitizePanelDelta(
+            delta, anchor, panelWidth, panelHeight, windowWidth, windowHeight
+        )
+        return clampPanelOffset(
+            anchor.x + clean.x, anchor.y + clean.y,
+            panelWidth, panelHeight, windowWidth, windowHeight
+        )
+    }
+
+    /**
+     * Read-time validation for a persisted panel delta, the panel analogue of
+     * [TransferStripLayout.sanitizeStripDelta]: a non-finite delta is
+     * corruption, and a delta that would put the panel wholly outside the
+     * current window falls back to zero — the anchored spot — instead of
+     * stranding the panel off-screen. A delta landing the panel at least
+     * partly inside passes through, re-clamped so the whole panel is on
+     * screen, expressed again as a delta from [anchor].
+     */
+    fun sanitizePanelDelta(
+        raw: BubbleOffset,
+        anchor: BubbleOffset,
+        panelWidth: Float,
+        panelHeight: Float,
+        windowWidth: Float,
+        windowHeight: Float
+    ): BubbleOffset {
+        if (!raw.x.isFinite() || !raw.y.isFinite()) return BubbleOffset(0f, 0f)
+        val candidateX = anchor.x + raw.x
+        val candidateY = anchor.y + raw.y
+        val partlyInside = candidateX + panelWidth > 0f && candidateX < windowWidth &&
+            candidateY + panelHeight > 0f && candidateY < windowHeight
+        if (!partlyInside) return BubbleOffset(0f, 0f)
+        val clamped = clampPanelOffset(
+            candidateX, candidateY, panelWidth, panelHeight, windowWidth, windowHeight
+        )
+        return BubbleOffset(clamped.x - anchor.x, clamped.y - anchor.y)
+    }
+
+    /**
+     * One drag step for the panel: the delta lands on the *effective*
+     * (visible, clamped) offset, never on raw stored state — the same
+     * discipline as [TransferBubbleLayout.movedBy].
+     */
+    fun panelMovedBy(
+        effective: BubbleOffset,
+        dxDp: Float,
+        dyDp: Float,
+        panelWidth: Float,
+        panelHeight: Float,
+        windowWidth: Float,
+        windowHeight: Float
+    ): BubbleOffset = clampPanelOffset(
+        effective.x + dxDp, effective.y + dyDp,
+        panelWidth, panelHeight, windowWidth, windowHeight
+    )
+
+    /** The delta to persist for an effective (visible) top-left. */
+    fun deltaForPanelOffset(
+        effective: BubbleOffset,
+        anchor: BubbleOffset
+    ): BubbleOffset = BubbleOffset(effective.x - anchor.x, effective.y - anchor.y)
+}
+
+/**
  * Everything the transfer widget renders, derived from [TransfersUiState] — the exact
  * state the Transfers screen renders. Presentation arithmetic only: sums and counts over
  * the screen's own task lists. Direction follows the app-wide convention: incoming =

@@ -63,18 +63,24 @@ class TransferOpenActionsTest {
     }
 
     @Test
-    fun `completed archive download without a local path offers no open actions`() {
-        assertTrue(
+    fun `completed archive download without a local path still offers open with`() {
+        // vc210: presence is deterministic — the item always shows for a
+        // completed entry; the missing path is a TAP-time failure, not a
+        // reason to hide the item (that gate was the intermittent vanish).
+        // OPEN_IN_APP still needs its target, so it stays absent here.
+        assertEquals(
+            setOf(TransferOpenAction.OPEN_WITH),
             completedTransferOpenActions(
                 task(type = TransferType.ARCHIVE_DOWNLOAD, fileId = null, localPath = null),
                 fileOpenerAvailable = true
-            ).isEmpty()
+            )
         )
-        assertTrue(
+        assertEquals(
+            setOf(TransferOpenAction.OPEN_WITH),
             completedTransferOpenActions(
                 task(type = TransferType.ARCHIVE_DOWNLOAD, fileId = null, localPath = "  "),
                 fileOpenerAvailable = true
-            ).isEmpty()
+            )
         )
     }
 
@@ -150,27 +156,72 @@ class TransferOpenActionsTest {
     }
 
     @Test
-    fun `open with needs a local path and a platform opener`() {
+    fun `open with presence no longer needs a local path or a platform opener`() {
+        // vc210: neither a not-yet-resolved local path nor a missing platform
+        // opener may hide the item at composition time — both are tap-time
+        // resolutions (see the resolveOpenWith matrix below).
         assertTrue(
-            completedTransferOpenActions(
+            TransferOpenAction.OPEN_WITH in completedTransferOpenActions(
                 task(localPath = null),
                 fileOpenerAvailable = true
-            ).none { it == TransferOpenAction.OPEN_WITH }
+            )
         )
-        // No platform opener drops OPEN_WITH, but since vc181 the archive row
-        // keeps OPEN_IN_APP: the local preview needs no platform opener.
         assertEquals(
-            setOf(TransferOpenAction.OPEN_IN_APP),
+            setOf(TransferOpenAction.OPEN_IN_APP, TransferOpenAction.OPEN_WITH),
             completedTransferOpenActions(
                 task(type = TransferType.ARCHIVE_DOWNLOAD, fileId = null),
                 fileOpenerAvailable = false
             )
         )
         assertTrue(
-            completedTransferOpenActions(
+            TransferOpenAction.OPEN_WITH in completedTransferOpenActions(
                 task(localPath = "  "),
                 fileOpenerAvailable = true
-            ).none { it == TransferOpenAction.OPEN_WITH }
+            )
+        )
+    }
+
+    // --- vc210 tap-time resolution matrix ---
+
+    @Test
+    fun `resolve open with is ready only with an opener and a real path`() {
+        assertEquals(
+            OpenWithResolution.Ready("/storage/emulated/0/Download/song.mp3"),
+            resolveOpenWith(task(), fileOpenerAvailable = true)
+        )
+        assertEquals(
+            OpenWithResolution.NoLocalFile,
+            resolveOpenWith(task(localPath = null), fileOpenerAvailable = true)
+        )
+        assertEquals(
+            OpenWithResolution.NoLocalFile,
+            resolveOpenWith(task(localPath = "  "), fileOpenerAvailable = true)
+        )
+        assertEquals(
+            OpenWithResolution.NoFileOpener,
+            resolveOpenWith(task(), fileOpenerAvailable = false)
+        )
+        // The opener check wins: with no opener there is nothing to resolve for.
+        assertEquals(
+            OpenWithResolution.NoFileOpener,
+            resolveOpenWith(task(localPath = null), fileOpenerAvailable = false)
+        )
+    }
+
+    @Test
+    fun `open with failure messages are honest and ready has none`() {
+        assertEquals(null, openWithFailureMessage(OpenWithResolution.Ready("/x")))
+        assertEquals(
+            "No local file for this transfer on this device yet",
+            openWithFailureMessage(OpenWithResolution.NoLocalFile)
+        )
+        assertEquals(
+            "Opening with other apps is not available on this device",
+            openWithFailureMessage(OpenWithResolution.NoFileOpener)
+        )
+        assertEquals(
+            "No app found to open this file",
+            OPEN_WITH_NO_HANDLER_MESSAGE
         )
     }
 
@@ -191,15 +242,21 @@ class TransferOpenActionsTest {
     }
 
     @Test
-    fun `completed upload keeps in-app open but gains no open with`() {
-        // Uploads were never offered Open with… (their localPath is the source
-        // file, not a download); the fix must not change that.
+    fun `completed upload offers both open actions`() {
+        // vc210 supersedes the old rule: an upload's localPath is its source
+        // file, which is a real file on this device that other apps can open —
+        // excluding UPLOAD/BACKUP from OPEN_WITH was one of the type gates
+        // that made the item intermittently missing.
         assertEquals(
-            setOf(TransferOpenAction.OPEN_IN_APP),
+            setOf(TransferOpenAction.OPEN_IN_APP, TransferOpenAction.OPEN_WITH),
             completedTransferOpenActions(
                 task(type = TransferType.UPLOAD),
                 fileOpenerAvailable = true
             )
+        )
+        assertEquals(
+            OpenWithResolution.Ready("/storage/emulated/0/Download/song.mp3"),
+            resolveOpenWith(task(type = TransferType.UPLOAD), fileOpenerAvailable = true)
         )
     }
 }

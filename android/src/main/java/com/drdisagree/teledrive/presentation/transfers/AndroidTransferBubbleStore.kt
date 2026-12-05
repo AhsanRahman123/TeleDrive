@@ -53,6 +53,12 @@ class AndroidTransferBubbleStore(
     private val _stripPosition = MutableStateFlow<BubbleOffset?>(null)
     val stripPosition: StateFlow<BubbleOffset?> = _stripPosition.asStateFlow()
 
+    // vc210: the OPENED panel's dragged position, persisted the same way as
+    // the strip's — a DELTA from the panel's anchor spot (see
+    // TransferPanelLayout), so zero = the pre-vc210 anchored behaviour.
+    private val _panelDelta = MutableStateFlow<BubbleOffset?>(null)
+    val panelDelta: StateFlow<BubbleOffset?> = _panelDelta.asStateFlow()
+
     init {
         scope.launch {
             dataStore.data.collect { prefs ->
@@ -78,6 +84,16 @@ class AndroidTransferBubbleStore(
                     stripX != null && stripY != null && stripX.isFinite() && stripY.isFinite()
                 ) {
                     BubbleOffset(stripX, stripY)
+                } else {
+                    null
+                }
+                val panelX = prefs[KEY_PANEL_DELTA_X]
+                val panelY = prefs[KEY_PANEL_DELTA_Y]
+                // Same corruption rule as the bubble/strip positions above.
+                _panelDelta.value = if (
+                    panelX != null && panelY != null && panelX.isFinite() && panelY.isFinite()
+                ) {
+                    BubbleOffset(panelX, panelY)
                 } else {
                     null
                 }
@@ -134,6 +150,20 @@ class AndroidTransferBubbleStore(
         }
     }
 
+    /** The remembered panel delta, or null when the panel was never dragged. */
+    fun loadPanelDelta(): BubbleOffset? = _panelDelta.value
+
+    fun savePanelDelta(xDp: Float, yDp: Float) {
+        if (!xDp.isFinite() || !yDp.isFinite()) return
+        _panelDelta.value = BubbleOffset(xDp, yDp)
+        scope.launch {
+            dataStore.edit {
+                it[KEY_PANEL_DELTA_X] = xDp
+                it[KEY_PANEL_DELTA_Y] = yDp
+            }
+        }
+    }
+
     companion object {
         internal val KEY_ENABLED = booleanPreferencesKey("transfer_bubble_enabled")
         internal val KEY_STYLE = stringPreferencesKey("transfer_bubble_style")
@@ -142,6 +172,8 @@ class AndroidTransferBubbleStore(
         internal val KEY_POSITION_Y = floatPreferencesKey("transfer_bubble_position_y_dp")
         internal val KEY_STRIP_POSITION_X = floatPreferencesKey("transfer_strip_position_x_dp")
         internal val KEY_STRIP_POSITION_Y = floatPreferencesKey("transfer_strip_position_y_dp")
+        internal val KEY_PANEL_DELTA_X = floatPreferencesKey("transfer_panel_delta_x_dp")
+        internal val KEY_PANEL_DELTA_Y = floatPreferencesKey("transfer_panel_delta_y_dp")
         internal const val DEFAULT_ENABLED = true
     }
 }

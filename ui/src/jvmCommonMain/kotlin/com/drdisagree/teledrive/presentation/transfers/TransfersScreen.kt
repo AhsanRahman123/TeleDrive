@@ -64,7 +64,9 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import java.util.Date
 import androidx.compose.ui.Alignment
@@ -164,6 +166,8 @@ fun TransfersScreen(
     var confirmRemoveAllFailed by remember { mutableStateOf(false) }
     // Bulk-action outcomes (field note 3) are SHOWN here, never swallowed.
     val snackbarHostState = remember { SnackbarHostState() }
+    // vc210: tap-time "Open with…" failures are shown on the screen's snackbar.
+    val openWithScope = rememberCoroutineScope()
     var showMenu by remember { mutableStateOf(false) }
     var showTransferSettings by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -821,11 +825,34 @@ fun TransfersScreen(
                     onOpenInApp = if (TransferOpenAction.OPEN_IN_APP in openActions) {
                         openInApp
                     } else null,
-                    onOpenWith = if (TransferOpenAction.OPEN_WITH in openActions) {
-                        transfer.localPath?.let { path ->
-                            { fileOpener?.openWith(path, transfer.displayName, null) }
+                    // vc210: "Open with…" ALWAYS appears for a completed entry.
+                    // Availability is resolved at TAP time (resolveOpenWith),
+                    // never at composition time — a completed row's localPath
+                    // is patched in asynchronously from the file row, which is
+                    // what made the item intermittently vanish. A tap that
+                    // truly cannot open anything says so honestly instead.
+                    onOpenWith = {
+                        when (val resolution =
+                            resolveOpenWith(transfer, fileOpenerAvailable = fileOpener != null)) {
+                            is OpenWithResolution.Ready -> {
+                                if (fileOpener?.openWith(
+                                        resolution.path, transfer.displayName, null
+                                    ) != true
+                                ) {
+                                    openWithScope.launch {
+                                        snackbarHostState.showSnackbar(
+                                            OPEN_WITH_NO_HANDLER_MESSAGE
+                                        )
+                                    }
+                                }
+                            }
+                            else -> openWithFailureMessage(resolution)?.let { message ->
+                                openWithScope.launch {
+                                    snackbarHostState.showSnackbar(message)
+                                }
+                            }
                         }
-                    } else null,
+                    },
                     onShowInFolder = transfer.localPath?.takeIf { fileRevealer != null }?.let { path ->
                         { fileRevealer?.reveal(path) }
                     },

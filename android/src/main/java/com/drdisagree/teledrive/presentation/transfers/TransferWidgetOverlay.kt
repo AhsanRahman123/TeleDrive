@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -218,6 +219,9 @@ private fun BubbleShell(
         }
         var positionApplied by remember { mutableStateOf(false) }
         val storedPosition by store.position.collectAsState()
+        // vc210: the opened panel's persisted drag delta (store-level collect,
+        // like the bubble position above — never inside the panel branch).
+        val storedPanelDelta by store.panelDelta.collectAsState()
         // The persisted position arrives asynchronously from DataStore; apply it once,
         // sanitized, until the user drags the bubble themselves.
         LaunchedEffect(storedPosition) {
@@ -275,17 +279,23 @@ private fun BubbleShell(
                 } else {
                     panelSize.width / density.density
                 }
+                // vc210: the shell now supplies only the ANCHOR; the panel
+                // resolves its own dragged position from the persisted delta.
                 TransferBubblePanel(
                     state = state,
                     summary = summary,
                     nowMillis = nowMillis,
-                    offset = TransferBubbleLayout.panelOffset(
+                    anchorOffset = TransferBubbleLayout.panelOffset(
                         bubble = effectiveOffset,
                         panelWidth = panelWidthDp,
                         panelHeight = panelHeightDp,
                         windowWidth = windowWidth,
                         windowHeight = windowHeight
                     ),
+                    windowWidth = windowWidth,
+                    windowHeight = windowHeight,
+                    persistedPanelDelta = storedPanelDelta,
+                    onSavePanelDelta = { delta -> store.savePanelDelta(delta.x, delta.y) },
                     onSizeChanged = { panelSize = it },
                     actions = actions,
                     accent = accent,
@@ -566,7 +576,11 @@ private fun TransferBubblePanel(
     state: TransfersUiState,
     summary: TransferBubbleSummary,
     nowMillis: Long,
-    offset: BubbleOffset,
+    anchorOffset: BubbleOffset,
+    windowWidth: Float,
+    windowHeight: Float,
+    persistedPanelDelta: BubbleOffset?,
+    onSavePanelDelta: (BubbleOffset) -> Unit,
     onSizeChanged: (IntSize) -> Unit,
     actions: TransferWidgetActions,
     accent: WidgetAccent?,
@@ -574,6 +588,39 @@ private fun TransferBubblePanel(
     onOpenTransfers: () -> Unit,
     widthDp: Float = PANEL_WIDTH_DP
 ) {
+    // vc210: the OPENED panel itself is draggable (the vc208 strip drag was
+    // the wrong element — user clarification 2026-12-05 23:55). The panel's
+    // displacement from its anchor persists as a delta (TransferPanelLayout,
+    // the vc208 strip pattern extended to the panel); the visible offset is
+    // the sanitized, clamped resolution of anchor + delta on every frame,
+    // and raw delta state survives transient window shrinks untouched.
+    var panelDelta by remember { mutableStateOf<BubbleOffset?>(null) }
+    var panelDeltaApplied by remember { mutableStateOf(false) }
+    var panelOwnSize by remember { mutableStateOf(IntSize.Zero) }
+    val panelDrag = remember { BubbleDragSession() }
+    LaunchedEffect(persistedPanelDelta) {
+        if (!panelDeltaApplied && persistedPanelDelta != null) {
+            panelDelta = persistedPanelDelta
+            panelDeltaApplied = true
+        }
+    }
+    val densityFloat = LocalDensity.current.density
+    val panelWidthDp = if (panelOwnSize == IntSize.Zero) {
+        widthDp
+    } else {
+        panelOwnSize.width / densityFloat
+    }
+    val panelHeightDp = if (panelOwnSize == IntSize.Zero) {
+        estimatePanelHeightDp(panelListedTasks(state).size)
+    } else {
+        panelOwnSize.height / densityFloat
+    }
+    // Derived from live state in one place; the gesture callbacks below call
+    // this so a drag never starts from a stale captured offset.
+    fun effectivePanelOffset(): BubbleOffset = TransferPanelLayout.resolvePanelOffset(
+        anchorOffset, panelDelta, panelWidthDp, panelHeightDp, windowWidth, windowHeight
+    )
+    val offset = effectivePanelOffset()
     Surface(
         modifier = Modifier
             .offset {
@@ -583,38 +630,105 @@ private fun TransferBubblePanel(
                 )
             }
             .width(widthDp.dp)
-            .onSizeChanged(onSizeChanged),
+            .onSizeChanged { size ->
+                panelOwnSize = size
+                onSizeChanged(size)
+            },
         shape = MaterialTheme.shapes.extraLarge,
         color = MaterialTheme.colorScheme.surfaceContainer,
         shadowElevation = 8.dp
     ) {
         Column(Modifier.padding(space.lg)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
+                // vc210: the drag handle — the leading icon + title area. It
+                // carries no tap or button of its own, so a plain drag
+                // gesture here cannot steal the ✕ close, the pause/resume
+                // bulk button (both outside this row), entry taps or the
+                // queue controls. pointerInput is keyed on the anchor and
+                // the panel's measured size so the gesture always derives
+                // from the panel's current effective offset, never a stale
+                // first-composition capture.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
-                        .size(40.dp)
-                        .background(accentColor(accent), CircleShape),
-                    contentAlignment = Alignment.Center
+                        .weight(1f)
+                        .pointerInput(
+                            anchorOffset, windowWidth, windowHeight,
+                            panelWidthDp, panelHeightDp
+                        ) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    panelDeltaApplied = true
+                                    panelDrag.begin(effectivePanelOffset())
+                                },
+                                onDragEnd = {
+                                    // Persist ONCE, on release, as a delta
+                                    // from the anchor.
+                                    panelDrag.complete(effectivePanelOffset())?.let { final ->
+                                        onSavePanelDelta(
+                                            TransferPanelLayout.deltaForPanelOffset(
+                                                final, anchorOffset
+                                            )
+                                        )
+                                    }
+                                },
+                                onDragCancel = {
+                                    // A cancelled drag restores the pre-drag
+                                    // delta and persists nothing.
+                                    panelDrag.cancel()?.let { restore ->
+                                        panelDelta = TransferPanelLayout.deltaForPanelOffset(
+                                            restore, anchorOffset
+                                        )
+                                    }
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val effective = effectivePanelOffset()
+                                    val moved = TransferPanelLayout.panelMovedBy(
+                                        effective,
+                                        dragAmount.x / density, dragAmount.y / density,
+                                        panelWidthDp, panelHeightDp,
+                                        windowWidth, windowHeight
+                                    )
+                                    panelDelta = TransferPanelLayout.deltaForPanelOffset(
+                                        moved, anchorOffset
+                                    )
+                                }
+                            )
+                        }
                 ) {
-                    Icon(
-                        Icons.Filled.SwapVert,
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp),
-                        tint = onAccentColor(accent)
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .background(accentColor(accent), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Filled.SwapVert,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                            tint = onAccentColor(accent)
+                        )
+                    }
+                    Spacer(Modifier.width(space.md))
+                    Text(
+                        text = stringResource(Res.string.transfers),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        // vc210 (c): one ellipsized line — same garble class
+                        // as the queue line below.
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
-                Spacer(Modifier.width(space.md))
-                Text(
-                    text = stringResource(Res.string.transfers),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
                 Text(
                     text = Formatters.percent(summary.overallProgress),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = accentColor(accent)
+                    color = accentColor(accent),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 // The same bulk actions, under the same conditions, as the Transfers
                 // screen's top bar.
@@ -665,36 +779,29 @@ private fun TransferBubblePanel(
                 progress = summary.downloadingProgress
             )
             HorizontalDivider(Modifier.padding(vertical = space.md))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = stringResource(
-                        Res.string.bubble_queue_waiting,
-                        summary.queuedCount
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    // vc191 S11: one line, ellipsized — the row's height must not
-                    // toggle as the totals' digit counts change (panel re-layout).
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    // vc191 S11: the totals come from the single formatting path
-                    // (queueTotalsLine) and are pinned to one ellipsized line —
-                    // previously this ad-hoc concatenation soft-wrapped mid-token
-                    // at panel width into garbled fragments (Note 13; the same
-                    // fix the strip totals got in vc189 §5.4.1).
-                    text = queueTotalsLine(
-                        summary.uploadedTotalBytes,
-                        summary.downloadedTotalBytes
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            // vc210 (c): the queue line is now ONE Text, not two. The vc191
+            // two-Text Row (weighted "Queue · N waiting" + unweighted totals)
+            // still collided in the field recording — the two texts rendered
+            // into each other's space on one line ("…ij 9.8 GB  159.1 MB":
+            // a clipped fragment of one text over the other's byte totals).
+            // A single string built from the same two formatting paths
+            // (the localized queue label + queueTotalsLine), pinned to one
+            // ellipsized line at full panel width, has no second text to
+            // collide with and cannot wrap mid-token.
+            Text(
+                text = stringResource(
+                    Res.string.bubble_queue_waiting,
+                    summary.queuedCount
+                ) + "   " + queueTotalsLine(
+                    summary.uploadedTotalBytes,
+                    summary.downloadedTotalBytes
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
             if (summary.anyCancellable) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -822,12 +929,19 @@ private fun BubbleDirectionRow(
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
+                    // vc210 (c): neighbouring-line audit — this label shared
+                    // a row with the unweighted speed text with no line
+                    // discipline at all; pin both to one ellipsized line.
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
                     text = Formatters.speed(speedBytesPerSecond),
                     style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -856,7 +970,12 @@ private fun BubbleDirectionRow(
                         activeCount
                     ),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // vc210 (c): neighbouring-line audit — the count text
+                    // beside the weighted transferred-of text gets the same
+                    // one-line discipline.
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Spacer(Modifier.height(space.xs))
@@ -1011,6 +1130,8 @@ private fun StripShell(
     var stripDelta by remember { mutableStateOf<BubbleOffset?>(null) }
     var stripPositionApplied by remember { mutableStateOf(false) }
     val storedStripPosition by store.stripPosition.collectAsState()
+    // vc210: the opened panel's persisted drag delta (store-level collect).
+    val storedPanelDelta by store.panelDelta.collectAsState()
     LaunchedEffect(storedStripPosition) {
         if (!stripPositionApplied && storedStripPosition != null) {
             stripDelta = storedStripPosition
@@ -1097,13 +1218,19 @@ private fun StripShell(
                 nowMillis = nowMillis,
                 // vc208 F3: the panel anchors on the bar's CURRENT spot,
                 // so it follows the bar wherever it was dragged.
-                offset = TransferStripLayout.panelOffset(
+                // vc210: the shell supplies only that ANCHOR; the panel
+                // resolves its own dragged position from the persisted delta.
+                anchorOffset = TransferStripLayout.panelOffset(
                     strip = strip,
                     panelWidth = panelWidthDp,
                     panelHeight = panelHeightDp,
                     windowWidth = windowWidth,
                     windowHeight = windowHeight
                 ),
+                windowWidth = windowWidth,
+                windowHeight = windowHeight,
+                persistedPanelDelta = storedPanelDelta,
+                onSavePanelDelta = { delta -> store.savePanelDelta(delta.x, delta.y) },
                 onSizeChanged = { panelSize = it },
                 actions = actions,
                 accent = accent,
@@ -1206,7 +1333,8 @@ private fun StripShell(
                     text = Formatters.speed(summary.uploadingSpeedBytesPerSecond),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Icon(
                     Icons.Filled.ArrowDownward,
@@ -1218,7 +1346,8 @@ private fun StripShell(
                     text = Formatters.speed(summary.downloadingSpeedBytesPerSecond),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = stringResource(
@@ -1227,7 +1356,8 @@ private fun StripShell(
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 LinearProgressIndicator(
                     progress = { summary.overallProgress },

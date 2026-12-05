@@ -523,4 +523,126 @@ class TransferBubbleLogicTest {
             storeDispatcher.close()
         }
     }
+
+    // --- vc210: the OPENED panel's own drag (TransferPanelLayout) ---
+
+    private val panelAnchor = BubbleOffset(40f, 100f)
+
+    @Test
+    fun `panel clamp keeps the whole panel on screen at all four edges`() {
+        val margin = TransferBubbleLayout.PANEL_MARGIN_DP
+        val topLeft = TransferPanelLayout.clampPanelOffset(
+            -500f, -500f, 300f, 400f, 400f, 800f
+        )
+        assertEquals(margin, topLeft.x, 0.001f)
+        assertEquals(margin, topLeft.y, 0.001f)
+        val bottomRight = TransferPanelLayout.clampPanelOffset(
+            10_000f, 10_000f, 300f, 400f, 400f, 800f
+        )
+        assertEquals(400f - 300f - margin, bottomRight.x, 0.001f)
+        assertEquals(800f - 400f - margin, bottomRight.y, 0.001f)
+    }
+
+    @Test
+    fun `panel zero or missing delta is exactly the anchor`() {
+        assertEquals(
+            panelAnchor,
+            TransferPanelLayout.resolvePanelOffset(
+                panelAnchor, null, 300f, 400f, 400f, 800f
+            )
+        )
+        assertEquals(
+            panelAnchor,
+            TransferPanelLayout.resolvePanelOffset(
+                panelAnchor, BubbleOffset(0f, 0f), 300f, 400f, 400f, 800f
+            )
+        )
+    }
+
+    @Test
+    fun `panel stored delta beyond current bounds is re-clamped on restore`() {
+        val margin = TransferBubbleLayout.PANEL_MARGIN_DP
+        // Partly inside: re-clamped so the whole panel is on screen.
+        val partly = TransferPanelLayout.resolvePanelOffset(
+            panelAnchor, BubbleOffset(200f, 0f), 300f, 400f, 400f, 800f
+        )
+        assertEquals(400f - 300f - margin, partly.x, 0.001f)
+        assertEquals(panelAnchor.y, partly.y, 0.001f)
+        // Wholly outside: falls back to the anchor, never stranded off-screen.
+        val whollyOut = TransferPanelLayout.resolvePanelOffset(
+            panelAnchor, BubbleOffset(10_000f, 0f), 300f, 400f, 400f, 800f
+        )
+        assertEquals(panelAnchor, whollyOut)
+        // Corrupt (non-finite): falls back to the anchor too.
+        val corrupt = TransferPanelLayout.resolvePanelOffset(
+            panelAnchor, BubbleOffset(Float.NaN, Float.POSITIVE_INFINITY),
+            300f, 400f, 400f, 800f
+        )
+        assertEquals(panelAnchor, corrupt)
+    }
+
+    @Test
+    fun `panel delta round-trips through an effective offset`() {
+        val delta = BubbleOffset(20f, -30f)
+        val effective = TransferPanelLayout.resolvePanelOffset(
+            panelAnchor, delta, 300f, 400f, 400f, 800f
+        )
+        assertEquals(BubbleOffset(60f, 70f), effective)
+        assertEquals(
+            delta,
+            TransferPanelLayout.deltaForPanelOffset(effective, panelAnchor)
+        )
+        assertEquals(
+            effective,
+            TransferPanelLayout.resolvePanelOffset(
+                panelAnchor,
+                TransferPanelLayout.deltaForPanelOffset(effective, panelAnchor),
+                300f, 400f, 400f, 800f
+            )
+        )
+        // A drag step lands on the effective offset and stays clamped.
+        val moved = TransferPanelLayout.panelMovedBy(
+            effective, 10f, 10f, 300f, 400f, 400f, 800f
+        )
+        assertEquals(BubbleOffset(70f, 80f), moved)
+        val movedOut = TransferPanelLayout.panelMovedBy(
+            effective, 10_000f, 10_000f, 300f, 400f, 400f, 800f
+        )
+        assertEquals(400f - 300f - TransferBubbleLayout.PANEL_MARGIN_DP, movedOut.x, 0.001f)
+        assertEquals(800f - 400f - TransferBubbleLayout.PANEL_MARGIN_DP, movedOut.y, 0.001f)
+    }
+
+    @Test
+    fun `store round-trips the panel drag delta through datastore`() = runBlocking {
+        // vc210: the panel's persisted delta follows the strip delta's
+        // mechanism exactly — same store, float keys, fresh-store restore.
+        val storeDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(storeDispatcher + SupervisorJob())
+        try {
+            val dataStore = PreferenceDataStoreFactory.createWithPath(scope = scope) {
+                File(folder.newFolder(), "settings.preferences_pb").toOkioPath()
+            }
+            val store = AndroidTransferBubbleStore(dataStore, scope)
+            assertNull(store.loadPanelDelta())
+
+            store.savePanelDelta(-18f, 42f)
+            withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
+                store.panelDelta.first { it == BubbleOffset(-18f, 42f) }
+            }
+            val fresh = AndroidTransferBubbleStore(dataStore, scope)
+            withTimeout(STORE_ROUND_TRIP_TIMEOUT_MS) {
+                fresh.panelDelta.first { it == BubbleOffset(-18f, 42f) }
+            }
+            assertEquals(BubbleOffset(-18f, 42f), fresh.loadPanelDelta())
+            // Independent keys: bubble position and strip delta undisturbed.
+            assertNull(fresh.loadPosition())
+            assertNull(fresh.loadStripPosition())
+            // A non-finite save is refused, like the other positions'.
+            store.savePanelDelta(0f, Float.NaN)
+            assertEquals(BubbleOffset(-18f, 42f), store.loadPanelDelta())
+        } finally {
+            scope.cancel()
+            storeDispatcher.close()
+        }
+    }
 }
