@@ -204,29 +204,69 @@ class RemoteArchiveService(
         val source = openSource(file).buffered
         try {
             val reader = SevenZRemoteArchiveReader(source)
-            val entry = reader.entries().getOrNull(entryIndex)?.takeIf { !it.isDirectory }
-                ?: throw ArchiveException(
-                    ArchiveErrorKind.ENTRY_NOT_FOUND,
-                    "That entry is no longer in this archive. Reopen the 7Z and try again."
-                )
-            val fileName = entry.name.substringAfterLast('/').substringAfterLast('\\')
-                .ifBlank { "unnamed" }
-            val temp = createEntryTempFile(fileName)
-            try {
-                temp.outputStream().buffered().use { output ->
-                    if (onProgress == null) {
-                        reader.extract(entryIndex, output)
+            // vc207: ONE archive parse per tap, under an overall deadline.
+            // The vc206 route listed the whole archive first (a full parse
+            // over ranged Telegram reads) and then extracted, which parses
+            // it again inside the reader — and nothing in the chain had a
+            // deadline, so a slow solid-block decode spun the UI forever
+            // with no error. Here the extraction runs once, returns the
+            // entry record from its own parse, and is bounded by
+            // [SEVEN_Z_ENTRY_TIMEOUT_MS]: past the bound the load ends
+            // with the honest typed failure below instead of an endless
+            // spinner. (The deadline is observed between decoder reads;
+            // a single blocking read is itself bounded by the byte
+            // source's own coverage timeout.)
+            val rawTemp = createEntryTempFile("entry.tmp")
+            val entry = try {
+                rawTemp.outputStream().buffered().use { output ->
+                    val stream = if (onProgress == null) {
+                        output
                     } else {
-                        reader.extract(entryIndex, CountingOutputStream(output, onProgress))
+                        CountingOutputStream(output, onProgress)
+                    }
+                    try {
+                        kotlinx.coroutines.withTimeout(SEVEN_Z_ENTRY_TIMEOUT_MS) {
+                            reader.extractWithEntry(entryIndex, stream)
+                        }
+                    } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+                        throw ArchiveException(
+                            ArchiveErrorKind.CORRUPT,
+                            "Opening this 7z entry took too long and was stopped. " +
+                                "The archive's solid compression makes this entry " +
+                                "expensive to reach online — downloading the entry, " +
+                                "or the whole archive, may work better."
+                        )
                     }
                 }
             } catch (failure: Throwable) {
                 // vc203: see extractEntryToTempFile — temp cleanup on
                 // ANY failure kind, Errors included.
-                temp.delete()
+                rawTemp.delete()
                 throw failure
             }
-            return temp to entry
+            // The extraction wrote to a generic temp because the entry's
+            // own name only became known from the extraction's parse.
+            // Rename it to an entry-named temp now, so image loaders and
+            // media players downstream see the right extension, exactly
+            // as the ZIP route's temp does.
+            val fileName = entry.name.substringAfterLast('/').substringAfterLast('\\')
+                .ifBlank { "unnamed" }
+            val namedTemp = createEntryTempFile(fileName)
+            if (!rawTemp.renameTo(namedTemp)) {
+                try {
+                    rawTemp.inputStream().buffered().use { input ->
+                        namedTemp.outputStream().buffered().use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    rawTemp.delete()
+                } catch (failure: Throwable) {
+                    namedTemp.delete()
+                    rawTemp.delete()
+                    throw failure
+                }
+            }
+            return namedTemp to entry
         } finally {
             source.close()
         }
@@ -306,6 +346,15 @@ class RemoteArchiveService(
     }
 
     private companion object {
+        /**
+         * vc207: the overall deadline for one remote 7z entry extraction
+         * (preview or download). Generous next to the byte source's 30 s
+         * per-read coverage timeout, but finite: an entry that cannot be
+         * reached in this bound ends with an honest error, never an
+         * endless spinner.
+         */
+        const val SEVEN_Z_ENTRY_TIMEOUT_MS = 120_000L
+
         const val TEMP_PREFIX = "zip-entry-"
         const val MAX_EXTENSION_LENGTH = 16
         const val MAX_TEMP_BASE_LENGTH = 48

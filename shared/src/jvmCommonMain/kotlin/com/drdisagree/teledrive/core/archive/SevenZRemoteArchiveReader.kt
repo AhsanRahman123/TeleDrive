@@ -140,8 +140,32 @@ class SevenZRemoteArchiveReader(
         out: OutputStream,
         maxMemoryLimitKiB: Int? = null
     ) {
+        runExtraction(entryIndex, out, maxMemoryLimitKiB)
+    }
+
+    /**
+     * vc207: the same extraction as [extract], but returns the extracted
+     * entry's listing record from the SAME archive parse that produced
+     * the bytes. Callers that previously listed the archive first only
+     * to learn the entry's name/size (the remote service's preview and
+     * download routes) can now parse the archive ONCE per tap instead
+     * of twice — every parse over the remote source costs ranged
+     * Telegram reads, and the double parse was part of why a small
+     * entry's open felt endless.
+     */
+    suspend fun extractWithEntry(
+        entryIndex: Int,
+        out: OutputStream,
+        maxMemoryLimitKiB: Int? = null
+    ): ZipEntryInfo = runExtraction(entryIndex, out, maxMemoryLimitKiB)
+
+    private suspend fun runExtraction(
+        entryIndex: Int,
+        out: OutputStream,
+        maxMemoryLimitKiB: Int?
+    ): ZipEntryInfo {
         try {
-            SevenZMemoryLimitLadder.withRetry(maxMemoryLimitKiB) { limitKiB ->
+            return SevenZMemoryLimitLadder.withRetry(maxMemoryLimitKiB) { limitKiB ->
                 extractOnce(entryIndex, out, limitKiB)
             }
         } catch (failure: ArchiveException) {
@@ -169,9 +193,13 @@ class SevenZRemoteArchiveReader(
         }
     }
 
-    private suspend fun extractOnce(entryIndex: Int, out: OutputStream, limitKiB: Int) {
+    private suspend fun extractOnce(
+        entryIndex: Int,
+        out: OutputStream,
+        limitKiB: Int
+    ): ZipEntryInfo {
         var produced = 0L
-        try {
+        return try {
             openArchive(limitKiB).use { archive ->
                 val entries = archive.entries.toList()
                 val entry = entries.getOrNull(entryIndex)
@@ -232,6 +260,7 @@ class SevenZRemoteArchiveReader(
                     )
                 }
                 out.flush()
+                mapEntry(entry)
             }
         } catch (failure: MemoryLimitException) {
             // Retryable only before the first byte: see [extract].
