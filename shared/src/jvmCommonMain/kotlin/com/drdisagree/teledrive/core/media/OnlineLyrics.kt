@@ -230,6 +230,15 @@ object LyricsSourcePrefs {
         parseOrder(order.joinToString(",")).joinToString(",")
 
     /**
+     * vc211: the labels the in-player source picker may offer — the
+     * user's saved order with the disabled labels removed, nothing else.
+     * This is the ONLY prefs input the manual per-song pick consults;
+     * the pick itself never writes order/disabled back.
+     */
+    fun enabledLabels(order: List<String>, disabled: Set<String>): List<String> =
+        parseOrder(order.joinToString(",")).filter { it !in disabled }
+
+    /**
      * The effective source list for one lookup: [sources] filtered to the
      * enabled labels and reordered to [order]. Sources whose label is not
      * known to [DEFAULT_ORDER] keep their relative order at the end.
@@ -1033,6 +1042,80 @@ class OnlineLyricsLookup(
         val outcome = if (anyError) OnlineLyricsOutcome.Failed else OnlineLyricsOutcome.NoMatch
         SafeLog.w(TAG, "lookup outcome=$outcome")
         return outcome
+    }
+
+    /**
+     * vc211: the MANUAL per-song source pick from the player's lyrics
+     * view (Pranto's approved shape: "Lyrics: LRCLIB" label → picker →
+     * refetch from THAT source). Deliberately unlike [lookup]:
+     * - EXACTLY ONE source is queried — the one named by [sourceLabel].
+     *   There is NO fallback: a miss on the picked source is an honest
+     *   [OnlineLyricsOutcome.NoMatch] for that source, even when another
+     *   source would have matched (his pick, his result).
+     * - The persisted global order/disabled prefs are NOT consulted here
+     *   at all (the picker only offers enabled labels — see
+     *   [LyricsSourcePrefs.enabledLabels]) and are NEVER written: a
+     *   manual pick is per-song and leaves Settings untouched.
+     * - The cache is NOT read first: a pick is an explicit refetch, and
+     *   a cache hit could be a different source's result, which would
+     *   mislabel what the user asked for. A successful manual fetch IS
+     *   written to the shared cache under the usual key, so a later
+     *   AUTOMATIC lookup of THIS SAME song returns the manually fetched
+     *   entry (labelled with its true source) without network; other
+     *   songs' keys are untouched, so their automatic lookups still
+     *   follow the global order exactly.
+     * An unknown [sourceLabel] (no wired source carries it) settles as
+     * NoMatch; a source throwing (other than cancellation, which
+     * propagates) settles as Failed — never a silent substitute.
+     */
+    suspend fun lookupFromSource(
+        query: LyricsQuery,
+        sourceLabel: String
+    ): OnlineLyricsOutcome {
+        val cleanQuery = LyricsQuerySanitizer.sanitize(query)
+        SafeLog.w(
+            TAG,
+            "manual lookup start track='${cleanQuery.track}' artist='${cleanQuery.artist}' " +
+                "source='$sourceLabel'"
+        )
+        if (cleanQuery.isBlank) {
+            SafeLog.w(TAG, "manual lookup outcome=NoMatch reason=blank-query")
+            return OnlineLyricsOutcome.NoMatch
+        }
+        val source = sources.firstOrNull { it.label == sourceLabel } ?: run {
+            SafeLog.w(TAG, "manual lookup outcome=NoMatch reason=unknown-source source='$sourceLabel'")
+            return OnlineLyricsOutcome.NoMatch
+        }
+        val candidates = try {
+            source.search(cleanQuery)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            SafeLog.w(TAG, "Lyrics source ${source.label} failed (manual pick)", failure)
+            SafeLog.w(TAG, "manual lookup outcome=Failed source=${source.label}")
+            return OnlineLyricsOutcome.Failed
+        }
+        SafeLog.w(TAG, "manual source ${source.label} candidates=${candidates.size}")
+        val match = LrcLibMatch.select(candidates, cleanQuery)
+        val content = match?.toContent()
+        if (match == null || content == null) {
+            SafeLog.w(TAG, "manual lookup outcome=NoMatch source=${source.label}")
+            return OnlineLyricsOutcome.NoMatch
+        }
+        cache.put(
+            OnlineLyricsCacheKey.of(cleanQuery),
+            CachedOnlineLyrics(
+                sourceLabel = source.label,
+                syncedText = match.syncedLyrics,
+                plainText = match.plainLyrics
+            )
+        )
+        SafeLog.w(
+            TAG,
+            "manual lookup outcome=Found source=${source.label} " +
+                "matched='${match.trackName}' by '${match.artistName}' synced=${content.synced}"
+        )
+        return OnlineLyricsOutcome.Found(content, source.label)
     }
 
     companion object {

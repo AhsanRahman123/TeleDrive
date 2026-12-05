@@ -269,6 +269,7 @@ fun PreviewScreen(
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
     val showLyrics by viewModel.showLyrics.collectAsStateWithLifecycle()
     val lyricsSyncOffsetMs by viewModel.lyricsSyncOffsetMs.collectAsStateWithLifecycle()
+    val lyricsSourceOptions by viewModel.lyricsSourceOptions.collectAsStateWithLifecycle()
     val infoTarget by viewModel.infoTarget.collectAsStateWithLifecycle()
     val infoFolderPath by viewModel.infoFolderPath.collectAsStateWithLifecycle()
     val archiveInfoTarget by viewModel.archiveInfoTarget.collectAsStateWithLifecycle()
@@ -585,7 +586,9 @@ fun PreviewScreen(
                     lyricsVisible = showLyrics,
                     onLyricsVisibleChange = viewModel::setShowLyrics,
                     lyricsSyncOffsetMs = lyricsSyncOffsetMs,
-                    onLyricsSyncOffsetChange = viewModel::setLyricsSyncOffsetMs
+                    onLyricsSyncOffsetChange = viewModel::setLyricsSyncOffsetMs,
+                    lyricsSourceOptions = lyricsSourceOptions,
+                    onLyricsSourcePick = viewModel::fetchLyricsFromSource
                 )
             }
 
@@ -918,6 +921,8 @@ fun PreviewScreen(
                     onLyricsVisibleChange = viewModel::setShowLyrics,
                     lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                     onLyricsSyncOffsetChange = viewModel::setLyricsSyncOffsetMs,
+                    lyricsSourceOptions = lyricsSourceOptions,
+                    onLyricsSourcePick = viewModel::fetchLyricsFromSource,
                     lyricsState = lyricsState,
                     // vc189 Note 37 glue (S17): the in-zip `.lrc` companion
                     // leg. The playing entry's identity — archive file from
@@ -1081,7 +1086,10 @@ private fun PreviewPage(
     lyricsVisible: Boolean = true,
     onLyricsVisibleChange: (Boolean) -> Unit = {},
     lyricsSyncOffsetMs: Long = 0L,
-    onLyricsSyncOffsetChange: (Long) -> Unit = {}
+    onLyricsSyncOffsetChange: (Long) -> Unit = {},
+    /** vc211: the lyrics view's manual source picker (enabled labels + pick). */
+    lyricsSourceOptions: List<String> = emptyList(),
+    onLyricsSourcePick: (String) -> Unit = {}
 ) {
     // One state for the screen's life: re-creating it on save would leave the gesture writing to a
     // state nothing renders.
@@ -1225,7 +1233,9 @@ private fun PreviewPage(
                 lyricsVisible = lyricsVisible,
                 onLyricsVisibleChange = onLyricsVisibleChange,
                 lyricsSyncOffsetMs = lyricsSyncOffsetMs,
-                onLyricsSyncOffsetChange = onLyricsSyncOffsetChange
+                onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
+                lyricsSourceOptions = lyricsSourceOptions,
+                onLyricsSourcePick = onLyricsSourcePick
             )
         }
 
@@ -1444,6 +1454,9 @@ private fun ArchiveEntryPreviewOverlay(
     onLyricsVisibleChange: (Boolean) -> Unit = {},
     lyricsSyncOffsetMs: Long = 0L,
     onLyricsSyncOffsetChange: (Long) -> Unit = {},
+    /** vc211: the lyrics view's manual source picker (enabled labels + pick). */
+    lyricsSourceOptions: List<String> = emptyList(),
+    onLyricsSourcePick: (String) -> Unit = {},
     /** Note 37: lyrics state for the in-zip audio branch (null hides the chip). */
     lyricsState: LyricsState? = null,
     /**
@@ -1569,7 +1582,9 @@ private fun ArchiveEntryPreviewOverlay(
                             lyricsVisible = lyricsVisible,
                             onLyricsVisibleChange = onLyricsVisibleChange,
                             lyricsSyncOffsetMs = lyricsSyncOffsetMs,
-                            onLyricsSyncOffsetChange = onLyricsSyncOffsetChange
+                            onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
+                            lyricsSourceOptions = lyricsSourceOptions,
+                            onLyricsSourcePick = onLyricsSourcePick
                         )
                     }
 

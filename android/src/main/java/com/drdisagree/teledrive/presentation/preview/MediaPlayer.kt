@@ -162,6 +162,10 @@ fun MediaPlayer(
     /** vc203 (report 82 note 15): the persisted lyrics sync offset + writer. */
     lyricsSyncOffsetMs: Long = 0L,
     onLyricsSyncOffsetChange: (Long) -> Unit = {},
+    /** vc211: the lyrics view's manual source picker — enabled source
+     * labels + pick callback, threaded to the controls unchanged. */
+    lyricsSourceOptions: List<String> = emptyList(),
+    onLyricsSourcePick: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1263,6 +1267,8 @@ fun MediaPlayer(
                 onLyricsVisibleChange = onLyricsVisibleChange,
                 lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                 onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
+                lyricsSourceOptions = lyricsSourceOptions,
+                onLyricsSourcePick = onLyricsSourcePick,
                 onAudioControlsBandChanged = { audioControlsBand = it }
             )
         }

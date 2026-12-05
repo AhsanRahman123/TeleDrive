@@ -862,4 +862,216 @@ class OnlineLyricsTest {
         val offline = LrcLibSource(LyricsHttpFetcher { null })
         assertTrue(offline.search(LyricsQuery("Yellow", "Coldplay", 269)).isEmpty())
     }
+
+    // ---- vc211: manual per-song source pick (lyrics view picker) ----
+
+    @Test
+    fun manualLookupQueriesOnlyThePickedSourceAndLabelsIt() = runBlocking {
+        val lrcLib = FakeSource(label = "LRCLIB") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val netEase = FakeSource(label = "NetEase") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val outcome = OnlineLyricsLookup(
+            InMemoryOnlineLyricsCache(), listOf(lrcLib, netEase)
+        ).lookupFromSource(LyricsQuery("Yellow", "Coldplay", 270), "NetEase")
+        val found = outcome as OnlineLyricsOutcome.Found
+        assertEquals("the picked source's label is carried for the UI", "NetEase", found.sourceLabel)
+        assertTrue(found.content.synced)
+        assertEquals("the unpicked source must not be consulted at all", 0, lrcLib.calls)
+        assertEquals(1, netEase.calls)
+    }
+
+    @Test
+    fun manualLookupMissDoesNotFallBackToOtherSources() = runBlocking {
+        // PLANTED-FAILURE PIN: the picked source misses while another
+        // source HAS the song. If the manual path silently fell back,
+        // this would come back Found (LRCLIB) — the user's pick must
+        // stand: an honest NoMatch for the picked source instead.
+        val picked = FakeSource(label = "NetEase") { emptyList() }
+        val wouldMatch = FakeSource(label = "LRCLIB") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val outcome = OnlineLyricsLookup(
+            InMemoryOnlineLyricsCache(), listOf(wouldMatch, picked)
+        ).lookupFromSource(LyricsQuery("Yellow", "Coldplay", 270), "NetEase")
+        assertEquals(OnlineLyricsOutcome.NoMatch, outcome)
+        assertEquals(1, picked.calls)
+        assertEquals("no fallback: the matching source is never queried", 0, wouldMatch.calls)
+    }
+
+    @Test
+    fun manualLookupErrorSettlesFailedWithoutFallback() = runBlocking {
+        val picked = FakeSource(label = "KuGou") { throw IllegalStateException("planted: offline") }
+        val wouldMatch = FakeSource(label = "LRCLIB") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val outcome = OnlineLyricsLookup(
+            InMemoryOnlineLyricsCache(), listOf(wouldMatch, picked)
+        ).lookupFromSource(LyricsQuery("Yellow", "Coldplay", 270), "KuGou")
+        assertEquals(OnlineLyricsOutcome.Failed, outcome)
+        assertEquals(0, wouldMatch.calls)
+    }
+
+    @Test
+    fun manualLookupIgnoresGlobalOrderAndDisabledPrefs() = runBlocking {
+        // PLANTED-FAILURE PIN (prefs): the same prefs that make the
+        // AUTOMATIC lookup skip NetEase entirely must not stop a manual
+        // pick of NetEase, and the manual path takes no prefs at all —
+        // there is nothing for it to write back to.
+        val lrcLib = FakeSource(label = "LRCLIB") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val netEase = FakeSource(label = "NetEase") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val lookup = OnlineLyricsLookup(InMemoryOnlineLyricsCache(), listOf(lrcLib, netEase))
+        val query = LyricsQuery("Yellow", "Coldplay", 270)
+
+        val automatic = lookup.lookup(query, disabledSources = setOf("NetEase"))
+        assertEquals("LRCLIB", (automatic as OnlineLyricsOutcome.Found).sourceLabel)
+        assertEquals(0, netEase.calls)
+
+        val manual = lookup.lookupFromSource(query, "NetEase")
+        assertEquals("NetEase", (manual as OnlineLyricsOutcome.Found).sourceLabel)
+        assertEquals(1, netEase.calls)
+        assertEquals("the manual pick never re-queries the automatic winner", 1, lrcLib.calls)
+    }
+
+    @Test
+    fun manualLookupBypassesCacheAndRefetchesFromPickedSource() = runBlocking {
+        // The cache already holds LRCLIB's result for this song (an
+        // automatic lookup put it there). A manual pick of NetEase is
+        // an explicit refetch: NetEase is queried and ITS result is
+        // what comes back, labelled NetEase — the cached LRCLIB entry
+        // must not be served under a NetEase pick.
+        val cache = InMemoryOnlineLyricsCache()
+        val lrcLib = FakeSource(label = "LRCLIB") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val netEase = FakeSource(label = "NetEase") {
+            listOf(
+                OnlineLyricsCandidate(
+                    trackName = "Yellow",
+                    artistName = "Coldplay",
+                    plainLyrics = "NetEase words"
+                )
+            )
+        }
+        val lookup = OnlineLyricsLookup(cache, listOf(lrcLib, netEase))
+        val query = LyricsQuery("Yellow", "Coldplay", 270)
+        assertEquals("LRCLIB", (lookup.lookup(query) as OnlineLyricsOutcome.Found).sourceLabel)
+        assertEquals(1, lrcLib.calls)
+
+        val manual = lookup.lookupFromSource(query, "NetEase") as OnlineLyricsOutcome.Found
+        assertEquals("NetEase", manual.sourceLabel)
+        assertEquals("NetEase words", manual.content.lines.first().text)
+        assertEquals(1, netEase.calls)
+        assertEquals("the refetch must not touch the unpicked source", 1, lrcLib.calls)
+
+        // The manual fetch populated the shared cache under the usual
+        // key: the entry now on disk is NetEase's, labelled truthfully.
+        val cached = cache.get(OnlineLyricsCacheKey.of(query))!!
+        assertEquals("NetEase", cached.sourceLabel)
+        assertEquals("NetEase words", cached.plainText)
+    }
+
+    @Test
+    fun manualFetchServesSameSongAfterwardsButOtherSongsKeepGlobalOrder() = runBlocking {
+        // Documented cache choice: after a manual fetch, an AUTOMATIC
+        // lookup of the SAME song is served the manual entry from cache
+        // (no network, true label); a DIFFERENT song's automatic lookup
+        // still follows the global order from the first source.
+        val cache = InMemoryOnlineLyricsCache()
+        val lrcLib = FakeSource(label = "LRCLIB") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val netEase = FakeSource(label = "NetEase") {
+            listOf(
+                OnlineLyricsCandidate(
+                    trackName = "Yellow",
+                    artistName = "Coldplay",
+                    plainLyrics = "NetEase words"
+                )
+            )
+        }
+        val lookup = OnlineLyricsLookup(cache, listOf(lrcLib, netEase))
+        val songA = LyricsQuery("Yellow", "Coldplay", 270)
+        lookup.lookupFromSource(songA, "NetEase")
+        assertEquals(1, netEase.calls)
+
+        val again = lookup.lookup(songA) as OnlineLyricsOutcome.Found
+        assertEquals("NetEase", again.sourceLabel)
+        assertEquals("cache serves it — no source is re-queried", 1, netEase.calls)
+        assertEquals(0, lrcLib.calls)
+
+        val songB = LyricsQuery("Yellow", "Coldplay", 341)
+        val other = lookup.lookup(songB) as OnlineLyricsOutcome.Found
+        assertEquals("LRCLIB", other.sourceLabel)
+        assertEquals(1, lrcLib.calls)
+    }
+
+    @Test
+    fun manualLookupUnknownLabelAndBlankQueryAreHonestNoMatch() = runBlocking {
+        val source = FakeSource(label = "LRCLIB") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val lookup = OnlineLyricsLookup(InMemoryOnlineLyricsCache(), listOf(source))
+        assertEquals(
+            OnlineLyricsOutcome.NoMatch,
+            lookup.lookupFromSource(LyricsQuery("Yellow", "Coldplay", 270), "Musixmatch")
+        )
+        assertEquals(
+            OnlineLyricsOutcome.NoMatch,
+            lookup.lookupFromSource(LyricsQuery("  "), "LRCLIB")
+        )
+        assertEquals("neither case reaches a source", 0, source.calls)
+    }
+
+    @Test
+    fun manualLookupSanitisesQueryLikeTheAutomaticPath() = runBlocking {
+        var seen: LyricsQuery? = null
+        val source = FakeSource(label = "NetEase") { q ->
+            seen = q
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val outcome = OnlineLyricsLookup(InMemoryOnlineLyricsCache(), listOf(source))
+            .lookupFromSource(LyricsQuery("\uFEFFYellow (MP3_320K)", "Coldplay"), "NetEase")
+        assertTrue(outcome is OnlineLyricsOutcome.Found)
+        assertEquals(LyricsQuery("Yellow", "Coldplay"), seen)
+    }
+
+    @Test
+    fun enabledLabelsAreExactlyThePickerContents() {
+        // Default prefs: every source, in the built-in order.
+        assertEquals(
+            LyricsSourcePrefs.DEFAULT_ORDER,
+            LyricsSourcePrefs.enabledLabels(LyricsSourcePrefs.DEFAULT_ORDER, emptySet())
+        )
+        // The user's saved order wins; disabled labels drop out.
+        assertEquals(
+            listOf("KuGou", "LRCLIB", "Lyrics.ovh"),
+            LyricsSourcePrefs.enabledLabels(
+                listOf("KuGou", "LRCLIB", "NetEase", "QQ Music", "Lyrics.ovh"),
+                setOf("NetEase", "QQ Music")
+            )
+        )
+        // A stored order string round-trips through parseOrder first.
+        assertEquals(
+            listOf("NetEase", "LRCLIB", "KuGou", "Lyrics.ovh"),
+            LyricsSourcePrefs.enabledLabels(
+                LyricsSourcePrefs.parseOrder("NetEase,LRCLIB"),
+                setOf("QQ Music")
+            )
+        )
+        // Everything disabled: the picker is empty (and the UI hides it).
+        assertEquals(
+            emptyList<String>(),
+            LyricsSourcePrefs.enabledLabels(
+                LyricsSourcePrefs.DEFAULT_ORDER,
+                LyricsSourcePrefs.DEFAULT_ORDER.toSet()
+            )
+        )
+    }
 }

@@ -494,6 +494,11 @@
     <string name="player_lyrics_unavailable">Lyrics can\'t be read for this copy</string>
     <string name="player_lyrics_unsynced">Unsynced lyrics</string>
     <string name="player_lyrics_back_to_current_line">Back to current line</string>
+    <string name="player_lyrics_source_picker_title">Lyrics source</string>
+    <string name="player_lyrics_try_source">Try a specific source</string>
+    <string name="player_lyrics_try_another_source">Try another source</string>
+    <string name="player_lyrics_not_found_on_source">No lyrics found on %1$s</string>
+    <string name="player_lyrics_source_unreachable">Couldn\'t reach %1$s</string>
     <string name="gallery_title">Gallery</string>
     <string name="gallery_new_album">New album</string>
     <string name="gallery_filter_backed_up">Backed up</string>

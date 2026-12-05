@@ -305,6 +305,16 @@ class PreviewViewModel(
     private var lyricsKey: String? = null
     private var lyricsJob: Job? = null
 
+    /**
+     * vc211: the effective (tag-identity-applied) query the CURRENT
+     * song's online fallthrough used, captured in [onlineLyricsOrNone].
+     * The lyrics view's manual source pick re-runs exactly this query
+     * against one chosen source; it is null whenever the current song
+     * never reached the online path (embedded lyrics won), which is
+     * exactly when no source label/picker is shown either.
+     */
+    private var lyricsOnlineQuery: LyricsQuery? = null
+
     /** Lyrics for a library audio file (Files / Gallery / Search playback). */
     fun loadLyrics(file: DriveFile) {
         if (file.category != FileCategory.AUDIO) {
@@ -377,6 +387,9 @@ class PreviewViewModel(
     fun loadLyricsFromText(key: String, text: String?) {
         lyricsJob?.cancel()
         lyricsKey = key
+        // vc211: this seam settles from embedded text alone — no online
+        // query exists for the manual source pick to re-run.
+        lyricsOnlineQuery = null
         _lyricsState.value = text?.let { LyricsContent.fromText(it) }
             ?.let { LyricsState.Found(it) }
             ?: LyricsState.None
@@ -400,12 +413,17 @@ class PreviewViewModel(
     fun clearLyrics() {
         lyricsJob?.cancel()
         lyricsKey = null
+        lyricsOnlineQuery = null
         _lyricsState.value = LyricsState.Idle
     }
 
     private fun startLyricsLoad(key: String, loader: suspend () -> LyricsState) {
         if (lyricsKey == key && _lyricsState.value !is LyricsState.Idle) return
         lyricsKey = key
+        // vc211: a fresh load starts with no online query; the fallthrough
+        // captures the new song's query before it settles the state, so a
+        // manual pick can never re-run the PREVIOUS song's query.
+        lyricsOnlineQuery = null
         lyricsJob?.cancel()
         _lyricsState.value = LyricsState.Loading
         lyricsJob = viewModelScope.launch {
@@ -500,6 +518,9 @@ class PreviewViewModel(
      * embedded-only build showed — never a substitute.
      */
     private suspend fun onlineLyricsOrNone(query: LyricsQuery): LyricsState {
+        // vc211: remember the query this song's online lookup ran with —
+        // the lyrics view's manual source pick re-runs it verbatim.
+        lyricsOnlineQuery = query
         // vc210: the user's Settings source control (order + disabled
         // set) is read fresh for every lookup, so a change in Settings
         // applies to the next song without an app restart.
@@ -516,6 +537,67 @@ class PreviewViewModel(
                 sourceLabel = "Lyrics from ${outcome.sourceLabel}"
             )
             OnlineLyricsOutcome.NoMatch, OnlineLyricsOutcome.Failed -> LyricsState.None
+        }
+    }
+
+    /**
+     * vc211: the source labels the lyrics view's picker may offer — the
+     * Settings → Playback → "Online lyrics sources" control's enabled
+     * set, in the user's saved order (vc210 prefs, read live).
+     */
+    val lyricsSourceOptions: StateFlow<List<String>> = settingsRepository.preferences
+        .map { prefs ->
+            com.drdisagree.teledrive.core.media.LyricsSourcePrefs.enabledLabels(
+                order = com.drdisagree.teledrive.core.media.LyricsSourcePrefs
+                    .parseOrder(prefs.lyricsSourceOrder),
+                disabled = prefs.lyricsDisabledSources
+            )
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /**
+     * vc211: the lyrics view's manual per-song source pick. Refetches
+     * the CURRENT song from [sourceLabel] only (see
+     * [OnlineLyricsLookup.lookupFromSource]: no fallback, no cache
+     * read) and settles the lyrics state with that source's own result
+     * — a miss is the honest [LyricsState.NotFoundOnSource], never
+     * another source's lyrics. The pick is per-song only: it reads the
+     * enabled set fresh (a label Settings has since disabled is
+     * refused) and NEVER writes the persisted order/disabled prefs.
+     * No-ops when no song's online query is live (embedded lyrics won,
+     * or nothing is loaded).
+     */
+    fun fetchLyricsFromSource(sourceLabel: String) {
+        val key = lyricsKey ?: return
+        val query = lyricsOnlineQuery ?: return
+        lyricsJob?.cancel()
+        _lyricsState.value = LyricsState.Loading
+        lyricsJob = viewModelScope.launch {
+            val prefs = settingsRepository.preferences.first()
+            val enabled = com.drdisagree.teledrive.core.media.LyricsSourcePrefs.enabledLabels(
+                order = com.drdisagree.teledrive.core.media.LyricsSourcePrefs
+                    .parseOrder(prefs.lyricsSourceOrder),
+                disabled = prefs.lyricsDisabledSources
+            )
+            if (sourceLabel !in enabled) {
+                // The picker only lists enabled sources; a stale tap for
+                // a since-disabled source restores the automatic result
+                // instead of fetching from a source the user turned off.
+                val restored = runCatching { onlineLyricsOrNone(query) }
+                    .getOrElse { LyricsState.None }
+                if (lyricsKey == key) _lyricsState.value = restored
+                return@launch
+            }
+            val outcome = try {
+                onlineLyricsLookup.lookupFromSource(query, sourceLabel)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                OnlineLyricsOutcome.Failed
+            }
+            if (lyricsKey == key) {
+                _lyricsState.value = lyricsStateForManualOutcome(outcome, sourceLabel)
+            }
         }
     }
 

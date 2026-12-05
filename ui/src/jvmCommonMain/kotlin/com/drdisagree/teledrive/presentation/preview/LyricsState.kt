@@ -1,6 +1,7 @@
 package com.drdisagree.teledrive.presentation.preview
 
 import com.drdisagree.teledrive.core.media.LyricsContent
+import com.drdisagree.teledrive.core.media.OnlineLyricsOutcome
 
 /** Where a [LyricsState.Found] payload came from — online lyrics are labelled, never passed off as embedded. */
 enum class LyricsOrigin {
@@ -36,6 +37,41 @@ sealed interface LyricsState {
 
     data object None : LyricsState
     data object Unavailable : LyricsState
+
+    /**
+     * vc211: the honest end state of a MANUAL per-song source pick (the
+     * lyrics view's source picker): the user asked for [sourceLabel]
+     * specifically, so a miss is reported against THAT source — never
+     * silently replaced by another source's result. [failed] separates
+     * "the source answered and had nothing" (false) from "the source
+     * could not be reached / errored" (true); the UI words them
+     * differently and both keep the picker one tap away.
+     */
+    data class NotFoundOnSource(
+        val sourceLabel: String,
+        val failed: Boolean = false
+    ) : LyricsState
+}
+
+/**
+ * vc211: a manual-pick outcome as a lyrics state. A found fetch is
+ * labelled with the source that actually served it; a miss/error keeps
+ * the PICKED label (that is the source the user must hear about), in
+ * [LyricsState.NotFoundOnSource]. Pure decision, unit-tested.
+ */
+fun lyricsStateForManualOutcome(
+    outcome: OnlineLyricsOutcome,
+    pickedSourceLabel: String
+): LyricsState = when (outcome) {
+    is OnlineLyricsOutcome.Found -> LyricsState.Found(
+        content = outcome.content,
+        origin = LyricsOrigin.ONLINE,
+        sourceLabel = "Lyrics from ${outcome.sourceLabel}"
+    )
+    OnlineLyricsOutcome.NoMatch ->
+        LyricsState.NotFoundOnSource(pickedSourceLabel, failed = false)
+    OnlineLyricsOutcome.Failed ->
+        LyricsState.NotFoundOnSource(pickedSourceLabel, failed = true)
 }
 
 /**

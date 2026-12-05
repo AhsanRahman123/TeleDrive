@@ -6,9 +6,12 @@ import com.drdisagree.teledrive.core.media.OnlineLyricsCandidate
 import com.drdisagree.teledrive.core.media.OnlineLyricsLookup
 import com.drdisagree.teledrive.core.media.OnlineLyricsSource
 import com.drdisagree.teledrive.domain.model.FileCategory
+import com.drdisagree.teledrive.domain.model.UserPreferences
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -223,6 +226,135 @@ class OnlineLyricsViewModelTest {
             source.queries.single()
         )
     }
+
+    // ---- vc211: manual per-song source pick (lyrics view picker) ----
+
+    private class LabelledSource(
+        override val label: String,
+        val behaviour: (LyricsQuery) -> List<OnlineLyricsCandidate>
+    ) : OnlineLyricsSource {
+        val calls = AtomicInteger(0)
+        override suspend fun search(query: LyricsQuery): List<OnlineLyricsCandidate> {
+            calls.incrementAndGet()
+            return behaviour(query)
+        }
+    }
+
+    private fun viewModel(
+        sources: List<OnlineLyricsSource>,
+        prefs: UserPreferences = UserPreferences(),
+        settings: PreviewFakeSettings = PreviewFakeSettings(prefs)
+    ): PreviewViewModel = buildPreviewViewModel(
+        file = previewDriveFile(
+            id = "online-lyrics-manual",
+            name = "songs.zip",
+            mimeType = "application/zip",
+            category = FileCategory.ARCHIVE,
+            sizeBytes = 4096
+        ),
+        rootDir = folder.root,
+        prefs = prefs,
+        settings = settings,
+        onlineLyricsLookup = OnlineLyricsLookup(
+            InMemoryOnlineLyricsCache(),
+            sources
+        )
+    )
+
+    private fun garbageAudio(name: String): File =
+        folder.newFile(name).apply { writeBytes(ByteArray(64) { it.toByte() }) }
+
+    @Test
+    fun `manual pick refetches from the picked source only and relabels`() = runVmTest {
+        val lrcLib = LabelledSource("LRCLIB") { listOf(yellowCandidate) }
+        val netEase = LabelledSource("NetEase") {
+            listOf(yellowCandidate.copy(plainLyrics = "NetEase words", syncedLyrics = null))
+        }
+        val viewModel = viewModel(listOf(lrcLib, netEase))
+        viewModel.loadLyricsForPath("manual-0", garbageAudio("Coldplay - Yellow.mp3").absolutePath)
+        val automatic = awaitLyrics(viewModel) as LyricsState.Found
+        assertEquals("Lyrics from LRCLIB", automatic.sourceLabel)
+
+        viewModel.fetchLyricsFromSource("NetEase")
+        val manual = awaitLyrics(viewModel) as LyricsState.Found
+        assertEquals(LyricsOrigin.ONLINE, manual.origin)
+        assertEquals("Lyrics from NetEase", manual.sourceLabel)
+        assertEquals("NetEase words", manual.content.lines.first().text)
+        assertEquals("the automatic winner is not re-queried by a manual pick", 1, lrcLib.calls.get())
+        assertEquals(1, netEase.calls.get())
+    }
+
+    @Test
+    fun `manual pick miss is honest about the picked source and never falls back`() = runVmTest {
+        val lrcLib = LabelledSource("LRCLIB") { listOf(yellowCandidate) }
+        val netEase = LabelledSource("NetEase") { emptyList() }
+        val viewModel = viewModel(listOf(lrcLib, netEase))
+        viewModel.loadLyricsForPath("manual-1", garbageAudio("Coldplay - Yellow.mp3").absolutePath)
+        awaitLyrics(viewModel)
+
+        viewModel.fetchLyricsFromSource("NetEase")
+        val miss = awaitLyrics(viewModel)
+        assertEquals(
+            LyricsState.NotFoundOnSource("NetEase", failed = false),
+            miss
+        )
+        assertEquals("no silent fallback to the source that has the song", 1, lrcLib.calls.get())
+        assertEquals(1, netEase.calls.get())
+    }
+
+    @Test
+    fun `manual pick never rewrites the persisted source prefs`() = runVmTest {
+        // PLANTED-FAILURE PIN: any settingsRepository.update in the
+        // manual path (e.g. persisting the pick as the new global
+        // order) changes the fake's state and fails this test.
+        val prefs = UserPreferences(
+            lyricsSourceOrder = "NetEase,LRCLIB",
+            lyricsDisabledSources = setOf("KuGou")
+        )
+        val settings = PreviewFakeSettings(prefs)
+        val lrcLib = LabelledSource("LRCLIB") { listOf(yellowCandidate) }
+        val netEase = LabelledSource("NetEase") { listOf(yellowCandidate) }
+        val viewModel = viewModel(listOf(lrcLib, netEase), prefs, settings)
+        viewModel.loadLyricsForPath("manual-2", garbageAudio("Coldplay - Yellow.mp3").absolutePath)
+        awaitLyrics(viewModel)
+
+        viewModel.fetchLyricsFromSource("LRCLIB")
+        awaitLyrics(viewModel)
+        assertEquals(prefs, settings.preferences.first())
+    }
+
+    @Test
+    fun `picker options are the enabled sources in the user order only`() = runVmTest {
+        val prefs = UserPreferences(
+            lyricsSourceOrder = "KuGou,LRCLIB",
+            lyricsDisabledSources = setOf("NetEase", "QQ Music")
+        )
+        val viewModel = viewModel(
+            listOf(LabelledSource("LRCLIB") { emptyList() }),
+            prefs
+        )
+        val options = async { viewModel.lyricsSourceOptions.first { it.isNotEmpty() } }
+        assertEquals(listOf("KuGou", "LRCLIB", "Lyrics.ovh"), options.await())
+    }
+
+    @Test
+    fun `manual pick of a disabled source is refused and the automatic result stands`() =
+        runVmTest {
+            val prefs = UserPreferences(lyricsDisabledSources = setOf("NetEase"))
+            val lrcLib = LabelledSource("LRCLIB") { listOf(yellowCandidate) }
+            val netEase = LabelledSource("NetEase") { listOf(yellowCandidate) }
+            val viewModel = viewModel(listOf(lrcLib, netEase), prefs)
+            viewModel.loadLyricsForPath(
+                "manual-3", garbageAudio("Coldplay - Yellow.mp3").absolutePath
+            )
+            val automatic = awaitLyrics(viewModel) as LyricsState.Found
+            assertEquals("Lyrics from LRCLIB", automatic.sourceLabel)
+
+            viewModel.fetchLyricsFromSource("NetEase")
+            val settled = awaitLyrics(viewModel) as LyricsState.Found
+            assertEquals("Lyrics from LRCLIB", settled.sourceLabel)
+            assertEquals("a disabled source is never fetched, even manually", 0, netEase.calls.get())
+        }
 
     /** ID3v2.3 tag carrying TIT2/TPE1 text frames and no lyrics frame. */
     private fun id3v23TaggedIdentity(title: String, artist: String): ByteArray {

@@ -229,7 +229,9 @@ internal fun buildPreviewViewModel(
     transferRepository: PreviewFakeTransferRepository = PreviewFakeTransferRepository(),
     telegramBytes: ByteArray = ByteArray(0),
     onlineLyricsLookup: com.drdisagree.teledrive.core.media.OnlineLyricsLookup =
-        com.drdisagree.teledrive.core.media.OnlineLyricsLookup.disabled()
+        com.drdisagree.teledrive.core.media.OnlineLyricsLookup.disabled(),
+    // vc211: exposed so a test can prove a flow did NOT write prefs.
+    settings: PreviewFakeSettings = PreviewFakeSettings(prefs)
 ): PreviewViewModel {
     val paths = object : AppStoragePaths {
         override val filesDir: File = rootDir
@@ -238,7 +240,6 @@ internal fun buildPreviewViewModel(
         override val externalStorageRoot: File? = null
     }
     val telegram = previewFakeTelegram(telegramBytes)
-    val settings = PreviewFakeSettings(prefs)
     val folderPathResolver = FolderPathResolver(
         unused<FolderDao>(),
         ActiveChannel(unused<SettingsRepository>()),

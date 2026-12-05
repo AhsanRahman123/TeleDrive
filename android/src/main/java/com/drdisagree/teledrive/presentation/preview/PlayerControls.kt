@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Forward10
@@ -135,6 +136,11 @@ import com.drdisagree.teledrive.resources.player_lyrics
 import com.drdisagree.teledrive.resources.player_lyrics_back_to_current_line
 import com.drdisagree.teledrive.resources.player_lyrics_loading
 import com.drdisagree.teledrive.resources.player_lyrics_none
+import com.drdisagree.teledrive.resources.player_lyrics_not_found_on_source
+import com.drdisagree.teledrive.resources.player_lyrics_source_picker_title
+import com.drdisagree.teledrive.resources.player_lyrics_source_unreachable
+import com.drdisagree.teledrive.resources.player_lyrics_try_another_source
+import com.drdisagree.teledrive.resources.player_lyrics_try_source
 import com.drdisagree.teledrive.resources.player_lyrics_unavailable
 import com.drdisagree.teledrive.resources.player_lyrics_unsynced
 import com.drdisagree.teledrive.resources.preview_playback_speed
@@ -201,6 +207,12 @@ fun PlayerControls(
      * (the same UserPreferences value on every player route). */
     lyricsSyncOffsetMs: Long = 0L,
     onLyricsSyncOffsetChange: (Long) -> Unit = {},
+    /** vc211: the lyrics view's manual source picker — the ENABLED source
+     * labels (Settings order, disabled removed) and the pick callback.
+     * A pick refetches the current song from that one source only; it
+     * never writes the persisted Settings order/disabled prefs. */
+    lyricsSourceOptions: List<String> = emptyList(),
+    onLyricsSourcePick: (String) -> Unit = {},
     /** vc191 Note 8: reports the measured height of the audio bottom stack
      * (chips row + transport + seek) so the stage can reserve exactly that
      * band and centre its cover+title block in the space above it. Only
@@ -1264,6 +1276,11 @@ fun PlayerControls(
                 positionMs = lyricsDisplayPositionMs(position, lyricsSyncOffsetMs),
                 tokens = tokens,
                 playerTheme = playerTheme,
+                sourceOptions = lyricsSourceOptions,
+                onPickSource = { sourceLabel ->
+                    onLyricsSourcePick(sourceLabel)
+                    onInteraction()
+                },
                 onSeekToLine = { targetMs ->
                     // vc202 W2 note 3(a): tap a synced line — seek there
                     // and play from there, through the same player the
@@ -2348,8 +2365,28 @@ private fun LyricsSheetContent(
     positionMs: Long,
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
-    onSeekToLine: ((Long) -> Unit)? = null
+    onSeekToLine: ((Long) -> Unit)? = null,
+    /** vc211: the manual source picker's enabled labels + pick callback;
+     * null/empty = no picker (the sheet renders exactly as before). */
+    sourceOptions: List<String> = emptyList(),
+    onPickSource: ((String) -> Unit)? = null
 ) {
+    // vc211: the picker is a mode of THIS sheet (no nested sheet, no new
+    // surface): tapping the source label swaps the body for the source
+    // list, a pick swaps back and refetches. Keyed on [state] so any
+    // settled result (found / not-found-on-source / none) leaves picker
+    // mode behind.
+    var showSourcePicker by remember(state) { mutableStateOf(false) }
+    val pickerAvailable = onPickSource != null && sourceOptions.isNotEmpty()
+    // The raw label of the source behind what is on screen, for the
+    // picker's current-row marker: a Found carries the display string
+    // the ViewModel built ("Lyrics from LRCLIB"); a manual miss carries
+    // the picked label itself.
+    val currentSourceLabel = when (state) {
+        is LyricsState.Found -> state.sourceLabel?.removePrefix("Lyrics from ")
+        is LyricsState.NotFoundOnSource -> state.sourceLabel
+        else -> null
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2357,12 +2394,44 @@ private fun LyricsSheetContent(
             .navigationBarsPadding()
     ) {
         Text(
-            text = stringResource(Res.string.player_lyrics),
+            text = stringResource(
+                if (showSourcePicker && pickerAvailable) {
+                    Res.string.player_lyrics_source_picker_title
+                } else {
+                    Res.string.player_lyrics
+                }
+            ),
             style = MaterialTheme.typography.titleMedium,
             color = playerContentColor(tokens, playerTheme),
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
         )
-        when (state) {
+        if (showSourcePicker && pickerAvailable) {
+            // Same row language as the queue sheet: full-width text rows,
+            // the current entry marked and in the primary colour.
+            LazyColumn {
+                itemsIndexed(sourceOptions) { _, label ->
+                    TextButton(
+                        onClick = {
+                            showSourcePicker = false
+                            onPickSource?.invoke(label)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (label == currentSourceLabel) "▶  $label" else label,
+                            modifier = Modifier.fillMaxWidth(),
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            color = if (label == currentSourceLabel) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                playerContentColor(tokens, playerTheme)
+                            }
+                        )
+                    }
+                }
+            }
+        } else when (state) {
             LyricsState.Idle, LyricsState.Loading -> Text(
                 text = stringResource(Res.string.player_lyrics_loading),
                 style = MaterialTheme.typography.bodyMedium,
@@ -2370,12 +2439,24 @@ private fun LyricsSheetContent(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
             )
 
-            LyricsState.None -> Text(
-                text = stringResource(Res.string.player_lyrics_none),
-                style = MaterialTheme.typography.bodyMedium,
-                color = playerSecondaryColor(tokens, playerTheme),
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
-            )
+            LyricsState.None -> Column {
+                Text(
+                    text = stringResource(Res.string.player_lyrics_none),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = playerSecondaryColor(tokens, playerTheme),
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+                )
+                // vc211: the automatic lookup found nothing — the user
+                // can still ask one specific source directly.
+                if (pickerAvailable) {
+                    TextButton(
+                        onClick = { showSourcePicker = true },
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    ) {
+                        Text(text = stringResource(Res.string.player_lyrics_try_source))
+                    }
+                }
+            }
 
             LyricsState.Unavailable -> Text(
                 text = stringResource(Res.string.player_lyrics_unavailable),
@@ -2384,13 +2465,45 @@ private fun LyricsSheetContent(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
             )
 
+            // vc211: a manual pick missed — say so against the PICKED
+            // source (never dressed up as another source's result) and
+            // keep the picker one tap away.
+            is LyricsState.NotFoundOnSource -> Column {
+                Text(
+                    text = stringResource(
+                        if (state.failed) {
+                            Res.string.player_lyrics_source_unreachable
+                        } else {
+                            Res.string.player_lyrics_not_found_on_source
+                        },
+                        state.sourceLabel
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = playerSecondaryColor(tokens, playerTheme),
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+                )
+                if (pickerAvailable) {
+                    TextButton(
+                        onClick = { showSourcePicker = true },
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    ) {
+                        Text(text = stringResource(Res.string.player_lyrics_try_another_source))
+                    }
+                }
+            }
+
             is LyricsState.Found -> LyricsLines(
                 content = state.content,
                 positionMs = positionMs,
                 tokens = tokens,
                 playerTheme = playerTheme,
                 sourceLabel = state.sourceLabel,
-                onSeekToLine = onSeekToLine
+                onSeekToLine = onSeekToLine,
+                onSourceLabelClick = if (pickerAvailable) {
+                    { showSourcePicker = true }
+                } else {
+                    null
+                }
             )
         }
     }
@@ -2413,7 +2526,12 @@ internal fun LyricsLines(
     modifier: Modifier = Modifier,
     /** vc202 W2 note 3(a): tap-to-seek for synced lines; null = no seek
      * wired (the line taps then do nothing, as for unsynced lyrics). */
-    onSeekToLine: ((Long) -> Unit)? = null
+    onSeekToLine: ((Long) -> Unit)? = null,
+    /** vc211: when wired, the source label becomes the manual source
+     * picker's entry point (tap → picker), marked with a drop-down
+     * caret in the label's own visual language; null = the label is
+     * the plain read-only marker it has always been. */
+    onSourceLabelClick: (() -> Unit)? = null
 ) {
     // vc202 W2 note 3(c): ONE self-contained, bounded region. Before this
     // the caller's sizing modifier landed only on the inner LazyColumn
@@ -2459,13 +2577,38 @@ internal fun LyricsLines(
         Column(modifier = Modifier.fillMaxSize()) {
             // vc191 S8: fetched lyrics carry their honest source marker
             // (e.g. "Lyrics from LRCLIB"); embedded lyrics pass null.
+            // vc211: with the source picker wired, the same label is the
+            // picker's entry point — same text, same style and colours,
+            // plus a caret; the row wraps its content, so nothing else
+            // in the region moves or overlaps.
             if (sourceLabel != null) {
-                Text(
-                    text = sourceLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = playerSecondaryColor(tokens, playerTheme),
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
-                )
+                if (onSourceLabelClick != null) {
+                    Row(
+                        modifier = Modifier
+                            .clickable { onSourceLabelClick() }
+                            .padding(horizontal = 24.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = sourceLabel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = playerSecondaryColor(tokens, playerTheme)
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.ArrowDropDown,
+                            contentDescription = null,
+                            tint = playerSecondaryColor(tokens, playerTheme),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                } else {
+                    Text(
+                        text = sourceLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = playerSecondaryColor(tokens, playerTheme),
+                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+                    )
+                }
             }
             if (!content.synced) {
                 Text(
