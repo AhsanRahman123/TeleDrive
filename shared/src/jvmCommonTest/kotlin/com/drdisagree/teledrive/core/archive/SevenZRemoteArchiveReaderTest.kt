@@ -132,15 +132,120 @@ class SevenZRemoteArchiveReaderTest {
         assertFalse(listing[1].isDirectory)
         assertEquals(first.size.toLong(), listing[1].sizeBytes)
         assertEquals(second.size.toLong(), listing[2].sizeBytes)
-        // The documented ZipEntryInfo mapping for the 7z backend: compressed
-        // size unknown (0), CRC and header offset unused (0), method is the
-        // extractable sentinel, nothing reports encrypted.
+        // The documented ZipEntryInfo mapping for the 7z backend: CRC and
+        // header offset unused (0), method is the extractable sentinel,
+        // nothing reports encrypted. vc209: compressedBytes is now the
+        // real packed size (see the packed-size tests below) — this COPY
+        // fixture stores entries uncompressed, so every streamed entry's
+        // packed size equals its unpacked size and the directory's is 0.
         assertTrue(
             listing.all {
-                it.compressedBytes == 0L && it.crc32 == 0L &&
-                    it.localHeaderOffset == 0L && it.method == 0 && !it.isEncrypted
+                it.crc32 == 0L && it.localHeaderOffset == 0L &&
+                    it.method == 0 && !it.isEncrypted
             }
         )
+        assertEquals(0L, listing[0].compressedBytes)
+        assertTrue(
+            listing.drop(1).all { it.compressedBytes == it.sizeBytes }
+        )
+        assertEquals(
+            listing.sumOf { it.sizeBytes },
+            listing.sumOf { it.compressedBytes }
+        )
+    }
+
+    // ---- vc209: packed (compressed) sizes ----
+
+    @Test
+    fun `non-solid lzma2 listing carries real per-entry packed sizes`() = runBlocking {
+        // SevenZOutputFile writes one folder per entry, so each entry's
+        // packed size is its folder's exact pack-stream size: positive,
+        // smaller than the unpacked size for compressible content, and
+        // the listing sum is the archive's true packed total.
+        val bytes = build7z(
+            listOf("x.txt" to first, "y.bin" to second, "z.txt" to third),
+            method = SevenZMethod.LZMA2
+        )
+        val listing = SevenZRemoteArchiveReader(CountingSource(bytes)).entries()
+        assertTrue(
+            "packed sizes were ${listing.map { it.compressedBytes }}",
+            listing.all { it.compressedBytes > 0L }
+        )
+        // The large patterned entry compresses well below its unpacked
+        // size (a tiny entry's packed size can legitimately exceed it —
+        // LZMA2 framing overhead — so the comparison uses the big entry).
+        assertTrue(listing[1].compressedBytes < listing[1].sizeBytes)
+        // The stored archive's data section is exactly the packed total
+        // plus header bytes — the sum can never exceed the file itself.
+        val packedTotal = listing.sumOf { it.compressedBytes }
+        assertTrue(packedTotal < bytes.size.toLong())
+    }
+
+    @Test
+    fun `solid listing packed shares sum exactly to the folder packed total`() =
+        runBlocking {
+            // The solid CLI fixture has ONE folder with packSizes [301]
+            // (verified against commons-compress 1.28.0's parsed header):
+            // the four streamed entries' shares must sum to exactly 301,
+            // the directory (no stream) gets 0, and every streamed entry
+            // with content gets a positive share.
+            val listing = SevenZRemoteArchiveReader(CountingSource(solidFixture())).entries()
+            assertEquals(301L, listing.sumOf { it.compressedBytes })
+            assertEquals(0L, listing[0].compressedBytes)
+            // The 6,000-byte entry dominates the block, so it takes nearly
+            // the whole share; tiny entries may honestly round to 0.
+            assertTrue(listing[3].compressedBytes > 250L)
+            assertTrue(listing.drop(1).all { it.compressedBytes >= 0L })
+        }
+
+    @Test
+    fun `packed attribution gives a single-entry folder its exact total`() {
+        val attributed = attributeSevenZPackedSizes(
+            folderPackedSizes = listOf(39L, 91L, 5L),
+            entryFolderIndices = listOf(0, 1, 2),
+            entrySizes = listOf(35L, 100_000L, 1L),
+            entryHasStream = listOf(true, true, true)
+        )
+        assertEquals(listOf(39L, 91L, 5L), attributed)
+    }
+
+    @Test
+    fun `packed attribution distributes a solid folder proportionally and exactly`() {
+        // Sizes 18/5/6000/3 (the solid fixture's streamed entries) over a
+        // large packed total: shares are proportional, the largest entry
+        // takes the largest share, and the sum is exact to the byte.
+        val attributed = attributeSevenZPackedSizes(
+            folderPackedSizes = listOf(3_010_000L),
+            entryFolderIndices = listOf(-1, 0, 0, 0, 0),
+            entrySizes = listOf(0L, 18L, 5L, 6_000L, 3L),
+            entryHasStream = listOf(false, true, true, true, true)
+        )
+        assertEquals(3_010_000L, attributed.sum())
+        assertEquals(0L, attributed[0])
+        assertTrue(attributed[3] > attributed[1])
+        assertTrue(attributed[1] > attributed[2])
+        assertTrue(attributed.drop(1).all { it > 0L })
+    }
+
+    @Test
+    fun `packed attribution keeps the sum invariant for zero-size and streamless entries`() {
+        // All streamed entries zero-size: the first streamed entry takes
+        // the folder total so a summing UI still shows the true total.
+        val zeroSizes = attributeSevenZPackedSizes(
+            folderPackedSizes = listOf(50L),
+            entryFolderIndices = listOf(0, 0),
+            entrySizes = listOf(0L, 0L),
+            entryHasStream = listOf(true, true)
+        )
+        assertEquals(listOf(50L, 0L), zeroSizes)
+        // No streamed entries / out-of-range folders: everything stays 0.
+        val none = attributeSevenZPackedSizes(
+            folderPackedSizes = listOf(50L),
+            entryFolderIndices = listOf(7, -1),
+            entrySizes = listOf(10L, 10L),
+            entryHasStream = listOf(true, false)
+        )
+        assertEquals(listOf(0L, 0L), none)
     }
 
     @Test
