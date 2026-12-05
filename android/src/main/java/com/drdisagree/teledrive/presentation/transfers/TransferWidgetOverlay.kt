@@ -515,6 +515,9 @@ private fun TransferBubble(
     val primary = accentColor(accent)
     val secondary = MaterialTheme.colorScheme.secondary
     val track = MaterialTheme.colorScheme.surfaceVariant
+    // vc211 CI fix: stringResource is @Composable and cannot be read inside
+    // the semantics {} lambda below; hoist the read into the composable body.
+    val showTransfersDescription = stringResource(Res.string.bubble_show_transfers)
     Surface(
         modifier = Modifier
             .offset {
@@ -557,7 +560,7 @@ private fun TransferBubble(
                 Modifier
                     .fillMaxSize()
                     .semantics {
-                        contentDescription = stringResource(Res.string.bubble_show_transfers)
+                        contentDescription = showTransfersDescription
                     },
                 contentAlignment = Alignment.Center
             ) {
