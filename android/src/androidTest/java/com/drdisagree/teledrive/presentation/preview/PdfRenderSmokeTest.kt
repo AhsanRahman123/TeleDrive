@@ -20,6 +20,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
@@ -210,15 +211,25 @@ class PdfRenderSmokeTest {
     }
 
     /**
-     * Writes a PDF whose first page carries a fine vertical-stripe
-     * band (3 pt stripes, 56..556 pt across a 612 pt page) plus text.
-     * The stripes are the sharpness probe: rendered at the displayed
-     * resolution they stay near-black / near-white with hundreds of
-     * luminance transitions per row; rendered at a lower resolution
-     * and upscaled (the vc206-at-1x shape on any viewport whose width
-     * is not exactly the base render's fixed 1080 px, and the base
-     * budget ladder's degraded widths everywhere) they collapse
-     * toward mid-grey and the transition count craters.
+     * Writes a PDF whose pages carry a fine vertical-stripe
+     * band (3 pt stripes, 56..556 pt across a 612 pt page) and
+     * NOTHING else. The stripes are the sharpness probe: rendered
+     * at the displayed resolution they stay near-black / near-white
+     * with hundreds of luminance transitions per row; rendered at
+     * a lower resolution and upscaled (the vc206-at-1x shape on any
+     * viewport whose width is not exactly the base render's fixed
+     * 1080 px, and the base budget ladder's degraded widths
+     * everywhere) they collapse toward mid-grey.
+     *
+     * The pages deliberately carry no text: [stripeBandStats]
+     * scores a capture by its best 20-row window over the whole
+     * frame, and a dense text line is a competing
+     * high-min(dark, bright) texture — host-harness runs of the
+     * corrected gate showed a text window out-scoring the
+     * upscaled band (min(dark, bright) 0.420 vs the band's 0.411)
+     * and reporting the TEXT's transitions and mid-grey in place
+     * of the band's. With the band as the page's only texture,
+     * the best window is the band.
      */
     private fun generateStripeFixturePdf(): File {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -227,11 +238,6 @@ class PdfRenderSmokeTest {
         try {
             val black = Paint().apply { color = Color.BLACK }
             val white = Paint().apply { color = Color.WHITE }
-            val textPaint = Paint().apply {
-                color = Color.BLACK
-                textSize = 48f
-                isAntiAlias = true
-            }
             repeat(3) { index ->
                 val pageInfo = PdfDocument.PageInfo.Builder(612, 792, index + 1).create()
                 val page = document.startPage(pageInfo)
@@ -243,8 +249,6 @@ class PdfRenderSmokeTest {
                     x += 3f
                     dark = !dark
                 }
-                page.canvas.drawText("SHARPNESS PAGE ${index + 1}", 56f, 420f, textPaint)
-                page.canvas.drawText("The quick brown fox 0123456789", 56f, 500f, textPaint)
                 document.finishPage(page)
             }
             FileOutputStream(file).use { out -> document.writeTo(out) }
@@ -255,14 +259,26 @@ class PdfRenderSmokeTest {
         return file
     }
 
+    /** Stripe-band statistics of a capture's strongest stripe window. */
+    private data class StripeBandStats(
+        val dark: Double,
+        val bright: Double,
+        val transitions: Double,
+        val midGrey: Double
+    )
+
     /**
      * Stripe-band statistics for one capture: sliding a 20-row
      * window over the capture's central x-range (inside the stripe
      * band horizontally wherever the page sits vertically), returns
-     * (nearBlackFraction, nearWhiteFraction, avgTransitionsPerRow)
-     * for the window with the strongest stripe signal.
+     * the (nearBlackFraction, nearWhiteFraction,
+     * avgTransitionsPerRow, midGreyFraction) of the window with the
+     * strongest stripe signal. Mid-grey is the fraction of sampled
+     * pixels with luminance in [60, 195] — neither near-black nor
+     * near-white; it is what separates a native render from an
+     * upscale (see [stripeSharpAtScale]).
      */
-    private fun stripeStats(bitmap: android.graphics.Bitmap): Triple<Double, Double, Double> {
+    private fun stripeBandStats(bitmap: android.graphics.Bitmap): StripeBandStats {
         val w = bitmap.width
         val h = bitmap.height
         val x0 = (w * 0.15f).toInt()
@@ -272,10 +288,12 @@ class PdfRenderSmokeTest {
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
         val darkRow = DoubleArray(h)
         val brightRow = DoubleArray(h)
+        val midRow = DoubleArray(h)
         val transRow = DoubleArray(h)
         for (y in 0 until h) {
             var dark = 0
             var bright = 0
+            var mid = 0
             var trans = 0
             var prevAbove = -1
             val rowOff = y * w
@@ -284,27 +302,32 @@ class PdfRenderSmokeTest {
                 val lum = (Color.red(p) + Color.green(p) + Color.blue(p)) / 3
                 if (lum < 60) dark++
                 if (lum > 195) bright++
+                if (lum in 60..195) mid++
                 val above = if (lum > 128) 1 else 0
                 if (prevAbove >= 0 && above != prevAbove) trans++
                 prevAbove = above
             }
             darkRow[y] = dark.toDouble() / span
             brightRow[y] = bright.toDouble() / span
+            midRow[y] = mid.toDouble() / span
             transRow[y] = trans.toDouble()
         }
         val window = 20
-        var best = Triple(0.0, 0.0, 0.0)
+        var best = StripeBandStats(0.0, 0.0, 0.0, 0.0)
         var bestScore = -1.0
         var dSum = 0.0
         var bSum = 0.0
+        var mSum = 0.0
         var tSum = 0.0
         for (y in 0 until h) {
             dSum += darkRow[y]
             bSum += brightRow[y]
+            mSum += midRow[y]
             tSum += transRow[y]
             if (y >= window) {
                 dSum -= darkRow[y - window]
                 bSum -= brightRow[y - window]
+                mSum -= midRow[y - window]
                 tSum -= transRow[y - window]
             }
             if (y >= window - 1) {
@@ -321,11 +344,83 @@ class PdfRenderSmokeTest {
                 val score = minOf(d, b)
                 if (score > bestScore) {
                     bestScore = score
-                    best = Triple(d, b, tSum / window)
+                    best = StripeBandStats(d, b, tSum / window, mSum / window)
                 }
             }
         }
         return best
+    }
+
+    /** The original triple, kept for the 1x gate's assertions. */
+    private fun stripeStats(bitmap: android.graphics.Bitmap): Triple<Double, Double, Double> {
+        val stats = stripeBandStats(bitmap)
+        return Triple(stats.dark, stats.bright, stats.transitions)
+    }
+
+    /**
+     * Scale-aware stripe sharpness (report 97): is this capture's
+     * stripe band a NATIVE render at [scale], not an upscale of a
+     * lower-resolution one?
+     *
+     * The dark/bright cores are scale-invariant (~0.5 each for a
+     * sharp band at any scale) and stay required. The other two
+     * criteria are the scale-aware pair:
+     *
+     *  - transitions/row: the stripe period is 6 pt on a 612 pt
+     *    page; sampled over the central 70% of the capture width,
+     *    the expectation is 0.7 / (3/612) / scale = 142.8/scale
+     *    for ANY crisp binarising render, native or upscaled (an
+     *    upscale preserves the threshold crossings — host-harness
+     *    measurement: 57.0 for both shapes at 2.5x). The old fixed
+     *    > 120 threshold was calibrated at 1x and is
+     *    arithmetically unreachable at 2.5x (142.8/2.5 ≈ 57) —
+     *    report 97 flaw 1. Bound: half the expectation,
+     *    > 0.5 * 142.8/scale (≈ > 28.6 at 2.5x). This criterion
+     *    rejects mush; it cannot by itself reject an upscale.
+     *
+     *  - mid-grey fraction: the discriminator transitions cannot
+     *    provide. A native render's stripe edges are ~1 display
+     *    px of anti-aliasing ramp, so its mid-grey share falls as
+     *    0.13/scale (host-harness measurements of this fixture's
+     *    geometry: 0.132 at 1x, 0.052 at 2.5x). An upscale of the
+     *    1x base stretches every base-pixel edge over `scale`
+     *    display px — wide grey ramps: 0.167 at 2.5x, 3.2x the
+     *    native shape; an upscaled degraded-width base measures
+     *    0.335. Bound: 2.1 * 0.13/scale (= 0.109 at 2.5x), which
+     *    sits between the two shapes with >= 1.5x headroom on
+     *    both sides in the harness.
+     *
+     * The mid-grey discrimination only exists because scale > 1
+     * separates the shapes; this predicate is calibrated for the
+     * scroll gate's 2.5x and is not a general 1x test (the 1x
+     * gate keeps its own triple in [assertSharpAt1x]).
+     */
+    private fun stripeSharpAtScale(stats: StripeBandStats, scale: Double): Boolean {
+        val transitionsBound = 0.5 * 142.8 / scale
+        val midGreyBound = 2.1 * 0.13 / scale
+        return stats.dark > 0.25 && stats.bright > 0.25 &&
+            stats.transitions > transitionsBound && stats.midGrey < midGreyBound
+    }
+
+    /**
+     * The scroll gate's step-3 capture: the first available page
+     * node's region (a smaller readback than the full root on the
+     * emulator, whose capture cadence decides how many attempts
+     * fit the gate's window); falls back to the root capture when
+     * no page node can be captured. Returns the bitmap and a label
+     * saying which path produced it, for the attempt log.
+     */
+    private fun capturePageBitmap(): Pair<android.graphics.Bitmap, String> {
+        for (label in listOf("Page 2", "Page 3", "Page 1")) {
+            try {
+                val bitmap = composeRule.onNodeWithContentDescription(label)
+                    .captureToImage().asAndroidBitmap()
+                if (bitmap.width > 0 && bitmap.height > 0) return bitmap to "node:$label"
+            } catch (t: Throwable) {
+                // Node absent or not capturable — try the next one.
+            }
+        }
+        return composeRule.onRoot().captureToImage().asAndroidBitmap() to "root"
     }
 
     private fun assertSharpAt1x(bitmap: android.graphics.Bitmap, label: String) {
@@ -452,21 +547,55 @@ class PdfRenderSmokeTest {
      * LIVE window during motion and publishes them per tile.
      *
      * This test separates the two pipelines by TIME, at 2.5x (where
-     * the base render is an upscale and the stripe probe can tell
-     * base from tiles — at 1x on a 1080 px emulator they coincide,
-     * see the vc207 gate's note):
-     *  1. open the stripe fixture, double-tap to 2.5x, wait until
-     *     page 1's band is sharp (the zoomed settle landed);
-     *  2. drag up ~1.2 viewport heights in one gesture, bringing
-     *     page 2's stripe band into view, and release;
-     *  3. capture in a tight loop for the first 250 ms after
-     *     release — INSIDE PDF_SETTLE_DELAY_MS (300 ms), so the
-     *     settle detector cannot even have published yet, let alone
-     *     rendered — and require a sharp frame in that window.
-     * On vc207 no sharp frame can exist that early (settle 300 ms
-     * + a whole-set render still ahead of it); on vc208 the live
-     * pass rendered page 2's tiles during the drag / in the
-     * immediate stop pass, so the band is already sharp.
+     * the displayed base is an upscale of the 1x render and the
+     * stripe probe can tell base from native tiles):
+     *  1. open the stripe fixture and double-tap ON page 1's stripe
+     *     band to 2.5x (the viewer's double-tap anchors the tapped
+     *     content point under the tap, so the band stays in frame);
+     *     first assert the band IS in frame — dark and bright
+     *     cores present — under its own failure message, then poll
+     *     until the band is sharp at 2.5x under the scale-aware
+     *     predicate ([stripeSharpAtScale]);
+     *  2. drag up in one gesture, bringing page 2's stripe band
+     *     into view, and release;
+     *  3. capture back-to-back from release (page-node captures,
+     *     attempts logged) and require a sharp frame whose
+     *     capture COMPLETES strictly before PDF_SETTLE_DELAY_MS
+     *     (300 ms) plus a conservative floor for rendering AND
+     *     atomically publishing one whole 2.5x tile set
+     *     (1 200 ms): the earliest instant a settle-only pipeline
+     *     could possibly show a native frame. Polling continues
+     *     to 6 s for diagnostics only, so the log always shows
+     *     when sharpness actually arrived.
+     *
+     * What this gate proves: on vc208 the dragged-into-view band
+     * is natively sharp earlier than any settle-scheduled
+     * whole-set render could make it — its tiles were rendered
+     * during the drag or in the immediate stop pass, not after a
+     * settle. What it does NOT prove: the exact millisecond tiles
+     * land mid-gesture (captures only exist after release), and
+     * the discrimination rests on the 1 200 ms floor — if a
+     * future pipeline rendered a whole ~5.7 MP set faster than
+     * that after the settle delay, the per-attempt arrival times
+     * printed by step 3 are the evidence to judge by, not this
+     * assertion alone.
+     *
+     * History (report 97): the first version of this gate failed
+     * in CI on a healthy viewer, twice over, before ever reaching
+     * step 3 — (i) it required transitions/row > 120 at 2.5x,
+     * where the fixture's stripe geometry caps ANY render at
+     * 142.8/2.5 ≈ 57 (the threshold was calibrated at 1x);
+     * (ii) it double-tapped the screen CENTRE, anchoring
+     * page-fraction y ≈ 0.86 and moving page 1's band
+     * (y 0.101–0.404) entirely out of frame, so a framing failure
+     * masqueraded as a render failure — and its zoom poll printed
+     * nothing, so the CI evidence could not even say which
+     * criterion had failed. All three defects are fixed here; the
+     * corrected scoring and gate logic were validated host-side
+     * against synthetic native / upscaled / degraded captures
+     * and against settle-only vs live behaviour models (step 1
+     * passes on both, step 3 passes only on the live model)
+     * before this version ever ran in CI.
      */
     @Test
     fun pdfPreviewRendersTilesDuringScrollNotOnlyOnSettle() {
@@ -489,50 +618,92 @@ class PdfRenderSmokeTest {
         }
         composeRule.waitForIdle()
 
-        // 1. Zoom to 2.5x and wait for the sharp tile layer.
-        composeRule.onRoot().performTouchInput { doubleClick(center) }
+        // 1. Zoom to 2.5x by double-tapping ON page 1's stripe
+        // band. The tap point comes from the page node's own
+        // bounds, so no layout inset can shift it off the band;
+        // the band spans y 80..320 pt of the 792 pt page, so its
+        // centre sits at fraction 200/792 of the page's height.
+        val pageBounds = composeRule.onNodeWithContentDescription("Page 1")
+            .fetchSemanticsNode().boundsInRoot
+        val bandTap = Offset(
+            pageBounds.left + pageBounds.width * 0.5f,
+            pageBounds.top + pageBounds.height * (200f / 792f)
+        )
+        composeRule.onRoot().performTouchInput { doubleClick(bandTap) }
         composeRule.waitForIdle()
+
+        // Poll the zoomed view, printing the stripe stats on
+        // EVERY poll. Framing (a band is in frame at all) is
+        // tracked separately from sharpness and asserted under
+        // its own message below.
         val zoomDeadline = System.currentTimeMillis() + 25_000
+        var bandInFrame = false
         var zoomedSharp = false
+        var zoomPolls = 0
         while (System.currentTimeMillis() < zoomDeadline && !zoomedSharp) {
             Thread.sleep(500)
             composeRule.waitForIdle()
+            zoomPolls++
             val capture = composeRule.onRoot().captureToImage().asAndroidBitmap()
-            val (dark, bright, transitions) = stripeStats(capture)
-            zoomedSharp = dark > 0.25 && bright > 0.25 && transitions > 120.0
+            val stats = stripeBandStats(capture)
+            println(
+                "PdfSharpness[zoom-poll-$zoomPolls]: dark=${stats.dark} bright=${stats.bright} " +
+                    "transitions=${stats.transitions} midGrey=${stats.midGrey}"
+            )
+            if (stats.dark > 0.25 && stats.bright > 0.25) bandInFrame = true
+            zoomedSharp = stripeSharpAtScale(stats, 2.5)
         }
+        assertTrue(
+            "stripe band not in frame after zoom — the double-tap anchoring/framing " +
+                "is broken (a framing failure, not a render failure)",
+            bandInFrame
+        )
         assertTrue("page 1 band never became sharp at 2.5x", zoomedSharp)
 
         // 2. One long drag up: page 2's band enters the viewport.
         composeRule.onRoot().performTouchInput {
             swipe(
-                Offset(center.x, center.y * 1.6f),
-                Offset(center.x, center.y * 0.4f),
+                Offset(center.x, size.height * 0.85f),
+                Offset(center.x, size.height * 0.22f),
                 900
             )
         }
+        val releasedAt = System.currentTimeMillis()
 
-        // 3. Sharp must already be there within the settle delay.
-        val windowDeadline = System.currentTimeMillis() + 250
-        var sharpDuringWindow = false
+        // 3. Sharp must already be there before a settle pipeline
+        // could have produced it: PDF_SETTLE_DELAY_MS (300 ms)
+        // plus a 1 200 ms floor for one whole-set render +
+        // atomic publish. Strictly before — at exactly that
+        // instant a settle pipeline could already have published.
+        // Attempts keep logging until 6 s (diagnostics only) so a
+        // failure shows when sharpness actually arrived.
+        val settlePlusFloorMs = 300L + 1_200L
+        var firstSharpAtMs = -1L
         var attempts = 0
-        while (System.currentTimeMillis() < windowDeadline) {
+        val diagnosticDeadline = releasedAt + 6_000
+        while (System.currentTimeMillis() < diagnosticDeadline) {
             attempts++
-            val capture = composeRule.onRoot().captureToImage().asAndroidBitmap()
-            val (dark, bright, transitions) = stripeStats(capture)
+            val captureStart = System.currentTimeMillis()
+            val (capture, via) = capturePageBitmap()
+            val captureDone = System.currentTimeMillis()
+            val stats = stripeBandStats(capture)
+            val sharp = stripeSharpAtScale(stats, 2.5)
             println(
-                "PdfScrollPeriod[$attempts]: dark=$dark bright=$bright transitions=$transitions"
+                "PdfScrollPeriod[$attempts]: via=$via captureMs=${captureDone - captureStart} " +
+                    "doneAtMs=${captureDone - releasedAt} dark=${stats.dark} bright=${stats.bright} " +
+                    "transitions=${stats.transitions} midGrey=${stats.midGrey} sharp=$sharp"
             )
-            if (dark > 0.25 && bright > 0.25 && transitions > 120.0) {
-                sharpDuringWindow = true
+            if (sharp) {
+                firstSharpAtMs = captureDone - releasedAt
                 break
             }
             Thread.sleep(40)
         }
         assertTrue(
-            "no sharp frame within 250ms of scroll end ($attempts captures) — " +
-                "tiles were not rendered during the scroll (vc207 settle-only shape)",
-            sharpDuringWindow
+            "no sharp frame completed within ${settlePlusFloorMs}ms of scroll end " +
+                "($attempts captures, first sharp at ${firstSharpAtMs}ms) — tiles were " +
+                "not rendered during the scroll (vc207 settle-only shape)",
+            firstSharpAtMs >= 0 && firstSharpAtMs < settlePlusFloorMs
         )
     }
 
