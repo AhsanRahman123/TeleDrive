@@ -1,7 +1,11 @@
 package com.drdisagree.teledrive.presentation.preview
 
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -16,6 +20,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -24,11 +30,14 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
+import com.drdisagree.teledrive.core.files.HtmlLinkDecision
+import com.drdisagree.teledrive.core.files.HtmlLinkRouting
 import com.drdisagree.teledrive.core.files.HtmlReleaseStep
+import com.drdisagree.teledrive.core.files.HtmlRenderPolicy
 import com.drdisagree.teledrive.core.files.HtmlRepaintPolicy
+import com.drdisagree.teledrive.core.files.HtmlSelectionPolicy
 import com.drdisagree.teledrive.core.files.HtmlTeardownPolicy
 import com.drdisagree.teledrive.core.files.HtmlWebViewPolicy
-import com.drdisagree.teledrive.core.files.htmlNavigationAllowed
 import com.drdisagree.teledrive.core.files.htmlSubresourceAllowed
 import com.drdisagree.teledrive.core.files.textZoomPercentForScale
 import com.drdisagree.teledrive.resources.Res
@@ -47,8 +56,9 @@ import java.io.ByteArrayInputStream
  * WebView stays closed, exactly as in the vc181 safe mode: file/content access off,
  * file-URL access off in both directions, network loads blocked, subresources
  * answered with an empty response unless they are `data:`/`about:` (see
- * [htmlSubresourceAllowed]), every navigation refused except the initial load and
- * same-document fragment jumps (see [htmlNavigationAllowed]), download links
+ * [htmlSubresourceAllowed]), navigations decided by [HtmlLinkRouting] (the
+ * initial load and same-document fragment jumps stay inside; real links out
+ * leave via the browser — vc209 item 6a below), download links
  * swallowed, windows cannot open, and NO JavaScript interface is registered — a
  * script can only rearrange its own page.
  *
@@ -82,6 +92,25 @@ import java.io.ByteArrayInputStream
  * a page finishes, so the committed document — ticks restored from
  * localStorage included — repaints clean instead of scrolling stale tiles
  * into view.
+ *
+ * vc209 items 1a/6a/6b (the vc208 field deaths were DURING scrolling and
+ * checkbox taps inside the one live WebView — not on entry switches, and
+ * with the vc189 lifecycle hardening already in place):
+ * - 1a rendering: per [HtmlRenderPolicy] the WebView renders in a SOFTWARE
+ *   layer, bounding its raster to one view-sized bitmap instead of a
+ *   hardware tile grid over a dense >100%-zoom DOM (the inferred native
+ *   memory pressure behind the silent black-frame deaths; see the policy's
+ *   KDoc for the proven/inferred split), and a renderer death now recreates
+ *   the WebView in place once ([HtmlRenderPolicy.MAX_RENDERER_RECREATIONS])
+ *   before falling back to the renderer-gone text.
+ * - 6a links: `shouldOverrideUrlLoading` executes [HtmlLinkRouting.decide] —
+ *   http(s)/mailto/tel taps open in the default external app via
+ *   `ACTION_VIEW`; fragment/same-document navigation stays inside; every
+ *   other scheme stays blocked exactly as before.
+ * - 6b selection: per [HtmlSelectionPolicy] the WebView is explicitly
+ *   long-clickable and NO long-click listener is installed on it, so a
+ *   long-press reaches the WebView's own selection start (handles +
+ *   Cut/Copy/Paste toolbar) unconsumed.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -106,6 +135,14 @@ fun HtmlPreview(
     // update could load into the destroyed view. Instead the flag removes
     // the AndroidView from composition, and onRelease does the destroy.
     var rendererGone by remember { mutableStateOf(false) }
+    // vc209 item 1a: before giving up to the flag above, a dead renderer is
+    // first replaced in place — the count keys the AndroidView below, so
+    // incrementing it removes the dead view (onRelease destroys it) and
+    // composes a fresh one that reloads the same document. Bounded by
+    // HtmlRenderPolicy.MAX_RENDERER_RECREATIONS so a page that kills every
+    // renderer cannot loop recreations forever; the next death after the
+    // bound lands on the rendererGone fallback text as before.
+    var rendererRecreations by remember { mutableIntStateOf(0) }
     // vc189 Note 21 ghost fix: one opaque surface colour behind and inside the
     // WebView, so a stale compositor tile can never show a second state
     // through a transparent gap (HtmlRepaintPolicy.OPAQUE_BACKGROUND).
@@ -137,6 +174,10 @@ fun HtmlPreview(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
             )
         } else {
+        // vc209 item 1a: keyed by the recreation count — see
+        // rendererRecreations above. A count change disposes the dead view
+        // through the same onRelease teardown and composes its replacement.
+        key(rendererRecreations) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
@@ -145,6 +186,18 @@ fun HtmlPreview(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
+                    // vc209 item 1a: software layer per HtmlRenderPolicy —
+                    // the raster is bounded to one view-sized bitmap instead
+                    // of a hardware tile grid over the whole dense page.
+                    if (HtmlRenderPolicy.SOFTWARE_LAYER) {
+                        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    }
+                    // vc209 item 6b: long-clickable, and deliberately NO
+                    // setOnLongClickListener anywhere in this file — a
+                    // consuming listener would swallow the long-press the
+                    // WebView's native text selection starts from
+                    // (HtmlSelectionPolicy).
+                    isLongClickable = HtmlSelectionPolicy.LONG_CLICKABLE
                     // vc189 Note 21 ghost fix: opaque background on the view
                     // itself (HtmlRepaintPolicy.OPAQUE_BACKGROUND).
                     if (HtmlRepaintPolicy.OPAQUE_BACKGROUND) {
@@ -171,17 +224,40 @@ fun HtmlPreview(
                     // page's text size; SUPPORT_ZOOM above stays false, so
                     // no pinch gesture can change it behind the buttons.
                     settings.textZoom = textZoomPercentForScale(textScale)
+                    // vc209 item 6a: execute HtmlLinkRouting's pure decision.
+                    // INTERNAL lets the WebView navigate (returns false);
+                    // EXTERNAL hands the URL to the default browser / mail /
+                    // dialer app and consumes the tap (returns true);
+                    // BLOCKED consumes the tap and does nothing, exactly the
+                    // pre-vc209 refusal for every non-document scheme.
+                    fun routeNavigation(url: String?): Boolean =
+                        when (HtmlLinkRouting.decide(url)) {
+                            HtmlLinkDecision.INTERNAL -> false
+                            HtmlLinkDecision.EXTERNAL -> {
+                                try {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(url?.trim()))
+                                    )
+                                } catch (failure: ActivityNotFoundException) {
+                                    // No app can take this link: swallow the
+                                    // tap rather than letting the WebView try
+                                    // to load the URL itself.
+                                }
+                                true
+                            }
+                            HtmlLinkDecision.BLOCKED -> true
+                        }
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
                             request: WebResourceRequest?
-                        ): Boolean = !htmlNavigationAllowed(request?.url?.toString())
+                        ): Boolean = routeNavigation(request?.url?.toString())
 
                         @Deprecated("Deprecated in Java")
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
                             url: String?
-                        ): Boolean = !htmlNavigationAllowed(url)
+                        ): Boolean = routeNavigation(url)
 
                         /**
                          * Subresources follow [htmlSubresourceAllowed]: only what
@@ -215,9 +291,19 @@ fun HtmlPreview(
                             detail: RenderProcessGoneDetail?
                         ): Boolean {
                             // Do not destroy here (SF-3): the view is still
-                            // composed. Flag it; composition swaps in the
-                            // fallback text and onRelease destroys the view.
-                            rendererGone = true
+                            // composed. vc209 item 1a: first recreate in
+                            // place — bumping the count re-keys the
+                            // AndroidView, composition removes the dead view
+                            // (onRelease destroys it; every teardown step is
+                            // a safe no-op on a dead renderer) and composes
+                            // a fresh WebView that reloads the document.
+                            // Only once the recreation bound is spent does
+                            // the flag swap in the fallback text instead.
+                            if (rendererRecreations < HtmlRenderPolicy.MAX_RENDERER_RECREATIONS) {
+                                rendererRecreations++
+                            } else {
+                                rendererGone = true
+                            }
                             return true
                         }
 
@@ -237,7 +323,12 @@ fun HtmlPreview(
                             // Defence in depth alongside shouldOverrideUrlLoading:
                             // a main-frame load that is not the document itself or
                             // a fragment jump inside it is stopped immediately.
-                            if (url != null && !htmlNavigationAllowed(url)) {
+                            // vc209 item 6a: the test is the routing decision, so
+                            // an EXTERNAL load that somehow reached here (a
+                            // redirect chain the override never saw) is stopped
+                            // too — the intent hand-off happens only in
+                            // routeNavigation, never twice.
+                            if (url != null && HtmlLinkRouting.decide(url) != HtmlLinkDecision.INTERNAL) {
                                 view?.stopLoading()
                             }
                             super.onPageStarted(view, url, favicon)
@@ -288,6 +379,7 @@ fun HtmlPreview(
                 }
             }
         )
+        } // key(rendererRecreations)
         }
     }
 }
