@@ -14,6 +14,7 @@ import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -39,8 +40,17 @@ fun MarkdownText(
     val linkColor = MaterialTheme.colorScheme.primary
     val quoteColor = MaterialTheme.colorScheme.onSurfaceVariant
 
+    // vc210 (TXT/MD smoothness): the block parse is pure and depends only
+    // on [text], so it is remembered across recompositions. Before this,
+    // EVERY recomposition of a markdown surface — each zoom settle, each
+    // parent state change, each lazily-recomposed chunk in the large-text
+    // list — re-ran the full parse (and the per-line inline parse in
+    // MarkdownLine below) on the main thread. The parse result is now
+    // computed once per distinct text; only text layout re-runs when the
+    // scale changes, which is the minimum a font-size zoom requires.
+    val blocks = remember(text) { parseMarkdownBlocks(text) }
     Column(modifier = modifier.fillMaxWidth()) {
-        parseMarkdownBlocks(text).forEach { block ->
+        blocks.forEach { block ->
             MarkdownBlockView(block, textScale, linkColor, quoteColor, onOpenUrl)
         }
     }
@@ -92,7 +102,10 @@ private fun MarkdownBlockView(
             )
             Spacer(Modifier.width(10.dp))
             Column {
-                parseMarkdownBlocks(block.text).forEach { inner ->
+                // vc210: same remember discipline as the top level — a
+                // quote's inner parse is a pure function of its text.
+                val innerBlocks = remember(block.text) { parseMarkdownBlocks(block.text) }
+                innerBlocks.forEach { inner ->
                     MarkdownBlockView(inner, textScale, linkColor, quoteColor, onOpenUrl, quoted = true, depth = depth + 1)
                 }
             }
@@ -169,7 +182,10 @@ private fun MarkdownLine(
     onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val annotated = inlineMarkdown(line, linkColor)
+    // vc210: the inline parse + AnnotatedString build is a pure function
+    // of the line and the link colour — remember it so a zoom settle (the
+    // style changes, the spans do not) does not re-parse every line.
+    val annotated = remember(line, linkColor) { inlineMarkdown(line, linkColor) }
     val onSurface = MaterialTheme.colorScheme.onSurface
     @Suppress("DEPRECATION")
     ClickableText(

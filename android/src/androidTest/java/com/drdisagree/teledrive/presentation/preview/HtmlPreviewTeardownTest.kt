@@ -15,6 +15,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -45,6 +46,14 @@ import org.junit.runner.RunWith
  * the crash is rarer than the loop and the logcat capture carries the proof.
  * The host-side pin with teeth is TextPreviewsTest's teardown-order test:
  * moving the client swap before the blank load in the FIXED body fails it.
+ *
+ * vc210 update: the release under test is now the vc210 sequence
+ * (clearFocus → stop → pause → clear download listener → destroy, real
+ * client throughout, no blank load / manual detach / client swap), and
+ * the host pin is TextPreviewsTest's vc210 sequence tests. The second
+ * test below adds the FOCUSED state the vc208/vc209 field repro
+ * requires. Neither test runs in the build VM (no Android test graph
+ * there) — CI/device execution is owed, as with the original.
  */
 @RunWith(AndroidJUnit4::class)
 class HtmlPreviewTeardownTest {
@@ -209,6 +218,59 @@ class HtmlPreviewTeardownTest {
                 "CHECKLIST-A",
                 eval("document.title")
             )
+        }
+    }
+
+    /**
+     * vc210: the field repro in its exact shape — the WebView must HOLD
+     * FOCUS at the moment of the switch (a tap/click inside the page is
+     * what gives it focus; view-only visits never crashed), and the
+     * vc208/vc209 deaths are the Compose `LayoutNode should be attached
+     * to an owner` exception during the draw that follows disposal.
+     * Also pins vc210 item 2: the WebView must NOT carry a software
+     * layer (the vc209 mitigation that caused the reported lag and did
+     * not stop the crash).
+     */
+    @Test
+    fun focusedTickThenSwitchDoesNotCrashAndLayerIsHardware() {
+        entryIndex = 0
+        composePagerSlot()
+        awaitPage("CHECKLIST-A")
+
+        val webView = findWebView()
+        assertNotNull(webView)
+        assertFalse(
+            "vc210: the preview WebView must not render in a software layer",
+            webView!!.layerType == View.LAYER_TYPE_SOFTWARE
+        )
+
+        // Give the WebView real input focus, then tick — the busy,
+        // focused state the field crash needs.
+        composeRule.activityRule.scenario.onActivity {
+            assertTrue("WebView must accept focus for this repro", webView.requestFocus())
+        }
+        composeRule.waitForIdle()
+        tickFirstBox()
+        assertEquals("1", eval("document.getElementById('counter').textContent"))
+        assertTrue("the ticked WebView must hold focus at switch time", webView.isFocused)
+
+        // Switch while focused: disposal runs the vc210 release
+        // (clearFocus first). Reaching the assertions below at all is
+        // the no-crash assertion for the LayoutNode-owner class.
+        entryIndex = 1
+        composeRule.waitForIdle()
+        awaitPage("CHECKLIST-B")
+        tickFirstBox()
+        assertEquals("1", eval("document.getElementById('counter').textContent"))
+
+        // Focused rapid cycles, mirroring a user stepping through files.
+        repeat(10) {
+            entryIndex = 0
+            composeRule.waitForIdle()
+            awaitPage("CHECKLIST-A")
+            entryIndex = 1
+            composeRule.waitForIdle()
+            awaitPage("CHECKLIST-B")
         }
     }
 }

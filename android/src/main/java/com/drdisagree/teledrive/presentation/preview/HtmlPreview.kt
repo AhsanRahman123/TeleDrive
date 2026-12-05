@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
+import com.drdisagree.teledrive.core.files.HtmlInteropPolicy
 import com.drdisagree.teledrive.core.files.HtmlLinkDecision
 import com.drdisagree.teledrive.core.files.HtmlLinkRouting
 import com.drdisagree.teledrive.core.files.HtmlReleaseStep
@@ -70,19 +71,13 @@ import java.io.ByteArrayInputStream
  * and the WebView is destroyed when the composable leaves composition (the Files
  * pager disposes pages aggressively) so no load can outlive its view.
  *
- * vc189 Note 21 teardown: since vc188 Note 14 (`key(entryIndex)` in the in-zip
- * pager) EVERY switch away from an HTML entry destroys its WebView, and the
- * vc188 release was a bare synchronous `destroy()` with a bare `WebViewClient()`
- * swapped in first — if the page had been interacted with (a ticked checkbox:
- * pending JS, a localStorage flush, compositor frames in flight), destroy met a
- * busy renderer, and a renderer death in the swap→destroy window hit the bare
- * client's default `onRenderProcessGone` (returns false ⇒ app crash). The
- * release below therefore executes [HtmlTeardownPolicy.RELEASE_STEPS] in order:
- * stop, load `about:blank` and pause WITH THE REAL CLIENT STILL INSTALLED (a
- * death during quiesce is still handled), detach, and only then swap the
- * client, clear the download listener and destroy a quiescent view.
- * Interactivity is untouched: scripts and DOM storage stay exactly as
- * [HtmlWebViewPolicy] pins them.
+ * vc189 Note 21 teardown (SUPERSEDED by vc210 below): the release then
+ * executed a quiesce-then-destroy sequence — stop, load `about:blank`,
+ * pause, manual detach, client swap, destroy. vc210's log analysis (see
+ * the vc210 paragraph below) showed that sequence starting a navigation
+ * and rearranging the view hierarchy during the pager's disposal, and it
+ * was replaced. Interactivity is untouched throughout: scripts and DOM
+ * storage stay exactly as [HtmlWebViewPolicy] pins them.
  *
  * vc189 Note 21 ghost-flicker: a ticked checklist's progress header could show
  * its pre-tick and post-tick states in alternating tiles while scrolling —
@@ -96,11 +91,10 @@ import java.io.ByteArrayInputStream
  * vc209 items 1a/6a/6b (the vc208 field deaths were DURING scrolling and
  * checkbox taps inside the one live WebView — not on entry switches, and
  * with the vc189 lifecycle hardening already in place):
- * - 1a rendering: per [HtmlRenderPolicy] the WebView renders in a SOFTWARE
- *   layer, bounding its raster to one view-sized bitmap instead of a
- *   hardware tile grid over a dense >100%-zoom DOM (the inferred native
- *   memory pressure behind the silent black-frame deaths; see the policy's
- *   KDoc for the proven/inferred split), and a renderer death now recreates
+ * - 1a rendering: per [HtmlRenderPolicy] the WebView then rendered in a
+ *   SOFTWARE layer (vc210: removed — see the vc210 paragraph below; the
+ *   inference behind it is refuted by the vc209 log's actual signature),
+ *   and a renderer death now recreates
  *   the WebView in place once ([HtmlRenderPolicy.MAX_RENDERER_RECREATIONS])
  *   before falling back to the renderer-gone text.
  * - 6a links: `shouldOverrideUrlLoading` executes [HtmlLinkRouting.decide] —
@@ -111,6 +105,36 @@ import java.io.ByteArrayInputStream
  *   long-clickable and NO long-click listener is installed on it, so a
  *   long-press reaches the WebView's own selection start (handles +
  *   Cut/Copy/Paste toolbar) unconsumed.
+ *
+ * vc210 (the vc209 log's REAL crash signature — five identical
+ * `IllegalStateException: LayoutNode should be attached to an owner`
+ * deaths on the main thread inside View.draw/dispatchDraw through
+ * AndroidView-interop frames, repro: interact with the page, then switch
+ * files in the pager):
+ * - Release starts NOTHING and removes NOTHING (see
+ *   [HtmlTeardownPolicy]): the vc189 release loaded `about:blank` and
+ *   manually detached the view in the middle of the pager's disposal of
+ *   the interop node, and never cleared the focus the interaction had
+ *   given the WebView. The new sequence is clear-focus → stop → pause →
+ *   clear download listener → destroy, real client installed throughout.
+ * - Client callbacks never write Compose state synchronously
+ *   ([HtmlInteropPolicy.DEFER_CALLBACK_STATE_CHANGES]): the
+ *   renderer-gone recreation/fallback decision is posted to the view's
+ *   queue, so no recomposition can dispose this AndroidView in the
+ *   middle of the traversal that delivered the callback.
+ * - `update` touches the view only while it is attached to a window and
+ *   only writes textZoom on a real change
+ *   ([HtmlInteropPolicy.UPDATE_REQUIRES_ATTACHED_VIEW] /
+ *   [HtmlInteropPolicy.UPDATE_SKIPS_UNCHANGED_TEXT_ZOOM]).
+ * - Speed: the vc209 SOFTWARE layer is gone ([HtmlRenderPolicy]) — the
+ *   log proves the deaths were the Compose owner exception above, not
+ *   GPU raster, and the software layer's CPU re-raster per scroll frame
+ *   was the reported lag. The WebView is back on a HARDWARE layer.
+ * - Zoom reachability: built-in zoom is enabled with its on-screen
+ *   buttons hidden ([HtmlWebViewPolicy.SUPPORT_ZOOM] and companions), so
+ *   at the pill's 300% textZoom the user can pinch out to fit the page
+ *   width and pan to every part of it; the pill and the shared persisted
+ *   scale are unchanged.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -122,7 +146,8 @@ fun HtmlPreview(
     // scale), applied as the WebView's textZoom percent via
     // textZoomPercentForScale — at creation and whenever it changes, so the
     // HTML zoom buttons step the page exactly like the TXT buttons step
-    // text. Pinch zoom stays off (HtmlWebViewPolicy.SUPPORT_ZOOM untouched).
+    // text. vc210: pinch zoom is additionally enabled for reachability
+    // (HtmlWebViewPolicy.SUPPORT_ZOOM) but never writes this scale.
     textScale: Float = 1f
 ) {
     // The html most recently handed to the WebView: the AndroidView factory runs
@@ -186,11 +211,17 @@ fun HtmlPreview(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
-                    // vc209 item 1a: software layer per HtmlRenderPolicy —
-                    // the raster is bounded to one view-sized bitmap instead
-                    // of a hardware tile grid over the whole dense page.
+                    // vc210 item 2: HARDWARE layer per HtmlRenderPolicy —
+                    // vc209's software layer is removed (it did not stop
+                    // the LayoutNode-owner deaths in the vc209 log, which
+                    // are a Compose interop lifecycle crash, not GPU
+                    // raster, and its CPU re-raster per scroll frame was
+                    // the reported lag). Explicitly set so no inherited
+                    // layer type can silently change the policy.
                     if (HtmlRenderPolicy.SOFTWARE_LAYER) {
                         setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    } else {
+                        setLayerType(View.LAYER_TYPE_HARDWARE, null)
                     }
                     // vc209 item 6b: long-clickable, and deliberately NO
                     // setOnLongClickListener anywhere in this file — a
@@ -220,9 +251,19 @@ fun HtmlPreview(
                     settings.loadWithOverviewMode = HtmlWebViewPolicy.LOAD_WITH_OVERVIEW_MODE
                     settings.useWideViewPort = HtmlWebViewPolicy.USE_WIDE_VIEW_PORT
                     settings.setSupportZoom(HtmlWebViewPolicy.SUPPORT_ZOOM)
-                    // vc208: button zoom only — the shared text scale as the
-                    // page's text size; SUPPORT_ZOOM above stays false, so
-                    // no pinch gesture can change it behind the buttons.
+                    // vc210 item 3: built-in zoom controls ON (pinch and
+                    // double-tap zoom, with two-axis panning of the zoomed
+                    // page) but their on-screen buttons hidden — the +/−
+                    // pill stays the visible zoom UI. Together with
+                    // LOAD_WITH_OVERVIEW_MODE / USE_WIDE_VIEW_PORT above,
+                    // a page wider than the screen at 300% textZoom can be
+                    // pinched out to fit and panned to every edge: no
+                    // content is cut off unreachable.
+                    settings.builtInZoomControls = HtmlWebViewPolicy.BUILT_IN_ZOOM_CONTROLS
+                    settings.displayZoomControls = HtmlWebViewPolicy.DISPLAY_ZOOM_CONTROLS
+                    // vc208: the shared text scale as the page's text size,
+                    // stepped by the +/− pill; pinch zoom (above) changes
+                    // only the viewport zoom, never this persisted scale.
                     settings.textZoom = textZoomPercentForScale(textScale)
                     // vc209 item 6a: execute HtmlLinkRouting's pure decision.
                     // INTERNAL lets the WebView navigate (returns false);
@@ -299,10 +340,25 @@ fun HtmlPreview(
                             // a fresh WebView that reloads the document.
                             // Only once the recreation bound is spent does
                             // the flag swap in the fallback text instead.
-                            if (rendererRecreations < HtmlRenderPolicy.MAX_RENDERER_RECREATIONS) {
-                                rendererRecreations++
-                            } else {
-                                rendererGone = true
+                            // vc210: the state write is POSTED, never done
+                            // synchronously in this callback
+                            // (HtmlInteropPolicy.DEFER_CALLBACK_STATE_CHANGES)
+                            // — this callback can be delivered in the middle
+                            // of a draw/layout traversal, and a synchronous
+                            // write would schedule the recomposition that
+                            // disposes this AndroidView inside that very
+                            // traversal (the LayoutNode-owner crash class).
+                            // Posted to the view: while composed it runs
+                            // right after the traversal; if the view has
+                            // already been detached by a page switch, the
+                            // action never runs and the (gone) composition
+                            // is correctly left alone.
+                            view?.post {
+                                if (rendererRecreations < HtmlRenderPolicy.MAX_RENDERER_RECREATIONS) {
+                                    rendererRecreations++
+                                } else {
+                                    rendererGone = true
+                                }
                             }
                             return true
                         }
@@ -314,8 +370,14 @@ fun HtmlPreview(
                             // localStorage restore included), so pre-restore
                             // tiles are not left for scrolling to expose
                             // (HtmlRepaintPolicy.INVALIDATE_ON_PAGE_FINISHED).
-                            if (HtmlRepaintPolicy.INVALIDATE_ON_PAGE_FINISHED) {
-                                view?.invalidate()
+                            // vc210: only invalidate a view that is still
+                            // attached — invalidating a detaching view is
+                            // draw work aimed at a node Compose may already
+                            // have detached (the same crash class).
+                            if (HtmlRepaintPolicy.INVALIDATE_ON_PAGE_FINISHED &&
+                                view?.isAttachedToWindow == true
+                            ) {
+                                view.invalidate()
                             }
                         }
 
@@ -342,36 +404,59 @@ fun HtmlPreview(
                 }
             },
             update = { webView ->
-                // vc208: a scale change from the zoom buttons re-applies to
-                // the live view (no reload — textZoom reflows in place).
-                webView.settings.textZoom = textZoomPercentForScale(textScale)
-                if (!rendererGone && loadedHtml != html) {
-                    loadedHtml = html
-                    webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                // vc210 (HtmlInteropPolicy): update can be invoked while
+                // the pager is disposing this page. Loading into — or
+                // re-zooming — a view that is no longer attached to a
+                // window posts layout/draw work for an interop node
+                // Compose may already have detached, so a detached view
+                // is left completely alone; its onRelease destroys it.
+                if (!HtmlInteropPolicy.UPDATE_REQUIRES_ATTACHED_VIEW ||
+                    webView.isAttachedToWindow
+                ) {
+                    // vc208: a scale change from the zoom buttons
+                    // re-applies to the live view (no reload — textZoom
+                    // reflows in place). vc210: only on a REAL change —
+                    // re-assigning the same percent on every
+                    // recomposition forced a WebView layout pass each
+                    // time (UPDATE_SKIPS_UNCHANGED_TEXT_ZOOM).
+                    val targetTextZoom = textZoomPercentForScale(textScale)
+                    if (!HtmlInteropPolicy.UPDATE_SKIPS_UNCHANGED_TEXT_ZOOM ||
+                        webView.settings.textZoom != targetTextZoom
+                    ) {
+                        webView.settings.textZoom = targetTextZoom
+                    }
+                    if (!rendererGone && loadedHtml != html) {
+                        loadedHtml = html
+                        webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                    }
                 }
             },
             onRelease = { webView ->
-                // vc189 Note 21: quiesce-then-destroy, in the exact order
-                // HtmlTeardownPolicy pins (host-tested as data in
-                // TextPreviewsTest). The blank load and the pause run while
-                // the REAL client above is still installed, so a renderer
-                // death during quiesce is handled by its onRenderProcessGone
-                // instead of the bare client's default (false ⇒ app crash);
-                // destroy then meets a blank, paused, detached view — the
-                // same quiescent condition that made the passive
-                // view-and-switch path safe all along. No step suspends or
-                // waits on a callback: if the renderer is already dead every
-                // step is still a safe no-op on the way to destroy().
+                // vc210: start-nothing, remove-nothing teardown, in the
+                // exact order HtmlTeardownPolicy pins (host-tested as data
+                // in TextPreviewsTest). The vc189 sequence loaded
+                // `about:blank` (a NEW navigation whose layout/draw work
+                // is posted into the next traversal) and manually removed
+                // the view from the parent the AndroidView holder owns —
+                // both in the middle of the pager's disposal of this
+                // interop node, and neither cleared the focus an
+                // interaction had given the view; the vc208/vc209 log
+                // signature is a LayoutNode drawn after exactly such a
+                // disposal. Now: focus is surrendered first, loads are
+                // stopped, the CURRENT document is paused (no new load),
+                // the download listener is cleared, and destroy() meets a
+                // focus-free, stopped, paused view — with the REAL client
+                // still installed (no swap: no load is started here, so
+                // the vc188 swap-first window does not reopen, and a late
+                // renderer death is still handled by the real client's
+                // onRenderProcessGone). Detachment from the parent is the
+                // AndroidView holder's own job and is not second-guessed.
+                // Every step is synchronous and safe on a dead renderer.
                 for (step in HtmlTeardownPolicy.RELEASE_STEPS) {
                     when (step) {
+                        HtmlReleaseStep.CLEAR_FOCUS -> webView.clearFocus()
                         HtmlReleaseStep.STOP_LOADING -> webView.stopLoading()
-                        HtmlReleaseStep.LOAD_BLANK ->
-                            webView.loadUrl(HtmlTeardownPolicy.QUIESCE_URL)
                         HtmlReleaseStep.PAUSE -> webView.onPause()
-                        HtmlReleaseStep.DETACH_FROM_PARENT ->
-                            (webView.parent as? ViewGroup)?.removeView(webView)
-                        HtmlReleaseStep.SWAP_CLIENT ->
-                            webView.webViewClient = WebViewClient()
                         HtmlReleaseStep.CLEAR_DOWNLOAD_LISTENER ->
                             webView.setDownloadListener(null)
                         HtmlReleaseStep.DESTROY -> webView.destroy()

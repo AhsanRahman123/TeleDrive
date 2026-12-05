@@ -301,7 +301,24 @@ object HtmlWebViewPolicy {
     const val MEDIA_PLAYBACK_REQUIRES_USER_GESTURE = true
     const val LOAD_WITH_OVERVIEW_MODE = true
     const val USE_WIDE_VIEW_PORT = true
-    const val SUPPORT_ZOOM = false
+
+    /**
+     * vc210 item 3 (zoom cut-off): zoom support is ON. Until vc209 the only
+     * zoom was `textZoom` from the shared +/− pill; at 300% a page whose
+     * layout is wider than the screen (fixed-width tables/code, a wide
+     * viewport meta) reflows its text but the wide parts sit off the right
+     * edge with no way to reach them, because a WebView with zoom support
+     * off never offers pinch/double-tap zoom or zoomed panning. With
+     * support on, the built-in controls enabled and their on-screen
+     * buttons hidden ([DISPLAY_ZOOM_CONTROLS] false — the +/− pill is the
+     * visible zoom UI), the user can pinch out to fit the whole width,
+     * pinch in, and pan to every part of the zoomed page in both axes.
+     * The pill is untouched: it still sets `textZoom` via
+     * [textZoomPercentForScale] from the same persisted scale.
+     */
+    const val SUPPORT_ZOOM = true
+    const val BUILT_IN_ZOOM_CONTROLS = true
+    const val DISPLAY_ZOOM_CONTROLS = false
 }
 
 /**
@@ -372,10 +389,26 @@ object HtmlLinkRouting {
  * render this viewer in a SOFTWARE layer, which bounds the raster to one
  * view-sized bitmap instead of a tile grid over the whole page. Scrolling
  * a dense page gets slower; the app staying alive is the priority.
+ *
+ * vc210 item 2 — that inference is now REFUTED for the crashes that
+ * followed, and the software layer is removed. Every death in the vc209
+ * log (2026-12-05 20:28–20:30 ×4 on vc208, 23:33:39 on vc209 WITH the
+ * software layer already active) is the same Java exception —
+ * `IllegalStateException: LayoutNode should be attached to an owner` on
+ * the main thread inside `View.draw`/`dispatchDraw` through Compose
+ * AndroidView-interop frames — not a native/GPU death, so GPU tile
+ * memory did not cause them and the software layer could not prevent
+ * them. What it provably did do is make the viewer "very laggy, very
+ * slow, very unresponsive" (user report on vc209): a software layer
+ * re-rasters a whole view-sized bitmap on the CPU per scroll frame.
+ * With the interop lifecycle fixed at its cause (see
+ * [HtmlTeardownPolicy] / [HtmlInteropPolicy]) the WebView returns to
+ * the default HARDWARE layer — GPU-composited scrolling, stable AND
+ * fast; no code or log evidence remains against hardware raster.
  */
 object HtmlRenderPolicy {
     /** Render the preview WebView in a software layer (see above). */
-    const val SOFTWARE_LAYER = true
+    const val SOFTWARE_LAYER = false
 
     /**
      * How many times a dead renderer is replaced by a fresh WebView in
@@ -413,76 +446,123 @@ object HtmlSelectionPolicy {
  * The percent range below is exactly that clamp expressed in percent
  * (0.7× → 70, 3.0× → 300); an out-of-range scale (a stale persisted value)
  * is coerced to the same ends the buttons stop at. Pure, so host tests pin
- * the mapping (TextPreviewsTest). Pinch zoom stays OFF — this only sets the
- * page's initial text size, it does not touch [HtmlWebViewPolicy.SUPPORT_ZOOM].
+ * the mapping (TextPreviewsTest). vc210: this still only sets the page's
+ * text size from the pill; pinch zoom is a separate reachability aid on
+ * top of it ([HtmlWebViewPolicy.SUPPORT_ZOOM]) and never writes this
+ * scale, so buttons and pinch cannot disagree about the persisted value.
  */
 fun textZoomPercentForScale(scale: Float): Int =
     (scale * 100).roundToInt().coerceIn(70, 300)
 
 /**
- * vc189 Note 21: one step of the WebView teardown the Android `HtmlPreview`
- * runs when its composable leaves composition, as pure data so host tests can
- * pin the ORDER (the Android application of the steps is not host-testable —
- * the same reason [HtmlWebViewPolicy] is pinned as values).
- *
- * Since vc188 Note 14 every in-zip HTML switch destroys the old WebView
- * (`key(entryIndex)`), and the vc188 teardown was a bare synchronous
- * `destroy()` with the client swapped to a bare `WebViewClient()` FIRST —
- * whose default `onRenderProcessGone` returns false, which crashes the whole
- * app if the renderer dies in that window, and which meets a renderer still
- * busy with the page's scripts/storage/compositor work after the user has
- * interacted with the page (the field crash: tick a checkbox, then switch).
+ * vc210 (rewritten from vc189 Note 21): one step of the WebView teardown
+ * the Android `HtmlPreview` runs when its composable leaves composition,
+ * as pure data so host tests can pin the ORDER (the Android application
+ * of the steps is not host-testable — the same reason
+ * [HtmlWebViewPolicy] is pinned as values). See [HtmlTeardownPolicy] for
+ * why the vc189 sequence (blank load, manual detach, client swap) is
+ * gone: it started work and rearranged the view hierarchy in the middle
+ * of the pager's disposal, which is the vc208/vc209 crash class.
  */
 enum class HtmlReleaseStep {
+    /**
+     * vc210: surrender input focus FIRST. The field repro needs the page
+     * to have been interacted with (a tap gives the WebView focus and
+     * starts its internal focus/selection/IME state); view-only visits
+     * never crash. A still-focused WebView keeps focus-driven layout and
+     * draw work aimed at the interop LayoutNode while Compose detaches
+     * that node for the page switch.
+     */
+    CLEAR_FOCUS,
+
     /** Stop any load in flight before anything else touches the view. */
     STOP_LOADING,
 
     /**
-     * Load a blank page while the REAL client is still installed: ends the
-     * document's scripts, timers and pending DOM work, gives the storage
-     * layer a clean page to flush against, and a renderer death during this
-     * quiesce is still handled by the real client's `onRenderProcessGone`.
+     * Halt JS execution and rendering callbacks on the CURRENT document.
+     * This replaces the vc189 blank load (see [HtmlTeardownPolicy]):
+     * pausing starts no new work, a load does.
      */
-    LOAD_BLANK,
-
-    /** Halt JS execution and rendering callbacks on the now-blank view. */
     PAUSE,
-
-    /** Detach from the parent so `destroy()` meets a detached view. */
-    DETACH_FROM_PARENT,
-
-    /**
-     * Only once the page is blank and paused may the client be swapped for
-     * the bare one whose unhandled renderer-gone would crash the app — by
-     * now no renderer work remains to die noisily.
-     */
-    SWAP_CLIENT,
 
     /** Null the download listener so no tap path outlives the view. */
     CLEAR_DOWNLOAD_LISTENER,
 
-    /** Destroy last, on a quiescent, detached view. */
+    /** Destroy last, on a focus-free, stopped, paused view. */
     DESTROY
 }
 
 /**
- * vc189 Note 21: the quiesce-then-destroy teardown contract for `HtmlPreview`,
- * plus the ghost-flicker repaint contract. See [HtmlReleaseStep].
+ * vc210: the teardown contract for `HtmlPreview`, rewritten at the cause
+ * of the vc208/vc209 `LayoutNode should be attached to an owner` deaths.
+ *
+ * What the log PROVES (vc209 log, five identical crashes — 2026-12-05
+ * 20:28–20:30 ×4 and 23:33:39): a Java `IllegalStateException` from a
+ * Compose LayoutNode owner check, on the main thread, inside
+ * `View.draw`/`ViewGroup.dispatchDraw` recursion through
+ * AndroidView-interop frames (`AndroidComposeView` → interop holder →
+ * LayoutNode draw), i.e. a Compose node was DRAWN after it had been
+ * detached from its owner. It is not a renderer-process death (that path
+ * is handled and returns true), not a native crash, and not GPU memory.
+ *
+ * What the code shows the vc189 release did wrong for exactly that
+ * signature (the mechanism linking them is INFERENCE, labelled as such):
+ * `onRelease` ran DURING the pager's disposal of the page, while the
+ * interop holder was detaching the WebView's LayoutNode, and it
+ * (a) started a NEW navigation — `loadUrl("about:blank")` — whose
+ *     page-started/layout/invalidate work is posted into the very next
+ *     draw traversal, which can then reach the already-detached node;
+ * (b) manually removed the view from its parent, second-guessing the
+ *     AndroidView holder that owns that parentage and tracks it for
+ *     measure/layout/draw of the interop node; and
+ * (c) never cleared focus, though the repro requires interaction
+ *     (focus) and a focused view keeps requesting traversals.
+ * The vc210 release therefore starts NOTHING and removes NOTHING: it
+ * clears focus, stops loads, pauses the current document, clears the
+ * download listener, and destroys — with the REAL WebViewClient still
+ * installed through `destroy()` (no client swap: no new load is started
+ * during release, so the vc188 swap-first crash window does not reopen,
+ * and any late renderer death is still handled by the real client's
+ * `onRenderProcessGone`, which returns true).
  */
 object HtmlTeardownPolicy {
-    /** The blank page loaded to quiesce the document before destroy. */
-    const val QUIESCE_URL = "about:blank"
-
     /** The exact release sequence `HtmlPreview.onRelease` executes, in order. */
     val RELEASE_STEPS: List<HtmlReleaseStep> = listOf(
+        HtmlReleaseStep.CLEAR_FOCUS,
         HtmlReleaseStep.STOP_LOADING,
-        HtmlReleaseStep.LOAD_BLANK,
         HtmlReleaseStep.PAUSE,
-        HtmlReleaseStep.DETACH_FROM_PARENT,
-        HtmlReleaseStep.SWAP_CLIENT,
         HtmlReleaseStep.CLEAR_DOWNLOAD_LISTENER,
         HtmlReleaseStep.DESTROY
     )
+}
+
+/**
+ * vc210: the AndroidView-interop discipline around the HTML WebView, as
+ * pure values so host tests can pin them (the Android application is not
+ * host-testable). Both rules exist because WebViewClient callbacks and
+ * Compose `update` can fire while a draw/layout traversal or a disposal
+ * is in flight — the crash signature above is a node drawn after detach:
+ *
+ * - [DEFER_CALLBACK_STATE_CHANGES]: a client callback
+ *   (`onRenderProcessGone`) must not write Compose snapshot state
+ *   synchronously — that schedules a recomposition that can dispose the
+ *   AndroidView in the middle of the traversal that delivered the
+ *   callback. The state change is posted to the view's message queue
+ *   instead, so it lands after the current traversal completes; on a
+ *   view that has already been detached the posted action simply never
+ *   runs, which is also correct (its composition is gone).
+ * - [UPDATE_REQUIRES_ATTACHED_VIEW]: `update` must not load a document
+ *   into, or re-zoom, a WebView that is not attached to a window — a
+ *   load started on a detaching view posts the same layout/draw work
+ *   into a traversal of a node that may already be detached.
+ * - [UPDATE_SKIPS_UNCHANGED_TEXT_ZOOM]: re-assigning the same textZoom
+ *   on every recomposition forces a WebView layout pass each time;
+ *   `update` compares first and only writes on a real change.
+ */
+object HtmlInteropPolicy {
+    const val DEFER_CALLBACK_STATE_CHANGES = true
+    const val UPDATE_REQUIRES_ATTACHED_VIEW = true
+    const val UPDATE_SKIPS_UNCHANGED_TEXT_ZOOM = true
 }
 
 /**

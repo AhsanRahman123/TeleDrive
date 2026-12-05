@@ -183,12 +183,37 @@ class TextPreviewsTest {
         }
     }
 
-    // ---- vc209 item 1a: render policy — software layer + bounded renderer recreation ----
+    // ---- vc210 item 2: render policy — hardware layer restored + bounded renderer recreation ----
 
     @Test
-    fun htmlRenderPolicyBoundsRasterAndRendererRecreation() {
-        assertTrue(HtmlRenderPolicy.SOFTWARE_LAYER)
+    fun htmlRenderPolicyUsesHardwareLayerAndBoundsRendererRecreation() {
+        // vc209's SOFTWARE_LAYER=true is refuted by the vc209 log: every
+        // death is the Compose LayoutNode-owner exception, not GPU raster,
+        // and the software layer both failed to prevent the 23:33 crash
+        // and caused the reported lag. Hardware is the pinned state.
+        assertFalse(HtmlRenderPolicy.SOFTWARE_LAYER)
         assertEquals(1, HtmlRenderPolicy.MAX_RENDERER_RECREATIONS)
+    }
+
+    // ---- vc210 item 3: zoom reachability — built-in zoom on, buttons hidden, pill untouched ----
+
+    @Test
+    fun htmlZoomPolicyEnablesPinchZoomWithHiddenButtons() {
+        assertTrue(HtmlWebViewPolicy.SUPPORT_ZOOM)
+        assertTrue(HtmlWebViewPolicy.BUILT_IN_ZOOM_CONTROLS)
+        assertFalse(HtmlWebViewPolicy.DISPLAY_ZOOM_CONTROLS)
+        // Reachability needs the wide-viewport pair the zoom works over.
+        assertTrue(HtmlWebViewPolicy.LOAD_WITH_OVERVIEW_MODE)
+        assertTrue(HtmlWebViewPolicy.USE_WIDE_VIEW_PORT)
+    }
+
+    // ---- vc210 item 1: interop discipline — deferred callbacks, attached-only update ----
+
+    @Test
+    fun htmlInteropPolicyDefersCallbacksAndGuardsUpdate() {
+        assertTrue(HtmlInteropPolicy.DEFER_CALLBACK_STATE_CHANGES)
+        assertTrue(HtmlInteropPolicy.UPDATE_REQUIRES_ATTACHED_VIEW)
+        assertTrue(HtmlInteropPolicy.UPDATE_SKIPS_UNCHANGED_TEXT_ZOOM)
     }
 
     // ---- vc209 item 6b: selection contract — long-press reaches the WebView unconsumed ----
@@ -278,17 +303,15 @@ class TextPreviewsTest {
         assertEquals(86, textZoomPercentForScale(0.864f))
     }
 
-    // ---- vc189 Note 21: quiesce-then-destroy teardown order ----
+    // ---- vc210: start-nothing, remove-nothing teardown order ----
 
     @Test
-    fun htmlReleaseStepsAreTheExactQuiesceThenDestroySequence() {
+    fun htmlReleaseStepsAreTheExactVc210Sequence() {
         assertEquals(
             listOf(
+                HtmlReleaseStep.CLEAR_FOCUS,
                 HtmlReleaseStep.STOP_LOADING,
-                HtmlReleaseStep.LOAD_BLANK,
                 HtmlReleaseStep.PAUSE,
-                HtmlReleaseStep.DETACH_FROM_PARENT,
-                HtmlReleaseStep.SWAP_CLIENT,
                 HtmlReleaseStep.CLEAR_DOWNLOAD_LISTENER,
                 HtmlReleaseStep.DESTROY
             ),
@@ -297,21 +320,12 @@ class TextPreviewsTest {
     }
 
     @Test
-    fun htmlReleaseQuiescesBeforeTheBareClientIsInstalled() {
+    fun htmlReleaseClearsFocusFirstAndDestroysLastAndOnce() {
         val steps = HtmlTeardownPolicy.RELEASE_STEPS
-        // The blank load and the pause must land while the REAL client (the
-        // one whose onRenderProcessGone returns true) is still installed:
-        // swapping the bare client in first re-opens the vc188 crash window.
-        assertTrue(steps.indexOf(HtmlReleaseStep.LOAD_BLANK) < steps.indexOf(HtmlReleaseStep.SWAP_CLIENT))
-        assertTrue(steps.indexOf(HtmlReleaseStep.PAUSE) < steps.indexOf(HtmlReleaseStep.SWAP_CLIENT))
-        assertTrue(steps.indexOf(HtmlReleaseStep.STOP_LOADING) < steps.indexOf(HtmlReleaseStep.LOAD_BLANK))
-    }
-
-    @Test
-    fun htmlReleaseDetachesAndSwapsBeforeDestroyWhichIsLastAndUnique() {
-        val steps = HtmlTeardownPolicy.RELEASE_STEPS
-        assertTrue(steps.indexOf(HtmlReleaseStep.DETACH_FROM_PARENT) < steps.indexOf(HtmlReleaseStep.DESTROY))
-        assertTrue(steps.indexOf(HtmlReleaseStep.SWAP_CLIENT) < steps.indexOf(HtmlReleaseStep.DESTROY))
+        // The field repro requires interaction (focus): focus is the first
+        // thing surrendered, before any stop/pause work.
+        assertEquals(HtmlReleaseStep.CLEAR_FOCUS, steps.first())
+        assertTrue(steps.indexOf(HtmlReleaseStep.STOP_LOADING) < steps.indexOf(HtmlReleaseStep.PAUSE))
         assertTrue(steps.indexOf(HtmlReleaseStep.CLEAR_DOWNLOAD_LISTENER) < steps.indexOf(HtmlReleaseStep.DESTROY))
         assertEquals(HtmlReleaseStep.DESTROY, steps.last())
         assertEquals("destroy must run exactly once", 1, steps.count { it == HtmlReleaseStep.DESTROY })
@@ -319,10 +333,16 @@ class TextPreviewsTest {
     }
 
     @Test
-    fun htmlQuiesceUrlIsTheBlankPageTheSubresourcePolicyAlreadyAllows() {
-        assertEquals("about:blank", HtmlTeardownPolicy.QUIESCE_URL)
-        assertTrue(htmlSubresourceAllowed(HtmlTeardownPolicy.QUIESCE_URL))
-        assertTrue(htmlNavigationAllowed(HtmlTeardownPolicy.QUIESCE_URL))
+    fun htmlReleaseStartsNoLoadAndRemovesNothing() {
+        // The vc189 steps that started a navigation (LOAD_BLANK), rearranged
+        // the holder's hierarchy (DETACH_FROM_PARENT) or swapped the client
+        // (SWAP_CLIENT) no longer exist in the step vocabulary at all — a
+        // regression that re-adds one fails compilation here, not just an
+        // assertion, because the enum entries themselves are gone.
+        val names = HtmlReleaseStep.entries.map { it.name }
+        assertFalse(names.contains("LOAD_BLANK"))
+        assertFalse(names.contains("DETACH_FROM_PARENT"))
+        assertFalse(names.contains("SWAP_CLIENT"))
     }
 
     // ---- vc189 Note 21: ghost-flicker repaint contract ----
