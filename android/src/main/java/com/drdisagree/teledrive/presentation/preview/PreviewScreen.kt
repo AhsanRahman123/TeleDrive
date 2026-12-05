@@ -593,8 +593,14 @@ fun PreviewScreen(
             // type keeps its chrome (and so its arrows) on screen, and PiP
             // hides both. Composed only while visible (ViewerSideArrows),
             // so a hidden arrow can never eat a zoom or pan gesture.
+            // vc209 ITEM 3: page-kind gate — when the settled page is an
+            // archive landing/folder LIST (PreviewContent.Archive) no file
+            // is open in a viewer, so the arrows are not composed there at
+            // all (they overlapped the list's tappable rows, vc208 field
+            // test §4.1); the TopAppBar pair below stays on those pages —
+            // it is Drive navigation. Viewer pages are unchanged.
             ViewerSideArrows(
-                visible = chromeShown,
+                visible = sideArrowsVisible(sideArrowsPageKind(settledContent), chromeShown),
                 hasPrevious = viewerHasPreviousFile(pagerState.currentPage),
                 hasNext = viewerHasNextFile(pagerState.currentPage, state.files.size),
                 onPrevious = { stepViewerPage(-1) },
@@ -1754,8 +1760,17 @@ private fun ArchiveEntryPreviewOverlay(
         // composed while it is settled, and because they are small edge
         // targets composed only while visible, they never consume the
         // PDF page's own pan/pinch gestures.
+        // vc209 ITEM 3: this overlay exists only while an entry preview
+        // is open (the call site gates on state.archivePreview != null),
+        // so its page kind is ARCHIVE_ENTRY — a file IS open here, and the
+        // arrows keep the vc208 rule. The archive landing/folder-list
+        // pages live in the Files pager underneath, never in this
+        // overlay, and are gated there (sideArrowsPageKind).
         ViewerSideArrows(
-            visible = archiveOverlayHeaderVisible(preview, overlayControlsVisible),
+            visible = sideArrowsVisible(
+                SideArrowsPageKind.ARCHIVE_ENTRY,
+                archiveOverlayHeaderVisible(preview, overlayControlsVisible)
+            ),
             hasPrevious = viewerHasPreviousFile(pagerPosition),
             hasNext = viewerHasNextFile(pagerPosition, pagerCount),
             onPrevious = {
@@ -1832,7 +1847,20 @@ private fun ArchiveEntryPreviewOverlay(
                 // same linear sequence as the counter under the name, same
                 // end behaviour (disabled, no wrap), stepping through the
                 // same onPageSelected path a settled swipe uses.
-                if (pagerCount > 1) {
+                // vc209 ITEM 3: on entry pages this pair duplicates the
+                // edge pair exactly (same sequence, same step path), and
+                // the screen showed both at once (vc208 field test §4.1).
+                // Pranto's chosen pair is the edge-centred one, so the
+                // header pair is suppressed whenever the edge arrows are
+                // active (archiveHeaderStepPairVisible); it returns only
+                // if the edge arrows ever become inactive on an entry
+                // page. Archive LIST pages are unaffected — this header
+                // exists only over an open entry, and the Files top bar's
+                // pair there is Drive navigation and stays.
+                if (pagerCount > 1 && archiveHeaderStepPairVisible(
+                        preview, overlayControlsVisible, pagerPosition, pagerCount
+                    )
+                ) {
                     IconButton(
                         onClick = {
                             viewerStepTarget(pagerPosition, pagerCount, -1)

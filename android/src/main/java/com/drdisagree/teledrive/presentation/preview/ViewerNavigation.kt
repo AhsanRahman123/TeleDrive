@@ -111,6 +111,76 @@ fun archivePagerUserScrollEnabled(preview: ArchiveEntryPreview): Boolean =
 fun sideArrowsVisible(controlsVisible: Boolean): Boolean = controlsVisible
 
 /**
+ * vc209 ITEM 3 — which kind of page the side arrows would be composed
+ * over. vc208 composed them over EVERY pager page, so they also landed on
+ * archive landing and folder-LIST pages, where no file is open and the
+ * arrows sat on top of tappable rows (Pranto's vc208 field test, video
+ * forensics §4.1). The arrows are file steppers: they may exist only
+ * where a file is actually open in a viewer.
+ */
+enum class SideArrowsPageKind {
+    /** A file open in the Files pager (image, text, PDF, media, …). */
+    FILE_VIEWER,
+
+    /** An archive ENTRY open in the in-zip overlay — a file is open. */
+    ARCHIVE_ENTRY,
+
+    /** An archive landing / folder-list page — no file is open. */
+    ARCHIVE_LIST
+}
+
+/**
+ * vc209 ITEM 3 — the page-kind gate on [sideArrowsVisible]: an
+ * [SideArrowsPageKind.ARCHIVE_LIST] page never gets side arrows, whatever
+ * the chrome state says; viewer pages (a Files file page, an archive
+ * entry page) keep the vc208 rule unchanged — the arrows ARE the surface's
+ * chrome visibility.
+ */
+fun sideArrowsVisible(pageKind: SideArrowsPageKind, controlsVisible: Boolean): Boolean =
+    pageKind != SideArrowsPageKind.ARCHIVE_LIST && sideArrowsVisible(controlsVisible)
+
+/**
+ * vc209 ITEM 3 — the Files pager's page kind for a settled page, from the
+ * same resolved [PreviewContent] the pager's own page composable branches
+ * on: only [PreviewContent.Archive] renders a list instead of a viewer,
+ * so only it maps to [SideArrowsPageKind.ARCHIVE_LIST]. Every other
+ * content — including still-[PreviewContent.Loading], whose file IS open
+ * and resolving — is a viewer page and keeps its arrows.
+ */
+fun sideArrowsPageKind(content: PreviewContent): SideArrowsPageKind =
+    if (content is PreviewContent.Archive) SideArrowsPageKind.ARCHIVE_LIST
+    else SideArrowsPageKind.FILE_VIEWER
+
+/**
+ * vc209 ITEM 3 — whether the in-zip overlay's HEADER Previous/Next pair
+ * renders. On an entry page the header pair and the edge pair step the
+ * exact same sequence through the exact same path, so the screen showed
+ * two pairs at once (forensics §4.1). Pranto's chosen pair is the
+ * edge-centred one (reachable; the header pair was "very hard to reach
+ * and control"), so the header pair is suppressed exactly when the edge
+ * arrows are active: the header's own visibility rule holds for this
+ * entry AND at least one edge step exists — the same two conditions
+ * ViewerSideArrows itself composes on. Where the edge arrows are NOT
+ * active this returns true and the header pair keeps its old behaviour
+ * (the call site additionally keeps its pagerCount > 1 gate, so a
+ * single-entry archive still shows no pair at all). On archive LIST
+ * pages nothing here applies: there is no overlay, and the Files top
+ * bar's pair there is Drive navigation and stays.
+ */
+fun archiveHeaderStepPairVisible(
+    preview: ArchiveEntryPreview,
+    overlayControlsVisible: Boolean,
+    pagerPosition: Int,
+    pagerCount: Int
+): Boolean {
+    val edgeArrowsActive = sideArrowsVisible(
+        SideArrowsPageKind.ARCHIVE_ENTRY,
+        archiveOverlayHeaderVisible(preview, overlayControlsVisible)
+    ) && (viewerHasPreviousFile(pagerPosition) || viewerHasNextFile(pagerPosition, pagerCount))
+    return !edgeArrowsActive
+}
+
+/**
  * A7 (text viewers) — the scale a pinch settles into when the gesture ends.
  * During the gesture only a transient graphicsLayer transform changes (see
  * PreviewPage), so no text is re-measured per frame; on release the gesture's

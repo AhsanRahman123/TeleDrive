@@ -10,12 +10,16 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
@@ -45,6 +49,27 @@ import org.jetbrains.compose.resources.stringResource
  *    does the same), and when neither side has a file (a single-file
  *    sequence) nothing is composed at all, like the header pair being
  *    omitted for one file.
+ *
+ * Hitbox (vc209 ITEM 3): the tap target is exactly the visible 40dp
+ * circle — harm reduction inside Pranto's spec (edge-centred, ~40dp,
+ * tap-to-show/hide with the chrome), not a redesign. In the HTML viewer
+ * the arrows float over real page links, so every tappable pixel beyond
+ * the drawn circle is a link tap stolen (vc208 field test §4.2: the <
+ * arrow covered the "G" of a "Google Play ↗" link). Audited sources of
+ * beyond-circle target, and their removal:
+ *  - The button's layout bounds are a 40dp SQUARE; the corners outside
+ *    the circle were tappable even though nothing is drawn there. The
+ *    button is now clipped to CircleShape ahead of its clickable, so a
+ *    tap in a corner falls through to the content beneath.
+ *  - Material 3's IconButton asks for a 48dp minimum interactive
+ *    component size; the old chain was held at 40dp only because the
+ *    Surface's tight size(40.dp) coerced it back down. The minimum is
+ *    now switched off explicitly (LocalMinimumInteractiveComponentSize
+ *    = Dp.Unspecified), so 40dp is exact by construction.
+ *  - Nothing else reaches for touches: the outer fillMaxSize Box carries
+ *    no pointer input (it only positions the two buttons), and the
+ *    space.sm padding sits OUTSIDE each button's bounds — it positions
+ *    the circle 8dp off the edge and holds no target of its own.
  *
  * The caller supplies [modifier] for placement inside its stage Box; the
  * arrows fill that stage so the two circles can anchor to its left/right
@@ -99,19 +124,27 @@ private fun ViewerSideArrowButton(
     enabled: Boolean,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 4.dp,
-        modifier = modifier.size(40.dp)
-    ) {
-        IconButton(
-            onClick = onClick,
-            enabled = enabled,
-            modifier = Modifier.size(40.dp)
+    // vc209 ITEM 3: exact-40dp hitbox (see the file KDoc). M3's 48dp
+    // minimum interactive size is opted out for this button only, and
+    // the button is clipped to its circle before its clickable so the
+    // square bounds' corners take no taps.
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 4.dp,
+            modifier = modifier.size(40.dp)
         ) {
-            Icon(icon, contentDescription = contentDescription)
+            IconButton(
+                onClick = onClick,
+                enabled = enabled,
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+            ) {
+                Icon(icon, contentDescription = contentDescription)
+            }
         }
     }
 }

@@ -1888,7 +1888,14 @@ private fun FilesContent(
         // element, whether or not the inset local resolved.
         contentPadding = padding.add(
             horizontal = 12.dp,
-            top = 12.dp,
+            // vc209 ITEM 9: the scroll edge pill (DesktopScrollEdgeControls
+            // at the call site below) is anchored TopEnd over this list —
+            // vc208's F2 cleared the BOTTOM floating stack but missed this
+            // top one, so the first row rested under the pill and the pill
+            // sat on its filename text (Pranto's vc208 screenshot). The
+            // named top clearance below is measured from the pill's own
+            // footprint in code; see FILES_SCROLL_PILL_TOP_CLEARANCE.
+            top = FILES_SCROLL_PILL_TOP_CLEARANCE,
             bottom = FILES_FLOATING_LAYER_CLEARANCE
         ),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2148,6 +2155,22 @@ private const val FAB_SCROLL_THRESHOLD = 6f
  * clears it (and the 88 dp nav pill and the FAB above it) with air to spare.
  */
 private val FILES_FLOATING_LAYER_CLEARANCE = 160.dp
+
+/**
+ * vc209 ITEM 9: top content padding for the Files list so its first row
+ * rests fully clear of the scroll edge pill. The pill
+ * (DesktopScrollEdgeControls) is anchored Alignment.TopEnd over the list
+ * with padding(top = 8.dp, end = 14.dp); its footprint, measured from
+ * ScrollEdgeControlRow's code, is two default Material 3 IconButtons side
+ * by side at Arrangement.spacedBy(0.dp) — 48 dp tall (96 dp wide). Its
+ * bottom edge therefore floats 8 + 48 = 56 dp below the list's top edge;
+ * 64 dp clears it with the same 8 dp of air the pill's own top offset
+ * uses. (The pill is NOT bottom-anchored, so F2's bottom clearance could
+ * never cover it — this is the top-extreme twin of that fix: like bottom
+ * content padding, top content padding guarantees clearance at the
+ * list's resting top position.) The pill itself is not moved or resized.
+ */
+private val FILES_SCROLL_PILL_TOP_CLEARANCE = 64.dp
 
 
 /** Draws over the item, since both item shapes paint their own background. */
