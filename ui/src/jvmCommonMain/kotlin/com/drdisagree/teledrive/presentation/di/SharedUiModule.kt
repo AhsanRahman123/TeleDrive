@@ -49,7 +49,16 @@ val sharedUiModule = module {
     // (vc193 field crash on any file press). Koin verify() does not model
     // List constructor parameters, which is why CI stayed green vc191–193;
     // KoinGraphConstructionTest now constructs the graph at runtime.
-    single<List<OnlineLyricsSource>> { listOf(get<OnlineLyricsSource>()) }
+    // vc209 (vc208 Note 4): multiple online sources with fallback — the
+    // lookup tries them in this order until one returns a match:
+    // LRCLIB, then NetEase, then KuGou (all keyless, all synced).
+    single<List<OnlineLyricsSource>> {
+        listOf(
+            get<OnlineLyricsSource>(),
+            com.drdisagree.teledrive.core.media.NetEaseSource(),
+            com.drdisagree.teledrive.core.media.KuGouSource()
+        )
+    }
     singleOf(::OnlineLyricsLookup)
     singleOf(::FileClipboard)
     viewModelOf(::AppViewModel)

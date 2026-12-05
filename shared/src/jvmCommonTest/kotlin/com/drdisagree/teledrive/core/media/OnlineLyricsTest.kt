@@ -360,6 +360,227 @@ class OnlineLyricsTest {
         )
     }
 
+    // ---- vc209: NetEase fixtures (shapes recorded live 2026-12-05) ----
+
+    private val netEaseSearchJson = """
+        {
+          "result": {
+            "songs": [
+              {
+                "id": 17177324,
+                "name": "Yellow",
+                "ar": [{"id": 11127, "name": "Coldplay"}],
+                "al": {"id": 146376, "name": "Parachutes"},
+                "dt": 266773
+              },
+              {
+                "id": 999,
+                "name": "Yellow (Live)",
+                "artists": [{"id": 11127, "name": "Coldplay"}],
+                "dt": 341000
+              }
+            ],
+            "songCount": 2
+          },
+          "code": 200
+        }
+    """.trimIndent()
+
+    private val netEaseLyricJson = """
+        {
+          "lrc": {
+            "version": 81,
+            "lyric": "[00:00.000] Look at the stars\n[00:05.500] Look how they shine for you"
+          },
+          "code": 200
+        }
+    """.trimIndent()
+
+    @Test
+    fun netEaseSearchParsesHitsWithIdArtistAndDuration() {
+        val hits = NetEaseLyricsParser.parseSearchResponse(netEaseSearchJson)
+        assertEquals(2, hits.size)
+        assertEquals(17177324L, hits[0].id)
+        assertEquals("Yellow", hits[0].name)
+        assertEquals("Coldplay", hits[0].artistName)
+        assertEquals(266.773, hits[0].durationSeconds!!, 0.001)
+        // legacy `artists` key is accepted too
+        assertEquals("Coldplay", hits[1].artistName)
+        assertEquals(341.0, hits[1].durationSeconds!!, 0.001)
+    }
+
+    @Test
+    fun netEaseLyricParsesTimestampedLrc() {
+        val lyric = NetEaseLyricsParser.parseLyricResponse(netEaseLyricJson)!!
+        val content = LyricsContent.fromText(lyric)!!
+        assertTrue(content.synced)
+        assertEquals(5500L, content.lines[1].timeMs)
+        assertTrue(NetEaseLyricsParser.parseSearchResponse("not json").isEmpty())
+        assertNull(NetEaseLyricsParser.parseLyricResponse("{}"))
+        assertNull(NetEaseLyricsParser.parseLyricResponse("{\"lrc\":{\"lyric\":\"  \"}}"))
+    }
+
+    @Test
+    fun netEaseSourceSearchesThenFetchesLyricWithReferer() = runBlocking {
+        val requested = mutableListOf<Pair<String, Map<String, String>>>()
+        val fetcher = object : LyricsHttpFetcher {
+            override suspend fun get(url: String): String? = get(url, emptyMap())
+            override suspend fun get(url: String, headers: Map<String, String>): String? {
+                requested += url to headers
+                return when {
+                    url.contains("/api/cloudsearch/pc") -> netEaseSearchJson
+                    url.contains("/api/song/lyric") -> netEaseLyricJson
+                    else -> null
+                }
+            }
+        }
+        val candidates = NetEaseSource(fetcher).search(LyricsQuery("Yellow", "Coldplay", 267))
+        assertTrue(candidates.isNotEmpty())
+        val first = candidates.first()
+        assertEquals("Yellow", first.trackName)
+        assertEquals("Coldplay", first.artistName)
+        assertTrue(first.toContent()!!.synced)
+        assertTrue(requested.first().first.startsWith("https://music.163.com/api/cloudsearch/pc"))
+        assertTrue(requested.any { it.first.contains("/api/song/lyric?id=17177324") })
+        assertTrue(
+            "NetEase requests must carry the web Referer",
+            requested.all { it.second["Referer"] == "https://music.163.com" }
+        )
+        val offline = NetEaseSource(LyricsHttpFetcher { null })
+        assertTrue(offline.search(LyricsQuery("Yellow", "Coldplay")).isEmpty())
+    }
+
+    // ---- vc209: KuGou fixtures (shapes recorded live 2026-12-05) ----
+
+    private val kuGouSearchJson = """
+        {
+          "status": 200,
+          "info": "OK",
+          "candidates": [
+            {
+              "id": "864057453",
+              "accesskey": "3E8EA97AFD1520CE9D1A9B267F35AFA4",
+              "singer": "Coldplay",
+              "song": "Yellow",
+              "duration": 269035
+            }
+          ]
+        }
+    """.trimIndent()
+
+    // content = Base64 of "[ti:Yellow]\n[ar:Coldplay]\n[00:00.00]Look at the
+    // stars\n[00:05.50]Look how they shine for you"
+    private val kuGouDownloadJson = """
+        {
+          "status": 200,
+          "fmt": "lrc",
+          "charset": "utf8",
+          "content": "W3RpOlllbGxvd10KW2FyOkNvbGRwbGF5XQpbMDA6MDAuMDBdTG9vayBhdCB0aGUgc3RhcnMKWzAwOjA1LjUwXUxvb2sgaG93IHRoZXkgc2hpbmUgZm9yIHlvdQ=="
+        }
+    """.trimIndent()
+
+    @Test
+    fun kuGouSearchParsesRefsAndDownloadDecodesBase64Lrc() {
+        val refs = KuGouLyricsParser.parseSearchResponse(kuGouSearchJson)
+        assertEquals(1, refs.size)
+        assertEquals("864057453", refs[0].id)
+        assertEquals("3E8EA97AFD1520CE9D1A9B267F35AFA4", refs[0].accessKey)
+        assertEquals(269.035, refs[0].durationSeconds!!, 0.001)
+        val lrc = KuGouLyricsParser.parseDownloadResponse(kuGouDownloadJson)!!
+        assertTrue(lrc.contains("[00:05.50]Look how they shine for you"))
+        val content = LyricsContent.fromText(lrc)!!
+        assertTrue(content.synced)
+        assertEquals(2, content.lines.size)
+        assertTrue(KuGouLyricsParser.parseSearchResponse("{}").isEmpty())
+        assertNull(KuGouLyricsParser.parseDownloadResponse("{\"content\":\"\"}"))
+        assertNull(KuGouLyricsParser.parseDownloadResponse("not json"))
+    }
+
+    @Test
+    fun kuGouSourceSearchesThenDownloadsLrc() = runBlocking {
+        val requested = mutableListOf<String>()
+        val fetcher = LyricsHttpFetcher { url ->
+            requested += url
+            when {
+                url.contains("/search?") -> kuGouSearchJson
+                url.contains("/download?") -> kuGouDownloadJson
+                else -> null
+            }
+        }
+        val candidates = KuGouSource(fetcher).search(LyricsQuery("Yellow", "Coldplay", 269))
+        assertEquals(1, candidates.size)
+        assertEquals("Yellow", candidates[0].trackName)
+        assertTrue(candidates[0].toContent()!!.synced)
+        assertTrue(requested[0].startsWith("https://lyrics.kugou.com/search"))
+        assertTrue(requested[1].contains("accesskey=3E8EA97AFD1520CE9D1A9B267F35AFA4"))
+        assertTrue(requested[1].contains("fmt=lrc"))
+        val offline = KuGouSource(LyricsHttpFetcher { null })
+        assertTrue(offline.search(LyricsQuery("Yellow", "Coldplay")).isEmpty())
+    }
+
+    // ---- vc209: multi-source fallback (vc208 Note 4) ----
+
+    @Test
+    fun lookupFallsBackToSecondSourceAndLabelsIt() = runBlocking {
+        val first = FakeSource(label = "LRCLIB") { emptyList() }
+        val second = FakeSource(label = "NetEase") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val outcome = OnlineLyricsLookup(
+            InMemoryOnlineLyricsCache(), listOf(first, second)
+        ).lookup(LyricsQuery("Yellow", "Coldplay", 270))
+        val found = outcome as OnlineLyricsOutcome.Found
+        assertEquals("the winning source's label is carried for the UI", "NetEase", found.sourceLabel)
+        assertTrue(found.content.synced)
+        assertEquals(1, first.calls)
+        assertEquals(1, second.calls)
+    }
+
+    @Test
+    fun lookupFallsBackWhenFirstSourceErrors() = runBlocking {
+        val first = FakeSource(label = "LRCLIB") { throw IllegalStateException("planted: offline") }
+        val second = FakeSource(label = "KuGou") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val outcome = OnlineLyricsLookup(
+            InMemoryOnlineLyricsCache(), listOf(first, second)
+        ).lookup(LyricsQuery("Yellow", "Coldplay", 270))
+        val found = outcome as OnlineLyricsOutcome.Found
+        assertEquals("KuGou", found.sourceLabel)
+    }
+
+    @Test
+    fun lookupStopsAtFirstHitAndCachesFallbackResult() = runBlocking {
+        val cache = InMemoryOnlineLyricsCache()
+        val first = FakeSource(label = "LRCLIB") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val second = FakeSource(label = "NetEase") {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val lookup = OnlineLyricsLookup(cache, listOf(first, second))
+        val query = LyricsQuery("Yellow", "Coldplay", 270)
+        assertEquals("LRCLIB", (lookup.lookup(query) as OnlineLyricsOutcome.Found).sourceLabel)
+        assertEquals(0, second.calls)
+        // Repeat play: cache hit — neither source is consulted again.
+        assertEquals("LRCLIB", (lookup.lookup(query) as OnlineLyricsOutcome.Found).sourceLabel)
+        assertEquals(1, first.calls)
+        assertEquals(0, second.calls)
+    }
+
+    @Test
+    fun lookupAllSourcesMissSettlesAsHonestNoMatch() = runBlocking {
+        val sources = listOf(
+            FakeSource(label = "LRCLIB") { emptyList() },
+            FakeSource(label = "NetEase") { emptyList() },
+            FakeSource(label = "KuGou") { emptyList() }
+        )
+        val outcome = OnlineLyricsLookup(InMemoryOnlineLyricsCache(), sources)
+            .lookup(LyricsQuery("Nope", "Nobody"))
+        assertEquals(OnlineLyricsOutcome.NoMatch, outcome)
+        assertTrue(sources.all { it.calls == 1 })
+    }
+
     @Test
     fun lrcLibSourceUsesGetThenSearchAndParsesBodies() = runBlocking {
         val requested = mutableListOf<String>()
