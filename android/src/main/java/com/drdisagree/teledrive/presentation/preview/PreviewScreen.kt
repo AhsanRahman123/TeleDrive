@@ -118,9 +118,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.random.Random
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
@@ -2085,7 +2087,7 @@ private fun ArchiveList(
         // scope. (The SELECTION Generate call below keeps its synchronous
         // form: it is one deliberate tap and its toast needs the queued
         // count immediately.)
-        withContext(kotlinx.coroutines.Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             store.generateBatch(
                 file, allThumbnailRefs, ArchiveBatchMode.AUTO, visibleEntryIndices
             )
