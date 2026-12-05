@@ -1170,6 +1170,13 @@ private fun PdfPage(
             // region's copy could paint outside the current page
             // viewport as an offset second copy (the ghost bands
             // in the field frames).
+            // vc209 CI fix: the page size is hoisted into plain
+            // locals BEFORE the nested Box below — inside that
+            // BoxScope lambda the BoxWithConstraintsScope maxWidth/
+            // maxHeight are no longer reachable through the implicit
+            // receiver (DSL scope violation).
+            val pageMaxWidth = maxWidth
+            val pageMaxHeight = maxHeight
             Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
                 val clip = state.region ?: PdfRegionSpec(0f, 0f, 1f, 1f)
                 val landedBounds = state.tiles.values.map { it.bounds }
@@ -1178,11 +1185,11 @@ private fun PdfPage(
                 ).forEach { index ->
                     PdfTileImage(
                         tile = state.previous[index],
-                        maxWidth = maxWidth, maxHeight = maxHeight
+                        maxWidth = pageMaxWidth, maxHeight = pageMaxHeight
                     )
                 }
                 state.tiles.values.forEach { tile ->
-                    PdfTileImage(tile = tile, maxWidth = maxWidth, maxHeight = maxHeight)
+                    PdfTileImage(tile = tile, maxWidth = pageMaxWidth, maxHeight = pageMaxHeight)
                 }
             }
         }
