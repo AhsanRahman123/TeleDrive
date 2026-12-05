@@ -157,6 +157,50 @@ class TextPreviewsTest {
         assertTrue(HtmlWebViewPolicy.MEDIA_PLAYBACK_REQUIRES_USER_GESTURE)
     }
 
+    // ---- vc208: HTML button zoom — shared scale → WebView textZoom percent ----
+
+    @Test
+    fun textZoomPercentMapsTheScaleLinearly() {
+        assertEquals(100, textZoomPercentForScale(1f))
+        assertEquals(125, textZoomPercentForScale(1.25f))
+        assertEquals(200, textZoomPercentForScale(2f))
+        assertEquals(250, textZoomPercentForScale(2.5f))
+    }
+
+    @Test
+    fun textZoomPercentCoversEveryTxtButtonStepValue() {
+        // The exact scales the TXT zoom buttons step through from 1.0
+        // (×1.25 per press in, ÷1.25 per press out, clamped 0.7–3.0):
+        // HTML must land on the same sizes, in percent.
+        assertEquals(70, textZoomPercentForScale(0.7f))
+        assertEquals(80, textZoomPercentForScale(0.8f))
+        assertEquals(100, textZoomPercentForScale(1f))
+        assertEquals(125, textZoomPercentForScale(1.25f))
+        assertEquals(156, textZoomPercentForScale(1.5625f))
+        assertEquals(195, textZoomPercentForScale(1.953125f))
+        assertEquals(244, textZoomPercentForScale(2.4414062f))
+        assertEquals(300, textZoomPercentForScale(3f))
+    }
+
+    @Test
+    fun textZoomPercentClampsAtBothEndsOfTheSharedRange() {
+        // The ends are the TXT clamp itself (0.7× / 3.0×): at the bounds the
+        // percent is exact, and anything beyond — a stale persisted value —
+        // coerces to the same ends instead of escaping the range.
+        assertEquals(70, textZoomPercentForScale(0.7f))
+        assertEquals(300, textZoomPercentForScale(3f))
+        assertEquals(70, textZoomPercentForScale(0.5f))
+        assertEquals(70, textZoomPercentForScale(0f))
+        assertEquals(300, textZoomPercentForScale(4f))
+        assertEquals(300, textZoomPercentForScale(99f))
+    }
+
+    @Test
+    fun textZoomPercentRoundsToTheNearestPercent() {
+        assertEquals(133, textZoomPercentForScale(1.333f))
+        assertEquals(86, textZoomPercentForScale(0.864f))
+    }
+
     // ---- vc189 Note 21: quiesce-then-destroy teardown order ----
 
     @Test

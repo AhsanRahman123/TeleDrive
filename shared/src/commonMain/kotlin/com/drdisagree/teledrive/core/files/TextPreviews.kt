@@ -2,6 +2,7 @@ package com.drdisagree.teledrive.core.files
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlin.math.roundToInt
 
 /**
  * Pure text transforms applied where preview text is produced (normal files in
@@ -302,6 +303,20 @@ object HtmlWebViewPolicy {
     const val USE_WIDE_VIEW_PORT = true
     const val SUPPORT_ZOOM = false
 }
+
+/**
+ * vc208: the WebView `textZoom` percent for the shared text-preview scale —
+ * the same persisted scale the TXT viewer's zoom buttons step (0.7×–3.0×,
+ * clamped by `clampTextPreviewScale` in the ui module's TextZoom.kt), so an
+ * HTML page and a text file set to the same size really are the same size.
+ * The percent range below is exactly that clamp expressed in percent
+ * (0.7× → 70, 3.0× → 300); an out-of-range scale (a stale persisted value)
+ * is coerced to the same ends the buttons stop at. Pure, so host tests pin
+ * the mapping (TextPreviewsTest). Pinch zoom stays OFF — this only sets the
+ * page's initial text size, it does not touch [HtmlWebViewPolicy.SUPPORT_ZOOM].
+ */
+fun textZoomPercentForScale(scale: Float): Int =
+    (scale * 100).roundToInt().coerceIn(70, 300)
 
 /**
  * vc189 Note 21: one step of the WebView teardown the Android `HtmlPreview`
