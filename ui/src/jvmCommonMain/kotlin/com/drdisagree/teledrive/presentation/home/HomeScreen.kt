@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -310,7 +311,14 @@ fun HomeScreen(
             contentPadding = padding.add(
                 horizontal = 16.dp,
                 top = 8.dp,
-                bottom = 24.dp + LocalBottomBarInset.current
+                // vc208 F2: floating-layer clearance. The old 24 dp + the
+                // 88 dp nav-pill inset (112 total) stopped short of the
+                // transfer strip's top edge, which floats 146 dp above the
+                // window bottom (100 lift + 10 margin + 36 bar in
+                // TransferWidgetOverlay), so Home's last section could rest
+                // half under the strip. 64 + 88 = 152 clears the strip, the
+                // pill and the system-bar zone alike.
+                bottom = 64.dp + LocalBottomBarInset.current
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -638,7 +646,27 @@ private fun CategoryTile(
             .clickable(role = Role.Button, onClick = onClick)
             .padding(space.md)
     ) {
-        Icon(imageVector = icon, contentDescription = null, tint = tint)
+        // vc208 F1: fixed-geometry slots, so every card in a row lines up
+        // optically. Before this, the icon sat in its own glyph box (each
+        // glyph's ink sits at a different height/weight in the same 24 dp),
+        // and the detail line existed only when a count did — Downloads has
+        // no count, Documents shows "58 files" — so labels shifted up/down
+        // from card to card and the grid read as crooked even though the
+        // card boxes themselves were straight. The icon now centres in the
+        // same fixed slot on every card, and the detail slot is ALWAYS
+        // composed (empty text when there is no count), so icon, label and
+        // detail baselines are identical across the row.
+        Box(
+            modifier = Modifier.size(CATEGORY_ICON_SLOT),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(CATEGORY_ICON_SIZE)
+            )
+        }
         Spacer(Modifier.height(space.sm))
         Text(
             text = label,
@@ -646,15 +674,14 @@ private fun CategoryTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        if (detail != null) {
-            Text(
-                text = detail,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(
+            text = detail.orEmpty(),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.heightIn(min = CATEGORY_DETAIL_SLOT_MIN_HEIGHT)
+        )
     }
 }
 
@@ -1290,6 +1317,13 @@ private fun backupFreshnessLabel(
 }
 
 private val AVATAR_SIZE = 32.dp
+
+/** vc208 F1: the category tile's fixed icon slot (glyph centred in it) and glyph size. */
+private val CATEGORY_ICON_SLOT = 32.dp
+private val CATEGORY_ICON_SIZE = 24.dp
+
+/** vc208 F1: floor for the always-composed detail slot (bodySmall's line height). */
+private val CATEGORY_DETAIL_SLOT_MIN_HEIGHT = 16.dp
 private const val RECOVERED_VISIBLE_MS = 2_000L
 private val BAR_HEIGHT = 8.dp
 private val BAR_GAP = 3.dp

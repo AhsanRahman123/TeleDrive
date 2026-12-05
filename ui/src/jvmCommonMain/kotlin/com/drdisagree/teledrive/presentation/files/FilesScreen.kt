@@ -1876,7 +1876,21 @@ private fun FilesContent(
             )
             .pinchZoom(onZoomIn = viewModel::zoomIn, onZoomOut = viewModel::zoomOut)
             .then(dragSelect),
-        contentPadding = padding.add(horizontal = 12.dp, top = 12.dp, bottom = 100.dp),
+        // vc208 F2: floating-layer clearance. Four elements float over this
+        // list — the bottom nav pill (88 dp footprint, also carried in the
+        // passed [padding] via LocalBottomBarInset), the + FAB parked above
+        // it, the scroll edge pill at the side, and the transfer strip,
+        // whose top edge floats 146 dp above the window bottom (100 lift +
+        // 10 margin + 36 bar in TransferWidgetOverlay). The old bare
+        // 100 dp extra was not tied to any of them; the named clearance
+        // below clears the tallest of the stack (the strip) on its own, so
+        // the last row can always scroll fully clear of every floating
+        // element, whether or not the inset local resolved.
+        contentPadding = padding.add(
+            horizontal = 12.dp,
+            top = 12.dp,
+            bottom = FILES_FLOATING_LAYER_CLEARANCE
+        ),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -2126,6 +2140,14 @@ fun FolderPickerHost(
 private const val ROOT_KEY = "__root__"
 
 private const val FAB_SCROLL_THRESHOLD = 6f
+
+/**
+ * vc208 F2: bottom content padding added under the Files list so its last
+ * row scrolls clear of the whole floating stack — tallest member is the
+ * transfer strip's top edge at 146 dp above the window bottom; 160 dp
+ * clears it (and the 88 dp nav pill and the FAB above it) with air to spare.
+ */
+private val FILES_FLOATING_LAYER_CLEARANCE = 160.dp
 
 
 /** Draws over the item, since both item shapes paint their own background. */
