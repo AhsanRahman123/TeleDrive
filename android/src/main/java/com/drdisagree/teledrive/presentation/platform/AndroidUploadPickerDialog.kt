@@ -133,6 +133,8 @@ import com.drdisagree.teledrive.resources.common_cancel
 import org.jetbrains.compose.resources.stringResource
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
