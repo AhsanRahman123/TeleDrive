@@ -208,6 +208,91 @@ object TransferBubbleLayout {
     /** True when the pull-tab for this bubble position hugs the left edge. */
     fun tabOnLeftEdge(bubble: BubbleOffset, windowWidth: Float): Boolean =
         bubble.x + BUBBLE_SIZE_DP / 2f <= windowWidth / 2f
+
+    // vc211: edge docking — the fix for the overlap defect class in Pranto's
+    // vc210 field screenshots (the full 64 dp bubble resting ON content: over
+    // the Transfers first entry card's ⋮ menu, and over the Settings →
+    // Playback "Double-tap seek interval" row text). The bubble's RESTING
+    // state is no longer the full circle at a free position: it docks flush
+    // to the nearest window edge and only a [DOCK_VISIBLE_WIDTH_DP]-wide
+    // pill of it shows. The full circle exists only while the user's finger
+    // is down dragging it (transient, finger-driven), and a drag release
+    // snaps straight back to a dock. No idle timer is involved, so the
+    // resting footprint is docked by construction, not by timeout.
+    //
+    // Why 28 dp is safe on the reported screens (horizontal disjointness —
+    // the pill can sit at ANY height without covering content):
+    //  - Settings rows: the group card is inset 16 dp from the window edge
+    //    (GroupedList horizontalPadding = space.lg) and every row adds its
+    //    own 16 dp horizontal padding (SettingsComponents), so all row
+    //    content — text AND trailing switches/values — lives inside
+    //    [32, windowWidth − 32]. A 28 dp pill at either edge is disjoint.
+    //  - Transfers list: the list inset is 16 dp (contentPadding space.lg)
+    //    and the card's inner padding is 14 dp, so the first card's ⋮
+    //    button (48 dp) spans [windowWidth − 78, windowWidth − 30] and its
+    //    glyph [windowWidth − 66, windowWidth − 42]; card content on the
+    //    left starts at x = 30. A 28 dp pill at either edge touches neither
+    //    the button nor the glyph, at any height.
+    // 28 < 30 (the Transfers clearance) and 28 < 32 (the Settings
+    // clearance), so both hold with margin. The full 64 dp bubble satisfies
+    // neither — that is exactly the reported defect.
+
+    /** Width of the bubble's docked resting pill — the part that shows at rest. */
+    const val DOCK_VISIBLE_WIDTH_DP = 28f
+
+    /** Height of the docked resting pill (the hidden pull-tab's height). */
+    const val DOCK_HEIGHT_DP = 56f
+
+    /** True when [offset]'s nearest window edge — its dock edge — is the left. */
+    fun dockOnLeftEdge(offset: BubbleOffset, windowWidth: Float): Boolean =
+        tabOnLeftEdge(offset, windowWidth)
+
+    /**
+     * The bubble's logical offset in its docked (resting) form: clamped
+     * inside the window as usual, then snapped horizontally flush against
+     * the nearest edge. The vertical position is the user's, untouched
+     * apart from the clamp. Idempotent — docking a docked offset returns
+     * it unchanged — so the shell can derive the resting form from any
+     * stored or dragged offset without persisting a second value: the
+     * persisted position IS a docked offset (a drag persists its snapped
+     * result), and a legacy free position from before vc211 docks on read.
+     */
+    fun dockedOffset(
+        offset: BubbleOffset,
+        windowWidth: Float,
+        windowHeight: Float
+    ): BubbleOffset {
+        val clamped = clampOffset(offset.x, offset.y, windowWidth, windowHeight)
+        val x = if (dockOnLeftEdge(clamped, windowWidth)) {
+            0f
+        } else {
+            (windowWidth - BUBBLE_SIZE_DP).coerceAtLeast(0f)
+        }
+        return BubbleOffset(x, clamped.y)
+    }
+
+    /**
+     * Top-left of the docked resting pill for a [docked] logical offset:
+     * flush against the dock edge, [DOCK_VISIBLE_WIDTH_DP] wide, vertically
+     * centred on the bubble's centre (so the full circle, when a drag
+     * raises it, appears centred on the pill the finger is holding — no
+     * jump), clamped inside the window.
+     */
+    fun dockedPillOffset(
+        docked: BubbleOffset,
+        windowWidth: Float,
+        windowHeight: Float
+    ): BubbleOffset {
+        val centerY = docked.y + BUBBLE_SIZE_DP / 2f
+        val x = if (dockOnLeftEdge(docked, windowWidth)) {
+            0f
+        } else {
+            (windowWidth - DOCK_VISIBLE_WIDTH_DP).coerceAtLeast(0f)
+        }
+        val y = (centerY - DOCK_HEIGHT_DP / 2f)
+            .coerceIn(0f, (windowHeight - DOCK_HEIGHT_DP).coerceAtLeast(0f))
+        return BubbleOffset(x, y)
+    }
 }
 
 /**
