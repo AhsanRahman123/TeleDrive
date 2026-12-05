@@ -94,6 +94,46 @@ import kotlin.math.abs
  *    by two or four new tiles stayed in the draw list for the
  *    whole pass, double-drawing under its replacements.
  *
+ * vc211 (his vc210 phone verdict: no crash, scroll speed fine,
+ * but blur is the COMMON state — pages sharpen eventually, very
+ * slowly — plus a slight residual flicker; diagnosis report
+ * 107b, mechanisms M1–M5): the render scale and the displayed-set
+ * eviction rule were DISPROVED as causes; the defects were in
+ * this reducer's publication discipline:
+ *  - M1 (held-tile flush deadlock): a held visible set could
+ *    become complete by REDEFINITION (a resume under a shifted
+ *    strict-visible rect, or an overscan arrival) without any
+ *    code path flushing it — the sharp tiles sat rendered but
+ *    unpublished while [pdfMissingTileIndices] excluded them, so
+ *    no future work was ever queued for them. Fixed by making
+ *    flush-if-complete a reducer INVARIANT
+ *    ([pdfFlushHeldIfComplete]): it is applied at the end of
+ *    every publication step and of the resume split, so no state
+ *    can sit on a complete-but-held visible set.
+ *  - M2 (previous-layer collapse): a token change demoted ONLY
+ *    the partial pass's landed tiles to [PdfPageTileState.previous],
+ *    discarding the older, fuller previous layer — sharp
+ *    placeholder coverage shrank to one tile and the rest fell
+ *    back to base blur, and each collapse/re-land read as
+ *    flicker. The token-change branch now MERGES layers
+ *    (old previous + landed + held, de-duplicated by tile
+ *    bounds, newest last): a partial pass can only ADD coverage.
+ *  - Batch publication ([pdfPublishTiles]): the sync-fill burst
+ *    applies a page's whole burst list through the reducer and
+ *    returns ONE state, so the orchestrator writes state once
+ *    per page — no intermediate held/partial states of a burst
+ *    are observable (publication coherence, G-family guard).
+ *  Motion per-tile publication, budgets, the window and gesture
+ *  code are UNTOUCHED (vc208/vc210's praised speed is protected).
+ *  M3 (full-region re-render per region step) and M4
+ *  (collectLatest cancellation + phase-1 serial sum) are
+ *  MITIGATED, not eliminated: their products are no longer lost
+ *  or hidden — landed work stays visible via the merge + flush
+ *  above — but the region model itself is pinned by
+ *  PdfViewportTilesTest and a page-fixed block grid is out of
+ *  this slice's scope. The CPU PdfRenderer ceiling stands: no
+ *  GPU parity is claimed.
+ *
  * Everything here is platform-free (no android / compose imports)
  * so the scheduling logic is host-testable (PdfLiveWindowTest),
  * following the PdfHiRes / PdfViewportTiles pattern.
@@ -288,7 +328,8 @@ internal fun <T> pdfBeginTilePass(
     token: PdfTileToken,
     expectedTiles: Int,
     visibleTiles: Set<Int> = emptySet(),
-    region: PdfRegionSpec? = null
+    region: PdfRegionSpec? = null,
+    boundsOf: (T) -> PdfRegionSpec? = { null }
 ): PdfPageTileState<T> {
     if (current != null && current.token == token) {
         if (current.expectedTiles == expectedTiles &&
@@ -304,19 +345,52 @@ internal fun <T> pdfBeginTilePass(
         // held for the new set's completion.
         val released = current.heldTiles.filterKeys { it !in visibleTiles }
         val stillHeld = current.heldTiles.filterKeys { it in visibleTiles }
-        return current.copy(
-            expectedTiles = expectedTiles,
-            visibleTiles = visibleTiles,
-            region = region,
-            tiles = current.tiles + released,
-            heldTiles = stillHeld
+        // vc211 (M1): the redefinition itself can COMPLETE the
+        // visible set — the new set may be exactly (or a subset
+        // of) what is already held. vc210 never flushed that
+        // case: the held tiles sat unpublished indefinitely
+        // because pdfMissingTileIndices excludes held tiles, so
+        // no future arrival for the page was guaranteed. The
+        // flush-if-complete invariant is applied to the resumed
+        // state before it is returned.
+        return pdfFlushHeldIfComplete(
+            current.copy(
+                expectedTiles = expectedTiles,
+                visibleTiles = visibleTiles,
+                region = region,
+                tiles = current.tiles + released,
+                heldTiles = stillHeld
+            )
         )
     }
+    // vc211 (M2): the previous layer MERGES, never collapses.
+    // vc210 demoted only the outgoing pass's landed tiles, so a
+    // pass that landed even ONE tile before being superseded
+    // shrank the placeholder layer to that one tile and the
+    // older full layer was discarded — the page fell back to
+    // base blur over almost its whole area, and every collapse /
+    // re-land was a flicker event. The merged layer is the old
+    // previous layer, then the outgoing pass's published tiles,
+    // then its held tiles, de-duplicated by tile bounds
+    // ([boundsOf]; tiles without bounds de-duplicate by identity
+    // of the tile value itself) keeping the NEWEST copy LAST —
+    // PdfPage draws the list in order, later on top, so the
+    // freshest copy of each area wins. A partial pass can now
+    // only ADD placeholder coverage, never remove it.
     val previousLayer: List<T> = when {
         current == null -> emptyList()
-        current.tiles.isNotEmpty() || current.heldTiles.isNotEmpty() ->
-            current.tiles.values.toList() + current.heldTiles.values.toList()
-        else -> current.previous
+        else -> {
+            val merged = LinkedHashMap<Any, T>()
+            fun addMerged(tile: T) {
+                val key: Any = boundsOf(tile) ?: tile as Any
+                merged.remove(key)
+                merged[key] = tile
+            }
+            current.previous.forEach(::addMerged)
+            current.tiles.values.forEach(::addMerged)
+            current.heldTiles.values.forEach(::addMerged)
+            merged.values.toList()
+        }
     }
     return PdfPageTileState(
         token = token,
@@ -325,6 +399,38 @@ internal fun <T> pdfBeginTilePass(
         previous = previousLayer,
         visibleTiles = visibleTiles,
         region = region
+    )
+}
+
+/**
+ * vc211 (M1) — the flush-if-complete INVARIANT: if a state's
+ * held tiles, together with its already-published tiles, cover
+ * the whole (in-range) visible set, and at least one visible
+ * tile is actually held, the held tiles flush into
+ * [PdfPageTileState.tiles] in this one step — dropping the
+ * previous layer iff the pass is thereby complete, exactly as
+ * the completing visible arrival does in [pdfPublishTile].
+ * Every reducer path that can leave a complete-but-held set
+ * behind (both publication branches, the resume split) applies
+ * this before returning, so the deadlock is impossible by
+ * construction rather than by enumerating its triggers.
+ * Returns the SAME instance when no flush applies.
+ */
+private fun <T> pdfFlushHeldIfComplete(
+    state: PdfPageTileState<T>
+): PdfPageTileState<T> {
+    if (state.heldTiles.isEmpty()) return state
+    val visibleSet = state.visibleTiles.filter { it in 0 until state.expectedTiles }
+    if (visibleSet.isEmpty()) return state
+    if (visibleSet.none { it in state.heldTiles }) return state
+    val landed = state.tiles.keys + state.heldTiles.keys
+    if (!visibleSet.all { it in landed }) return state
+    val nextTiles = state.tiles + state.heldTiles
+    val complete = state.expectedTiles > 0 && nextTiles.size >= state.expectedTiles
+    return state.copy(
+        tiles = nextTiles,
+        heldTiles = emptyMap(),
+        previous = if (complete) emptyList() else state.previous
     )
 }
 
@@ -374,7 +480,9 @@ internal fun <T> pdfPublishTile(
             // Visible set still incomplete: hold this tile. The
             // previous layer (and the base render) keep showing
             // the visible region meanwhile.
-            return state.copy(heldTiles = state.heldTiles + (tileIndex to tile))
+            return pdfFlushHeldIfComplete(
+                state.copy(heldTiles = state.heldTiles + (tileIndex to tile))
+            )
         }
         // This arrival completes the visible set: flush every
         // held tile plus this one as ONE publication step.
@@ -389,10 +497,43 @@ internal fun <T> pdfPublishTile(
     val nextTiles = state.tiles + (tileIndex to tile)
     val complete = state.expectedTiles > 0 && state.heldTiles.isEmpty() &&
         nextTiles.size >= state.expectedTiles
-    return state.copy(
-        tiles = nextTiles,
-        previous = if (complete) emptyList() else state.previous
+    // vc211 (M1): an OVERSCAN arrival must also run the
+    // flush-if-complete invariant — vc210 checked completion
+    // only inside the visible-arrival branch, so a held set
+    // that was already complete (e.g. completed by a resume
+    // redefinition) was never flushed by later overscan work.
+    return pdfFlushHeldIfComplete(
+        state.copy(
+            tiles = nextTiles,
+            previous = if (complete) emptyList() else state.previous
+        )
     )
+}
+
+/**
+ * vc211 — the BATCH publication reducer for the sync-fill
+ * burst: applies [pdfPublishTile] over a page's whole burst
+ * list ([tiles], tileIndex → tile, all rendered under [token])
+ * and returns ONE resulting state. The fold is internal: no
+ * intermediate held/partial state is ever returned, so a caller
+ * that writes the result once exposes the burst as a single
+ * publication step for the page — every visible tile of the
+ * burst appears together, or (for a stale token / all-duplicate
+ * burst) nothing changes and the SAME instance is returned so
+ * the caller can recycle the unpublished tiles. Publication
+ * coherence guard for the G family: a burst can never be
+ * observed half-applied.
+ */
+internal fun <T> pdfPublishTiles(
+    state: PdfPageTileState<T>,
+    tiles: Map<Int, T>,
+    token: PdfTileToken
+): PdfPageTileState<T> {
+    var next = state
+    for ((tileIndex, tile) in tiles) {
+        next = pdfPublishTile(next, tileIndex, tile, token)
+    }
+    return next
 }
 
 /**

@@ -739,7 +739,11 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                     // moves the old tiles to the previous layer —
                     // nothing on screen is cleared.
                     val begun = pdfBeginTilePass(
-                        existing, token, grid.size, visibleTileSet, region
+                        existing, token, grid.size, visibleTileSet, region,
+                        // vc211 (M2): the previous layer merges by
+                        // tile bounds — a partial pass adds
+                        // placeholder coverage, never collapses it.
+                        boundsOf = { it.bounds }
                     )
                     if (begun !== existing) {
                         tileStates = tileStatesRef.value + (pageIndex to begun)
@@ -814,7 +818,54 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                     if (pendingSyncFill.isEmpty()) return
                     val burst = pendingSyncFill.toList()
                     pendingSyncFill.clear()
-                    burst.forEach { publishRenderedTile(it) }
+                    // vc211: the burst publishes through the
+                    // BATCH reducer (pdfPublishTiles), grouped by
+                    // page — ONE state write per page, so no
+                    // intermediate held/partial state of a page's
+                    // burst is ever observable (publication
+                    // coherence). Stale-token tiles, tiles for a
+                    // dropped page, duplicates of already-landed
+                    // indices and superseded duplicates inside
+                    // the burst are recycled unpublished, exactly
+                    // as publishRenderedTile treated them.
+                    for ((pageIndex, items) in burst.groupBy { it.pageIndex }) {
+                        val current = tileStatesRef.value[pageIndex]
+                        if (current == null || session.closed) {
+                            items.forEach { it.tile.bitmap.recycle() }
+                            continue
+                        }
+                        val (valid, stale) = items.partition {
+                            pdfTileResultIsCurrent(it.token, current.token)
+                        }
+                        stale.forEach { it.tile.bitmap.recycle() }
+                        if (valid.isEmpty()) continue
+                        // One render per index: a later duplicate
+                        // in the burst supersedes the earlier one,
+                        // which was never published — recycle it.
+                        val byIndex = LinkedHashMap<Int, PdfPendingTile>()
+                        for (item in valid) {
+                            val superseded = byIndex.put(item.tileIndex, item)
+                            if (superseded != null) superseded.tile.bitmap.recycle()
+                        }
+                        val fresh = byIndex.values.filter {
+                            it.tileIndex !in current.tiles.keys &&
+                                it.tileIndex !in current.heldTiles.keys
+                        }
+                        byIndex.values.filter { it !in fresh }
+                            .forEach { it.tile.bitmap.recycle() }
+                        if (fresh.isEmpty()) continue
+                        val next = pdfPublishTiles(
+                            current,
+                            fresh.associate { it.tileIndex to it.tile },
+                            fresh.first().token
+                        )
+                        if (next !== current) {
+                            tileStates = tileStatesRef.value +
+                                (pageIndex to next)
+                        } else {
+                            fresh.forEach { it.tile.bitmap.recycle() }
+                        }
+                    }
                 }
                 try {
                     var runStart = 0

@@ -553,6 +553,285 @@ class PdfLiveWindowTest {
         assertFalse(pdfRectCoveredByUnion(full, emptyList()))
     }
 
+    // ---------------------------------------------------------------
+    // vc211 pins (report 107b: M1 held-tile flush deadlock, M2
+    // previous-layer collapse, batch publication coherence,
+    // time-to-sharp after motion ends, zoom-end priority).
+    //
+    // PLANTED FAILURE: the held-deadlock pins (i–iii), the
+    // string previous-merge pin and the time-to-sharp simulation
+    // use ONLY the vc210 API, so compiled against vc210's reducer
+    // they FAIL BY ASSERTION (held tiles stay unpublished, the
+    // previous layer collapses to the partial pass, the visible
+    // set never reaches published within the step bound). The
+    // batch pins and the bounds-merge pin use the new vc211 API
+    // (pdfPublishTiles / boundsOf) and fail to compile against
+    // vc210. See the slice report for both A/B runs.
+    // ---------------------------------------------------------------
+
+    @Test
+    fun `held deadlock - resume redefining the visible set to exactly the held set flushes it`() {
+        val token = PdfTileToken(generation = 1, bucketTenths = 20, regionKey = 3)
+        // Visible set is {0,1,2}; tiles 0 and 1 land and are held
+        // (tile 2 still missing) when the pass is cancelled.
+        var state = pdfBeginTilePass<String>(
+            null, token, expectedTiles = 4, visibleTiles = setOf(0, 1, 2)
+        )
+        state = pdfPublishTile(state, 0, "v0", token)
+        state = pdfPublishTile(state, 1, "v1", token)
+        assertEquals(mapOf(0 to "v0", 1 to "v1"), state.heldTiles)
+        assertTrue(state.tiles.isEmpty())
+        // A micro-scroll shifts the strict-visible rect: tile 2
+        // leaves the visible set. The held set {0,1} now IS the
+        // whole visible set — vc210 left it held forever (no
+        // missing work is ever queued for held tiles); the
+        // resume must flush it in this same step.
+        val resumed = pdfBeginTilePass(state, token, expectedTiles = 4, visibleTiles = setOf(0, 1))
+        assertEquals(mapOf(0 to "v0", 1 to "v1"), resumed.tiles)
+        assertTrue(resumed.heldTiles.isEmpty())
+        assertEquals(listOf(2, 3), pdfMissingTileIndices(resumed))
+    }
+
+    @Test
+    fun `held deadlock - resume shrinking the visible set to a subset of held flushes the remainder`() {
+        val token = PdfTileToken(generation = 1, bucketTenths = 20, regionKey = 3)
+        var state = pdfBeginTilePass<String>(
+            null, token, expectedTiles = 4, visibleTiles = setOf(0, 1, 2)
+        )
+        state = pdfPublishTile(state, 0, "v0", token)
+        state = pdfPublishTile(state, 1, "v1", token)
+        // The view scrolled so only tile 1 is still visible:
+        // tile 0 is released as overscan AND tile 1 — the whole
+        // new visible set, already held — must flush with it,
+        // not stay held waiting for an arrival that may never
+        // come (tile 1 is excluded from the missing list).
+        val resumed = pdfBeginTilePass(state, token, expectedTiles = 4, visibleTiles = setOf(1))
+        assertEquals(mapOf(0 to "v0", 1 to "v1"), resumed.tiles)
+        assertTrue(resumed.heldTiles.isEmpty())
+    }
+
+    @Test
+    fun `held deadlock - an overscan arrival after held completion flushes the held set`() {
+        val token = PdfTileToken(generation = 1, bucketTenths = 20, regionKey = 3)
+        var state = pdfBeginTilePass<String>(
+            null, token, expectedTiles = 4, visibleTiles = setOf(0, 1, 2)
+        )
+        state = pdfPublishTile(state, 0, "v0", token)
+        state = pdfPublishTile(state, 1, "v1", token)
+        state = pdfBeginTilePass(state, token, expectedTiles = 4, visibleTiles = setOf(0, 1))
+        // An overscan tile lands next. vc210 checked visible-set
+        // completion only on visible arrivals, so the completed
+        // held set stayed invisible behind this arrival too.
+        state = pdfPublishTile(state, 3, "o3", token)
+        assertEquals(mapOf(0 to "v0", 1 to "v1", 3 to "o3"), state.tiles)
+        assertTrue(state.heldTiles.isEmpty())
+    }
+
+    @Test
+    fun `previous layer merges across token changes instead of collapsing to the partial pass`() {
+        val tokenA = PdfTileToken(generation = 1, bucketTenths = 10, regionKey = 1)
+        val tokenB = PdfTileToken(generation = 2, bucketTenths = 10, regionKey = 2)
+        val tokenC = PdfTileToken(generation = 3, bucketTenths = 10, regionKey = 3)
+        // Pass A completes with two sharp tiles.
+        var state = pdfBeginTilePass<String>(null, tokenA, expectedTiles = 2)
+        state = pdfPublishTile(state, 0, "a0", tokenA)
+        state = pdfPublishTile(state, 1, "a1", tokenA)
+        assertTrue(state.isComplete)
+        // Pass B (region step) lands ONE tile, then is superseded.
+        state = pdfBeginTilePass(state, tokenB, expectedTiles = 2)
+        assertEquals(listOf("a0", "a1"), state.previous)
+        state = pdfPublishTile(state, 0, "b0", tokenB)
+        // Pass C begins: vc210's previous became just {b0} — A's
+        // full sharp layer was discarded and the page fell back
+        // to base blur. The merged layer keeps A's tiles AND
+        // B's, newest last.
+        val passC = pdfBeginTilePass(state, tokenC, expectedTiles = 2)
+        assertEquals(listOf("a0", "a1", "b0"), passC.previous)
+        // Held tiles of the outgoing pass merge in too.
+        var held = pdfBeginTilePass<String>(
+            null, tokenA, expectedTiles = 3, visibleTiles = setOf(0, 1)
+        )
+        held = pdfPublishTile(held, 0, "h0", tokenA)
+        assertEquals(mapOf(0 to "h0"), held.heldTiles)
+        val demoted = pdfBeginTilePass(held, tokenB, expectedTiles = 3)
+        assertEquals(listOf("h0"), demoted.previous)
+    }
+
+    /** A tile with bounds, for the merge de-duplication pin. */
+    private data class BoundedTile(val name: String, val bounds: PdfRegionSpec)
+
+    @Test
+    fun `previous merge de-duplicates by bounds keeping the newest copy last`() {
+        val left = PdfRegionSpec(0f, 0f, 0.5f, 1f)
+        val right = PdfRegionSpec(0.5f, 0f, 1f, 1f)
+        val tokenA = PdfTileToken(generation = 1, bucketTenths = 10, regionKey = 1)
+        val tokenB = PdfTileToken(generation = 2, bucketTenths = 20, regionKey = 1)
+        val tokenC = PdfTileToken(generation = 3, bucketTenths = 20, regionKey = 2)
+        var state = pdfBeginTilePass<BoundedTile>(
+            null, tokenA, expectedTiles = 2, boundsOf = { it.bounds }
+        )
+        state = pdfPublishTile(state, 0, BoundedTile("a-left", left), tokenA)
+        state = pdfPublishTile(state, 1, BoundedTile("a-right", right), tokenA)
+        // Pass B re-renders the left half at the new bucket.
+        state = pdfBeginTilePass(state, tokenB, expectedTiles = 2, boundsOf = { it.bounds })
+        state = pdfPublishTile(state, 0, BoundedTile("b-left", left), tokenB)
+        // Pass C: the merged previous holds ONE left tile — the
+        // newest (b-left), in the last position for its bounds —
+        // plus the still-unreplaced right tile. No stale copy of
+        // the left half survives underneath its replacement.
+        val passC = pdfBeginTilePass(state, tokenC, expectedTiles = 2, boundsOf = { it.bounds })
+        assertEquals(listOf("a-right", "b-left"), passC.previous.map { it.name })
+    }
+
+    @Test
+    fun `batch publication applies a page burst as one state equal to the sequential fold`() {
+        val token = PdfTileToken(generation = 1, bucketTenths = 20, regionKey = 3)
+        val begun = pdfBeginTilePass<String>(
+            null, token, expectedTiles = 4, visibleTiles = setOf(0, 1)
+        )
+        val burst = mapOf(0 to "v0", 1 to "v1", 3 to "o3")
+        val batched = pdfPublishTiles(begun, burst, token)
+        var sequential = begun
+        for ((index, tile) in burst) {
+            sequential = pdfPublishTile(sequential, index, tile, token)
+        }
+        assertEquals(sequential, batched)
+        // The one returned state already exposes the complete
+        // visible set — no intermediate state of the burst can
+        // show a half-sharp visible region.
+        assertEquals(mapOf(0 to "v0", 1 to "v1", 3 to "o3"), batched.tiles)
+        assertTrue(batched.heldTiles.isEmpty())
+        // A stale-token burst changes nothing and returns the
+        // same instance (the caller recycles the tiles).
+        val stale = PdfTileToken(generation = 9, bucketTenths = 20, regionKey = 3)
+        assertSame(begun, pdfPublishTiles(begun, burst, stale))
+    }
+
+    @Test
+    fun `batch publication never exposes a partial visible set`() {
+        val token = PdfTileToken(generation = 1, bucketTenths = 20, regionKey = 3)
+        val begun = pdfBeginTilePass<String>(
+            null, token, expectedTiles = 4, visibleTiles = setOf(0, 1)
+        )
+        // Half the visible set in one burst: the single returned
+        // state holds it (nothing visible-sharp yet), exactly as
+        // the sequential reducer would — coherence means the
+        // burst is never observed half-applied, not that holds
+        // are skipped.
+        val partial = pdfPublishTiles(begun, mapOf(0 to "v0"), token)
+        assertTrue(partial.tiles.isEmpty())
+        assertEquals(mapOf(0 to "v0"), partial.heldTiles)
+        // The completing burst flushes the whole set at once.
+        val done = pdfPublishTiles(partial, mapOf(1 to "v1"), token)
+        assertEquals(mapOf(0 to "v0", 1 to "v1"), done.tiles)
+        assertTrue(done.heldTiles.isEmpty())
+    }
+
+    @Test
+    fun `zoom end - the first new-bucket visible set publishes complete in one batch step`() {
+        val oldToken = PdfTileToken(generation = 1, bucketTenths = 10, regionKey = 1)
+        val newToken = PdfTileToken(generation = 2, bucketTenths = 25, regionKey = 1)
+        var state = pdfBeginTilePass<String>(null, oldToken, expectedTiles = 2)
+        state = pdfPublishTile(state, 0, "old0", oldToken)
+        state = pdfPublishTile(state, 1, "old1", oldToken)
+        // Zoom ends at the new bucket: the old sharp layer stays
+        // as placeholder (merged previous), phase 1 renders the
+        // visible set at the new bucket...
+        state = pdfBeginTilePass(state, newToken, expectedTiles = 3, visibleTiles = setOf(0, 1))
+        assertEquals(listOf("old0", "old1"), state.previous)
+        // ...a late old-bucket result is rejected unpublished...
+        assertSame(state, pdfPublishTiles(state, mapOf(0 to "stale"), oldToken))
+        // ...and the first completed new-bucket visible set
+        // publishes in ONE batch step (the M1 flush: nothing is
+        // left held behind).
+        val filled = pdfPublishTiles(state, mapOf(0 to "n0", 1 to "n1"), newToken)
+        assertEquals(mapOf(0 to "n0", 1 to "n1"), filled.tiles)
+        assertTrue(filled.heldTiles.isEmpty())
+        assertEquals(listOf("old0", "old1"), filled.previous)
+        assertEquals(listOf(2), pdfMissingTileIndices(filled))
+    }
+
+    @Test
+    fun `time to sharp - a scroll-pause-scroll script reaches at-scale sharp within bounded steps after motion ends`() {
+        // In-test driver mirroring the orchestrator's pure half:
+        // prep (pdfBeginTilePass) -> two-phase order
+        // (pdfPassRenderOrder) -> publish one tile per scheduler
+        // tick, with scripted cancellations and region-step
+        // token changes between ticks. Two visible pages, four
+        // tiles each, visible set {0,1} per page.
+        val pages = listOf(5, 6)
+        val states = mutableMapOf<Int, PdfPageTileState<String>>()
+        // Motion: a pass under token 1 begins for both pages —
+        // page 5's strict-visible set is {0,1,2}, page 6's is
+        // {0,1} — and lands page 5's first two visible tiles,
+        // then a micro-scroll emission cancels it.
+        val token1 = PdfTileToken(generation = 1, bucketTenths = 20, regionKey = 1)
+        states[6] = pdfBeginTilePass(
+            null, token1, expectedTiles = 4, visibleTiles = setOf(0, 1)
+        )
+        states[5] = pdfBeginTilePass(
+            null, token1, expectedTiles = 4, visibleTiles = setOf(0, 1, 2)
+        )
+        states[5] = pdfPublishTile(states.getValue(5), 0, "p5t0", token1)
+        states[5] = pdfPublishTile(states.getValue(5), 1, "p5t1", token1)
+        // The resume under the SAME token redefines page 5's
+        // visible set to {0,1} (the strict rect shifted): the
+        // held pair is the whole set now. Motion then ends with
+        // NO token change to rescue the held tiles by demotion
+        // — the exact M1 configuration: if the resume did not
+        // flush them, nothing ever will, because the missing
+        // list excludes held tiles.
+        states[5] = pdfBeginTilePass(
+            states.getValue(5), token1, expectedTiles = 4, visibleTiles = setOf(0, 1)
+        )
+        // Motion ends. The driver now renders ONLY the missing
+        // tiles, phase 1 (visible) first, one per tick.
+        var ticks = 0
+        val tickBound = 16
+        while (ticks <= tickBound) {
+            val work = pages.map { page ->
+                val missing = pdfMissingTileIndices(states.getValue(page))
+                PdfPageRenderWork(
+                    pageIndex = page,
+                    visibleMissing = missing.filter { it in setOf(0, 1) },
+                    otherMissing = missing.filter { it !in setOf(0, 1) }
+                )
+            }
+            val order = pdfPassRenderOrder(work)
+            if (order.isEmpty()) break
+            val item = order.first()
+            states[item.pageIndex] = pdfPublishTile(
+                states.getValue(item.pageIndex),
+                item.tileIndex,
+                "p${item.pageIndex}t${item.tileIndex}",
+                token1
+            )
+            ticks++
+            // The assertion that matters, checked after EVERY
+            // tick once phase 1 is done: the visible sets are
+            // published, not stranded in held.
+            val phase1Left = pdfPassRenderOrder(
+                pages.map { page ->
+                    val missing = pdfMissingTileIndices(states.getValue(page))
+                    PdfPageRenderWork(page, missing.filter { it in setOf(0, 1) }, emptyList())
+                }
+            )
+            if (phase1Left.isEmpty()) {
+                for (page in pages) {
+                    assertTrue(
+                        "page $page visible set published after $ticks ticks",
+                        setOf(0, 1).all { it in states.getValue(page).tiles }
+                    )
+                    assertTrue(states.getValue(page).heldTiles.isEmpty())
+                }
+            }
+        }
+        assertTrue("sharp within the tick bound ($ticks <= $tickBound)", ticks <= tickBound)
+        for (page in pages) {
+            assertTrue("page $page complete", states.getValue(page).isComplete)
+        }
+    }
+
     @Test
     fun `open state shows loading until the first content lands, never bare white`() {
         // Page area: loading while neither base nor tiles exist,
