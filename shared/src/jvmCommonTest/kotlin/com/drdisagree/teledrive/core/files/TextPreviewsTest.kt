@@ -216,6 +216,57 @@ class TextPreviewsTest {
         assertTrue(HtmlInteropPolicy.UPDATE_SKIPS_UNCHANGED_TEXT_ZOOM)
     }
 
+    // ---- vc211: arrival crash — the factory must not write snapshot state ----
+
+    @Test
+    fun htmlInteropPolicyFactoryWritesNoSnapshotState() {
+        // The retraced vc210 arrival crash is a second relayout forced
+        // inside one dispatchDraw by the factory's snapshot write; the
+        // loaded-document bookkeeping must live outside the snapshot
+        // system so neither the factory write nor the update read can
+        // invalidate a layout-phase observation.
+        assertFalse(HtmlInteropPolicy.FACTORY_WRITES_SNAPSHOT_STATE)
+        assertTrue(HtmlInteropPolicy.LOADED_DOCUMENT_TRACKED_OUTSIDE_SNAPSHOT)
+    }
+
+    @Test
+    fun htmlLoadedDocumentTrackerStartsNeedingTheFirstLoad() {
+        val tracker = HtmlLoadedDocumentTracker()
+        assertTrue(tracker.needsLoad("<html>first</html>"))
+    }
+
+    @Test
+    fun htmlLoadedDocumentTrackerSkipsReloadOfTheSameDocument() {
+        val tracker = HtmlLoadedDocumentTracker()
+        tracker.markLoaded("<html>checklist</html>")
+        assertFalse(tracker.needsLoad("<html>checklist</html>"))
+    }
+
+    @Test
+    fun htmlLoadedDocumentTrackerLoadsADifferentDocumentInTheSameSlot() {
+        // The in-zip pager reuses the slot for the next entry: a new
+        // document must load, and after loading it the old one must
+        // load again if the user steps back.
+        val tracker = HtmlLoadedDocumentTracker()
+        tracker.markLoaded("<html>entry-a</html>")
+        assertTrue(tracker.needsLoad("<html>entry-b</html>"))
+        tracker.markLoaded("<html>entry-b</html>")
+        assertFalse(tracker.needsLoad("<html>entry-b</html>"))
+        assertTrue(tracker.needsLoad("<html>entry-a</html>"))
+    }
+
+    @Test
+    fun htmlLoadedDocumentTrackerInstancesAreIndependent() {
+        // A recreated WebView (renderer recreation) shares the slot's
+        // tracker, but a different page's tracker must never be marked
+        // by this page's load.
+        val first = HtmlLoadedDocumentTracker()
+        val second = HtmlLoadedDocumentTracker()
+        first.markLoaded("<html>shared-text</html>")
+        assertFalse(first.needsLoad("<html>shared-text</html>"))
+        assertTrue(second.needsLoad("<html>shared-text</html>"))
+    }
+
     // ---- vc209 item 6b: selection contract — long-press reaches the WebView unconsumed ----
 
     @Test

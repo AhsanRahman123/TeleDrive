@@ -563,6 +563,50 @@ object HtmlInteropPolicy {
     const val DEFER_CALLBACK_STATE_CHANGES = true
     const val UPDATE_REQUIRES_ATTACHED_VIEW = true
     const val UPDATE_SKIPS_UNCHANGED_TEXT_ZOOM = true
+
+    /**
+     * vc211: the AndroidView factory must NOT write Compose snapshot
+     * state. The retraced vc210 arrival crash (2026-12-06 02:19:30,
+     * in-zip pager) places a page whose root is HtmlPreview's Column
+     * during a draw-triggered `measureAndLayout`; the pager's
+     * SubcomposeLayout subcomposes the arriving page DURING that
+     * measure pass, so a factory that writes snapshot state (the old
+     * `loadedHtml = html`) invalidates snapshot-observed layout-phase
+     * reads (AndroidView `update` reads the same state) and forces a
+     * second remeasure/relayout inside the same dispatchDraw — the
+     * pass in which the just-created interop subtree is restructured
+     * while the first pass's MeasuredPage still places it, placing a
+     * child whose LayoutNode owner is already null. The loaded-document
+     * bookkeeping therefore lives in [HtmlLoadedDocumentTracker], a
+     * plain non-snapshot holder: writes from the factory and reads
+     * from `update` never touch the snapshot system.
+     */
+    const val FACTORY_WRITES_SNAPSHOT_STATE = false
+
+    /** vc211: see [FACTORY_WRITES_SNAPSHOT_STATE]. */
+    const val LOADED_DOCUMENT_TRACKED_OUTSIDE_SNAPSHOT = true
+}
+
+/**
+ * vc211: which document a live HTML WebView has been handed, tracked
+ * WITHOUT Compose snapshot state (see
+ * [HtmlInteropPolicy.FACTORY_WRITES_SNAPSHOT_STATE]). The AndroidView
+ * factory runs once per view, so a new document arriving in the same
+ * composition slot must be loaded explicitly by `update`; this tracker
+ * is the comparison both sides share. It is a plain class on purpose:
+ * reads and writes must never invalidate a snapshot observation, in
+ * either direction, at any point in a measure/layout/draw traversal.
+ */
+class HtmlLoadedDocumentTracker {
+    private var loadedDocument: String? = null
+
+    /** Record that [html] is the document the view now holds. */
+    fun markLoaded(html: String) {
+        loadedDocument = html
+    }
+
+    /** True when [html] is not the document the view currently holds. */
+    fun needsLoad(html: String): Boolean = loadedDocument != html
 }
 
 /**

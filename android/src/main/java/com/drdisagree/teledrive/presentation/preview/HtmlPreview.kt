@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
 import com.drdisagree.teledrive.core.files.HtmlInteropPolicy
+import com.drdisagree.teledrive.core.files.HtmlLoadedDocumentTracker
 import com.drdisagree.teledrive.core.files.HtmlLinkDecision
 import com.drdisagree.teledrive.core.files.HtmlLinkRouting
 import com.drdisagree.teledrive.core.files.HtmlReleaseStep
@@ -135,6 +136,31 @@ import java.io.ByteArrayInputStream
  *   at the pill's 300% textZoom the user can pinch out to fit the page
  *   width and pan to every part of it; the pill and the shared persisted
  *   scale are unchanged.
+ *
+ * vc211 (the vc210 build STILL crashed on ARRIVAL at any HTML — three
+ * identical deaths 2026-12-06 02:19–02:23, retraced exactly against the
+ * rebuilt vc210 mapping): the place phase, not teardown. The retraced
+ * stack places a pager page whose ROOT node is this composable's
+ * Column (in the in-zip overlay the Html branch's page root is
+ * HtmlPreview itself; no Box frames intervene) and a direct child of
+ * that Column is already detached (owner == null at
+ * Column.placeHelper). The relayout is draw-triggered
+ * (dispatchDraw → measureAndLayout → remeasureAndRelayoutIfNeeded,
+ * with a LayoutNode.replace inside the loop), and the pager
+ * subcomposes the arriving page during its measure pass. The one
+ * app-level snapshot write executed inside that subcomposition was
+ * the factory's `loadedHtml = html`: `loadedHtml` was snapshot state
+ * read by AndroidView's `update` under snapshot observation during
+ * layout, so the factory write invalidated a layout-phase read and
+ * forced a second relayout within the same draw, restructuring the
+ * just-created interop subtree while the first pass's MeasuredPage
+ * still placed it. Fix: the loaded-document bookkeeping now lives in
+ * [HtmlLoadedDocumentTracker], a plain non-snapshot holder
+ * ([HtmlInteropPolicy.FACTORY_WRITES_SNAPSHOT_STATE] = false) — the
+ * factory and `update` share it without ever touching the snapshot
+ * system. Everything vc210 won stays: hardware layer, native pinch
+ * zoom, the start-nothing/remove-nothing teardown, posted callback
+ * state changes, attached-only update.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -154,7 +180,18 @@ fun HtmlPreview(
     // once per view, so a new document arriving in the same composition slot (the
     // in-zip pager reuses the slot for the next entry) must be loaded explicitly —
     // before this, the first document stayed on screen for every later one.
-    var loadedHtml by remember { mutableStateOf<String?>(null) }
+    // vc211: tracked in a plain NON-snapshot holder, never in snapshot
+    // state (HtmlInteropPolicy.FACTORY_WRITES_SNAPSHOT_STATE). The
+    // factory runs during the pager's measure-phase subcomposition of
+    // an arriving page; the old snapshot write there (`loadedHtml =
+    // html`) invalidated the snapshot-observed reads AndroidView's
+    // `update` makes of the same state and forced a second relayout
+    // inside the same dispatchDraw, in which the just-created interop
+    // subtree was restructured while the pager's first pass still
+    // placed it — the vc210 arrival crash (LayoutNode owner null at
+    // Column.placeHelper under MeasuredPage.place). A plain holder
+    // cannot invalidate anything, in either direction.
+    val loadedDocument = remember { HtmlLoadedDocumentTracker() }
     // SF-3: set when the WebView's renderer dies. The view must NOT be
     // destroyed inside the callback — it is still in composition and a later
     // update could load into the destroyed view. Instead the flag removes
@@ -399,7 +436,10 @@ fun HtmlPreview(
                     // Tapping a download link is a no-op, not a navigation attempt
                     // the WebView would otherwise try to load on its own.
                     setDownloadListener { _, _, _, _, _ -> }
-                    loadedHtml = html
+                    // vc211: plain-holder write only — no snapshot state
+                    // is written anywhere in this factory (see the
+                    // loadedDocument declaration above).
+                    loadedDocument.markLoaded(html)
                     loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
                 }
             },
@@ -425,8 +465,8 @@ fun HtmlPreview(
                     ) {
                         webView.settings.textZoom = targetTextZoom
                     }
-                    if (!rendererGone && loadedHtml != html) {
-                        loadedHtml = html
+                    if (!rendererGone && loadedDocument.needsLoad(html)) {
+                        loadedDocument.markLoaded(html)
                         webView.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
                     }
                 }
