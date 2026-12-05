@@ -162,6 +162,17 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # vc211: the release mapping is the only way to retrace R8-obfuscated
+      # field crash stacks (vc210's green run uploaded no mapping, which left
+      # its LayoutNode stacks unreadable). Always upload it.
+      - name: Upload release R8 mapping
+        uses: actions/upload-artifact@v7
+        with:
+          name: TeleDrive-Release-Mapping
+          path: android/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+          retention-days: 14
+
   emulator-smoke:
     name: Emulator smoke (launch, share probes, instrumented surface tests)
     if: github.event_name == 'workflow_dispatch'
