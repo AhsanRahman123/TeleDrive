@@ -158,8 +158,11 @@ class KoinGraphConstructionTest {
             .apply { isAccessible = true }
             .get(lookup) as List<*>
         assertEquals(
-            "OnlineLyricsLookup must be wired with the vc210 sources in fallback order",
-            listOf("LRCLIB", "NetEase", "KuGou", "QQ Music", "Lyrics.ovh"),
+            "OnlineLyricsLookup must be wired with the vc215 sources in fallback order",
+            listOf(
+                "LRCLIB", "NetEase", "KuGou", "QQ Music", "Lyrics.ovh",
+                "Limusic", "Unison", "LyricsPlus", "Lrc.Red", "YouTube"
+            ),
             sources.map { (it as OnlineLyricsSource).label }
         )
 
