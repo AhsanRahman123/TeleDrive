@@ -66,6 +66,7 @@ class AltPlayerStylesSmokeTest {
         lyricsVisibleEnabled = true
     )
 
+    @androidx.compose.runtime.Composable
     private fun actions(counter: Counter): AltPlayerActions = AltPlayerActions(
         onPlayPause = { counter.playPause++ },
         onNext = { counter.next++ },
