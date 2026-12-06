@@ -85,6 +85,31 @@ class AppTextToolbar(private val view: View) : TextToolbar {
         statusState = if (started != null) TextToolbarStatus.Shown else TextToolbarStatus.Hidden
     }
 
+    /**
+     * The BOM 2026.09.00 [TextToolbar] interface declares this
+     * five-callback overload abstract alongside the six-callback one
+     * above (the textsel slice implemented the six-callback form; CI
+     * compile of the integrated tree surfaced the missing member —
+     * the exact risk the slice flagged). It delegates to the same
+     * deterministic menu path with no autofill callback.
+     */
+    override fun showMenu(
+        rect: Rect,
+        onCopyRequested: (() -> Unit)?,
+        onPasteRequested: (() -> Unit)?,
+        onCutRequested: (() -> Unit)?,
+        onSelectAllRequested: (() -> Unit)?
+    ) {
+        showMenu(
+            rect,
+            onCopyRequested,
+            onPasteRequested,
+            onCutRequested,
+            onSelectAllRequested,
+            null
+        )
+    }
+
     override fun hide() {
         actionMode?.finish()
         actionMode = null
