@@ -134,6 +134,37 @@ import kotlin.math.abs
  *  this slice's scope. The CPU PdfRenderer ceiling stands: no
  *  GPU parity is claimed.
  *
+ * vc212 (his vc211 phone verdict: sharpness FIXED and phone-
+ * verified — "the sharpness stays, zoom in/out works" — the ONLY
+ * remaining PDF defect is flicker: "random glitches, it's not
+ * stable"): with M1/M2 closed, the residual flicker seam is the
+ * region-step republication churn inside M3. The render token
+ * carries the regionKey, so EVERY 1/16-page region step at an
+ * UNCHANGED zoom bucket began a new pass: the whole published
+ * sharp set was demoted to the previous layer, the whole shifted
+ * region was re-rendered (tile indices are grid-relative to the
+ * region, so no landed tile is ever reused across a step), and
+ * the visible area was re-published with new tile instances
+ * rasterized under a shifted render matrix — the drawn tile
+ * covering every visible sub-area swapped at every step even
+ * though the required quality never changed. At reading scroll
+ * pace that is a full-visible-area raster swap every ~1/16 page,
+ * plus a full region of serial renders per step feeding M4's
+ * cancel/retry cycle. Fixed at the seam by REGION REUSE
+ * ([pdfPassRegionReusable]): while the live pass's bucket is
+ * unchanged and its region still CONTAINS the strictly-visible
+ * rect, the orchestrator keeps the existing region (and hence
+ * its token, grid and landed tiles) — no demotion, no re-render,
+ * no re-publication; a new pass begins only when the visible
+ * rect leaves the covered region or the bucket changes. This is
+ * the Moon+ block-persistence rule (blueprint §5/§6: a block
+ * with a texture is drawn, never re-rendered on revisit) applied
+ * at this viewer's region granularity; the region model itself
+ * (PdfViewportTiles) is untouched. Publication monotonicity
+ * follows: at a constant bucket, the tile drawn over any visible
+ * sub-area cannot be replaced while the region covering it is
+ * still the live pass's region.
+ *
  * Everything here is platform-free (no android / compose imports)
  * so the scheduling logic is host-testable (PdfLiveWindowTest),
  * following the PdfHiRes / PdfViewportTiles pattern.
@@ -808,3 +839,45 @@ internal fun pdfSyncFillApplies(
     gestureActive: Boolean,
     transformMovedDuringCoalesce: Boolean
 ): Boolean = !gestureActive && !transformMovedDuringCoalesce
+
+/**
+ * vc212 — whether the orchestrator may keep a page's EXISTING
+ * pass region (and with it the pass's token, tile grid and every
+ * landed tile) for the current transform, instead of beginning a
+ * new pass under the freshly computed region.
+ *
+ * Reuse is allowed only while BOTH hold:
+ *  - the zoom bucket is unchanged ([PdfPageTileState.token]'s
+ *    bucket equals [bucketTenths]): a bucket change is a quality
+ *    change — the new scale's tiles must render (sharpness is
+ *    protected ground; reuse must never keep a lower-bucket
+ *    render on screen at a higher zoom);
+ *  - the existing pass's region still CONTAINS the page's
+ *    current strictly-visible rect ([strictVisible], the
+ *    unquantized rect the user is actually looking at): every
+ *    visible sub-area is then already covered by the live pass's
+ *    grid at the current bucket, so a new pass could only
+ *    re-render and re-publish equivalent content — the region-
+ *    step republication churn this rule exists to stop.
+ *
+ * Anything else — no existing pass, no recorded region, a null
+ * or degenerate [strictVisible] (an overscan-only page, whose
+ * region steps keep vc208's per-step behaviour), or a visible
+ * rect that has scrolled even a hair outside the covered region
+ * — returns false and the orchestrator takes the ordinary
+ * new-pass path. Containment is the union-coverage test
+ * ([pdfRectCoveredByUnion]) against the single region rect, so
+ * it carries that test's float-seam epsilon discipline.
+ */
+internal fun pdfPassRegionReusable(
+    existing: PdfPageTileState<*>?,
+    bucketTenths: Int,
+    strictVisible: PdfRegionSpec?
+): Boolean {
+    if (existing == null) return false
+    if (existing.token.bucketTenths != bucketTenths) return false
+    val region = existing.region ?: return false
+    val visible = strictVisible ?: return false
+    if (visible.right <= visible.left || visible.bottom <= visible.top) return false
+    return pdfRectCoveredByUnion(visible, listOf(region))
+}

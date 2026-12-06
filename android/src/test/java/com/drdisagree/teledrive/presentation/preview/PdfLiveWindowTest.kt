@@ -832,6 +832,260 @@ class PdfLiveWindowTest {
         }
     }
 
+    // ---- vc212: region reuse (flicker — region-step republication
+    // churn). The pins below are the flicker-specific guards the
+    // task requires: publication MONOTONICITY per region at a
+    // constant bucket, placeholder CONTINUITY during re-render,
+    // and the reuse predicate's exact boundary.
+
+    @Test
+    fun `region reuse - same bucket with the visible rect inside the live region reuses it`() {
+        val region = PdfRegionSpec(0f, 0.125f, 1f, 0.625f)
+        val token = PdfTileToken(generation = 1, bucketTenths = 20, regionKey = 7)
+        val state = pdfBeginTilePass<String>(null, token, expectedTiles = 4, region = region)
+        // Strictly inside.
+        assertTrue(
+            pdfPassRegionReusable(
+                state, bucketTenths = 20,
+                strictVisible = PdfRegionSpec(0f, 0.25f, 1f, 0.5f)
+            )
+        )
+        // Exactly the region's own edges: still contained.
+        assertTrue(pdfPassRegionReusable(state, bucketTenths = 20, strictVisible = region))
+        // A hair inside on every side.
+        assertTrue(
+            pdfPassRegionReusable(
+                state, bucketTenths = 20,
+                strictVisible = PdfRegionSpec(0.01f, 0.135f, 0.99f, 0.615f)
+            )
+        )
+    }
+
+    @Test
+    fun `region reuse - bucket change, visible exit or missing inputs force a new pass`() {
+        val region = PdfRegionSpec(0f, 0.125f, 1f, 0.625f)
+        val token = PdfTileToken(generation = 1, bucketTenths = 20, regionKey = 7)
+        val state = pdfBeginTilePass<String>(null, token, expectedTiles = 4, region = region)
+        val inside = PdfRegionSpec(0f, 0.25f, 1f, 0.5f)
+        // A bucket change is a quality change: reuse must never
+        // keep a lower-bucket render at a higher zoom (sharpness
+        // fence), in either direction.
+        assertFalse(pdfPassRegionReusable(state, bucketTenths = 25, strictVisible = inside))
+        assertFalse(pdfPassRegionReusable(state, bucketTenths = 15, strictVisible = inside))
+        // The visible rect pokes out of the covered region on
+        // any side: the uncovered part has no sharp tile, so a
+        // new pass must render it.
+        assertFalse(
+            pdfPassRegionReusable(
+                state, bucketTenths = 20,
+                strictVisible = PdfRegionSpec(0f, 0.0625f, 1f, 0.5f)
+            )
+        )
+        assertFalse(
+            pdfPassRegionReusable(
+                state, bucketTenths = 20,
+                strictVisible = PdfRegionSpec(0f, 0.25f, 1f, 0.6875f)
+            )
+        )
+        // No existing pass, no recorded region, overscan-only
+        // page (null strict-visible), degenerate visible rect.
+        assertFalse(pdfPassRegionReusable(null, bucketTenths = 20, strictVisible = inside))
+        val regionless = pdfBeginTilePass<String>(null, token, expectedTiles = 4)
+        assertFalse(pdfPassRegionReusable(regionless, bucketTenths = 20, strictVisible = inside))
+        assertFalse(pdfPassRegionReusable(state, bucketTenths = 20, strictVisible = null))
+        assertFalse(
+            pdfPassRegionReusable(
+                state, bucketTenths = 20,
+                strictVisible = PdfRegionSpec(0f, 0.3f, 1f, 0.3f)
+            )
+        )
+    }
+
+    /** vc212 sim tile: a name plus its page-fraction bounds. */
+    private data class SimTile(val name: String, val bounds: PdfRegionSpec)
+
+    private fun simRectsIntersect(a: PdfRegionSpec, b: PdfRegionSpec): Boolean =
+        a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+
+    /**
+     * vc212 sim: the identity of the sharp tile DRAWN over the
+     * sample strip centred at [centreY] (page fraction), under
+     * PdfPage's exact composition rule — previous layer filtered
+     * by [pdfPreviousLayerVisible] underneath, current tiles on
+     * top, later list entries over earlier ones — or "BASE" when
+     * only the low-res base render covers the strip.
+     */
+    private fun simDrawnTile(
+        state: PdfPageTileState<SimTile>,
+        centreY: Float
+    ): String {
+        val clip = state.region ?: PdfRegionSpec(0f, 0f, 1f, 1f)
+        val landed = state.tiles.values.map { it.bounds }
+        val previousVisible = pdfPreviousLayerVisible(
+            state.previous.map { it.bounds }, landed, clip
+        ).map { state.previous[it] }
+        val probe = PdfRegionSpec(0f, centreY - 0.001f, 1f, centreY + 0.001f)
+        state.tiles.values.lastOrNull { simRectsIntersect(it.bounds, probe) }
+            ?.let { return it.name }
+        previousVisible.lastOrNull { simRectsIntersect(it.bounds, probe) }
+            ?.let { return it.name }
+        return "BASE"
+    }
+
+    @Test
+    fun `flicker - region steps inside a completed pass region never re-publish the visible area`() {
+        // One page, full-width strips of 1/16 page. The live
+        // pass covers R1 = [0, 0.5] with eight tiles A0..A7 at
+        // bucket 20; the user reads at that bucket throughout.
+        val bucket = 20
+        val r1 = PdfRegionSpec(0f, 0f, 1f, 0.5f)
+        val gridA = (0 until 8).map { i ->
+            PdfRegionSpec(0f, i * 0.0625f, 1f, (i + 1) * 0.0625f)
+        }
+        // Region-stepped grids (what a fresh region computation
+        // produces after 1/16-page steps): R2 shifted +1/16,
+        // R3 shifted +3/16 — same bucket, same tile size, zero
+        // overlap in tile identity with A.
+        val r2 = PdfRegionSpec(0f, 0.0625f, 1f, 0.5625f)
+        val gridB = (0 until 8).map { i ->
+            PdfRegionSpec(0f, 0.0625f + i * 0.0625f, 1f, 0.0625f + (i + 1) * 0.0625f)
+        }
+        val r3 = PdfRegionSpec(0f, 0.1875f, 1f, 0.6875f)
+        val gridC = (0 until 8).map { i ->
+            PdfRegionSpec(0f, 0.1875f + i * 0.0625f, 1f, 0.1875f + (i + 1) * 0.0625f)
+        }
+        val grids = mapOf(r1 to gridA, r2 to gridB, r3 to gridC)
+        val names = mapOf(r1 to "A", r2 to "B", r3 to "C")
+
+        // Driver mirroring the orchestrator's prep + execution:
+        // effective region (vc212 reuse via the predicate) ->
+        // token (existing iff bucket + regionKey match) ->
+        // complete-pass skip -> begin/resume -> render missing
+        // in index order, one publication frame per tile (the
+        // production centre-out order is immaterial to the
+        // pinned properties: visible tiles are held until their
+        // set completes under either order).
+        var state: PdfPageTileState<SimTile>? = null
+        var generation = 0
+        var renders = 0
+        val frames = mutableListOf<PdfPageTileState<SimTile>>()
+        fun runPass(freshRegion: PdfRegionSpec, strictVisible: PdfRegionSpec) {
+            val existing = state
+            val effective = existing?.region?.takeIf {
+                pdfPassRegionReusable(existing, bucket, strictVisible)
+            } ?: freshRegion
+            val grid = grids.getValue(effective)
+            val token = if (existing != null &&
+                existing.token.bucketTenths == bucket &&
+                existing.token.regionKey == pdfViewportTileRegionKey(effective)
+            ) {
+                existing.token
+            } else {
+                PdfTileToken(++generation, bucket, pdfViewportTileRegionKey(effective))
+            }
+            if (existing != null && existing.token == token && existing.isComplete) {
+                frames += existing
+                return
+            }
+            val visibleSet = grid.indices.filter {
+                simRectsIntersect(grid[it], strictVisible)
+            }.toSet()
+            var s = pdfBeginTilePass(
+                existing, token, grid.size, visibleSet, effective,
+                boundsOf = { it.bounds }
+            )
+            state = s
+            frames += s
+            for (index in pdfMissingTileIndices(s)) {
+                renders++
+                s = pdfPublishTile(
+                    s, index,
+                    SimTile("${names.getValue(effective)}$index", grid[index]),
+                    token
+                )
+                state = s
+                frames += s
+            }
+        }
+        // Placeholder continuity, checked on EVERY frame from
+        // the moment the first pass completes: no sample strip
+        // of the current visible rect may fall back to BASE.
+        fun assertContinuity(strictVisible: PdfRegionSpec, afterPass: Int) {
+            frames.drop(afterPass).forEach { frame ->
+                var y = strictVisible.top + 0.03125f
+                while (y < strictVisible.bottom) {
+                    assertTrue(
+                        "visible strip at $y fell back to base in frame $frame",
+                        simDrawnTile(frame, y) != "BASE"
+                    )
+                    y += 0.0625f
+                }
+            }
+        }
+
+        // Pass 1: the user opens the page and it sharpens fully.
+        val v1 = PdfRegionSpec(0f, 0.125f, 1f, 0.375f)
+        runPass(r1, v1)
+        assertTrue(state!!.isComplete)
+        assertEquals(8, renders)
+        val framesAfterPass1 = frames.size
+        // The drawn identity over every strip of the covered
+        // region R1, recorded as the monotonicity baseline.
+        val baseline = mutableMapOf<Float, String>()
+        var y = r1.top + 0.03125f
+        while (y < r1.bottom) {
+            baseline[y] = simDrawnTile(state!!, y)
+            y += 0.0625f
+        }
+        assertTrue(baseline.values.none { it == "BASE" })
+
+        // Scroll step 1: the visible rect moves +1/16 page,
+        // still entirely inside R1. Under vc211's prep rule
+        // (fresh region -> new token) this step demoted A,
+        // re-rendered all eight B tiles and re-published the
+        // whole visible area with B instances — the drawn
+        // identity of every visible strip swapped at constant
+        // bucket. With region reuse the step is a no-op.
+        val v2 = PdfRegionSpec(0f, 0.1875f, 1f, 0.4375f)
+        runPass(r2, v2)
+        assertEquals(
+            "no tile re-renders for a step inside the covered region",
+            8, renders
+        )
+        y = v2.top + 0.03125f
+        while (y < v2.bottom) {
+            assertEquals(
+                "visible strip at $y must keep its published tile (monotonicity)",
+                baseline[y], simDrawnTile(state!!, y)
+            )
+            y += 0.0625f
+        }
+        assertContinuity(v2, framesAfterPass1)
+
+        // Scroll step 2: the visible rect's bottom leaves R1 —
+        // reuse no longer applies, a new pass MUST begin (the
+        // uncovered strip has no sharp tile), and its renders
+        // land over the A placeholder without any visible strip
+        // ever falling back to base.
+        val v3 = PdfRegionSpec(0f, 0.3125f, 1f, 0.5625f)
+        val framesBeforeExit = frames.size
+        runPass(r3, v3)
+        assertTrue("the exit step renders the new region", renders > 8)
+        assertTrue(state!!.isComplete)
+        // Continuity is asserted over the part of V3 that HAD a
+        // sharp render before the step (V3 ∩ R1): the strip of
+        // V3 below R1's bottom edge is newly entering the
+        // viewport — it never had a sharp tile, so base shows
+        // there until its first render lands (render-on-appear,
+        // the Moon+ first-render case), which the final
+        // assertion below covers.
+        assertContinuity(PdfRegionSpec(0f, 0.3125f, 1f, 0.5f), framesBeforeExit)
+        // The newly covered bottom strip is drawn by a C tile —
+        // replacement happens exactly where coverage required
+        // it, nowhere else.
+        assertTrue(simDrawnTile(state!!, 0.53125f).startsWith("C"))
+    }
+
     @Test
     fun `open state shows loading until the first content lands, never bare white`() {
         // Page area: loading while neither base nor tiles exist,
