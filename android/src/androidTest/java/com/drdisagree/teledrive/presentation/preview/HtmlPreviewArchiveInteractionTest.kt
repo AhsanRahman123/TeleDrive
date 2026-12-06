@@ -292,8 +292,26 @@ class HtmlPreviewArchiveInteractionTest {
                     awaitTitle(title)
                 } else {
                     // (a)+(b) LONG-PRESS on body text → selection → copy.
+                    // vc212 CI fix: long-pressing the centre of <body>
+                    // lands on whatever happens to be mid-page (a
+                    // checkbox, a button, blank space) and starts no
+                    // selection — run 47641904598 cycle 0. Tag the
+                    // first element that carries its own visible text
+                    // and long-press THAT instead (test-side only).
+                    val tagged = eval(
+                        "(()=>{const els=[...document.querySelectorAll" +
+                            "('h1,h2,h3,p,li,td,th,span,div,label')];" +
+                            "const el=els.find(e=>[...e.childNodes].some(" +
+                            "n=>n.nodeType===3&&n.textContent.trim().length>3)" +
+                            "&&e.getBoundingClientRect().width>0);" +
+                            "if(!el)return 'none';el.id='lp-target';return 'tagged'})()"
+                    )
+                    assertTrue(
+                        "cycle $cycle ($tag): a text-bearing element must exist to long-press",
+                        tagged == "tagged"
+                    )
                     clearClipboard()
-                    val selection = longPressElement("body")
+                    val selection = longPressElement("#lp-target")
                     assertTrue(
                         "cycle $cycle ($tag): long-press must produce a selection",
                         selection.isNotBlank()
