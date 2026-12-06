@@ -272,6 +272,7 @@ fun PreviewScreen(
     val showLyrics by viewModel.showLyrics.collectAsStateWithLifecycle()
     val lyricsSyncOffsetMs by viewModel.lyricsSyncOffsetMs.collectAsStateWithLifecycle()
     val lyricsSourceOptions by viewModel.lyricsSourceOptions.collectAsStateWithLifecycle()
+    val lyricsRomanizationLanguages by viewModel.lyricsRomanizationLanguages.collectAsStateWithLifecycle()
     val infoTarget by viewModel.infoTarget.collectAsStateWithLifecycle()
     val infoFolderPath by viewModel.infoFolderPath.collectAsStateWithLifecycle()
     val archiveInfoTarget by viewModel.archiveInfoTarget.collectAsStateWithLifecycle()
@@ -592,7 +593,8 @@ fun PreviewScreen(
                     lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                     onLyricsSyncOffsetChange = viewModel::setLyricsSyncOffsetMs,
                     lyricsSourceOptions = lyricsSourceOptions,
-                    onLyricsSourcePick = viewModel::fetchLyricsFromSource
+                    onLyricsSourcePick = viewModel::fetchLyricsFromSource,
+                    lyricsRomanizationLanguages = lyricsRomanizationLanguages
                 )
             }
 
@@ -934,6 +936,7 @@ fun PreviewScreen(
                     onLyricsSyncOffsetChange = viewModel::setLyricsSyncOffsetMs,
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = viewModel::fetchLyricsFromSource,
+                    lyricsRomanizationLanguages = lyricsRomanizationLanguages,
                     lyricsState = lyricsState,
                     // vc189 Note 37 glue (S17): the in-zip `.lrc` companion
                     // leg. The playing entry's identity — archive file from
@@ -1101,7 +1104,9 @@ private fun PreviewPage(
     onLyricsSyncOffsetChange: (Long) -> Unit = {},
     /** vc211: the lyrics view's manual source picker (enabled labels + pick). */
     lyricsSourceOptions: List<String> = emptyList(),
-    onLyricsSourcePick: (String) -> Unit = {}
+    onLyricsSourcePick: (String) -> Unit = {},
+    /** vc215: romanization language toggles, threaded to the player. */
+    lyricsRomanizationLanguages: Set<String> = emptySet()
 ) {
     // One state for the screen's life: re-creating it on save would leave the gesture writing to a
     // state nothing renders.
@@ -1237,7 +1242,8 @@ private fun PreviewPage(
                     lyricsVisible = lyricsVisible,
                     lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                     lyricsSourceOptions = lyricsSourceOptions,
-                    onLyricsSourcePick = onLyricsSourcePick
+                    onLyricsSourcePick = onLyricsSourcePick,
+                    lyricsRomanizationLanguages = lyricsRomanizationLanguages
                 )
             } else {
                 MediaPlayer(
@@ -1278,7 +1284,8 @@ private fun PreviewPage(
                     lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                     onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                     lyricsSourceOptions = lyricsSourceOptions,
-                    onLyricsSourcePick = onLyricsSourcePick
+                    onLyricsSourcePick = onLyricsSourcePick,
+                    lyricsRomanizationLanguages = lyricsRomanizationLanguages
                 )
             }
         }
@@ -1511,6 +1518,8 @@ private fun ArchiveEntryPreviewOverlay(
     /** vc211: the lyrics view's manual source picker (enabled labels + pick). */
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
+    /** vc215: romanization language toggles, threaded to the player. */
+    lyricsRomanizationLanguages: Set<String> = emptySet(),
     /** Note 37: lyrics state for the in-zip audio branch (null hides the chip). */
     lyricsState: LyricsState? = null,
     /**
@@ -1681,7 +1690,8 @@ private fun ArchiveEntryPreviewOverlay(
                             lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                             onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                             lyricsSourceOptions = lyricsSourceOptions,
-                            onLyricsSourcePick = onLyricsSourcePick
+                            onLyricsSourcePick = onLyricsSourcePick,
+                            lyricsRomanizationLanguages = lyricsRomanizationLanguages
                         )
                     }
 

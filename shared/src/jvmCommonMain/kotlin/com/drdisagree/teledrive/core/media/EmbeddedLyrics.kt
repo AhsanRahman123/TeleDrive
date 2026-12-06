@@ -1,9 +1,30 @@
 package com.drdisagree.teledrive.core.media
 
+/**
+ * vc215: one word of a word-timed (karaoke) lyrics line. [startMs] is the
+ * word's real timestamp from the source; [endMs] is its real end when the
+ * source carries one (Limusic / LyricsPlus / Unison TTML do), or null
+ * when only starts are known (enhanced-LRC `<mm:ss.xx>` tags) — an end is
+ * never estimated here; the renderer treats the next word's start (or the
+ * line's end) as the sweep boundary.
+ */
+data class LyricWord(
+    val startMs: Long,
+    val endMs: Long?,
+    val text: String
+)
+
 /** One lyrics line; [timeMs] is null for untimed (unsynced) lyrics. */
 data class LyricLine(
     val timeMs: Long?,
-    val text: String
+    val text: String,
+    /**
+     * vc215: the line's word timings when the source is word-timed
+     * (Limusic, Unison, LyricsPlus, Lrc.Red, or an enhanced-LRC file with
+     * `<mm:ss.xx>` word tags). Null for line-synced and unsynced lyrics —
+     * word timings are never fabricated from line timings.
+     */
+    val words: List<LyricWord>? = null
 )
 
 /**
@@ -13,7 +34,13 @@ data class LyricLine(
  */
 data class LyricsContent(
     val lines: List<LyricLine>,
-    val synced: Boolean
+    val synced: Boolean,
+    /**
+     * vc215: an attribution line a source's terms ask to be shown with
+     * its lyrics (Unison: the community submitter's credit), or null.
+     * Display-only: it is never part of [lines] and never affects sync.
+     */
+    val credit: String? = null
 ) {
     val plainText: String get() = lines.joinToString("\n") { it.text }
 
@@ -45,7 +72,16 @@ data class LyricsContent(
                     continue
                 }
                 val lyricText = trimmed.substring(matches.last().range.last + 1).trim()
-                for (match in matches) {
+                // vc215: enhanced-LRC word tags (`<mm:ss.xx>word …`) make
+                // the line word-timed. Parsed once; a line repeated by
+                // several [time] tags only carries its words on the first
+                // copy (the tags' absolute times belong to that singing —
+                // the repeat's word times are not known and not guessed).
+                val parsedWords = parseWordTags(lyricText, offsetMs)
+                val lineText = parsedWords?.let { words ->
+                    words.joinToString("") { it.text }.trim()
+                } ?: lyricText
+                matches.forEachIndexed { index, match ->
                     val minutes = match.groupValues[1].toLong()
                     val seconds = match.groupValues[2].toLong()
                     val fraction = match.groupValues[3]
@@ -58,7 +94,8 @@ data class LyricsContent(
                     timed += LyricLine(
                         (minutes * 60_000L + seconds * 1_000L + fractionMs - offsetMs)
                             .coerceAtLeast(0L),
-                        lyricText
+                        lineText,
+                        words = if (index == 0) parsedWords else null
                     )
                 }
             }
@@ -71,8 +108,102 @@ data class LyricsContent(
             }
         }
 
+        /**
+         * vc215: serialise word-timed [lines] as enhanced LRC — the text
+         * form [fromText] reads back with identical line and word times
+         * (round-trip pinned in tests). Word-timed online sources
+         * (Limusic, Unison, LyricsPlus) convert their native formats to
+         * this, so the candidate/cache pipeline stays text-based exactly
+         * as before and word timings survive the on-disk cache. A line
+         * without words serialises as a plain timed line; the last word's
+         * known end becomes the trailing end tag.
+         */
+        fun enhancedLrcText(lines: List<LyricLine>): String {
+            fun stamp(ms: Long): String {
+                val totalSeconds = ms / 1000
+                val remainder = ms % 1000
+                // Centiseconds when the value is exact in them (the
+                // common eLRC look), full milliseconds otherwise — the
+                // sources' millisecond precision is never rounded away.
+                val fraction = if (remainder % 10 == 0L) {
+                    ".%02d".format(remainder / 10)
+                } else {
+                    ".%03d".format(remainder)
+                }
+                return "%02d:%02d%s".format(totalSeconds / 60, totalSeconds % 60, fraction)
+            }
+            return lines.mapNotNull { line ->
+                val start = line.timeMs ?: return@mapNotNull null
+                val words = line.words
+                if (words.isNullOrEmpty()) {
+                    "[${stamp(start)}]${line.text}"
+                } else {
+                    buildString {
+                        append('[').append(stamp(start)).append(']')
+                        for (word in words) {
+                            append('<').append(stamp(word.startMs)).append('>')
+                            append(word.text)
+                        }
+                        words.last().endMs?.let { end ->
+                            append('<').append(stamp(end)).append('>')
+                        }
+                    }
+                }
+            }.joinToString("\n")
+        }
+
         private val LRC_TAG = Regex("""\[(\d+):(\d{1,2})(?:[.:](\d{1,3}))?]""")
         private val LRC_META = Regex("""\[[a-zA-Z#]+:.*]""")
+
+        /** vc215: one enhanced-LRC word tag, `<mm:ss.xx>` (angle brackets). */
+        private val WORD_TAG = Regex("""<(\d+):(\d{1,2})(?:[.:](\d{1,3}))?>""")
+
+        /**
+         * vc215: the words of one enhanced-LRC line, or null when the line
+         * carries no word tags. Format semantics (the Lrc.Red / eLRC
+         * convention): a word runs from its tag to the next tag; a final
+         * tag with no text after it is the last word's explicit end.
+         * [offsetMs] (the file's `[offset:]` shift) applies to word times
+         * exactly as it does to line times. Text that merely contains a
+         * "<" (a heart, a comparison) never matches [WORD_TAG]'s strict
+         * timestamp shape, so plain lines are untouched.
+         */
+        private fun parseWordTags(lyricText: String, offsetMs: Long): List<LyricWord>? {
+            val tags = WORD_TAG.findAll(lyricText).toList()
+            if (tags.isEmpty()) return null
+            fun tagMs(match: MatchResult): Long {
+                val minutes = match.groupValues[1].toLong()
+                val seconds = match.groupValues[2].toLong()
+                val fraction = match.groupValues[3]
+                val fractionMs = when (fraction.length) {
+                    0 -> 0L
+                    1 -> fraction.toLong() * 100L
+                    2 -> fraction.toLong() * 10L
+                    else -> fraction.take(3).toLong()
+                }
+                return (minutes * 60_000L + seconds * 1_000L + fractionMs - offsetMs)
+                    .coerceAtLeast(0L)
+            }
+            val words = mutableListOf<LyricWord>()
+            var endMarkerMs: Long? = null
+            tags.forEachIndexed { index, match ->
+                val segmentEnd = tags.getOrNull(index + 1)?.range?.first ?: lyricText.length
+                val segment = lyricText.substring(match.range.last + 1, segmentEnd)
+                if (segment.isEmpty() && index == tags.lastIndex && words.isNotEmpty()) {
+                    endMarkerMs = tagMs(match)
+                } else {
+                    words += LyricWord(startMs = tagMs(match), endMs = null, text = segment)
+                }
+            }
+            if (words.isEmpty()) return null
+            return words.mapIndexed { index, word ->
+                word.copy(
+                    endMs = words.getOrNull(index + 1)?.startMs
+                        ?: endMarkerMs
+                        ?: word.endMs
+                )
+            }
+        }
     }
 }
 

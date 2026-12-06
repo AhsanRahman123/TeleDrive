@@ -92,6 +92,9 @@ internal data class AltPlayerActions(
     val onSelectQueueItem: (Int) -> Unit,
     val onLyricsSourcePick: (String) -> Unit,
     val lyricsSourceOptions: List<String>,
+    /** vc215 (merged): the user's romanization toggles, fed to the shared
+     * LyricsLines exactly as the stock player's sheet feeds them. */
+    val lyricsRomanizationLanguages: Set<String>,
     val playerTheme: PlayerTheme,
     val tokens: PlayerTokens
 )
@@ -122,6 +125,7 @@ internal fun AltAudioPlayer(
     lyricsSyncOffsetMs: Long = 0L,
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
+    lyricsRomanizationLanguages: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -403,6 +407,7 @@ internal fun AltAudioPlayer(
         onSelectQueueItem = onSelectQueueItem,
         onLyricsSourcePick = onLyricsSourcePick,
         lyricsSourceOptions = lyricsSourceOptions,
+        lyricsRomanizationLanguages = lyricsRomanizationLanguages,
         playerTheme = playerTheme,
         tokens = tokens
     )

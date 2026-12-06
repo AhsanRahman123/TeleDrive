@@ -895,6 +895,14 @@
     <string name="settings_lyrics_sources_subtitle">Sources are tried in this order until one finds the song. Turn a source off to skip it.</string>
     <string name="settings_lyrics_source_move_up">Move up</string>
     <string name="settings_lyrics_source_move_down">Move down</string>
+    <string name="settings_lyrics_romanization">Lyrics romanization</string>
+    <string name="settings_lyrics_romanization_subtitle">Show lyrics in Latin script for the languages you pick — a reading under each line. The lyrics themselves are never changed.</string>
+    <string name="settings_lyrics_romanization_chinese">Chinese</string>
+    <string name="settings_lyrics_romanization_japanese">Japanese</string>
+    <string name="settings_lyrics_romanization_korean">Korean</string>
+    <string name="settings_lyrics_timing_offset">Lyrics timing offset</string>
+    <string name="settings_lyrics_timing_offset_subtitle">Shift the lyrics if they run ahead of or behind the singing. Positive shows each line earlier. This is the same offset as the one in the player's More menu — changing it in one place changes it in both.</string>
+    <string name="settings_lyrics_timing_offset_reset">Reset offset</string>
     <string name="settings_picture_in_picture">Picture in picture</string>
     <string name="player_stop_background_playback">Stop background playback</string>
     <string name="settings_play_videos_load_instead">Play videos while they load instead of downloading first</string>

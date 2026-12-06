@@ -227,6 +227,8 @@ class SettingsRepositoryImpl(
                 this[PreferenceKeys.PDF_ENGINE],
                 defaults.pdfEngine
             ),
+            lyricsRomanizationLanguages = this[PreferenceKeys.LYRICS_ROMANIZATION_LANGUAGES]
+                ?: defaults.lyricsRomanizationLanguages,
             streamBeforeDownload = this[PreferenceKeys.STREAM_BEFORE_DOWNLOAD]
                 ?: defaults.streamBeforeDownload,
             preferredAudioLanguage = this[PreferenceKeys.PREFERRED_AUDIO_LANGUAGE]
@@ -317,6 +319,7 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.LYRICS_SOURCE_ORDER] = prefs.lyricsSourceOrder
         this[PreferenceKeys.LYRICS_DISABLED_SOURCES] = prefs.lyricsDisabledSources
         this[PreferenceKeys.PDF_ENGINE] = prefs.pdfEngine.name
+        this[PreferenceKeys.LYRICS_ROMANIZATION_LANGUAGES] = prefs.lyricsRomanizationLanguages
         this[PreferenceKeys.STREAM_BEFORE_DOWNLOAD] = prefs.streamBeforeDownload
         this[PreferenceKeys.PREFERRED_AUDIO_LANGUAGE] = prefs.preferredAudioLanguage
         this[PreferenceKeys.PREFERRED_SUBTITLE_LANGUAGE] = prefs.preferredSubtitleLanguage

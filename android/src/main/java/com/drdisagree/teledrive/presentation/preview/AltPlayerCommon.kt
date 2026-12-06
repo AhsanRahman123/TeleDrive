@@ -393,7 +393,8 @@ internal fun AltLyricsBody(
                     { showSourcePicker = true }
                 } else {
                     null
-                }
+                },
+                romanizationLanguages = actions.lyricsRomanizationLanguages
             )
         }
     }

@@ -334,7 +334,16 @@ class OnlineLyricsViewModelTest {
             prefs
         )
         val options = async { viewModel.lyricsSourceOptions.first { it.isNotEmpty() } }
-        assertEquals(listOf("KuGou", "LRCLIB", "Lyrics.ovh"), options.await())
+        // vc215: the appended vc215 labels are enabled picker entries
+        // too (parseOrder appends known labels missing from the saved
+        // order); NetEase and QQ Music stay out — they are disabled.
+        assertEquals(
+            listOf(
+                "KuGou", "LRCLIB", "Lyrics.ovh",
+                "Limusic", "Unison", "LyricsPlus", "Lrc.Red", "YouTube"
+            ),
+            options.await()
+        )
     }
 
     @Test

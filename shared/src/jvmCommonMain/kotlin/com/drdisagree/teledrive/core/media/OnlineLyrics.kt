@@ -62,6 +62,30 @@ import kotlinx.serialization.json.jsonPrimitive
  *   plausibly caused some NoMatch outcomes (effect size unproven until
  *   the phone test).
  *
+ * vc215 additions (Pranto's Limusic screenshots, 2026-12-07 — "add all
+ * of these lyrics sources in our apps which are missing"):
+ * - Five more keyless sources, each admitted only after LIVE tests
+ *   from this network returned correct lyrics for his catalogue
+ *   (the vc210 admission rule): Limusic (its own word-timed service,
+ *   via its designed name fallback), Unison (Better Lyrics' community
+ *   database, word-timed TTML), LyricsPlus (Apple Music word-timed
+ *   lyrics as KPOE JSON), Lrc.Red (Apple's catalogue by ISRC,
+ *   word-timed enhanced LRC) and YouTube (YouTube Music's own timed
+ *   lyrics via the innertube chain Limusic runs). They join
+ *   [LyricsSourcePrefs.DEFAULT_ORDER] APPENDED below the existing
+ *   five, so a stored user order keeps its arrangement.
+ * - Word timings are modelled ([LyricWord] on [LyricLine]) and ride
+ *   the existing text pipeline as enhanced-LRC word tags, so they
+ *   survive the on-disk cache; the player renders the sweep from
+ *   them. No word timing is ever fabricated from line timings.
+ * - Stability, adopted from Limusic's pipeline (his instruction to
+ *   use Limusic for stability): every source in a lookup now has a
+ *   per-source time budget ([OnlineLyricsLookup] constructor), so a
+ *   stalled source fails and the walk moves on instead of holding
+ *   back every answer below it. (Limusic's staggered-parallel starts
+ *   were considered and NOT adopted: this walk is sequential by
+ *   design — the user's order decides, first match wins.)
+ *
  * Fetched lyrics are always labelled with their source (see
  * [OnlineLyricsOutcome.Found.sourceLabel]) and are never presented as
  * embedded. No match, offline, or a source error all settle to an honest
@@ -213,9 +237,17 @@ object LyricsQuerySanitizer {
  */
 object LyricsSourcePrefs {
 
-    /** Every known source label, in the built-in fallback order. */
+    /**
+     * Every known source label, in the built-in fallback order. vc215:
+     * the five vc215 sources are APPENDED below the vc209/vc210 five —
+     * a stored user order keeps its arrangement and gains the new
+     * labels at the end (enabled), exactly like every earlier addition.
+     */
     val DEFAULT_ORDER: List<String> =
-        listOf("LRCLIB", "NetEase", "KuGou", "QQ Music", "Lyrics.ovh")
+        listOf(
+            "LRCLIB", "NetEase", "KuGou", "QQ Music", "Lyrics.ovh",
+            "Limusic", "Unison", "LyricsPlus", "Lrc.Red", "YouTube"
+        )
 
     fun parseOrder(stored: String?): List<String> {
         if (stored.isNullOrBlank()) return DEFAULT_ORDER
@@ -269,7 +301,14 @@ data class OnlineLyricsCandidate(
     val artistName: String,
     val durationSeconds: Double? = null,
     val plainLyrics: String? = null,
-    val syncedLyrics: String? = null
+    val syncedLyrics: String? = null,
+    /**
+     * vc215: an attribution line the source's terms ask to be shown
+     * with its lyrics (Unison's community submitter credit), carried
+     * into [LyricsContent.credit]. Null for every source that asks for
+     * nothing beyond the source label itself.
+     */
+    val credit: String? = null
 ) {
     /**
      * The candidate's lyrics as display content: SYNCED text first (the
@@ -281,11 +320,11 @@ data class OnlineLyricsCandidate(
         syncedLyrics?.takeIf { it.isNotBlank() }
             ?.let { LyricsContent.fromText(it) }
             ?.takeIf { it.synced }
-            ?.let { return it }
+            ?.let { return it.copy(credit = credit) }
         val plain = plainLyrics?.takeIf { it.isNotBlank() }
             ?: syncedLyrics?.takeIf { it.isNotBlank() }
             ?: return null
-        return LyricsContent.fromText(plain)
+        return LyricsContent.fromText(plain)?.copy(credit = credit)
     }
 }
 
@@ -308,6 +347,14 @@ fun interface LyricsHttpFetcher {
      * default ignores the headers; the production fetcher applies them.
      */
     suspend fun get(url: String, headers: Map<String, String>): String? = get(url)
+
+    /**
+     * vc215: POST a text body (YouTube Music's innertube API — the
+     * YouTube source — speaks JSON POSTs only). Null on any non-200 or
+     * I/O failure, exactly like the GETs. The default returns null so
+     * test fakes written against the GET-only contract keep compiling.
+     */
+    suspend fun post(url: String, body: String, headers: Map<String, String>): String? = null
 }
 
 /** The app's existing HTTP stack for one-off GETs: HttpURLConnection, as in UpdateChecker. */
@@ -316,6 +363,29 @@ object UrlConnectionLyricsFetcher : LyricsHttpFetcher {
 
     override suspend fun get(url: String, headers: Map<String, String>): String? =
         fetch(url, headers)
+
+    override suspend fun post(url: String, body: String, headers: Map<String, String>): String? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = TIMEOUT_MS
+                    readTimeout = TIMEOUT_MS
+                    doOutput = true
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", "TeleDrive (lyrics lookup)")
+                    headers.forEach { (name, value) -> setRequestProperty(name, value) }
+                }
+                try {
+                    connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                    if (connection.responseCode != HttpURLConnection.HTTP_OK) return@runCatching null
+                    connection.inputStream.bufferedReader().use { it.readText() }
+                        .takeIf { it.length <= MAX_POST_RESPONSE_BYTES }
+                } finally {
+                    connection.disconnect()
+                }
+            }.getOrNull()
+        }
 
     private suspend fun fetch(url: String, headers: Map<String, String>): String? =
         withContext(Dispatchers.IO) {
@@ -341,6 +411,10 @@ object UrlConnectionLyricsFetcher : LyricsHttpFetcher {
 
     private const val TIMEOUT_MS = 10_000
     private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+
+    /** vc215: innertube search/browse answers are far larger than a
+     *  lyrics file; the POST cap is sized for them, not for downloads. */
+    private const val MAX_POST_RESPONSE_BYTES = 8 * 1024 * 1024
 }
 
 // ---- LRCLIB ---------------------------------------------------------------
@@ -837,6 +911,802 @@ class LyricsOvhSource(
     }
 }
 
+// ---- vc215 shared helpers ---------------------------------------------------
+
+/**
+ * vc215: a lyrics clock string as seconds — "3:21", "3:33.234" (the
+ * KPOE totalDuration form), "1:02:03" or a plain number of seconds.
+ * Null when the string is not a clock at all.
+ */
+internal fun parseLyricsClockSeconds(value: String): Double? {
+    val text = value.trim()
+    if (text.isEmpty()) return null
+    if (!text.contains(':')) return text.toDoubleOrNull()
+    var total = 0.0
+    for (part in text.split(':')) {
+        val number = part.trim().toDoubleOrNull() ?: return null
+        total = total * 60 + number
+    }
+    return total.takeIf { it > 0 }
+}
+
+/** vc215: a TTML time expression as ms — "12.345s", "0:16.929", "1500ms", "75.3". */
+internal fun parseTtmlTimeMs(value: String): Long? {
+    val text = value.trim()
+    if (text.isEmpty()) return null
+    return when {
+        text.endsWith("ms") -> text.dropLast(2).toDoubleOrNull()?.let { kotlin.math.round(it).toLong() }
+        text.endsWith("s") -> text.dropLast(1).toDoubleOrNull()?.let { kotlin.math.round(it * 1000).toLong() }
+        text.contains(':') -> parseLyricsClockSeconds(text)?.let { kotlin.math.round(it * 1000).toLong() }
+        else -> text.toDoubleOrNull()?.let { kotlin.math.round(it * 1000).toLong() }
+    }
+}
+
+/** vc215: the five XML escapes + numeric character references, `&amp;` last. */
+internal fun unescapeLyricsXml(text: String): String {
+    var out = text
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+    out = Regex("""&#x([0-9a-fA-F]+);""").replace(out) { match ->
+        match.groupValues[1].toIntOrNull(16)?.let { String(Character.toChars(it)) } ?: match.value
+    }
+    out = Regex("""&#(\d+);""").replace(out) { match ->
+        match.groupValues[1].toIntOrNull()?.let { String(Character.toChars(it)) } ?: match.value
+    }
+    return out.replace("&amp;", "&")
+}
+
+/**
+ * vc215: TTML lyrics (Better Lyrics' composer dialect — Apple's — is
+ * what Unison serves) into timed lines with word timings. A small
+ * tokenising parser, not a full XML engine: it walks `<p>` blocks in
+ * document order; inside a block, every `<span>` carrying a `begin`
+ * starts a word, and the text that follows it (including text inside
+ * nested spans, e.g. background-vocal spans) belongs to that word until
+ * the next timed span — the flattening rule Limusic's parser documents
+ * for the same files. A block with no timed spans is a line-timed line.
+ * Malformed input parses to whatever complete lines it contains —
+ * never a guess at missing times.
+ */
+object TtmlLyricsParser {
+
+    private val P_BLOCK = Regex("""<p\b([^>]*)>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
+    private val TOKEN = Regex("""<span\b([^>]*)>|</span>|<br\s*/>|[^<]+""")
+    private val BEGIN_ATTR = Regex("""begin\s*=\s*"([^"]+)"""")
+    private val END_ATTR = Regex("""end\s*=\s*"([^"]+)"""")
+
+    fun parseToLines(ttml: String): List<LyricLine> {
+        val lines = mutableListOf<LyricLine>()
+        for (block in P_BLOCK.findAll(ttml)) {
+            val attrs = block.groupValues[1]
+            val body = block.groupValues[2]
+            val lineBegin = BEGIN_ATTR.find(attrs)?.groupValues?.get(1)
+                ?.let(::parseTtmlTimeMs)
+            val lineEnd = END_ATTR.find(attrs)?.groupValues?.get(1)
+                ?.let(::parseTtmlTimeMs)
+            val words = mutableListOf<LyricWord>()
+            val lineText = StringBuilder()
+            var openWordStart: Long? = null
+            val openWordText = StringBuilder()
+            fun closeWord(endMs: Long?) {
+                val start = openWordStart ?: return
+                words += LyricWord(start, endMs, openWordText.toString())
+                openWordStart = null
+                openWordText.clear()
+            }
+            for (token in TOKEN.findAll(body)) {
+                val text = token.value
+                when {
+                    text.startsWith("<span") -> {
+                        val begin = BEGIN_ATTR.find(token.groupValues[1])
+                            ?.groupValues?.get(1)?.let(::parseTtmlTimeMs)
+                        if (begin != null) {
+                            closeWord(begin)
+                            openWordStart = begin
+                        }
+                    }
+                    text.startsWith("<br") -> {
+                        if (openWordStart != null) openWordText.append(' ')
+                        lineText.append(' ')
+                    }
+                    text.startsWith("<") -> Unit // </span> — flattening ignores it
+                    else -> {
+                        val chunk = unescapeLyricsXml(text)
+                        lineText.append(chunk)
+                        if (openWordStart != null) openWordText.append(chunk)
+                    }
+                }
+            }
+            closeWord(lineEnd)
+            val start = lineBegin ?: words.firstOrNull()?.startMs ?: continue
+            val cleaned = lineText.toString().replace(Regex("""\s+"""), " ").trim()
+            if (cleaned.isEmpty() && words.isEmpty()) continue
+            lines += LyricLine(
+                timeMs = start,
+                text = cleaned,
+                words = words.takeIf { it.isNotEmpty() }?.mapIndexed { index, word ->
+                    word.copy(
+                        endMs = word.endMs
+                            ?: words.getOrNull(index + 1)?.startMs
+                            ?: lineEnd
+                    )
+                }
+            )
+        }
+        return lines.sortedBy { it.timeMs }
+    }
+
+    /** The parsed lines as enhanced LRC (the pipeline's text form), or null. */
+    fun toSyncedText(ttml: String): String? {
+        val lines = parseToLines(ttml)
+        if (lines.none { it.timeMs != null }) return null
+        return LyricsContent.enhancedLrcText(lines).takeIf { it.isNotBlank() }
+    }
+}
+
+// ---- Limusic (vc215) --------------------------------------------------------
+
+/**
+ * Pure Limusic answer parsing: the service's JSON — `lines[]` with
+ * `time_ms` / `end_time_ms` / `text` / `words[]` (`text`, `start_ms`,
+ * `end_ms`) — into an enhanced-LRC candidate. An `instrumental: true`
+ * answer and an answer with no usable lines parse to null.
+ */
+object LimusicLyricsParser {
+
+    fun parseAnswer(jsonText: String): String? = runCatching {
+        val root = Json.parseToJsonElement(jsonText).jsonObject
+        val instrumental = (root["instrumental"] as? kotlinx.serialization.json.JsonPrimitive)
+            ?.contentOrNull?.toBooleanStrictOrNull() ?: false
+        if (instrumental) return null
+        val array = root["lines"]?.jsonArray ?: return null
+        val lines = array.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            fun long(key: String): Long? =
+                (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull?.toLongOrNull()
+            fun text(key: String): String? =
+                (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+            val start = long("time_ms") ?: return@mapNotNull null
+            val lineText = text("text") ?: ""
+            val words = (obj["words"] as? kotlinx.serialization.json.JsonArray)?.mapNotNull { w ->
+                val word = w as? JsonObject ?: return@mapNotNull null
+                val wordStart = (word["time_ms"] as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.contentOrNull?.toLongOrNull()
+                    ?: (word["start_ms"] as? kotlinx.serialization.json.JsonPrimitive)
+                        ?.contentOrNull?.toLongOrNull()
+                    ?: return@mapNotNull null
+                val wordEnd = (word["end_ms"] as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.contentOrNull?.toLongOrNull()
+                val wordText = (word["text"] as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.contentOrNull ?: return@mapNotNull null
+                LyricWord(wordStart, wordEnd, wordText)
+            }?.takeIf { it.isNotEmpty() }
+            LyricLine(start, lineText, words)
+        }
+        if (lines.isEmpty()) return null
+        LyricsContent.enhancedLrcText(lines).takeIf { it.isNotBlank() }
+    }.getOrNull()
+}
+
+/**
+ * Limusic's own lyrics service (vc215, admitted on live tests — see the
+ * round report): word-timed lyrics served by `lyrics.limusic.app`,
+ * Limusic's backend, which fills itself from Unison and LyricsPlus.
+ * The catalogue is FILED BY YouTube video id — but the endpoint's
+ * designed name fallback answers a request whose id it doesn't know
+ * from the title + artist + duration (whole seconds) instead, which is
+ * the only honest key a file player has. The request therefore carries
+ * the fixed non-video id [NAME_FALLBACK_ID] plus the name triple, and
+ * REQUIRES its duration: without a length the name could be any
+ * version of the song, so no request is made at all (Limusic's own
+ * client likewise never asks for a track whose length it doesn't
+ * know). Live-verified from this network 2026-12-07: the fallback
+ * returned the correct word-timed lyrics for "Lovely" / Billie Eilish
+ * and real ids for "bad guy" and "Shape of You", repeatably.
+ *
+ * Stability (Limusic's own lesson, adopted): the service is
+ * edge-cached and answers in well under a second when it answers at
+ * all, so this source gives up after [TIMEOUT_MS] instead of holding
+ * the sequential walk — a stall here must not delay every source
+ * below it.
+ */
+class LimusicSource(
+    private val fetcher: LyricsHttpFetcher = UrlConnectionLyricsFetcher
+) : OnlineLyricsSource {
+
+    override val label: String = "Limusic"
+
+    override suspend fun search(query: LyricsQuery): List<OnlineLyricsCandidate> {
+        if (query.isBlank) return emptyList()
+        val duration = query.durationSeconds ?: return emptyList()
+        val url = "$BASE_URL/v1/lyrics/$NAME_FALLBACK_ID" +
+            "?title=${encode(query.track)}&artist=${encode(query.artist)}&duration=$duration"
+        val body = kotlinx.coroutines.withTimeoutOrNull(TIMEOUT_MS) { fetcher.get(url) }
+            ?: return emptyList()
+        val synced = LimusicLyricsParser.parseAnswer(body) ?: return emptyList()
+        return listOf(
+            OnlineLyricsCandidate(
+                trackName = query.track,
+                artistName = query.artist,
+                durationSeconds = duration.toDouble(),
+                syncedLyrics = synced
+            )
+        )
+    }
+
+    private fun encode(value: String): String =
+        URLEncoder.encode(value, Charsets.UTF_8.name())
+
+    companion object {
+        const val BASE_URL = "https://lyrics.limusic.app"
+        const val NAME_FALLBACK_ID = "no-video-id"
+        const val TIMEOUT_MS = 6_000L
+    }
+}
+
+// ---- Unison / Better Lyrics (vc215) -----------------------------------------
+
+/**
+ * Pure Unison response parsing: `{success, data}` where data carries
+ * `lyrics` + `format` ("ttml" / "lrc" / "plain"), the matched `song` /
+ * `artist` / `duration`, and the community `submitter`. A `success:
+ * false` body (their 404 shape) parses to null.
+ */
+object UnisonLyricsParser {
+
+    data class UnisonAnswer(
+        val song: String,
+        val artist: String,
+        val durationSeconds: Double?,
+        val syncedLyrics: String?,
+        val plainLyrics: String?,
+        val credit: String?
+    )
+
+    fun parseResponse(jsonText: String): UnisonAnswer? = runCatching {
+        val root = Json.parseToJsonElement(jsonText).jsonObject
+        val success = (root["success"] as? kotlinx.serialization.json.JsonPrimitive)
+            ?.contentOrNull?.toBooleanStrictOrNull() ?: false
+        if (!success) return null
+        val data = root["data"]?.jsonObject ?: return null
+        fun text(key: String): String? =
+            (data[key] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.contentOrNull?.takeIf { it.isNotBlank() }
+        val lyrics = text("lyrics") ?: return null
+        val format = text("format") ?: "plain"
+        val submitter = (data["submitter"] as? JsonObject)
+            ?.get("displayName")
+            ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
+            ?.takeIf { it.isNotBlank() }
+        val (synced, plain) = when (format) {
+            "ttml" -> TtmlLyricsParser.toSyncedText(lyrics) to null
+            "lrc" -> lyrics to null
+            else -> null to lyrics
+        }
+        if (synced == null && plain == null) return null
+        UnisonAnswer(
+            song = text("song") ?: "",
+            artist = text("artist") ?: "",
+            durationSeconds = (data["duration"] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.doubleOrNull,
+            syncedLyrics = synced,
+            plainLyrics = plain,
+            // Unison's terms ask apps to credit Unison and the person
+            // who submitted the lyrics; the source label covers Unison,
+            // this line covers the submitter.
+            credit = submitter?.let { "Unison submission by $it" }
+        )
+    }.getOrNull()
+}
+
+/**
+ * Unison source (vc215, admitted on live tests — see the round
+ * report): Better Lyrics' community lyrics database, keyless —
+ * `GET unison.betterlyrics.org/lyrics?song=…&artist=…&duration=…`
+ * (the by-name route its docs describe for clients without a video
+ * id). Answers are mostly word-timed TTML ("richsync"). Live-verified
+ * from this network 2026-12-07: correct word-timed lyrics for
+ * "Yellow" / Coldplay and "Bohemian Rhapsody" / Queen; honest 404s
+ * for the rest of the test set — the community catalogue is real but
+ * thin next to the commercial ones, which the report states plainly.
+ */
+class UnisonSource(
+    private val fetcher: LyricsHttpFetcher = UrlConnectionLyricsFetcher
+) : OnlineLyricsSource {
+
+    override val label: String = "Unison"
+
+    override suspend fun search(query: LyricsQuery): List<OnlineLyricsCandidate> {
+        if (query.isBlank) return emptyList()
+        val url = buildString {
+            append("$BASE_URL/lyrics?song=")
+            append(encode(query.track))
+            append("&artist=")
+            append(encode(query.artist))
+            if (query.durationSeconds != null) {
+                append("&duration=")
+                append(query.durationSeconds)
+            }
+        }
+        val body = fetcher.get(url) ?: return emptyList()
+        val answer = UnisonLyricsParser.parseResponse(body) ?: return emptyList()
+        return listOf(
+            OnlineLyricsCandidate(
+                trackName = answer.song.ifBlank { query.track },
+                artistName = answer.artist.ifBlank { query.artist },
+                durationSeconds = answer.durationSeconds,
+                plainLyrics = answer.plainLyrics,
+                syncedLyrics = answer.syncedLyrics,
+                credit = answer.credit
+            )
+        )
+    }
+
+    private fun encode(value: String): String =
+        URLEncoder.encode(value, Charsets.UTF_8.name())
+
+    companion object {
+        const val BASE_URL = "https://unison.betterlyrics.org"
+    }
+}
+
+// ---- LyricsPlus (vc215) -------------------------------------------------------
+
+/**
+ * Pure LyricsPlus (KPOE) response parsing: `{type, metadata, lyrics[]}`
+ * where each line carries `time` / `duration` (ms), `text` and a
+ * `syllabus[]` of word timings (`time`, `duration`, `text`,
+ * `isBackground`). Word lines become enhanced LRC; line-only answers
+ * become plain timed LRC. `metadata.totalDuration` ("3:33.234") is the
+ * matched track's length — it rides on the candidate so the shared
+ * match selection can reject a stray match the way Limusic's client
+ * does (its search is known to wander to a same-named track).
+ */
+object LyricsPlusLyricsParser {
+
+    fun parseResponse(jsonText: String): OnlineLyricsCandidate? = runCatching {
+        val root = Json.parseToJsonElement(jsonText).jsonObject
+        val meta = root["metadata"]?.jsonObject
+        fun metaText(key: String): String? =
+            (meta?.get(key) as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+        val durationSeconds = metaText("totalDuration")?.let(::parseLyricsClockSeconds)
+        val array = root["lyrics"]?.jsonArray ?: return null
+        val lines = array.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            fun num(key: String): Double? =
+                (obj[key] as? kotlinx.serialization.json.JsonPrimitive)?.doubleOrNull
+            val start = num("time") ?: return@mapNotNull null
+            val text = (obj["text"] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.contentOrNull ?: ""
+            val words = (obj["syllabus"] as? kotlinx.serialization.json.JsonArray)
+                ?.mapNotNull { s ->
+                    val syllable = s as? JsonObject ?: return@mapNotNull null
+                    val wordStart = (syllable["time"] as? kotlinx.serialization.json.JsonPrimitive)
+                        ?.doubleOrNull ?: return@mapNotNull null
+                    val wordDuration = (syllable["duration"] as? kotlinx.serialization.json.JsonPrimitive)
+                        ?.doubleOrNull ?: 0.0
+                    val wordText = (syllable["text"] as? kotlinx.serialization.json.JsonPrimitive)
+                        ?.contentOrNull ?: return@mapNotNull null
+                    LyricWord(
+                        startMs = wordStart.toLong(),
+                        endMs = (wordStart + wordDuration).toLong(),
+                        text = wordText
+                    )
+                }?.takeIf { it.isNotEmpty() }
+            if (text.isBlank() && words == null) return@mapNotNull null
+            LyricLine(start.toLong(), text, words)
+        }
+        if (lines.isEmpty()) return null
+        val synced = LyricsContent.enhancedLrcText(lines).takeIf { it.isNotBlank() }
+            ?: return null
+        OnlineLyricsCandidate(
+            trackName = metaText("title") ?: "",
+            artistName = metaText("artist") ?: "",
+            durationSeconds = durationSeconds,
+            syncedLyrics = synced
+        )
+    }.getOrNull()
+}
+
+/**
+ * LyricsPlus source (vc215, admitted on live tests — see the round
+ * report): the YouLyPlus backend Limusic uses — Apple Music's
+ * word-timed lyrics as KPOE JSON, keyless:
+ * `GET lyricsplus.binimum.org/v2/lyrics/get?title=…&artist=…&duration=…`.
+ * Live-verified from this network 2026-12-07: correct word-timed
+ * lyrics for 6/6 test tracks (Billie Eilish ×2, Camila Cabello, BTS
+ * ×2, YOASOBI), repeatably. The candidate keeps the query's own
+ * track/artist identity (the response's metadata names the matched
+ * track only on some answers) and lets its totalDuration speak to
+ * match selection.
+ */
+class LyricsPlusSource(
+    private val fetcher: LyricsHttpFetcher = UrlConnectionLyricsFetcher
+) : OnlineLyricsSource {
+
+    override val label: String = "LyricsPlus"
+
+    override suspend fun search(query: LyricsQuery): List<OnlineLyricsCandidate> {
+        if (query.isBlank) return emptyList()
+        val url = buildString {
+            append("$BASE_URL/v2/lyrics/get?title=")
+            append(encode(query.track))
+            append("&artist=")
+            append(encode(query.artist))
+            if (query.durationSeconds != null) {
+                append("&duration=")
+                append(query.durationSeconds)
+            }
+        }
+        val body = fetcher.get(url) ?: return emptyList()
+        val candidate = LyricsPlusLyricsParser.parseResponse(body) ?: return emptyList()
+        return listOf(
+            candidate.copy(
+                trackName = candidate.trackName.ifBlank { query.track },
+                artistName = candidate.artistName.ifBlank { query.artist }
+            )
+        )
+    }
+
+    private fun encode(value: String): String =
+        URLEncoder.encode(value, Charsets.UTF_8.name())
+
+    companion object {
+        const val BASE_URL = "https://lyricsplus.binimum.org"
+    }
+}
+
+// ---- Lrc.Red (vc215) ----------------------------------------------------------
+
+/** One Lrc.Red catalogue hit: the ISRC keys the lyric file. */
+data class LrcRedHit(
+    val isrc: String,
+    val title: String,
+    val artist: String,
+    val durationSeconds: Double? = null
+)
+
+/**
+ * Pure Lrc.Red parsing. Search (`/search.json?q=…`): `hits[]` carry
+ * `isrc`, `title`, `artist`, `duration` (seconds). The lyric itself is
+ * the enhanced-LRC file at `/s/<isrc>.lrc` — used verbatim (its
+ * `<mm:ss.cc>` word tags are the format [LyricsContent.fromText]
+ * reads). Hit picking follows Limusic's rule: with a known track
+ * length, the closest hit inside ±5 s wins and anything further out
+ * is rejected (the catalogue files several cuts of a song); without
+ * a length, the first hit stands.
+ */
+object LrcRedLyricsParser {
+
+    const val MATCH_TOLERANCE_SECONDS = 5.0
+
+    fun parseSearchResponse(jsonText: String): List<LrcRedHit> = runCatching {
+        val hits = Json.parseToJsonElement(jsonText).jsonObject["hits"]?.jsonArray
+            ?: return emptyList()
+        hits.mapNotNull { element ->
+            val obj = element as? JsonObject ?: return@mapNotNull null
+            fun text(key: String): String? =
+                (obj[key] as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.contentOrNull?.takeIf { it.isNotBlank() }
+            val isrc = text("isrc") ?: return@mapNotNull null
+            LrcRedHit(
+                isrc = isrc,
+                title = text("title") ?: "",
+                artist = text("artist") ?: "",
+                durationSeconds = (obj["duration"] as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.doubleOrNull
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    fun pickHit(hits: List<LrcRedHit>, durationSeconds: Int?): LrcRedHit? {
+        if (hits.isEmpty()) return null
+        val ours = durationSeconds?.takeIf { it > 0 }?.toDouble() ?: return hits.first()
+        return hits
+            .map { hit -> hit to (hit.durationSeconds?.let { kotlin.math.abs(it - ours) } ?: Double.MAX_VALUE) }
+            .filter { (_, gap) -> gap <= MATCH_TOLERANCE_SECONDS || gap == Double.MAX_VALUE }
+            .minByOrNull { (_, gap) -> gap }
+            ?.first
+    }
+}
+
+/**
+ * Lrc.Red source (vc215, admitted on live tests — see the round
+ * report): Apple's catalogue keyed by ISRC, word-timed for most
+ * popular songs — `GET lrc.red/search.json?q=…` then
+ * `GET lrc.red/s/<isrc>.lrc`. Keyless; its terms ask for a
+ * descriptive User-Agent naming the app with a link, which the
+ * request carries. Live-verified from this network 2026-12-07:
+ * correct word-timed lyrics for 5/5 test tracks, repeatably.
+ */
+class LrcRedSource(
+    private val fetcher: LyricsHttpFetcher = UrlConnectionLyricsFetcher
+) : OnlineLyricsSource {
+
+    override val label: String = "Lrc.Red"
+
+    override suspend fun search(query: LyricsQuery): List<OnlineLyricsCandidate> {
+        if (query.isBlank) return emptyList()
+        val keyword = listOf(query.track, query.artist)
+            .filter { it.isNotBlank() }.joinToString(" ")
+        val searchBody = fetcher.get("$BASE_URL/search.json?q=${encode(keyword)}", HEADERS)
+            ?: return emptyList()
+        val hit = LrcRedLyricsParser.pickHit(
+            LrcRedLyricsParser.parseSearchResponse(searchBody),
+            query.durationSeconds
+        ) ?: return emptyList()
+        val lrc = fetcher.get("$BASE_URL/s/${hit.isrc}.lrc", HEADERS) ?: return emptyList()
+        return listOf(
+            OnlineLyricsCandidate(
+                trackName = hit.title.ifBlank { query.track },
+                artistName = hit.artist.ifBlank { query.artist },
+                durationSeconds = hit.durationSeconds,
+                syncedLyrics = lrc
+            )
+        )
+    }
+
+    private fun encode(value: String): String =
+        URLEncoder.encode(value, Charsets.UTF_8.name())
+
+    companion object {
+        const val BASE_URL = "https://lrc.red"
+
+        /** Lrc.Red's terms: a User-Agent naming the app, with a link. */
+        val HEADERS: Map<String, String> = mapOf(
+            "User-Agent" to "TeleDrive/1.5.0 (https://github.com/AhsanRahman123/TeleDrive)"
+        )
+    }
+}
+
+// ---- YouTube Music (vc215) ----------------------------------------------------
+
+/** One YouTube Music song-search hit: the video id keys the lyrics chain. */
+data class YouTubeSongHit(
+    val videoId: String,
+    val title: String,
+    val artist: String,
+    val durationSeconds: Double? = null
+)
+
+/**
+ * Pure YouTube Music (innertube) response parsing. The wire shapes are
+ * renderer trees, so every extractor is a deep find over the parsed
+ * JSON — the same approach Limusic's innertube models use:
+ * - search: `musicResponsiveListItemRenderer` song items carry
+ *   `playlistItemData.videoId` and two flex columns (title; then
+ *   artist • album • duration as separator-joined runs);
+ * - next: the lyrics tab's `browseEndpoint.browseId` starts `MPLYt`;
+ * - browse (mobile client): `timedLyricsData[]` entries carry
+ *   `lyricLine` + `cueRange.startTimeMilliseconds`;
+ * - browse (web client): plain lyrics live in the
+ *   `musicDescriptionShelfRenderer` description runs, with the
+ *   attribution in its footer runs.
+ */
+object YouTubeLyricsParser {
+
+    fun parseSearchResponse(jsonText: String): List<YouTubeSongHit> = runCatching {
+        val root = Json.parseToJsonElement(jsonText)
+        findAll(root, "musicResponsiveListItemRenderer").mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val videoId = (obj["playlistItemData"] as? JsonObject)
+                ?.get("videoId")
+                ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
+                ?: deepFindString(obj, "videoId")
+                ?: return@mapNotNull null
+            val columns = (obj["flexColumns"] as? kotlinx.serialization.json.JsonArray)
+                ?.mapNotNull { it as? JsonObject } ?: return@mapNotNull null
+            fun columnText(index: Int): String? {
+                val renderer = columns.getOrNull(index)
+                    ?.get("musicResponsiveListItemFlexColumnRenderer") as? JsonObject
+                val runs = (renderer?.get("text") as? JsonObject)
+                    ?.get("runs") as? kotlinx.serialization.json.JsonArray
+                return runs?.joinToString("") { run ->
+                    ((run as? JsonObject)?.get("text") as? kotlinx.serialization.json.JsonPrimitive)
+                        ?.contentOrNull ?: ""
+                }?.takeIf { it.isNotBlank() }
+            }
+            val title = columnText(0) ?: return@mapNotNull null
+            val byline = columnText(1) ?: ""
+            val parts = byline.split("•").map { it.trim() }.filter { it.isNotEmpty() }
+            val duration = parts.lastOrNull()?.let(::parseLyricsClockSeconds)
+            YouTubeSongHit(
+                videoId = videoId,
+                title = title,
+                artist = parts.firstOrNull() ?: "",
+                durationSeconds = duration
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    fun parseLyricsBrowseId(jsonText: String): String? = runCatching {
+        val root = Json.parseToJsonElement(jsonText)
+        findAll(root, "browseEndpoint")
+            .mapNotNull { (it as? JsonObject)?.get("browseId") }
+            .mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
+            .firstOrNull { it.startsWith("MPLYt") }
+    }.getOrNull()
+
+    fun parseTimedLyrics(jsonText: String): List<LyricLine> = runCatching {
+        val root = Json.parseToJsonElement(jsonText)
+        val lines = mutableListOf<LyricLine>()
+        for (data in findAll(root, "timedLyricsData")) {
+            val entries = data as? kotlinx.serialization.json.JsonArray ?: continue
+            for (entry in entries) {
+                val obj = entry as? JsonObject ?: continue
+                val text = (obj["lyricLine"] as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.contentOrNull ?: continue
+                val start = ((obj["cueRange"] as? JsonObject)
+                    ?.get("startTimeMilliseconds")
+                    as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.contentOrNull?.toLongOrNull() ?: continue
+                lines += LyricLine(start, text)
+            }
+            if (lines.isNotEmpty()) break
+        }
+        lines.sortedBy { it.timeMs }
+    }.getOrDefault(emptyList())
+
+    fun parsePlainLyrics(jsonText: String): String? = runCatching {
+        val root = Json.parseToJsonElement(jsonText)
+        val shelf = findAll(root, "musicDescriptionShelfRenderer")
+            .firstOrNull() as? JsonObject ?: return null
+        fun runsText(key: String): String? {
+            val runs = (shelf[key] as? JsonObject)
+                ?.get("runs") as? kotlinx.serialization.json.JsonArray ?: return null
+            return runs.joinToString("") { run ->
+                ((run as? JsonObject)?.get("text") as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.contentOrNull ?: ""
+            }.takeIf { it.isNotBlank() }
+        }
+        val description = runsText("description") ?: return null
+        val footer = runsText("footer")
+        if (footer == null) description else "$description\n\n$footer"
+    }.getOrNull()
+
+    /** Every value stored under [key], anywhere in the tree, in document order. */
+    internal fun findAll(node: kotlinx.serialization.json.JsonElement, key: String): List<kotlinx.serialization.json.JsonElement> {
+        val out = mutableListOf<kotlinx.serialization.json.JsonElement>()
+        fun walk(element: kotlinx.serialization.json.JsonElement) {
+            when (element) {
+                is JsonObject -> {
+                    element[key]?.let { out += it }
+                    element.values.forEach(::walk)
+                }
+                is kotlinx.serialization.json.JsonArray -> element.forEach(::walk)
+                else -> Unit
+            }
+        }
+        walk(node)
+        return out
+    }
+
+    private fun deepFindString(node: JsonObject, key: String): String? =
+        findAll(node, key)
+            .mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
+            .firstOrNull()
+}
+
+/**
+ * YouTube Music source (vc215, admitted on live tests — see the round
+ * report): YouTube Music's own lyrics via its internal (innertube)
+ * API, the chain Limusic runs — song search (WEB_REMIX client) →
+ * `next` for the lyrics browse id → browse with the IOS_MUSIC mobile
+ * client, the only family served the timed-lyrics model; the web
+ * client's plain shelf (with YouTube's attribution footer) is the
+ * fallback when a song has no timed lyrics. The client identities are
+ * YouTube Music's own public app identities, as every open client
+ * uses — no account, no key, no user credential of any kind.
+ * Live-verified from this network 2026-12-07: the full chain returned
+ * correct timed lyrics for "Lovely" / Billie Eilish and "Dynamite" /
+ * BTS, the search's top song hit being the right recording both
+ * times. Timed lyrics are LINE-synced (YouTube serves no word
+ * timings here). Lyrics are fetched for at most the first
+ * [MAX_LYRIC_FETCHES] search hits.
+ */
+class YouTubeMusicSource(
+    private val fetcher: LyricsHttpFetcher = UrlConnectionLyricsFetcher
+) : OnlineLyricsSource {
+
+    override val label: String = "YouTube"
+
+    override suspend fun search(query: LyricsQuery): List<OnlineLyricsCandidate> {
+        if (query.isBlank) return emptyList()
+        val keyword = listOf(query.artist, query.track)
+            .filter { it.isNotBlank() }.joinToString(" ")
+        val searchBody = fetcher.post(
+            "$BASE_URL/search?prettyPrint=false",
+            requestBody(WEB_REMIX_CONTEXT) { put("query", kotlinx.serialization.json.JsonPrimitive(keyword)); put("params", kotlinx.serialization.json.JsonPrimitive(SONGS_PARAMS)) },
+            WEB_HEADERS
+        ) ?: return emptyList()
+        val hits = YouTubeLyricsParser.parseSearchResponse(searchBody)
+        val candidates = mutableListOf<OnlineLyricsCandidate>()
+        for (hit in hits.take(MAX_LYRIC_FETCHES)) {
+            val nextBody = fetcher.post(
+                "$BASE_URL/next?prettyPrint=false",
+                requestBody(WEB_REMIX_CONTEXT) {
+                    put("videoId", kotlinx.serialization.json.JsonPrimitive(hit.videoId))
+                    put("isAudioOnly", kotlinx.serialization.json.JsonPrimitive(true))
+                },
+                WEB_HEADERS
+            ) ?: continue
+            val browseId = YouTubeLyricsParser.parseLyricsBrowseId(nextBody) ?: continue
+            val timedBody = fetcher.post(
+                "$BASE_URL/browse?prettyPrint=false",
+                requestBody(IOS_MUSIC_CONTEXT) {
+                    put("browseId", kotlinx.serialization.json.JsonPrimitive(browseId))
+                },
+                IOS_HEADERS
+            )
+            val timedLines = timedBody?.let { YouTubeLyricsParser.parseTimedLyrics(it) }
+                ?: emptyList()
+            if (timedLines.isNotEmpty()) {
+                candidates += OnlineLyricsCandidate(
+                    trackName = hit.title,
+                    artistName = hit.artist,
+                    durationSeconds = hit.durationSeconds,
+                    syncedLyrics = LyricsContent.enhancedLrcText(timedLines)
+                )
+                continue
+            }
+            val plainBody = fetcher.post(
+                "$BASE_URL/browse?prettyPrint=false",
+                requestBody(WEB_REMIX_CONTEXT) {
+                    put("browseId", kotlinx.serialization.json.JsonPrimitive(browseId))
+                },
+                WEB_HEADERS
+            ) ?: continue
+            val plain = YouTubeLyricsParser.parsePlainLyrics(plainBody) ?: continue
+            candidates += OnlineLyricsCandidate(
+                trackName = hit.title,
+                artistName = hit.artist,
+                durationSeconds = hit.durationSeconds,
+                plainLyrics = plain
+            )
+        }
+        return candidates
+    }
+
+    private fun requestBody(
+        context: String,
+        fields: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit
+    ): String =
+        kotlinx.serialization.json.buildJsonObject {
+            put("context", Json.parseToJsonElement(context))
+            fields()
+        }.toString()
+
+    companion object {
+        const val BASE_URL = "https://music.youtube.com/youtubei/v1"
+        const val MAX_LYRIC_FETCHES = 2
+
+        /** The YouTube Music song-results filter, as the web client sends it. */
+        const val SONGS_PARAMS = "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D"
+
+        const val WEB_REMIX_CONTEXT = """{"client":{"clientName":"WEB_REMIX","clientVersion":"1.20260213.01.00","hl":"en","gl":"US"}}"""
+        const val IOS_MUSIC_CONTEXT = """{"client":{"clientName":"IOS_MUSIC","clientVersion":"7.01.05","hl":"en","gl":"US","osName":"iOS","osVersion":"18.2.22C152","deviceMake":"Apple","deviceModel":"iPhone16,2"}}"""
+
+        val WEB_HEADERS: Map<String, String> = mapOf(
+            "Content-Type" to "application/json",
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0",
+            "X-YouTube-Client-Name" to "67",
+            "X-YouTube-Client-Version" to "1.20260213.01.00",
+            "Origin" to "https://music.youtube.com",
+            "Referer" to "https://music.youtube.com/"
+        )
+        val IOS_HEADERS: Map<String, String> = mapOf(
+            "Content-Type" to "application/json",
+            "User-Agent" to "com.google.ios.youtubemusic/7.01.05 (iPhone16,2; U; CPU iOS 18_2 like Mac OS X;)",
+            "X-YouTube-Client-Name" to "26",
+            "X-YouTube-Client-Version" to "7.01.05",
+            "Origin" to "https://music.youtube.com",
+            "Referer" to "https://music.youtube.com/"
+        )
+    }
+}
+
 // ---- Cache ------------------------------------------------------------------
 
 /**
@@ -865,14 +1735,20 @@ object OnlineLyricsCacheKey {
 data class CachedOnlineLyrics(
     val sourceLabel: String,
     val syncedText: String? = null,
-    val plainText: String? = null
+    val plainText: String? = null,
+    /** vc215: the source's attribution line, when it carries one.
+     *  Absent from every pre-vc215 cache file — the default keeps old
+     *  entries readable. Word timings need no field of their own: they
+     *  ride inside [syncedText] as enhanced-LRC word tags. */
+    val credit: String? = null
 ) {
     fun toContent(): LyricsContent? =
         OnlineLyricsCandidate(
             trackName = "",
             artistName = "",
             plainLyrics = plainText,
-            syncedLyrics = syncedText
+            syncedLyrics = syncedText,
+            credit = credit
         ).toContent()
 }
 
@@ -960,7 +1836,19 @@ sealed interface OnlineLyricsOutcome {
  */
 class OnlineLyricsLookup(
     private val cache: OnlineLyricsCache,
-    private val sources: List<OnlineLyricsSource>
+    private val sources: List<OnlineLyricsSource>,
+    /**
+     * vc215 (Limusic stability lesson): the most ONE source may take in
+     * a single lookup, all its requests together. Limusic budgets each
+     * provider 10 s for the same reason: a stalled source must never
+     * hold back every answer below it — a source that overruns is
+     * treated as failed and the walk moves on. 20 s here because our
+     * walk is sequential (Limusic's is staggered-parallel): generous
+     * enough for the multi-request sources (NetEase/KuGou fetch several
+     * files per lookup), finite enough that ten sources cannot stall
+     * the lyrics sheet for minutes.
+     */
+    private val perSourceBudgetMs: Long = DEFAULT_PER_SOURCE_BUDGET_MS
 ) {
     suspend fun lookup(
         query: LyricsQuery,
@@ -1013,7 +1901,7 @@ class OnlineLyricsLookup(
         var anyError = false
         for (source in effectiveSources) {
             val candidates = try {
-                source.search(cleanQuery)
+                searchWithBudget(source, cleanQuery)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -1029,7 +1917,8 @@ class OnlineLyricsLookup(
                 CachedOnlineLyrics(
                     sourceLabel = source.label,
                     syncedText = match.syncedLyrics,
-                    plainText = match.plainLyrics
+                    plainText = match.plainLyrics,
+                    credit = match.credit
                 )
             )
             SafeLog.w(
@@ -1087,7 +1976,7 @@ class OnlineLyricsLookup(
             return OnlineLyricsOutcome.NoMatch
         }
         val candidates = try {
-            source.search(cleanQuery)
+            searchWithBudget(source, cleanQuery)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -1107,7 +1996,8 @@ class OnlineLyricsLookup(
             CachedOnlineLyrics(
                 sourceLabel = source.label,
                 syncedText = match.syncedLyrics,
-                plainText = match.plainLyrics
+                plainText = match.plainLyrics,
+                credit = match.credit
             )
         )
         SafeLog.w(
@@ -1118,8 +2008,32 @@ class OnlineLyricsLookup(
         return OnlineLyricsOutcome.Found(content, source.label)
     }
 
+    /** A source that used up its whole per-source budget in one lookup. */
+    private class SourceBudgetExceeded(label: String) :
+        Exception("Lyrics source $label exceeded the per-source time budget")
+
+    /**
+     * vc215: [OnlineLyricsSource.search] under the per-source budget.
+     * [withTimeoutOrNull] returning null can only mean the budget
+     * elapsed (the interface's return is a non-null list); a real
+     * cancellation of the lookup itself still propagates as a
+     * [CancellationException] from inside the timeout block.
+     */
+    private suspend fun searchWithBudget(
+        source: OnlineLyricsSource,
+        query: LyricsQuery
+    ): List<OnlineLyricsCandidate> {
+        val result = kotlinx.coroutines.withTimeoutOrNull(perSourceBudgetMs) {
+            source.search(query)
+        }
+        return result ?: throw SourceBudgetExceeded(source.label)
+    }
+
     companion object {
         const val TAG = "OnlineLyricsLookup"
+
+        /** vc215: see the [OnlineLyricsLookup] constructor doc. */
+        const val DEFAULT_PER_SOURCE_BUDGET_MS = 20_000L
 
         /** No sources, no disk: every lookup is an honest NoMatch, no network. */
         fun disabled(): OnlineLyricsLookup =
@@ -1129,6 +2043,9 @@ class OnlineLyricsLookup(
          * Production wiring: the cache-dir file cache + the keyless
          * sources in fallback order: LRCLIB, NetEase, KuGou (vc209), then
          * QQ Music and Lyrics.ovh (vc210, live-verified — see their class
+         * docs), then the vc215 five (Limusic, Unison, LyricsPlus,
+         * Lrc.Red, YouTube — each admitted only after live tests from
+         * the build network returned correct lyrics; see their class
          * docs). The user's Settings order/disabled choices are applied
          * per lookup, not baked in here.
          */
@@ -1137,7 +2054,9 @@ class OnlineLyricsLookup(
                 cache = FileOnlineLyricsCache(File(storagePaths.cacheDir, FileOnlineLyricsCache.DIR_NAME)),
                 sources = listOf(
                     LrcLibSource(), NetEaseSource(), KuGouSource(),
-                    QQMusicSource(), LyricsOvhSource()
+                    QQMusicSource(), LyricsOvhSource(),
+                    LimusicSource(), UnisonSource(), LyricsPlusSource(),
+                    LrcRedSource(), YouTubeMusicSource()
                 )
             )
     }

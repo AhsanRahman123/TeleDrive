@@ -93,6 +93,12 @@ data class UserPreferences(
     /** vc213: the PDF viewer's rendering engine (see [PdfEngine]);
      * BUILTIN (the framework PdfRenderer) stays the default. */
     val pdfEngine: PdfEngine = PdfEngine.BUILTIN,
+    /** vc215: the languages whose lyrics get a Latin-script reading
+     * under each line in the player's lyrics view (Limusic's
+     * romanization option) — language codes "zh" (Chinese), "ja"
+     * (Japanese), "ko" (Korean). Empty = romanization off. A display
+     * transform only: stored lyrics are never rewritten. */
+    val lyricsRomanizationLanguages: Set<String> = emptySet(),
     val streamBeforeDownload: Boolean = true,
     val preferredAudioLanguage: String = "",
     val preferredSubtitleLanguage: String = "",

@@ -55,16 +55,32 @@ val sharedUiModule = module {
     // vc210: QQ Music (synced) and Lyrics.ovh (plain only) join the end
     // of the list, both live-verified; the USER's Settings order/disabled
     // choices are applied per lookup by PreviewViewModel, not here.
+    // vc215: Limusic, Unison, LyricsPlus, Lrc.Red and YouTube join below
+    // them — each admitted only after live tests returned correct
+    // lyrics for his catalogue (the vc210 admission rule).
     single<List<OnlineLyricsSource>> {
         listOf(
             get<OnlineLyricsSource>(),
             com.drdisagree.teledrive.core.media.NetEaseSource(),
             com.drdisagree.teledrive.core.media.KuGouSource(),
             com.drdisagree.teledrive.core.media.QQMusicSource(),
-            com.drdisagree.teledrive.core.media.LyricsOvhSource()
+            com.drdisagree.teledrive.core.media.LyricsOvhSource(),
+            com.drdisagree.teledrive.core.media.LimusicSource(),
+            com.drdisagree.teledrive.core.media.UnisonSource(),
+            com.drdisagree.teledrive.core.media.LyricsPlusSource(),
+            com.drdisagree.teledrive.core.media.LrcRedSource(),
+            com.drdisagree.teledrive.core.media.YouTubeMusicSource()
         )
     }
-    singleOf(::OnlineLyricsLookup)
+    // vc215: explicit construction — the lookup's per-source budget
+    // parameter carries a Kotlin default, which Koin's constructor
+    // DSL (singleOf) cannot supply (it tried to resolve a Long).
+    single {
+        com.drdisagree.teledrive.core.media.OnlineLyricsLookup(
+            cache = get(),
+            sources = get()
+        )
+    }
     singleOf(::FileClipboard)
     viewModelOf(::AppViewModel)
     viewModelOf(::PreviewViewModel)
