@@ -22,6 +22,13 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color as UiColor
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -65,6 +72,8 @@ import com.drdisagree.teledrive.presentation.components.LoadingState
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.preview_page_number
 import com.drdisagree.teledrive.resources.preview_pdf_open_failed
+import com.drdisagree.teledrive.resources.preview_pdf_done_selecting
+import com.drdisagree.teledrive.resources.preview_pdf_select_text
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -311,6 +320,13 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     // in gesture-free quiet (the vc201 pinchActive gate, widened to
     // every gesture because pan/scroll is now this handler's too).
     var gestureActive by remember(path) { mutableStateOf(false) }
+    // vc212: text-selection mode for the PDF selection overlay (see
+    // PdfPageText.kt). Off by default — with it off the viewer is
+    // byte-for-byte the pre-vc212 gesture/render surface. On, the
+    // pan/zoom/tap handlers below are NOT installed (the overlay's
+    // selection gestures own the page) and each rendered page that
+    // carries text segments shows its selectable overlay.
+    var textSelectionMode by remember(path) { mutableStateOf(false) }
     var viewport by remember(path) { mutableStateOf(IntSize.Zero) }
     val sessionState = remember(path) { mutableStateOf<PdfRendererSession?>(null) }
     val renderMutex = remember(path) { Mutex() }
@@ -1002,8 +1018,9 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(path) {
-                detectTapGestures(
+            .then(
+                if (textSelectionMode) Modifier else Modifier.pointerInput(path) {
+                    detectTapGestures(
                     onDoubleTap = { tapOffset ->
                         flingJob?.cancel()
                         // vc202: the double tap CYCLES three levels
@@ -1051,8 +1068,9 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                             }
                         }
                     }
-                )
-            }
+                    )
+                }
+            )
             // vc186 A8 arbitration, kept: this handler consumes a
             // change only when the transform actually spends it —
             // two or more pointers (a real pinch), or a drag the
@@ -1065,8 +1083,9 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
             // now — there is no LazyColumn left to hand them to.
             // vc188 Note 11: a pointer-count transition event is
             // spent by nobody (see pdfViewportStep).
-            .pointerInput(path) {
-                awaitEachGesture {
+            .then(
+                if (textSelectionMode) Modifier else Modifier.pointerInput(path) {
+                    awaitEachGesture {
                     // vc200 Item 4: Initial pass, kept — a spent event
                     // is consumed before any other Main-pass consumer
                     // can move content under the transform.
@@ -1176,8 +1195,9 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                             }
                         }
                     }
+                    }
                 }
-            }
+            )
     ) {
         // Windowed composition: only pages intersecting the visible
         // content window (plus one page of overscan each way) are
@@ -1201,6 +1221,7 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                 knownSize = pageSizes?.getOrNull(pageIndex),
                 pageIndex = pageIndex,
                 tileState = tileStates[pageIndex],
+                textSelectionEnabled = textSelectionMode,
                 onJumpToPage = { target ->
                     val lay = currentLayout.value
                     if (lay != null && target in lay.tops.indices) {
@@ -1239,6 +1260,25 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
         }
     }
     }
+    // vc212: the selection-mode toggle, on the root Box (outside the
+    // gesture Box, so it stays tappable in both modes). Shown once a
+    // document is open; on pages/devices with no extractable text the
+    // mode simply shows no overlay (honest ceiling, PdfPageText.kt).
+    if (layout != null) {
+        TextButton(
+            onClick = { textSelectionMode = !textSelectionMode },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+        ) {
+            Text(
+                text = stringResource(
+                    if (textSelectionMode) Res.string.preview_pdf_done_selecting
+                    else Res.string.preview_pdf_select_text
+                )
+            )
+        }
+    }
     }
 }
 
@@ -1253,6 +1293,7 @@ private fun PdfPage(
     knownSize: IntSize?,
     pageIndex: Int,
     tileState: PdfPageTileState<PdfTileBitmap>?,
+    textSelectionEnabled: Boolean,
     onJumpToPage: (Int) -> Unit,
     pageModifier: Modifier
 ) {
@@ -1427,6 +1468,47 @@ private fun PdfPage(
                     .semantics { linkLabel?.let { contentDescription = it } }
             )
         }
+        // vc212: the selection overlay — one transparent Text per text
+        // segment, positioned at the segment's page-fraction bounds
+        // (the same fraction space the links above use), inside ONE
+        // SelectionContainer for the page: long-press gives handles +
+        // the standard toolbar (Copy / Select all for this page).
+        // The text is transparent — the rendered bitmap underneath is
+        // what the user reads; the overlay only carries selection.
+        // Font size is approximated from the segment's bounds height,
+        // so handle positions track the printed line. Only composed
+        // in selection mode, and only when the page actually carries
+        // text (API 35+ extraction; empty below it — no fake layer).
+        if (textSelectionEnabled && page != null && pdfPageHasText(page.textSegments)) {
+            val density = LocalDensity.current
+            SelectionContainer {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    page.textSegments.forEach { segment ->
+                        if (segment.text.isNotBlank()) {
+                            val segmentHeight = maxHeight * (segment.bottom - segment.top)
+                            val fontSize = with(density) { segmentHeight.toSp() } * 0.85f
+                            Text(
+                                text = segment.text,
+                                color = UiColor.Transparent,
+                                fontSize = fontSize,
+                                lineHeight = fontSize,
+                                softWrap = false,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .offset(
+                                        x = maxWidth * segment.left,
+                                        y = maxHeight * segment.top
+                                    )
+                                    .size(
+                                        width = maxWidth * (segment.right - segment.left),
+                                        height = segmentHeight
+                                    )
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1483,6 +1565,37 @@ private fun linksOf(page: PdfRenderer.Page): List<PdfLink> {
         }.map { (bounds, target) -> bounds.toLink(width, height, targetPage = target) }
 
         external + internal
+    }.getOrDefault(emptyList())
+}
+
+/**
+ * vc212: the page's own text segments for the selection overlay, from
+ * the same Android V (API 35) feature set as [linksOf] — before API 35
+ * `PdfRenderer.Page` exposes no text at all, so the page honestly gets
+ * no segments (and no overlay). Bounds are converted to the
+ * page-fraction space [PdfLink] uses. Runs inside the render mutex at
+ * base-render time, like [linksOf]; any failure yields no text rather
+ * than failing the render.
+ */
+private fun textSegmentsOf(page: PdfRenderer.Page): List<PdfTextSegment> {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return emptyList()
+    val width = page.width.toFloat()
+    val height = page.height.toFloat()
+    if (width <= 0f || height <= 0f) return emptyList()
+    return runCatching {
+        page.textContents.flatMap { content ->
+            val text = content.text ?: return@flatMap emptyList()
+            if (text.isBlank()) return@flatMap emptyList()
+            content.bounds.map { bounds ->
+                PdfTextSegment(
+                    text = text,
+                    left = (bounds.left / width).coerceIn(0f, 1f),
+                    top = (bounds.top / height).coerceIn(0f, 1f),
+                    right = (bounds.right / width).coerceIn(0f, 1f),
+                    bottom = (bounds.bottom / height).coerceIn(0f, 1f)
+                )
+            }
+        }
     }.getOrDefault(emptyList())
 }
 
@@ -1622,7 +1735,7 @@ private fun renderBasePage(
         bitmap = created
         created.eraseColor(Color.WHITE)
         page.render(created, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-        return RenderedPage(created, linksOf(page))
+        return RenderedPage(created, linksOf(page), textSegmentsOf(page))
     } catch (t: Throwable) {
         bitmap?.recycle()
         bitmapBudget.release(bytes)

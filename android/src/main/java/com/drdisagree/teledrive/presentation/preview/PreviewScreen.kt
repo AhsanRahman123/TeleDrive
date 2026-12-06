@@ -21,6 +21,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -1299,29 +1300,39 @@ private fun PreviewPage(
                 .padding(previewContentPadding())
         ) {
             val linkContext = LocalContext.current
-            if (MimeTypes.isMarkdown(file.mimeType, file.name)) {
-                MarkdownText(
-                    text = content.text,
-                    textScale = textScale,
-                    onOpenUrl = { url -> openUrl(linkContext, url) }
-                )
-            } else {
-                LinkedText(
-                    text = content.text,
-                    style = MaterialTheme.typography.bodySmall
-                        .copy(fontFamily = FontFamily.Monospace)
-                        .copy(color = MaterialTheme.colorScheme.onSurface)
-                        .scaledBy(textScale),
-                    linkColor = MaterialTheme.colorScheme.primary,
-                    onOpenUrl = { url -> openUrl(linkContext, url) }
-                )
-            }
-            if (content.truncated) {
-                Text(
-                    text = stringResource(Res.string.preview_truncated_download_view),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            // vc212 (vc211 Note 3): the small-document selection
+            // container — one container around the whole document, so
+            // long-press gives handles + the standard toolbar and
+            // Select all spans the whole document. Large documents
+            // never reach here (they take the chunked renderer, whose
+            // containers are per chunk — see DocumentTextSelectionPolicy).
+            SelectionContainer {
+                Column {
+                    if (MimeTypes.isMarkdown(file.mimeType, file.name)) {
+                        MarkdownText(
+                            text = content.text,
+                            textScale = textScale,
+                            onOpenUrl = { url -> openUrl(linkContext, url) }
+                        )
+                    } else {
+                        LinkedText(
+                            text = content.text,
+                            style = MaterialTheme.typography.bodySmall
+                                .copy(fontFamily = FontFamily.Monospace)
+                                .copy(color = MaterialTheme.colorScheme.onSurface)
+                                .scaledBy(textScale),
+                            linkColor = MaterialTheme.colorScheme.primary,
+                            onOpenUrl = { url -> openUrl(linkContext, url) }
+                        )
+                    }
+                    if (content.truncated) {
+                        Text(
+                            text = stringResource(Res.string.preview_truncated_download_view),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
             // vc184 P5: zoom buttons for every text surface that reaches this
@@ -1792,27 +1803,36 @@ private fun ArchiveEntryPreviewOverlay(
                             .padding(previewContentPadding())
                     ) {
                         val overlayContext = LocalContext.current
-                        if (preview.isMarkdown) {
-                            MarkdownText(
-                                text = preview.text,
-                                textScale = overlayTextScale,
-                                onOpenUrl = { url -> openUrl(overlayContext, url) }
-                            )
-                        } else {
-                            Text(
-                                text = preview.text,
-                                style = MaterialTheme.typography.bodySmall
-                                    .copy(fontFamily = FontFamily.Monospace)
-                                    .copy(color = MaterialTheme.colorScheme.onSurface)
-                                    .scaledBy(overlayTextScale)
-                            )
-                        }
-                        if (preview.truncated) {
-                            Text(
-                                text = stringResource(Res.string.preview_truncated_download_view),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        // vc212: in-archive small documents get the
+                        // same selection container as the Files route —
+                        // copy OUT of an archive document is Pranto's
+                        // study workflow (editing inside the archive is
+                        // impossible and accepted).
+                        SelectionContainer {
+                            Column {
+                                if (preview.isMarkdown) {
+                                    MarkdownText(
+                                        text = preview.text,
+                                        textScale = overlayTextScale,
+                                        onOpenUrl = { url -> openUrl(overlayContext, url) }
+                                    )
+                                } else {
+                                    Text(
+                                        text = preview.text,
+                                        style = MaterialTheme.typography.bodySmall
+                                            .copy(fontFamily = FontFamily.Monospace)
+                                            .copy(color = MaterialTheme.colorScheme.onSurface)
+                                            .scaledBy(overlayTextScale)
+                                    )
+                                }
+                                if (preview.truncated) {
+                                    Text(
+                                        text = stringResource(Res.string.preview_truncated_download_view),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
                         }
                     }

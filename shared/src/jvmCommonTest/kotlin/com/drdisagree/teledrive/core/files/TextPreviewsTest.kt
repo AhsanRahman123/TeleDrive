@@ -420,4 +420,27 @@ class TextPreviewsTest {
         assertTrue(HtmlRepaintPolicy.OPAQUE_BACKGROUND)
         assertTrue(HtmlRepaintPolicy.INVALIDATE_ON_PAGE_FINISHED)
     }
+
+    // ---- vc212 document text selection ----
+
+    @Test
+    fun documentSelectionIsPerChunkOnTheLargePathNeverOneGiantText() {
+        assertTrue(DocumentTextSelectionPolicy.SELECTION_PER_CHUNK_CONTAINER)
+        assertFalse(DocumentTextSelectionPolicy.SINGLE_GIANT_SELECTABLE_TEXT)
+    }
+
+    @Test
+    fun documentSelectionSelectAllScopeIsHonestPerPath() {
+        assertTrue(DocumentTextSelectionPolicy.SELECT_ALL_SPANS_WHOLE_DOCUMENT_SMALL)
+        assertFalse(DocumentTextSelectionPolicy.SELECT_ALL_SPANS_WHOLE_DOCUMENT_LARGE)
+        assertTrue(DocumentTextSelectionPolicy.IN_ARCHIVE_SELECTION_SAME_PATH)
+    }
+
+    @Test
+    fun pdfSelectionCeilingIsApi35TextContentsAndNoBundledExtractor() {
+        assertEquals(35, PdfTextSelectionPolicy.TEXT_CONTENTS_MIN_SDK)
+        assertFalse(PdfTextSelectionPolicy.BUNDLED_TEXT_EXTRACTION_LIBRARY)
+        assertTrue(PdfTextSelectionPolicy.SELECTION_PER_PAGE)
+    }
+
 }

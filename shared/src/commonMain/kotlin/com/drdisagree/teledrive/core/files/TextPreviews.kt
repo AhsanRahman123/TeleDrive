@@ -682,3 +682,71 @@ object HtmlRepaintPolicy {
     const val OPAQUE_BACKGROUND = true
     const val INVALIDATE_ON_PAGE_FINISHED = true
 }
+
+/**
+ * vc212 (vc211 Note 3): the text-selection contract for the TXT/MD
+ * document viewers, as pure values so host tests can pin them (the
+ * Compose application is not host-testable — the same reason
+ * [HtmlSelectionPolicy] is pinned as values).
+ *
+ * Pranto's requirement: every document viewer gets the standard
+ * Android text selection — long-press, selection handles, the floating
+ * toolbar with Select all and Copy — including documents inside
+ * archives (copy OUT; editing inside an archive is impossible and
+ * accepted). On vc211 TXT/MD had NO selection at all: the text was
+ * rendered with `ClickableText`, which does not participate in Compose
+ * selection, and nothing wrapped it in a `SelectionContainer`.
+ *
+ * The ANR fence (vc209): the 1.1 MB TXT ANR was one giant main-thread
+ * Text layout, fixed by the chunked lazy renderer. Selection must
+ * therefore NEVER be one selectable Text over the whole document:
+ * [SELECTION_PER_CHUNK_CONTAINER] — the large renderer wraps EACH
+ * bounded chunk (≤16 K chars, see LargeTextChunks) in its own
+ * `SelectionContainer`, so selection state and layout stay per-chunk
+ * and lazy composition is untouched. The honest consequence:
+ * [SELECT_ALL_SPANS_WHOLE_DOCUMENT] is true only on the small-file
+ * single-Text path (one container around the whole document); on the
+ * chunked path Select all covers the current chunk — the standard
+ * toolbar's Select all acts on its own container.
+ */
+object DocumentTextSelectionPolicy {
+    /** Selection rides per-chunk containers on the chunked renderer. */
+    const val SELECTION_PER_CHUNK_CONTAINER = true
+
+    /** A single selectable Text over a whole large document is forbidden (vc209 ANR). */
+    const val SINGLE_GIANT_SELECTABLE_TEXT = false
+
+    /** Small documents: one container around the whole document, Select all = whole document. */
+    const val SELECT_ALL_SPANS_WHOLE_DOCUMENT_SMALL = true
+
+    /** Large documents: Select all is honestly per-chunk (the toolbar acts on its container). */
+    const val SELECT_ALL_SPANS_WHOLE_DOCUMENT_LARGE = false
+
+    /** In-archive TXT/MD uses the same preview code paths, so copy-out rides the same containers. */
+    const val IN_ARCHIVE_SELECTION_SAME_PATH = true
+}
+
+/**
+ * vc212: the PDF text-selection ceiling, as pure values (see the
+ * PdfPageText model in the Android preview package for the text model
+ * itself). The viewer's renderer is the framework `PdfRenderer`, which
+ * before Android 15 (API 35) exposes ONLY bitmap rendering and link
+ * rectangles — no page text at all, and the build carries no
+ * text-extraction library (checked: gradle/libs.versions.toml has no
+ * PDFBox/iText/MuPDF or any other PDF text dependency). API 35 added
+ * `PdfRenderer.Page.getTextContents()` (the same Android V feature set
+ * the viewer's link support already gates on), so a real text layer
+ * exists exactly there. Below it, selection is NOT obtainable from the
+ * document's own text with what the app has — and is not faked (no OCR,
+ * no invented text).
+ */
+object PdfTextSelectionPolicy {
+    /** First API level whose PdfRenderer exposes page text (`getTextContents`). */
+    const val TEXT_CONTENTS_MIN_SDK = 35 // Build.VERSION_CODES.VANILLA_ICE_CREAM
+
+    /** Whether the current build bundles any PDF text-extraction library. */
+    const val BUNDLED_TEXT_EXTRACTION_LIBRARY = false
+
+    /** Selection, where it exists, is per page (the text model is per page). */
+    const val SELECTION_PER_PAGE = true
+}

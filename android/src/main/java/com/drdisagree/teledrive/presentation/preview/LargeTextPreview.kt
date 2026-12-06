@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -98,19 +99,29 @@ fun LargeTextPreview(
         contentPadding = contentPadding
     ) {
         items(ready) { chunk ->
-            when {
-                isMarkdown -> MarkdownText(
-                    text = chunk,
-                    textScale = textScale,
-                    onOpenUrl = onOpenUrl
-                )
-                renderLinks -> LinkedText(
-                    text = chunk,
-                    style = plainStyle,
-                    linkColor = linkColor,
-                    onOpenUrl = onOpenUrl
-                )
-                else -> Text(text = chunk, style = plainStyle)
+            // vc212 (vc211 Note 3): selection WITHOUT regressing the
+            // vc209 ANR fix — each bounded chunk gets its OWN
+            // SelectionContainer (DocumentTextSelectionPolicy), so
+            // selection state/layout stay per chunk and lazy
+            // composition is untouched; there is never one giant
+            // selectable Text over the whole document. Honest limit:
+            // on this large path the toolbar's Select all covers the
+            // chunk the selection started in, not the whole document.
+            SelectionContainer {
+                when {
+                    isMarkdown -> MarkdownText(
+                        text = chunk,
+                        textScale = textScale,
+                        onOpenUrl = onOpenUrl
+                    )
+                    renderLinks -> LinkedText(
+                        text = chunk,
+                        style = plainStyle,
+                        linkColor = linkColor,
+                        onOpenUrl = onOpenUrl
+                    )
+                    else -> Text(text = chunk, style = plainStyle)
+                }
             }
         }
         if (truncated) {
