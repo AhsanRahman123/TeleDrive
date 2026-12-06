@@ -285,6 +285,7 @@ jobs:
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlPreviewRealFileArrivalTest,com.drdisagree.teledrive.presentation.preview.HtmlPreviewTeardownTest
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlPreviewArchiveInteractionTest
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlPreviewArchiveLargeHtmlTest
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.TextSelectionLinkTest
 
       - name: Upload smoke evidence
         if: always()
