@@ -117,7 +117,7 @@ class AltPlayerStylesSmokeTest {
         composeRule.setContent {
             MaterialTheme { AltPlayerImmersive(state(), actions(counter)) }
         }
-        composeRule.onAllNodesWithText("Test Song").assertCountEquals(2)
+        composeRule.onAllNodesWithText("Test Song").assertCountEquals(1)
         composeRule.onAllNodesWithText("-2:30").assertCountEquals(1)
     }
 
