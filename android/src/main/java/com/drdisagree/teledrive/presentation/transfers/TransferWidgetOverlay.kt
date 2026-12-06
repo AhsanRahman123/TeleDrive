@@ -62,8 +62,6 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -208,10 +206,6 @@ private fun BubbleShell(
     // the panel-open conditional — inside, it reset to Zero on every open and the
     // panel re-anchored from its estimate on the first measured frame of every open.
     var panelSize by remember { mutableStateOf(IntSize.Zero) }
-    // vc211: true only while the user's finger is down dragging the widget —
-    // the one span in which the full 64 dp bubble is on screen. At rest the
-    // widget is its docked edge pill (see TransferBubbleLayout's vc211 note).
-    var bubbleDragging by remember { mutableStateOf(false) }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val windowWidth = maxWidth.value
@@ -230,18 +224,10 @@ private fun BubbleShell(
         val storedPanelDelta by store.panelDelta.collectAsState()
         // The persisted position arrives asynchronously from DataStore; apply it once,
         // sanitized, until the user drags the bubble themselves.
-        // vc211: the applied value is DOCKED — positions persisted by vc211
-        // are docked already, and a legacy free position from an earlier
-        // version snaps to its nearest edge here instead of coming back
-        // resting on content. Derivation only: nothing is written back, so
-        // a window-size change can never be fought by a stale write.
         LaunchedEffect(storedPosition) {
             if (!positionApplied && storedPosition != null) {
-                bubbleOffset = TransferBubbleLayout.dockedOffset(
-                    TransferBubbleLayout.sanitizePosition(
-                        storedPosition!!, windowWidth, windowHeight
-                    ),
-                    windowWidth, windowHeight
+                bubbleOffset = TransferBubbleLayout.sanitizePosition(
+                    storedPosition!!, windowWidth, windowHeight
                 )
                 positionApplied = true
             }
@@ -259,84 +245,6 @@ private fun BubbleShell(
             bubbleOffset.x, bubbleOffset.y, windowWidth, windowHeight
         )
         val bubbleDrag = remember { BubbleDragSession() }
-        // vc211: the RESTING form of the current offset — docked flush to
-        // the nearest edge. The pill renders at this form's pill offset, the
-        // panel anchors on it (the panel opens beside where the widget
-        // visibly rests), and a drag starts from it, so display, drag-start
-        // and anchor can never diverge the way a raw legacy position could
-        // leave the visible pill at one edge and the drag phantom at the
-        // stored mid-screen spot.
-        val restingOffset = TransferBubbleLayout.dockedOffset(
-            effectiveOffset, windowWidth, windowHeight
-        )
-        // vc211: one gesture wiring shared by the docked pill and the full
-        // bubble — identical drag-vs-tap behaviour in both forms: a tap
-        // toggles the panel (one tap, as before), a drag raises/moves the
-        // full bubble, a release snaps back to the nearest dock and persists
-        // THAT, a cancel restores the pre-drag spot and persists nothing.
-        val onBubbleDragStart: () -> Unit = {
-            positionApplied = true
-            // Derived from live state here, not from the restingOffset val
-            // above: the gesture callbacks outlive any single composition,
-            // so a captured resting offset could be a stale one.
-            val start = TransferBubbleLayout.dockedOffset(
-                TransferBubbleLayout.clampOffset(
-                    bubbleOffset.x, bubbleOffset.y, windowWidth, windowHeight
-                ),
-                windowWidth, windowHeight
-            )
-            bubbleOffset = start
-            bubbleDrag.begin(start)
-            bubbleDragging = true
-        }
-        val onBubbleDragDelta: (Float, Float) -> Unit = { dxDp, dyDp ->
-            // Deltas accumulate from the EFFECTIVE (visible) offset, not raw
-            // state — the gesture callbacks outlive any single composition,
-            // so the effective offset is derived from the live state here.
-            val effective = TransferBubbleLayout.clampOffset(
-                bubbleOffset.x, bubbleOffset.y,
-                windowWidth, windowHeight
-            )
-            bubbleOffset = TransferBubbleLayout.movedBy(
-                effective, dxDp, dyDp,
-                windowWidth, windowHeight
-            )
-        }
-        val onBubbleDragFinished: () -> Unit = {
-            // Snap to the nearest dock, then persist ONCE, on release, with
-            // the docked offset — the stored position is a resting position,
-            // and a resting position is a dock (vc211).
-            val snapped = TransferBubbleLayout.dockedOffset(
-                bubbleOffset, windowWidth, windowHeight
-            )
-            bubbleOffset = snapped
-            bubbleDrag.complete(snapped)?.let { final ->
-                store.savePosition(final.x, final.y)
-            }
-            bubbleDragging = false
-        }
-        val onBubbleDragCancelled: () -> Unit = {
-            // A cancelled drag restores the pre-drag offset, persists nothing.
-            bubbleDrag.cancel()?.let { restore -> bubbleOffset = restore }
-            bubbleDragging = false
-        }
-        val onBubbleClick: () -> Unit = { panelOpen = !panelOpen }
-
-        val visibility = bubbleVisibility(
-            enabled = true, fullscreen = mediaViewerOpen,
-            userHidden = userHidden, panelOpen = panelOpen
-        )
-        // vc211: if the widget leaves the BUBBLE branch mid-drag (a viewer
-        // opens, the user hides it), the gesture node leaves composition and
-        // neither drag callback fires — the drag state must not strand the
-        // widget in its full-size form. Settle it exactly like a cancel:
-        // restore the pre-drag offset, persist nothing, back to the pill.
-        LaunchedEffect(visibility) {
-            if (visibility != BubbleVisibility.BUBBLE && bubbleDragging) {
-                bubbleDrag.cancel()?.let { restore -> bubbleOffset = restore }
-                bubbleDragging = false
-            }
-        }
 
         // vc188 Note 8: the fullscreen seam is the viewer-presence signal — a
         // viewer being open hides the bubble, its edge tab AND its panel (the
@@ -348,7 +256,7 @@ private fun BubbleShell(
         // overall-% surface exists and nothing floats over the panel or its
         // pause/close controls. Before, the BUBBLE branch composed panel AND bubble,
         // the bubble drawn last (on top).
-        when (visibility) {
+        when (bubbleVisibility(enabled = true, fullscreen = mediaViewerOpen, userHidden = userHidden, panelOpen = panelOpen)) {
             BubbleVisibility.GONE -> Unit
             BubbleVisibility.TAB -> {
                 val onLeft = TransferBubbleLayout.tabOnLeftEdge(effectiveOffset, windowWidth)
@@ -378,7 +286,7 @@ private fun BubbleShell(
                     summary = summary,
                     nowMillis = nowMillis,
                     anchorOffset = TransferBubbleLayout.panelOffset(
-                        bubble = restingOffset,
+                        bubble = effectiveOffset,
                         panelWidth = panelWidthDp,
                         panelHeight = panelHeightDp,
                         windowWidth = windowWidth,
@@ -402,32 +310,43 @@ private fun BubbleShell(
                 )
             }
             BubbleVisibility.BUBBLE -> {
-                // vc211: ONE composable in two forms — never a swap. At rest
-                // it is the docked pill (offset = the pill offset, docked =
-                // true); while a drag is in progress it is the full circle
-                // at the effective offset. Swapping composables mid-gesture
-                // would dispose the pill's pointerInput(Unit) and kill the
-                // in-flight drag, so the form is a parameter of the single
-                // TransferBubble below and only its layout/content change.
                 TransferBubble(
                     summary = summary,
-                    offset = if (bubbleDragging) {
-                        effectiveOffset
-                    } else {
-                        TransferBubbleLayout.dockedPillOffset(
-                            restingOffset, windowWidth, windowHeight
+                    offset = effectiveOffset,
+                    accent = accent,
+                    onDragStart = {
+                        positionApplied = true
+                        bubbleDrag.begin(
+                            TransferBubbleLayout.clampOffset(
+                                bubbleOffset.x, bubbleOffset.y,
+                                windowWidth, windowHeight
+                            )
                         )
                     },
-                    docked = !bubbleDragging,
-                    onLeftEdge = TransferBubbleLayout.dockOnLeftEdge(
-                        restingOffset, windowWidth
-                    ),
-                    accent = accent,
-                    onDragStart = onBubbleDragStart,
-                    onDragDelta = onBubbleDragDelta,
-                    onDragFinished = onBubbleDragFinished,
-                    onDragCancelled = onBubbleDragCancelled,
-                    onClick = onBubbleClick
+                    onDragDelta = { dxDp, dyDp ->
+                        // Deltas accumulate from the EFFECTIVE (visible) offset, not raw
+                        // state — the gesture callbacks outlive any single composition,
+                        // so the effective offset is derived from the live state here.
+                        val effective = TransferBubbleLayout.clampOffset(
+                            bubbleOffset.x, bubbleOffset.y,
+                            windowWidth, windowHeight
+                        )
+                        bubbleOffset = TransferBubbleLayout.movedBy(
+                            effective, dxDp, dyDp,
+                            windowWidth, windowHeight
+                        )
+                    },
+                    onDragFinished = {
+                        // Persist ONCE, on release, with the final offset.
+                        bubbleDrag.complete(bubbleOffset)?.let { final ->
+                            store.savePosition(final.x, final.y)
+                        }
+                    },
+                    onDragCancelled = {
+                        // A cancelled drag restores the pre-drag offset, persists nothing.
+                        bubbleDrag.cancel()?.let { restore -> bubbleOffset = restore }
+                    },
+                    onClick = { panelOpen = !panelOpen }
                 )
             }
         }
@@ -506,18 +425,11 @@ private fun TransferBubble(
     onDragDelta: (Float, Float) -> Unit,
     onDragFinished: () -> Unit,
     onDragCancelled: () -> Unit,
-    onClick: () -> Unit,
-    // vc211: the docked resting form — same composable, same gesture node,
-    // pill geometry and a miniature of the same progress ring / ✓ content.
-    docked: Boolean = false,
-    onLeftEdge: Boolean = false
+    onClick: () -> Unit
 ) {
     val primary = accentColor(accent)
     val secondary = MaterialTheme.colorScheme.secondary
     val track = MaterialTheme.colorScheme.surfaceVariant
-    // vc211 CI fix: stringResource is @Composable and cannot be read inside
-    // the semantics {} lambda below; hoist the read into the composable body.
-    val showTransfersDescription = stringResource(Res.string.bubble_show_transfers)
     Surface(
         modifier = Modifier
             .offset {
@@ -526,73 +438,14 @@ private fun TransferBubble(
                     (offset.y * density).roundToInt()
                 )
             }
-            .then(
-                if (docked) {
-                    Modifier.size(
-                        TransferBubbleLayout.DOCK_VISIBLE_WIDTH_DP.dp,
-                        TransferBubbleLayout.DOCK_HEIGHT_DP.dp
-                    )
-                } else {
-                    Modifier.size(TransferBubbleLayout.BUBBLE_SIZE_DP.dp)
-                }
-            )
+            .size(TransferBubbleLayout.BUBBLE_SIZE_DP.dp)
             .bubbleGestures(
                 onDragStart, onDragDelta, onDragFinished, onDragCancelled, onClick
             ),
-        shape = if (docked) {
-            if (onLeftEdge) {
-                RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
-            } else {
-                RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp)
-            }
-        } else {
-            CircleShape
-        },
+        shape = CircleShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         shadowElevation = 6.dp
     ) {
-        if (docked) {
-            // The resting footprint: a 22 dp miniature of the bubble's own
-            // ring (or its ✓ when nothing is unfinished), centred in the
-            // pill — the same information, at a size that cannot cover
-            // content (see TransferBubbleLayout's vc211 geometry note).
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .semantics {
-                        contentDescription = showTransfersDescription
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                if (summary.hasUnfinishedWork) {
-                    Canvas(Modifier.size(22.dp)) {
-                        val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                        drawArc(
-                            color = track,
-                            startAngle = 0f,
-                            sweepAngle = 360f,
-                            useCenter = false,
-                            style = stroke
-                        )
-                        drawArc(
-                            color = primary,
-                            startAngle = -90f,
-                            sweepAngle = 360f * summary.overallProgress.coerceIn(0f, 1f),
-                            useCenter = false,
-                            style = stroke
-                        )
-                    }
-                } else {
-                    Icon(
-                        Icons.Filled.Check,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = primary
-                    )
-                }
-            }
-            return@Surface
-        }
         Box(Modifier.fillMaxSize()) {
             Canvas(Modifier.fillMaxSize().padding(5.dp)) {
                 val stroke = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)

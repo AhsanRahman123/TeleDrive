@@ -757,162 +757,45 @@ class TransferBubbleLogicTest {
         }
     }
 
-    // --- vc211: edge docking — the resting bubble can never cover content ---
+    // --- vc214: circular bubble restored — no dock, no pill, no hidden resting form ---
+    //
+    // Pranto rejected the vc211 edge-docked pill: the resting widget is the
+    // full 64 dp circle again, at its free (user-parked) position. The six
+    // vc211 dock tests are removed with the geometry they pinned
+    // (dockedOffset / dockedPillOffset / DOCK_* no longer exist); these pins
+    // hold the circular spec instead.
 
     @Test
-    fun `docked offset snaps flush to the nearest edge and keeps the clamped height`() {
-        val size = TransferBubbleLayout.BUBBLE_SIZE_DP
-        // Left half docks left, right half docks right; y is the user's,
-        // only clamped.
-        val left = TransferBubbleLayout.dockedOffset(BubbleOffset(40f, 300f), 400f, 800f)
-        assertEquals(BubbleOffset(0f, 300f), left)
-        val right = TransferBubbleLayout.dockedOffset(BubbleOffset(300f, 300f), 400f, 800f)
-        assertEquals(BubbleOffset(400f - size, 300f), right)
-        // Out-of-window y clamps exactly like clampOffset.
-        val clamped = TransferBubbleLayout.dockedOffset(BubbleOffset(300f, 10_000f), 400f, 800f)
-        assertEquals(800f - size, clamped.y, 0.001f)
-        // The default first-run spot docks to the right edge at its own height.
+    fun `resting bubble is the full circle at its free position`() {
+        // The resting geometry is the vc210 circle: 64 dp, square footprint.
+        assertEquals(64f, TransferBubbleLayout.BUBBLE_SIZE_DP, 0.001f)
+        // A stored free position is applied as-is (sanitize only heals
+        // corruption / out-of-window values): a mid-screen spot stays
+        // mid-screen — nothing snaps it to an edge or shrinks it.
+        val stored = TransferBubbleLayout.sanitizePosition(
+            BubbleOffset(150f, 300f), 400f, 800f
+        )
+        assertEquals(BubbleOffset(150f, 300f), stored)
+        // The default first-run spot is a free in-window position for the
+        // full circle (inside the window, circle fully on screen).
         val def = TransferBubbleLayout.defaultOffset(400f, 800f)
-        val dockedDefault = TransferBubbleLayout.dockedOffset(def, 400f, 800f)
-        assertEquals(400f - size, dockedDefault.x, 0.001f)
-        assertEquals(def.y, dockedDefault.y, 0.001f)
-        // Idempotent: docking a docked offset changes nothing, either edge.
-        assertEquals(left, TransferBubbleLayout.dockedOffset(left, 400f, 800f))
-        assertEquals(right, TransferBubbleLayout.dockedOffset(right, 400f, 800f))
+        assertTrue(def.x >= 0f && def.x + TransferBubbleLayout.BUBBLE_SIZE_DP <= 400f)
+        assertTrue(def.y >= 0f && def.y + TransferBubbleLayout.BUBBLE_SIZE_DP <= 800f)
     }
 
     @Test
-    fun `legacy free position docks on read instead of resting on content`() {
-        // A position persisted before vc211 can sit anywhere — mid-screen
-        // over list rows is exactly the reported defect. sanitize + dock
-        // (the shell's read path) must land it flush on the nearest edge.
-        val stored = TransferBubbleLayout.sanitizePosition(BubbleOffset(310f, 250f), 400f, 800f)
-        val docked = TransferBubbleLayout.dockedOffset(stored, 400f, 800f)
-        assertEquals(400f - TransferBubbleLayout.BUBBLE_SIZE_DP, docked.x, 0.001f)
-        assertEquals(250f, docked.y, 0.001f)
-        // Corruption still heals to the default first, then docks.
-        val healed = TransferBubbleLayout.dockedOffset(
-            TransferBubbleLayout.sanitizePosition(BubbleOffset(Float.NaN, 0f), 400f, 800f),
-            400f, 800f
-        )
-        assertEquals(
-            TransferBubbleLayout.dockedOffset(
-                TransferBubbleLayout.defaultOffset(400f, 800f), 400f, 800f
-            ),
-            healed
-        )
+    fun `a drag release keeps the free offset with no edge snap`() {
+        // The shell persists the drag's final offset directly (vc210 path):
+        // movedBy from the default spot to a mid-screen spot, and the value
+        // that would be persisted is that spot itself — neither edge.
+        val start = TransferBubbleLayout.defaultOffset(400f, 800f)
+        val moved = TransferBubbleLayout.movedBy(start, -160f, -200f, 400f, 800f)
+        assertTrue(moved.x > 0f && moved.x < 400f - TransferBubbleLayout.BUBBLE_SIZE_DP)
+        assertEquals(moved, TransferBubbleLayout.sanitizePosition(moved, 400f, 800f))
+        // And it round-trips: re-applying the persisted value on the next
+        // launch lands the circle exactly where the user parked it.
+        val reapplied = TransferBubbleLayout.sanitizePosition(moved, 400f, 800f)
+        assertEquals(moved, reapplied)
     }
 
-    @Test
-    fun `docked pill is flush, inside the window, and centred on the bubble`() {
-        val width = TransferBubbleLayout.DOCK_VISIBLE_WIDTH_DP
-        val height = TransferBubbleLayout.DOCK_HEIGHT_DP
-        for (windowWidth in listOf(320f, 360f, 400f, 480f)) {
-            for (y in listOf(0f, 200f, 736f)) {
-                for (docked in listOf(
-                    TransferBubbleLayout.dockedOffset(BubbleOffset(10f, y), windowWidth, 800f),
-                    TransferBubbleLayout.dockedOffset(BubbleOffset(9_999f, y), windowWidth, 800f)
-                )) {
-                    val pill = TransferBubbleLayout.dockedPillOffset(docked, windowWidth, 800f)
-                    // Flush with the dock edge, never past the opposite one.
-                    assertTrue(pill.x == 0f || pill.x == windowWidth - width)
-                    assertTrue(pill.x >= 0f && pill.x + width <= windowWidth)
-                    assertTrue(pill.y >= 0f && pill.y + height <= 800f)
-                    // Centred on the bubble's centre whenever the window
-                    // leaves room: the full circle a drag raises appears
-                    // centred on the pill under the finger — no jump.
-                    val centre = docked.y + TransferBubbleLayout.BUBBLE_SIZE_DP / 2f
-                    if (centre - height / 2f >= 0f && centre + height / 2f <= 800f) {
-                        assertEquals(centre, pill.y + height / 2f, 0.001f)
-                    }
-                }
-            }
-        }
-    }
-
-    @Test
-    fun `docked pill cannot cover settings row content at any height`() {
-        // Settings geometry (measured from the sources, see the vc211 note
-        // in TransferBubbleLayout): group card inset 16 dp (GroupedList
-        // horizontalPadding = space.lg) + row padding 16 dp
-        // (SettingsComponents) put ALL row content — the "Double-tap seek
-        // interval" title/subtitle and every trailing switch or value —
-        // inside [32, windowWidth − 32] horizontally. The pill hugs an
-        // edge, so horizontal disjointness settles it for every height and
-        // every scroll position.
-        val width = TransferBubbleLayout.DOCK_VISIBLE_WIDTH_DP
-        assertTrue(width < 32f)
-        for (windowWidth in listOf(320f, 360f, 400f, 480f, 600f)) {
-            val leftPill = TransferBubbleLayout.dockedPillOffset(
-                TransferBubbleLayout.dockedOffset(BubbleOffset(0f, 400f), windowWidth, 800f),
-                windowWidth, 800f
-            )
-            assertTrue(leftPill.x + width <= 32f)
-            val rightPill = TransferBubbleLayout.dockedPillOffset(
-                TransferBubbleLayout.dockedOffset(BubbleOffset(9_999f, 400f), windowWidth, 800f),
-                windowWidth, 800f
-            )
-            assertTrue(rightPill.x >= windowWidth - 32f)
-        }
-    }
-
-    @Test
-    fun `docked pill cannot cover the transfers first row menu at any height`() {
-        // Transfers geometry (measured from the sources): list inset 16 dp
-        // (contentPadding = space.lg) + card padding 14 dp put the first
-        // entry card's ⋮ button (48 dp) at [windowWidth − 78,
-        // windowWidth − 30] and its glyph at [windowWidth − 66,
-        // windowWidth − 42]; card content on the left starts at x = 30.
-        val width = TransferBubbleLayout.DOCK_VISIBLE_WIDTH_DP
-        assertTrue(width < 30f)
-        for (windowWidth in listOf(320f, 360f, 400f, 480f, 600f)) {
-            val rightPill = TransferBubbleLayout.dockedPillOffset(
-                TransferBubbleLayout.dockedOffset(BubbleOffset(9_999f, 100f), windowWidth, 800f),
-                windowWidth, 800f
-            )
-            // The pill starts to the RIGHT of the ⋮ button's right edge:
-            // disjoint from the button and its glyph, at any height.
-            assertTrue(rightPill.x >= windowWidth - 30f)
-            val leftPill = TransferBubbleLayout.dockedPillOffset(
-                TransferBubbleLayout.dockedOffset(BubbleOffset(0f, 100f), windowWidth, 800f),
-                windowWidth, 800f
-            )
-            assertTrue(leftPill.x + width <= 30f)
-        }
-        // The defect this fixes, pinned: the pre-vc211 full bubble at its
-        // default right-hand spot DID overlap the ⋮ button's span.
-        val def = TransferBubbleLayout.defaultOffset(400f, 800f)
-        val bubbleRight = def.x + TransferBubbleLayout.BUBBLE_SIZE_DP
-        val buttonLeft = 400f - 78f
-        assertTrue(def.x < 400f - 30f && bubbleRight > buttonLeft)
-    }
-
-    @Test
-    fun `a drag released anywhere re-docks and the dock round-trips`() {
-        // Simulate a drag: from the right dock, movedBy steps to mid-screen,
-        // then the release snap (the shell's onDragFinished path) must land
-        // flush on the nearest edge — here the finger crossed the midline,
-        // so it docks LEFT — and that docked value is a fixed point.
-        var pos = TransferBubbleLayout.dockedOffset(
-            TransferBubbleLayout.defaultOffset(400f, 800f), 400f, 800f
-        )
-        assertEquals(400f - TransferBubbleLayout.BUBBLE_SIZE_DP, pos.x, 0.001f)
-        pos = TransferBubbleLayout.movedBy(pos, -260f, 120f, 400f, 800f)
-        val snapped = TransferBubbleLayout.dockedOffset(pos, 400f, 800f)
-        assertEquals(0f, snapped.x, 0.001f)
-        assertEquals(pos.y, snapped.y, 0.001f)
-        assertEquals(snapped, TransferBubbleLayout.dockedOffset(snapped, 400f, 800f))
-        // A short drag that stays in the right half re-docks right.
-        val shortDrag = TransferBubbleLayout.movedBy(
-            TransferBubbleLayout.dockedOffset(
-                TransferBubbleLayout.defaultOffset(400f, 800f), 400f, 800f
-            ),
-            -40f, 30f, 400f, 800f
-        )
-        assertEquals(
-            400f - TransferBubbleLayout.BUBBLE_SIZE_DP,
-            TransferBubbleLayout.dockedOffset(shortDrag, 400f, 800f).x,
-            0.001f
-        )
-    }
 }
