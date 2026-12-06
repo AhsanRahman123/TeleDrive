@@ -160,9 +160,19 @@ internal fun pdfGroupSegmentsIntoLines(
         if (segment.text.isBlank()) continue
         val last = lines.lastOrNull()
         if (last != null && pdfSegmentsShareLine(last, segment)) {
+            // Separator by horizontal gap: fine-grained (char-level)
+            // rects of one word sit almost touching, so a small gap
+            // relative to the line height joins with NO separator —
+            // an unconditional space would copy out as
+            // "T h e q u i c k ..." (vc213 CI evidence). A real word
+            // gap is wide relative to the glyph height and still
+            // earns its single space.
+            val gap = segment.left - last.right
+            val height = maxOf(last.height, segment.height)
             val joined = when {
                 last.text.endsWith(' ') || segment.text.startsWith(' ') ->
                     last.text + segment.text
+                gap < 0.18f * height -> last.text + segment.text
                 else -> last.text + " " + segment.text
             }
             lines[lines.lastIndex] = PdfTextSegment(

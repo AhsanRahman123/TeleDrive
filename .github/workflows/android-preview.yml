@@ -242,7 +242,6 @@ jobs:
             adb install -r "$(find "$GITHUB_WORKSPACE/android/build/outputs/apk/debug" -name '*-universal-debug.apk' -print -quit)"
             adb logcat -c || true
             adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-book.pdf" /sdcard/Download/smoke-book.pdf
-            adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/pdfium-book-excerpt.pdf" /sdcard/Download/pdfium-book-excerpt.pdf
             adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-song.mp3" /sdcard/Download/smoke-song.mp3
             adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-song.lrc" /sdcard/Download/smoke-song.lrc
             adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-archive.7z" /sdcard/Download/smoke-archive.7z

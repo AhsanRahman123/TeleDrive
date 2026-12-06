@@ -77,10 +77,11 @@ import org.koin.core.context.GlobalContext
  *     topmost page is the landing region's page, not an early page.
  *     The generation mechanism itself is host-pinned elsewhere.
  *
- * Fixtures: the smoke job pushes the emulator-smoke fixture PDFs to
- * /sdcard/Download/; each test copies what it needs into the app
- * cache (the PdfRenderSmokeTest posture — app-private paths are
- * always readable by the composed viewer).
+ * Fixtures: the fixture PDFs ship as androidTest assets (they
+ * travel with the test APK to whichever emulator instance runs
+ * this class); each test copies what it needs into the app cache
+ * (the PdfRenderSmokeTest posture — app-private paths are always
+ * readable by the composed viewer).
  *
  * Engine selection: PdfPreview reads UserPreferences.pdfEngine via
  * the app's Koin SettingsRepository. The compose-rule activity runs
@@ -139,29 +140,26 @@ class PdfiumEngineReproTest {
         println("PdfiumRepro: engine pref set to $engine")
     }
 
-    /** Copy a pushed fixture from /sdcard/Download into the app cache. */
+    /**
+     * Copy a fixture from the TEST app's assets into the app cache.
+     * Assets travel with the test APK, so the fixture is present on
+     * whichever emulator instance runs the instrumented step — the
+     * old /sdcard/Download read depended on the share-probe step's
+     * emulator instance and ENOENT'd on the instrumented one
+     * (vc213 CI run 47698599138).
+     */
     private fun localFixture(name: String): File {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dst = File(context.cacheDir, name)
         if (dst.isFile && dst.length() > 0) return dst
         try {
-            InstrumentationRegistry.getInstrumentation().uiAutomation
-                .grantRuntimePermission(
-                    context.packageName,
-                    "android.permission.READ_EXTERNAL_STORAGE"
-                )
-        } catch (t: Throwable) {
-            println("PdfiumRepro: storage grant attempt failed (continuing): ${t.message}")
-        }
-        val src = File("/sdcard/Download", name)
-        try {
-            src.inputStream().use { input ->
-                FileOutputStream(dst).use { out -> input.copyTo(out) }
-            }
+            InstrumentationRegistry.getInstrumentation().context.assets
+                .open(name).use { input ->
+                    FileOutputStream(dst).use { out -> input.copyTo(out) }
+                }
         } catch (t: Throwable) {
             fail(
-                "fixture $name not readable at ${src.absolutePath} " +
-                    "(pushed by the smoke job?): ${t.message}"
+                "fixture $name not readable from test assets: ${t.message}"
             )
         }
         assertTrue(

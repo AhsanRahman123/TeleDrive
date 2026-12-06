@@ -108,6 +108,56 @@ class PdfEngineTextTest {
     }
 
     @Test
+    fun `char-level segments join without spaces inside a word`() {
+        // Char-level rects as FPDFText CountRects returns them for a
+        // PdfDocument-written PDF (vc213 CI evidence: the copied text
+        // came back "T h e q u i c k ..."). Glyphs of one word are
+        // 0.011 wide with 0.001 gaps; word gaps are 0.008 against a
+        // line height of 0.03 (threshold 0.18 * 0.03 = 0.0054).
+        val words = listOf("The", "quick", "brown", "fox")
+        val segments = mutableListOf<PdfTextSegment>()
+        var x = 0.05f
+        for ((wi, word) in words.withIndex()) {
+            if (wi > 0) x += 0.008f // inter-word gap
+            for (ch in word) {
+                segments += seg(ch.toString(), x, 0.10f, x + 0.011f, 0.13f)
+                x += 0.012f // intra-word advance: 0.001 gap after each glyph
+            }
+        }
+        val grouped = pdfGroupSegmentsIntoLines(segments)
+        assertEquals(1, grouped.size)
+        assertEquals("The quick brown fox", grouped[0].text)
+        assertEquals("The quick brown fox", pdfPageText(grouped))
+    }
+
+    @Test
+    fun `word-level segments with normal gaps still join with single spaces`() {
+        val grouped = pdfGroupSegmentsIntoLines(
+            listOf(
+                seg("The", 0.05f, 0.10f, 0.083f, 0.13f),
+                seg("quick", 0.093f, 0.10f, 0.148f, 0.13f),
+                seg("brown", 0.158f, 0.10f, 0.213f, 0.13f),
+                seg("fox", 0.223f, 0.10f, 0.256f, 0.13f)
+            )
+        )
+        assertEquals(1, grouped.size)
+        assertEquals("The quick brown fox", grouped[0].text)
+    }
+
+    @Test
+    fun `whitespace at the join still joins directly even with a wide gap`() {
+        val grouped = pdfGroupSegmentsIntoLines(
+            listOf(
+                seg("Hello ", 0.10f, 0.10f, 0.30f, 0.13f),
+                seg("world", 0.45f, 0.10f, 0.65f, 0.13f),
+                seg(" again", 0.80f, 0.10f, 0.95f, 0.13f)
+            )
+        )
+        assertEquals(1, grouped.size)
+        assertEquals("Hello world again", grouped[0].text)
+    }
+
+    @Test
     fun `grouped lines still join through pdfPageText as separate lines`() {
         val grouped = pdfGroupSegmentsIntoLines(
             listOf(
