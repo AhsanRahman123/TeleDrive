@@ -1752,13 +1752,27 @@ class PreviewViewModel(
                         // matches the resolver's TEXT_LIMIT (32 MiB,
                         // vc210); past it the viewer shows the truncated
                         // notice, like every other text preview.
-                        val truncated = temp.length() > ARCHIVE_TEXT_PREVIEW_LIMIT
+                        // vc214 (item 3): an HTML entry is read at the
+                        // STANDALONE HTML route's budget instead (see
+                        // HtmlArchiveLoadPolicy in TextPreviews.kt):
+                        // the generic 32 MiB cap handed the WebView
+                        // Pranto's whole 17.5 MB in-archive
+                        // bookmarks.html, which his WebView build
+                        // renders as a silent blank page, while the
+                        // standalone route's 10 MiB HTML budget renders
+                        // the same file class fine. Non-HTML entries
+                        // keep the 32 MiB budget byte-for-byte.
+                        val isHtmlEntry =
+                            com.drdisagree.teledrive.core.files.MimeTypes.isHtml(entryMime)
+                        val readLimit =
+                            com.drdisagree.teledrive.core.files.archiveTextReadLimitBytes(isHtmlEntry)
+                        val truncated = temp.length() > readLimit
                         val rawText = temp.inputStream().use { stream ->
-                            val buffer = ByteArray(ARCHIVE_TEXT_PREVIEW_LIMIT)
+                            val buffer = ByteArray(readLimit)
                             var read = 0
-                            while (read < ARCHIVE_TEXT_PREVIEW_LIMIT) {
+                            while (read < readLimit) {
                                 val count = stream.read(
-                                    buffer, read, ARCHIVE_TEXT_PREVIEW_LIMIT - read
+                                    buffer, read, readLimit - read
                                 )
                                 if (count <= 0) break
                                 read += count

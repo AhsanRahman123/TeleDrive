@@ -20,15 +20,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import com.drdisagree.teledrive.core.files.TextLinkRange
 import com.drdisagree.teledrive.core.files.Urls
 
 /** Renders the pure [MarkdownBlock]/[MarkdownInline] model; unrecognized text stays as written. */
@@ -187,21 +185,27 @@ private fun MarkdownLine(
     // vc210: the inline parse + AnnotatedString build is a pure function
     // of the line and the link colour — remember it so a zoom settle (the
     // style changes, the spans do not) does not re-parse every line.
-    // vc212: the listener is part of the remembered value because the
-    // link annotations now carry it (see below).
-    val annotated = remember(line, linkColor, onOpenUrl) {
-        inlineMarkdown(line, linkColor, onOpenUrl)
+    val parsed = remember(line, linkColor) {
+        inlineMarkdown(line, linkColor)
     }
     val onSurface = MaterialTheme.colorScheme.onSurface
     // vc212: this was a ClickableText, which never participates in
     // Compose text selection — inside a SelectionContainer it stayed
-    // unselectable (the vc211 MD defect). A plain Text with
-    // LinkAnnotation.Clickable annotations keeps tap-to-open AND gains
-    // the standard selection (handles + Copy / Select-all toolbar)
-    // from an ancestor SelectionContainer. Rendering is unchanged.
-    Text(
-        text = annotated,
-        style = style.copy(color = style.color.takeOrElse { onSurface }),
+    // unselectable (the vc211 MD defect).
+    // vc214 (item 1): the vc212 LinkAnnotation.Clickable form still
+    // starved selection on the link spans themselves (field-proven:
+    // MD links never engage long-press selection, plain MD text does).
+    // A LinkTapText keeps the same rendering (colour + underline spans)
+    // with NO LinkAnnotation: tap-to-open rides an observe-only tap
+    // observer resolved against the link ranges collected during the
+    // build (annotated-string coordinates), and long-press selection
+    // is owned by the ancestor SelectionContainer everywhere.
+    LinkTapText(
+        text = parsed.first,
+        links = parsed.second,
+        style = style,
+        color = style.color.takeOrElse { onSurface },
+        onOpenUrl = onOpenUrl,
         modifier = modifier.padding(vertical = 2.dp)
     )
 }
@@ -209,69 +213,76 @@ private fun MarkdownLine(
 private fun Color.takeOrElse(fallback: () -> Color): Color =
     if (this == Color.Unspecified) fallback() else this
 
+/**
+ * vc214: returns the annotated line AND its link ranges in
+ * ANNOTATED-string coordinates (markdown syntax is stripped during
+ * the build, so source-line offsets would be wrong). The ranges feed
+ * [LinkTapText]'s observe-only tap observer; the spans are styled
+ * exactly as the vc212 LinkAnnotation styles rendered them.
+ */
 private fun inlineMarkdown(
     line: String,
-    linkColor: Color,
-    onOpenUrl: (String) -> Unit
-): AnnotatedString =
-    buildAnnotatedString { appendInline(parseMarkdownInline(line), linkColor, onOpenUrl) }
+    linkColor: Color
+): Pair<AnnotatedString, List<TextLinkRange>> {
+    val ranges = mutableListOf<TextLinkRange>()
+    val annotated = buildAnnotatedString {
+        appendInline(parseMarkdownInline(line), linkColor, ranges)
+    }
+    return annotated to ranges
+}
 
 /** Styles nest, so wrapped text renders its parsed children; code stays as written. */
 private fun AnnotatedString.Builder.appendInline(
     nodes: List<MarkdownInline>,
     linkColor: Color,
-    onOpenUrl: (String) -> Unit
+    ranges: MutableList<TextLinkRange>
 ) {
     for (node in nodes) {
         when (node) {
-            is MarkdownInline.Text -> appendPlain(node.text, linkColor, onOpenUrl)
+            is MarkdownInline.Text -> appendPlain(node.text, linkColor, ranges)
             is MarkdownInline.Link -> {
                 val normalized = Urls.normalize(node.url)
-                withLink(linkAnnotation(normalized, linkColor, onOpenUrl)) {
-                    appendInline(node.children, linkColor, onOpenUrl)
+                val start = length
+                withStyle(linkSpanStyle(linkColor)) {
+                    appendInline(node.children, linkColor, ranges)
                 }
+                ranges.add(TextLinkRange(start, length, normalized))
             }
             is MarkdownInline.Bold ->
                 withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                    appendInline(node.children, linkColor, onOpenUrl)
+                    appendInline(node.children, linkColor, ranges)
                 }
             is MarkdownInline.Strike ->
                 withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                    appendInline(node.children, linkColor, onOpenUrl)
+                    appendInline(node.children, linkColor, ranges)
                 }
             is MarkdownInline.Code ->
                 withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(node.text) }
             is MarkdownInline.Italic ->
                 withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                    appendInline(node.children, linkColor, onOpenUrl)
+                    appendInline(node.children, linkColor, ranges)
                 }
         }
     }
 }
 
-/** vc212: one tappable link annotation — tap opens, long-press selects. */
-private fun linkAnnotation(
-    normalizedUrl: String,
-    linkColor: Color,
-    onOpenUrl: (String) -> Unit
-): LinkAnnotation.Clickable = LinkAnnotation.Clickable(
-    tag = normalizedUrl,
-    styles = TextLinkStyles(
-        style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
-    ),
-    linkInteractionListener = { onOpenUrl(normalizedUrl) }
-)
+/** vc214: the link span style — exactly the vc212 TextLinkStyles style
+ *  (link colour + underline), now a plain span with no annotation. */
+private fun linkSpanStyle(linkColor: Color): SpanStyle =
+    SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)
 
 private fun AnnotatedString.Builder.appendPlain(
     segment: String,
     linkColor: Color,
-    onOpenUrl: (String) -> Unit
+    ranges: MutableList<TextLinkRange>
 ) {
     var cursor = 0
     Urls.PATTERN.findAll(segment).forEach { match ->
         append(segment.substring(cursor, match.range.first))
         val url = match.value.trimEnd('.', ',', ';', ':')
-        withLink(linkAnnotation(Urls.normalize(url), linkColor, onOpenUrl)) { append(url) }
+        val start = length
+        withStyle(linkSpanStyle(linkColor)) { append(url) }
+        ranges.add(TextLinkRange(start, length, Urls.normalize(url)))
         cursor = match.range.first + url.length
     }
     append(segment.substring(cursor))
