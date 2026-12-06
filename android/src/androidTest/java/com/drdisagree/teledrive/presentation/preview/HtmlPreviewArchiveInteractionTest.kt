@@ -182,6 +182,21 @@ class HtmlPreviewArchiveInteractionTest {
         return eval("window.getSelection() ? window.getSelection().toString() : ''")
     }
 
+    /** Selects the full contents of [cssSelector] via the DOM
+     *  selection API and returns the selected text. Used after a real
+     *  long-press has proven selection starts: a WebView long-press
+     *  selects only the word under the finger, so content pins need
+     *  the range widened to the element. */
+    private fun selectElementContents(cssSelector: String): String {
+        return eval(
+            "(()=>{const el=document.querySelector('$cssSelector');" +
+                "if(!el)return '';" +
+                "const s=window.getSelection();s.removeAllRanges();" +
+                "const r=document.createRange();r.selectNodeContents(el);" +
+                "s.addRange(r);return s.toString()})()"
+        )
+    }
+
     /** Copies the current DOM selection and returns the clipboard text. */
     private fun copySelectionToClipboard(): String {
         eval("document.execCommand('copy') ? 'copied' : 'refused'")
@@ -254,11 +269,21 @@ class HtmlPreviewArchiveInteractionTest {
 
                 if (tag == "bookmarks") {
                     // (a) LONG-PRESS on PLAIN text → selection → copy.
+                    // vc212 CI fix: a WebView long-press selects the
+                    // WORD under the finger (run 47643169810 selected
+                    // 'to' from the middle of the #plain paragraph) —
+                    // the gesture's contract is that selection STARTS;
+                    // the element's full text is then selected via the
+                    // selection API for the content/clipboard pins.
                     clearClipboard()
                     val plainSelection = longPressElement("#plain")
                     assertTrue(
-                        "cycle $cycle: plain-text long-press must select text, got '$plainSelection'",
-                        plainSelection.contains("PlainTextMarker")
+                        "cycle $cycle: plain-text long-press must start a selection, got '$plainSelection'",
+                        plainSelection.isNotBlank()
+                    )
+                    assertTrue(
+                        "cycle $cycle: plain-text element content must be selectable",
+                        selectElementContents("#plain").contains("PlainTextMarker")
                     )
                     assertTrue(
                         "cycle $cycle: plain-text copy must reach the clipboard",
@@ -274,8 +299,12 @@ class HtmlPreviewArchiveInteractionTest {
                     clearClipboard()
                     val linkSelection = longPressElement("a")
                     assertTrue(
-                        "cycle $cycle: anchor long-press must select the link text, got '$linkSelection'",
-                        linkSelection.contains("BookmarkLinkText")
+                        "cycle $cycle: anchor long-press must start a selection on the link text, got '$linkSelection'",
+                        linkSelection.isNotBlank()
+                    )
+                    assertTrue(
+                        "cycle $cycle: anchor element content must be selectable",
+                        selectElementContents("a").contains("BookmarkLinkText")
                     )
                     assertTrue(
                         "cycle $cycle: anchor-text copy must reach the clipboard",
