@@ -159,7 +159,21 @@ class TextSelectionLinkTest {
 
     private fun clickToolbarItem(label: String): Boolean {
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        val item = device.wait(Until.findObject(By.text(label)), 5_000) ?: return false
+        val item = device.wait(Until.findObject(By.text(label)), 5_000)
+        if (item == null) {
+            // vc214 integration diagnostics: the first CI execution of
+            // this class found no "Copy" object in ANY test. Dump the
+            // live window hierarchy into the failure so the next read
+            // shows whether an ActionMode exists at all and under what
+            // labels its items render.
+            val out = java.io.ByteArrayOutputStream()
+            device.dumpWindowHierarchy(out)
+            val hierarchy = out.toString("UTF-8")
+            throw AssertionError(
+                "DIAG no UiObject with text '$label'. Hierarchy (first 6000 chars): " +
+                    hierarchy.take(6000)
+            )
+        }
         item.click()
         Thread.sleep(400)
         composeRule.waitForIdle()
