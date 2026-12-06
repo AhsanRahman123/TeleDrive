@@ -869,14 +869,21 @@ private fun TransferBubblePanel(
                         modifier = Modifier.weight(1f)
                     )
                 }
-                Text(
-                    text = Formatters.percent(summary.overallProgress),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = accentColor(accent),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                // vc212: no percentage in the idle state — with nothing
+                // unfinished there is no overall progress to state, and the
+                // old unconditional text read as a stale "100%" over an
+                // empty queue. While work exists the percentage shows as
+                // before.
+                if (summary.hasOverallProgress) {
+                    Text(
+                        text = Formatters.percent(summary.overallProgress),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = accentColor(accent),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 // The same bulk actions, under the same conditions, as the Transfers
                 // screen's top bar.
                 if (summary.anyRunning) {
@@ -926,29 +933,71 @@ private fun TransferBubblePanel(
                 progress = summary.downloadingProgress
             )
             HorizontalDivider(Modifier.padding(vertical = space.md))
-            // vc210 (c): the queue line is now ONE Text, not two. The vc191
-            // two-Text Row (weighted "Queue · N waiting" + unweighted totals)
-            // still collided in the field recording — the two texts rendered
-            // into each other's space on one line ("…ij 9.8 GB  159.1 MB":
-            // a clipped fragment of one text over the other's byte totals).
-            // A single string built from the same two formatting paths
-            // (the localized queue label + queueTotalsLine), pinned to one
-            // ellipsized line at full panel width, has no second text to
-            // collide with and cannot wrap mid-token.
-            Text(
-                text = stringResource(
-                    Res.string.bubble_queue_waiting,
-                    summary.queuedCount
-                ) + "   " + queueTotalsLine(
-                    summary.uploadedTotalBytes,
-                    summary.downloadedTotalBytes
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth()
+            // vc212: the queue line is ONE Row on ONE line — a weighted
+            // label Text, the two direction arrows as Material Icons, and
+            // the two totals Texts. vc210's single-Text rewrite did not cure
+            // the field garble ("Queue · 0 waiting  ij 9.9 GB  ′ 167.4 MB"
+            // in the vc211 screenshot) because the collision theory was
+            // wrong: the fragments sit at the two positions of the unicode
+            // arrows U+2191/U+2193 that queueTotalsLine embedded as TEXT —
+            // the only text-drawn arrows in the widget; every Icon arrow in
+            // the same screenshot (strip, direction rows) renders cleanly,
+            // and the same fragments appear at the arrow positions in the
+            // vc191 two-Text recording too. The arrows therefore leave the
+            // text path entirely (see queueTotalsParts): the label keeps
+            // the weight so IT ellipsizes first, the icons are fixed-size,
+            // and the totals are single ellipsized lines — no element in
+            // this row can draw over another.
+            val queueTotals = queueTotalsParts(
+                summary.uploadedTotalBytes,
+                summary.downloadedTotalBytes
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(
+                        Res.string.bubble_queue_waiting,
+                        summary.queuedCount
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Spacer(Modifier.width(12.dp))
+                Icon(
+                    Icons.Filled.ArrowUpward,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = queueTotals.first,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.width(12.dp))
+                Icon(
+                    Icons.Filled.ArrowDownward,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = queueTotals.second,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             if (summary.anyCancellable) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1375,7 +1424,11 @@ private fun StripShell(
                     windowHeight = windowHeight
                 ),
                 windowWidth = windowWidth,
-                windowHeight = windowHeight,
+                // vc212: the panel's drag/clamp budget excludes the strip's
+                // home band (see TransferStripLayout.panelWindowHeight), so
+                // even a dragged panel cannot slide down over the spot the
+                // bar returns to, nor over the bottom navigation.
+                windowHeight = TransferStripLayout.panelWindowHeight(windowHeight),
                 persistedPanelDelta = storedPanelDelta,
                 onSavePanelDelta = { delta -> store.savePanelDelta(delta.x, delta.y) },
                 onSizeChanged = { panelSize = it },
@@ -1393,6 +1446,13 @@ private fun StripShell(
             )
         }
 
+        // vc212: while the panel is open the bar is not composed at all —
+        // the panel is the one transfers surface, exactly as the bubble
+        // shell's PANEL branch replaces the bubble. Before, the bar was
+        // composed unconditionally AFTER the panel, so it drew over the
+        // panel's bottom band and cut the "Open Transfers" button in half
+        // whenever the (draggable) panel's bottom entered the bar's band.
+        if (TransferStripLayout.stripBarVisible(panelOpen, userHidden)) {
         Surface(
             modifier = Modifier
                 .offset {
@@ -1534,6 +1594,7 @@ private fun StripShell(
                 )
             }
         }
+        } // vc212: end of stripBarVisible — bar composed only while panel closed.
     }
 }
 

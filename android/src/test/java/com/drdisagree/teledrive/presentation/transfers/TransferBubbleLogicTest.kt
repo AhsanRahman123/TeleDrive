@@ -164,11 +164,38 @@ class TransferBubbleLogicTest {
     }
 
     @Test
-    fun `summary of an idle state is complete and not cancellable`() {
+    fun `summary of an idle state reports no progress and is not cancellable`() {
+        // vc212: idle used to report overallProgress 1f ("complete"), which the
+        // panel header rendered as a stale "100%" over an empty queue. Idle
+        // now reports 0f and hasOverallProgress false, so the header shows
+        // no percentage at all.
         val summary = summarizeTransfers(TransfersUiState(loading = false), nowMillis = 0)
         assertFalse(summary.hasUnfinishedWork)
-        assertEquals(1f, summary.overallProgress, 0.0001f)
+        assertEquals(0f, summary.overallProgress, 0.0001f)
+        assertFalse(summary.hasOverallProgress)
         assertFalse(summary.anyCancellable)
+    }
+
+    @Test
+    fun `summary of a completed-only state is idle, not one hundred percent`() {
+        // vc212: finished work in the completed list (the vc211 screenshot's
+        // session totals) must not resurrect the idle "100%": with nothing
+        // unfinished, overall progress is 0 and no percentage is shown, while
+        // the completed totals themselves still feed the queue line.
+        val state = TransfersUiState(
+            completed = listOf(
+                task("doneUp", TransferType.UPLOAD, TransferState.COMPLETED, 500, 500),
+                task("doneDown", TransferType.DOWNLOAD, TransferState.COMPLETED, 700, 700)
+            ),
+            completedTotal = 2,
+            loading = false
+        )
+        val summary = summarizeTransfers(state, nowMillis = 0)
+        assertFalse(summary.hasUnfinishedWork)
+        assertFalse(summary.hasOverallProgress)
+        assertEquals(0f, summary.overallProgress, 0.0001f)
+        assertEquals(500L, summary.uploadedTotalBytes)
+        assertEquals(700L, summary.downloadedTotalBytes)
     }
 
     @Test
@@ -209,21 +236,105 @@ class TransferBubbleLogicTest {
     }
 
     @Test
-    fun `queue totals line renders the field values as one clean string`() {
-        // vc191 S11 garble regression (Note 13): the values from his recording —
-        // 331.5 MB uploaded, 46.8 MB downloaded — previously reached the panel as
-        // an ad-hoc concatenation that soft-wrapped into fragments
-        // ("ij 331.5 MB ʹ 46.8 MB"). The single formatting path must produce the
-        // whole line, both values intact, in one string.
+    fun `queue totals parts carry the field values and no text arrows`() {
+        // vc212 garble root cause: the fragments in every field recording of
+        // this line ("ij 331.5 MB ʹ 46.8 MB" in vc191, "ij 9.9 GB ′ 167.4 MB"
+        // in vc211) sit at the positions of the unicode arrows U+2191/U+2193
+        // the old queueTotalsLine embedded as TEXT — the widget's only
+        // text-drawn arrows; all Icon arrows render cleanly on the same
+        // screens. The totals path therefore supplies byte strings ONLY:
+        // both field values intact, and no arrow glyph for the text layout
+        // to break (the composable draws the arrows as Material Icons).
         val uploaded = 347_634_176L // exactly 331.5 MiB
         val downloaded = 49_073_357L // 46.8 MiB to one decimal
-        assertEquals("↑ 331.5 MB   ↓ 46.8 MB", queueTotalsLine(uploaded, downloaded))
+        val (up, down) = queueTotalsParts(uploaded, downloaded)
+        assertEquals("331.5 MB", up)
+        assertEquals("46.8 MB", down)
         // Zero and GB-scale values go through the same path cleanly.
-        assertEquals("↑ 0 B   ↓ 0 B", queueTotalsLine(0L, 0L))
+        assertEquals("0 B" to "0 B", queueTotalsParts(0L, 0L))
         assertEquals(
-            "↑ 1.0 GB   ↓ 512.0 MB",
-            queueTotalsLine(1_073_741_824L, 536_870_912L)
+            "1.0 GB" to "512.0 MB",
+            queueTotalsParts(1_073_741_824L, 536_870_912L)
         )
+        // The vc211 screenshot's own totals, byte-exact through the path.
+        assertEquals(
+            "9.9 GB" to "167.4 MB",
+            queueTotalsParts(10_630_000_000L, 175_500_000L)
+        )
+        // No text arrow can reach the line from this path, at any magnitude.
+        for (value in listOf(0L, 1L, 999L, 1_048_576L, 10_630_000_000L)) {
+            val (u, d) = queueTotalsParts(value, value)
+            assertFalse(u.contains('↑'))
+            assertFalse(u.contains('↓'))
+            assertFalse(d.contains('↑'))
+            assertFalse(d.contains('↓'))
+        }
+    }
+
+    @Test
+    fun `strip bar is never composed while its panel is open`() {
+        // vc212: the strip shell follows the bubble shell's PANEL rule —
+        // panel open means the bar is not composed at all, so the bar can
+        // never draw over the panel's "Open Transfers" button (the vc211
+        // screenshot's cut-in-half button).
+        assertFalse(TransferStripLayout.stripBarVisible(panelOpen = true, userHidden = false))
+        assertFalse(TransferStripLayout.stripBarVisible(panelOpen = true, userHidden = true))
+        assertFalse(TransferStripLayout.stripBarVisible(panelOpen = false, userHidden = true))
+        assertTrue(TransferStripLayout.stripBarVisible(panelOpen = false, userHidden = false))
+    }
+
+    @Test
+    fun `strip panel stays above the strip band anchored and dragged`() {
+        // vc212 geometry pin: with the panel budget the strip shell hands
+        // the panel (panelWindowHeight), the panel's bottom edge — anchored
+        // OR dragged fully down against its clamp — stays at or above the
+        // strip's top edge minus the panel gap, at every window size. The
+        // same drag under the OLD full-height budget lands the panel's
+        // bottom at windowHeight - margin, INSIDE the strip band: that
+        // contrast is the defect, pinned so it cannot silently return.
+        val margin = TransferBubbleLayout.PANEL_MARGIN_DP
+        for (windowHeight in listOf(500f, 620f, 720f, 900f)) {
+            val windowWidth = 400f
+            val strip = TransferStripLayout.stripOffset(windowWidth, windowHeight)
+            val panelWidth = TransferStripLayout.stripWidth(windowWidth)
+            val budget = TransferStripLayout.panelWindowHeight(windowHeight)
+            assertEquals(
+                windowHeight - TransferStripLayout.BAR_HEIGHT_DP -
+                    TransferStripLayout.BOTTOM_MARGIN_DP - TransferStripLayout.PANEL_GAP_DP,
+                budget, 0.001f
+            )
+            for (panelHeight in listOf(200f, 341f, budget - 2 * margin)) {
+                val anchor = TransferStripLayout.panelOffset(
+                    strip = strip, panelWidth = panelWidth, panelHeight = panelHeight,
+                    windowWidth = windowWidth, windowHeight = windowHeight
+                )
+                // Anchored: bottom sits exactly one gap above the strip.
+                assertEquals(
+                    strip.y - TransferStripLayout.PANEL_GAP_DP,
+                    anchor.y + panelHeight, 0.001f
+                )
+                // Dragged down against its clamp under the vc212 budget:
+                // still disjoint. (The delta is a realistic drag distance —
+                // an absurd one is rejected by sanitizePanelDelta to the
+                // anchor, which is disjoint by the assertion above.)
+                val dragged = TransferPanelLayout.resolvePanelOffset(
+                    anchor = anchor, delta = BubbleOffset(0f, 100f),
+                    panelWidth = panelWidth, panelHeight = panelHeight,
+                    windowWidth = windowWidth, windowHeight = budget
+                )
+                assertTrue(dragged.y + panelHeight <= strip.y - TransferStripLayout.PANEL_GAP_DP)
+                // Planted-failure contrast: the pre-vc212 full-height budget
+                // lets the same drag put the panel bottom inside the strip
+                // band (bottom = windowHeight - margin > strip top).
+                val draggedOld = TransferPanelLayout.resolvePanelOffset(
+                    anchor = anchor, delta = BubbleOffset(0f, 100f),
+                    panelWidth = panelWidth, panelHeight = panelHeight,
+                    windowWidth = windowWidth, windowHeight = windowHeight
+                )
+                assertEquals(windowHeight - margin, draggedOld.y + panelHeight, 0.001f)
+                assertTrue(draggedOld.y + panelHeight > strip.y)
+            }
+        }
     }
 
     @Test

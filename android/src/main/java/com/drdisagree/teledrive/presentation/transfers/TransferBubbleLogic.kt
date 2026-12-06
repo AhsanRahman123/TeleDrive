@@ -59,15 +59,32 @@ fun panelListedTasks(state: TransfersUiState): List<TransferTask> =
     )
 
 /**
- * The panel queue row's session-totals text — the ONE formatting path for this line
- * (vc191 S11). Before this, the panel assembled it by ad-hoc string concatenation at
- * the call site with no single-line discipline, and at panel width it soft-wrapped
- * mid-token into garbled fragments (vc190 Note 13, the vc188 Note 17 garble family).
- * Byte values go through [Formatters.bytes], the same formatter every other surface
- * uses; the composable additionally pins the result to one ellipsized line.
+ * The panel queue row's session totals, as the two byte values the row renders —
+ * deliberately WITHOUT direction glyphs (vc212).
+ *
+ * Root cause of the garble that survived vc191's and vc210's rewrites of this
+ * line: the old [queueTotalsLine] embedded the unicode arrows U+2191/U+2193 as
+ * TEXT inside the panel's single [androidx.compose.material3.Text]. Those two
+ * glyphs are the only arrows in the whole widget drawn as text — every other
+ * arrow (the strip's ↑/↓, the direction rows', the panel rows') is a Material
+ * vector Icon, and in Pranto's vc211 screenshot every Icon arrow renders
+ * perfectly while the queue line shows exactly two broken fragments, "ij" and
+ * "′", at exactly the two arrow positions, with both byte values intact
+ * ("Queue · 0 waiting  ij 9.9 GB  ′ 167.4 MB"). The fragments sat at the arrow
+ * positions in the vc190/vc191 recordings too ("ij 331.5 MB ʹ 46.8 MB" — see
+ * the vc191 test's own comment), through BOTH line compositions (two-Text Row
+ * in vc191, single Text in vc210), because neither rewrite touched the glyphs:
+ * the device's text-font fallback renders U+2191/U+2193 as clipped fragments
+ * inside this line's text layout. The fix removes the glyphs from the text
+ * path entirely: the composable draws the two arrows as the same Material
+ * Icons the rest of the widget uses, and this function supplies only the
+ * byte strings, formatted by [Formatters.bytes] like every other surface.
  */
-fun queueTotalsLine(uploadedTotalBytes: Long, downloadedTotalBytes: Long): String =
-    "↑ ${Formatters.bytes(uploadedTotalBytes)}   ↓ ${Formatters.bytes(downloadedTotalBytes)}"
+fun queueTotalsParts(
+    uploadedTotalBytes: Long,
+    downloadedTotalBytes: Long
+): Pair<String, String> =
+    Formatters.bytes(uploadedTotalBytes) to Formatters.bytes(downloadedTotalBytes)
 
 /** Pure layout math for the transfer bubble, in dp (ported from the Windows layout). */
 object TransferBubbleLayout {
@@ -513,6 +530,44 @@ object TransferStripLayout {
         val base = stripOffset(windowWidth, windowHeight)
         return BubbleOffset(effective.x - base.x, effective.y - base.y)
     }
+
+    // vc212: the strip and its opened panel are never on screen together.
+    //
+    // Root cause of the vc211 field overlap: StripShell composed the panel
+    // AND, unconditionally after it, the strip bar — composition order is
+    // z-order in the shell's Box, so the bar drew ON TOP of the panel
+    // wherever their bounds intersected, and the panel's own drag clamp
+    // (TransferPanelLayout, window-only) lets the panel's bottom band —
+    // where the "Open Transfers" button lives — slide into the bar's band
+    // ([stripOffset] y .. +BAR_HEIGHT_DP). The screenshot shows exactly
+    // that: the bar cutting the purple button in half, the panel's bottom
+    // continuing below the bar over the bottom navigation. The bubble shell
+    // never had this defect because its visibility machine replaces the
+    // bubble with the panel (BubbleVisibility.PANEL); the strip shell now
+    // follows the same rule.
+
+    /**
+     * Whether the collapsed bar itself is composed: only while the panel is
+     * closed and the widget is not user-hidden. While the panel is open the
+     * bar is NOT composed at all, so no placement of either surface can put
+     * one over the other.
+     */
+    fun stripBarVisible(panelOpen: Boolean, userHidden: Boolean): Boolean =
+        !panelOpen && !userHidden
+
+    /**
+     * The height budget the strip shell hands the opened panel as its
+     * window height: the real (nav-lifted) window height minus the strip's
+     * own home band ([BAR_HEIGHT_DP] + [BOTTOM_MARGIN_DP]) and the
+     * [PANEL_GAP_DP] above it. The panel's anchor already sits above the
+     * bar; with this budget its vc210 drag clamp also cannot pull the
+     * panel's bottom into the band the bar returns to when the panel
+     * closes, nor down over the navigation area the shell's window height
+     * already excludes.
+     */
+    fun panelWindowHeight(windowHeight: Float): Float =
+        (windowHeight - BAR_HEIGHT_DP - BOTTOM_MARGIN_DP - PANEL_GAP_DP)
+            .coerceAtLeast(0f)
 }
 
 /**
@@ -665,6 +720,16 @@ data class TransferBubbleSummary(
     val anyCancellable: Boolean
         get() = anyRunning || anyQueued || pausedCount > 0
 
+    /**
+     * vc212: whether an overall percentage means anything right now. It does
+     * only while unfinished work exists; in the idle state (nothing active,
+     * nothing paused, no unfinished totals) the panel header shows NO
+     * percentage at all instead of the stale "100%" the old summary produced
+     * by reporting idle as complete (see [summarizeTransfers]).
+     */
+    val hasOverallProgress: Boolean
+        get() = hasUnfinishedWork
+
     val uploadingProgress: Float
         get() = directionProgress(uploadingTransferredBytes, uploadingTotalBytes)
 
@@ -696,10 +761,14 @@ fun summarizeTransfers(state: TransfersUiState, nowMillis: Long): TransferBubble
 
     return TransferBubbleSummary(
         hasUnfinishedWork = unfinished.isNotEmpty() || (totals != null && totals.totalBytes > 0),
+        // vc212: idle is 0, not 1. The old branches reported an empty queue
+        // as 100% complete, which the panel header rendered as a stale
+        // "100%" over "0 files active" and the strip/bubble progress rings
+        // as full. With nothing unfinished there is no progress to report:
+        // 0f, and the header hides the percentage entirely
+        // ([TransferBubbleSummary.hasOverallProgress]).
         overallProgress = when {
-            unfinished.isEmpty() && totals == null -> 1f
             totalBytes > 0L -> (transferredBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
-            unfinished.isEmpty() -> 1f
             else -> 0f
         },
         uploadingActive = uploading.running().size,
