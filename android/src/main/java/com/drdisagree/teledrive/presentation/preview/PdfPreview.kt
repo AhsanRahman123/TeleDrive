@@ -1481,11 +1481,17 @@ private fun PdfPage(
         // text (API 35+ extraction; empty below it — no fake layer).
         if (textSelectionEnabled && page != null && pdfPageHasText(page.textSegments)) {
             val density = LocalDensity.current
+            // vc212 CI fix: hoist the page size into plain locals before
+            // the nested Box — inside that BoxScope lambda the
+            // BoxWithConstraintsScope maxWidth/maxHeight are unreachable
+            // through the implicit receiver (same fix as vc209's above).
+            val overlayPageMaxWidth = maxWidth
+            val overlayPageMaxHeight = maxHeight
             SelectionContainer {
                 Box(modifier = Modifier.fillMaxSize()) {
                     page.textSegments.forEach { segment ->
                         if (segment.text.isNotBlank()) {
-                            val segmentHeight = maxHeight * (segment.bottom - segment.top)
+                            val segmentHeight = overlayPageMaxHeight * (segment.bottom - segment.top)
                             val fontSize = with(density) { segmentHeight.toSp() } * 0.85f
                             Text(
                                 text = segment.text,
@@ -1496,11 +1502,11 @@ private fun PdfPage(
                                 maxLines = 1,
                                 modifier = Modifier
                                     .offset(
-                                        x = maxWidth * segment.left,
-                                        y = maxHeight * segment.top
+                                        x = overlayPageMaxWidth * segment.left,
+                                        y = overlayPageMaxHeight * segment.top
                                     )
                                     .size(
-                                        width = maxWidth * (segment.right - segment.left),
+                                        width = overlayPageMaxWidth * (segment.right - segment.left),
                                         height = segmentHeight
                                     )
                             )
