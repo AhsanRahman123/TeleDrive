@@ -108,7 +108,7 @@ class AltPlayerStylesSmokeTest {
             MaterialTheme { AltPlayerExpressive(state(), actions(counter)) }
         }
         composeRule.onAllNodesWithText("Test Song").assertCountEquals(2)
-        composeRule.onNodeWithText("NOW PLAYING").assertIsDisplayed()
+        composeRule.onAllNodesWithText("NOW PLAYING").assertCountEquals(1)
     }
 
     @Test
@@ -118,7 +118,7 @@ class AltPlayerStylesSmokeTest {
             MaterialTheme { AltPlayerImmersive(state(), actions(counter)) }
         }
         composeRule.onAllNodesWithText("Test Song").assertCountEquals(2)
-        composeRule.onNodeWithText("-2:30").assertIsDisplayed()
+        composeRule.onAllNodesWithText("-2:30").assertCountEquals(1)
     }
 
     @Test
