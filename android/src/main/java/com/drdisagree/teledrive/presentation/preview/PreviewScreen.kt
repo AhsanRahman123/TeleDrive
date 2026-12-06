@@ -869,7 +869,14 @@ fun PreviewScreen(
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                        // vc214 ghost-bleed fix: this bar is an overlay over the
+                        // full-bleed pager (Scaffold contentWindowInsets = 0), so
+                        // at alpha 0.92 the page/list beneath showed through at
+                        // 8% — the field "ghosting" in the header band (measured
+                        // 0.076 effective alpha in the NAVELLA.zip exhibit, an
+                        // exact match for 1 - 0.92). Opaque surface: nothing
+                        // under the bar can show through it.
+                        containerColor = MaterialTheme.colorScheme.surface
                     )
                 )
             }
@@ -1897,7 +1904,10 @@ private fun ArchiveEntryPreviewOverlay(
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
         Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+            // vc214 ghost-bleed fix: same overlay-over-content geometry as the
+            // main preview bar above — opaque, so an in-zip entry's content can
+            // never bleed through this header band at 8%.
+            color = MaterialTheme.colorScheme.surface,
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
