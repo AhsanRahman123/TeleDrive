@@ -595,6 +595,9 @@
     <string name="preview_open_link">Open link</string>
     <string name="preview_page_number">Page %1$d</string>
     <string name="preview_pdf_open_failed">Could not open PDF</string>
+    <string name="preview_pdf_engine">Engine: %1$s</string>
+    <string name="preview_pdf_engine_builtin">Built-in</string>
+    <string name="preview_pdf_engine_pdfium">PDFium (new)</string>
     <string name="preview_pdf_select_text">Select text</string>
     <string name="preview_pdf_done_selecting">Done</string>
     <string name="preview_playback_speed">Playback speed</string>

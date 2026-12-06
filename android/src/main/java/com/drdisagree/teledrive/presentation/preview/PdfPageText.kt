@@ -14,11 +14,15 @@ package com.drdisagree.teledrive.presentation.preview
  * `PdfPageTextContent` (text + bounds) — the same Android V feature set
  * the viewer's link support (`linksOf` in PdfPreview.kt) already gates
  * on. `PdfPreview` extracts segments through that API, inside the
- * render mutex, at base-render time. On API < 35 a page honestly has
- * NO segments and the selection overlay never appears: the build
- * carries no text-extraction library (no PDFBox/iText/MuPDF in
- * gradle/libs.versions.toml), and no text is faked (no OCR). See
- * `PdfTextSelectionPolicy` in the shared module.
+ * render mutex, at base-render time. On API < 35 the BUILT-IN
+ * engine's page honestly has NO segments and the selection overlay
+ * never appears for it; no text is faked (no OCR).
+ *
+ * vc213: the PDFIUM engine (PdfEngine.kt) feeds this same model
+ * from FPDFText at every API level — its rects are converted by
+ * [pdfiumRectToSegment] and grouped into lines by
+ * [pdfGroupSegmentsIntoLines] below. See `PdfTextSelectionPolicy`
+ * in the shared module.
  *
  * This file is pure (no Android types) so host tests pin the joining
  * and the rect-selection logic — the parts that decide what Copy
@@ -105,3 +109,72 @@ internal fun pdfSelectedText(segments: List<PdfTextSegment>, rect: PdfTextRect):
 /** True when the page carries any selectable text at all. */
 internal fun pdfPageHasText(segments: List<PdfTextSegment>): Boolean =
     segments.any { it.text.isNotBlank() }
+
+/**
+ * vc213 — convert one FPDFText rect to a [PdfTextSegment]. FPDFText
+ * rects live in PAGE space: points, BOTTOM-left origin, so the rect
+ * arrives as (left, bottom, right, top) in points with top > bottom.
+ * The segment space is page FRACTIONS with a TOP-left origin:
+ * left/w, 1 − top/h, right/w, 1 − bottom/h — the y-flip is the whole
+ * point of this function. Degenerate pages/rects yield null.
+ */
+internal fun pdfiumRectToSegment(
+    text: String,
+    left: Float,
+    bottom: Float,
+    right: Float,
+    top: Float,
+    pageWidth: Float,
+    pageHeight: Float
+): PdfTextSegment? {
+    if (pageWidth <= 0f || pageHeight <= 0f) return null
+    if (right <= left || top <= bottom) return null
+    if (text.isBlank()) return null
+    return PdfTextSegment(
+        text = text,
+        left = (left / pageWidth).coerceIn(0f, 1f),
+        top = (1f - top / pageHeight).coerceIn(0f, 1f),
+        right = (right / pageWidth).coerceIn(0f, 1f),
+        bottom = (1f - bottom / pageHeight).coerceIn(0f, 1f)
+    )
+}
+
+/**
+ * vc213 — group raw FPDFText rect segments (reading order) into
+ * LINE segments for the selection overlay: consecutive segments that
+ * share a visual line ([pdfSegmentsShareLine]) merge into one
+ * segment whose bounds are the union and whose text is the parts
+ * joined exactly as [pdfPageText] joins same-line segments (a single
+ * space unless either side already carries whitespace). FPDFText
+ * rect granularity varies by producer (word-ish, run-ish, sometimes
+ * char-ish); the overlay draws one selectable Text per segment, so
+ * ungrouped char rects would make selection unusable, while a
+ * page-level rect would select whole pages at a touch. Line
+ * segments mirror what the built-in API-35 path produces.
+ */
+internal fun pdfGroupSegmentsIntoLines(
+    segments: List<PdfTextSegment>
+): List<PdfTextSegment> {
+    val lines = mutableListOf<PdfTextSegment>()
+    for (segment in segments) {
+        if (segment.text.isBlank()) continue
+        val last = lines.lastOrNull()
+        if (last != null && pdfSegmentsShareLine(last, segment)) {
+            val joined = when {
+                last.text.endsWith(' ') || segment.text.startsWith(' ') ->
+                    last.text + segment.text
+                else -> last.text + " " + segment.text
+            }
+            lines[lines.lastIndex] = PdfTextSegment(
+                text = joined,
+                left = minOf(last.left, segment.left),
+                top = minOf(last.top, segment.top),
+                right = maxOf(last.right, segment.right),
+                bottom = maxOf(last.bottom, segment.bottom)
+            )
+        } else {
+            lines += segment
+        }
+    }
+    return lines
+}

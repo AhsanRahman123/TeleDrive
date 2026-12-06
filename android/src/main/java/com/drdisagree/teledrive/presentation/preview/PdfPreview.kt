@@ -7,7 +7,6 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.pdf.PdfRenderer
 import android.os.Build
-import android.os.ParcelFileDescriptor
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.exponentialDecay
@@ -22,8 +21,11 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
@@ -73,8 +75,10 @@ import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.preview_page_number
 import com.drdisagree.teledrive.resources.preview_pdf_open_failed
 import com.drdisagree.teledrive.resources.preview_pdf_done_selecting
+import com.drdisagree.teledrive.resources.preview_pdf_engine
+import com.drdisagree.teledrive.resources.preview_pdf_engine_builtin
+import com.drdisagree.teledrive.resources.preview_pdf_engine_pdfium
 import com.drdisagree.teledrive.resources.preview_pdf_select_text
-import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -87,7 +91,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.drdisagree.teledrive.domain.model.PdfEngine
+import com.drdisagree.teledrive.domain.model.UserPreferences
+import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import org.jetbrains.compose.resources.stringResource
+import org.koin.compose.koinInject
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -277,6 +286,28 @@ import kotlin.math.floor
  * admission rule, stale-token rejection and the gesture/zoom/
  * restore/link code are unchanged.
  *
+ * vc213 (Slice C — the PDFium engine + the white-page fix): the
+ * viewer now renders through the PdfEngine.kt abstraction —
+ * the framework PdfRenderer path (BUILT-IN, the default, every
+ * scheduling/publication rule above unchanged) or the bundled
+ * PDFium engine (PDFIUM), chosen in the viewer and persisted.
+ * renderBasePage/renderTileForTarget are shared over PdfPageOps,
+ * so budgets, ledgers and tile math stay single-sourced; the
+ * PDFium path additionally feeds the selection overlay from
+ * FPDFText at every API level (the built-in path keeps its API-35
+ * gate). Renders on both engines are bounded units + generation
+ * abandonment — no mid-flight cancellation exists in either.
+ * White-page fix (vc212 recording: a file sat frozen pure-white
+ * for 13.67 s with no spinner and no error): the document-level
+ * LoadingState (session open / dimensions pre-pass) and the
+ * per-page LoadingState (pdfPageShowsLoading — a page with no
+ * base, no tiles, no previous layer) already existed since
+ * vc209/vc210 and are kept; what was missing was the failure
+ * path — the open error rendered text with NO retry. It now
+ * carries ErrorState's Retry, which re-runs the open effect.
+ * A stall is not a failure: while content is not ready the
+ * loading indicators simply stay up, however long it takes.
+ *
  * vc210 (his vc209 phone verdict: very fast, rest sharp and
  * stable, but flicker still arrives around movement — the whole
  * remaining family lives in the ~1 s tail after each gesture):
@@ -328,7 +359,23 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     // carries text segments shows its selectable overlay.
     var textSelectionMode by remember(path) { mutableStateOf(false) }
     var viewport by remember(path) { mutableStateOf(IntSize.Zero) }
-    val sessionState = remember(path) { mutableStateOf<PdfRendererSession?>(null) }
+    val sessionState = remember(path) { mutableStateOf<PdfDocSession?>(null) }
+    // vc213: the persisted engine choice (LocalPreviewScreen pattern:
+    // koinInject + collectAsStateWithLifecycle). The session's
+    // remember/effect keys below include it, so switching engines
+    // closes the old session through the SAME drained path as a file
+    // switch (caches clear via onDrained) — while scale/offset and
+    // every other state keyed by `path` alone survives, so the
+    // reader keeps their page position across the switch (position
+    // derives from scale/offset over the content layout, which is
+    // engine-independent: both engines report page sizes in points).
+    val settingsRepository = koinInject<SettingsRepository>()
+    val preferences by settingsRepository.preferences
+        .collectAsStateWithLifecycle(initialValue = UserPreferences())
+    val pdfEngine = preferences.pdfEngine
+    // vc213 (white-page fix): an open failure's Retry bumps this,
+    // re-running the open effect below for the same path+engine.
+    var openAttempt by remember(path) { mutableIntStateOf(0) }
     val renderMutex = remember(path) { Mutex() }
     val error = remember(path) { mutableStateOf<String?>(null) }
     // vc188 Note 11: bounded rendered-page cache (see the file header).
@@ -420,13 +467,9 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     }
 
     val openFailedMessage = stringResource(Res.string.preview_pdf_open_failed)
-    DisposableEffect(path) {
+    DisposableEffect(path, pdfEngine, openAttempt) {
         val session = try {
-            val descriptor = ParcelFileDescriptor.open(
-                File(path),
-                ParcelFileDescriptor.MODE_READ_ONLY
-            )
-            PdfRendererSession(PdfRenderer(descriptor), descriptor, renderMutex)
+            openPdfSession(path, pdfEngine, renderMutex)
                 .also { sessionState.value = it }
         } catch (_: Exception) {
             error.value = openFailedMessage
@@ -454,14 +497,24 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     }
 
     error.value?.let {
-        ErrorState(message = it, modifier = modifier)
+        // vc213 (white-page fix): the error state carries a RETRY
+        // affordance — it clears the error and re-runs the open
+        // effect (openAttempt is one of its keys). Before vc213 this
+        // call passed no onRetry, so a failed open was a dead end.
+        ErrorState(
+            message = it,
+            modifier = modifier,
+            onRetry = {
+                error.value = null
+                openAttempt += 1
+            }
+        )
         return
     }
     val session = sessionState.value ?: run {
         LoadingState(modifier = modifier)
         return
     }
-    val renderer = session.renderer
 
     // vc188 Note 11 (cold scroll): page dimensions are read in one cheap
     // mutex-guarded pass at open (openPage + width/height only, NO
@@ -470,7 +523,7 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     // content-space page rects, and until they land the viewer shows
     // the loading state instead of placeholders (a page whose rect is
     // unknown cannot be placed in a zoomable viewport at all).
-    val pageSizes by produceState<List<IntSize>?>(initialValue = null, renderer) {
+    val pageSizes by produceState<List<IntSize>?>(initialValue = null, session) {
         value = withContext(Dispatchers.IO) {
             renderMutex.withLock {
                 // vc206: a closed session (file switched away) never
@@ -480,8 +533,8 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                     null
                 } else {
                     try {
-                        List(renderer.pageCount) { index ->
-                            renderer.openPage(index).use { page ->
+                        List(session.pageCount) { index ->
+                            session.withPage(index) { page ->
                                 IntSize(page.width, page.height)
                             }
                         }
@@ -910,7 +963,7 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                                 renderMutex.withLock {
                                     if (session.closed) return@withLock
                                     try {
-                                        renderer.openPage(first.pageIndex).use { page ->
+                                        session.withPage(first.pageIndex) { page ->
                                             for (i in runStart until runEnd) {
                                                 val item = renderOrder[i]
                                                 // Cooperative cancellation
@@ -1191,7 +1244,6 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
             val pageWidth = layout.widths[pageIndex]
             val pageHeight = layout.heights[pageIndex]
             PdfPage(
-                renderer = renderer,
                 session = session,
                 renderMutex = renderMutex,
                 bitmapBudget = bitmapBudget,
@@ -1244,18 +1296,75 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
     // document is open; on pages/devices with no extractable text the
     // mode simply shows no overlay (honest ceiling, PdfPageText.kt).
     if (layout != null) {
-        TextButton(
-            onClick = { textSelectionMode = !textSelectionMode },
+        // vc213: the engine control sits beside the selection toggle
+        // in the same TopEnd row. It shows the CURRENT engine; the
+        // menu writes the choice through SettingsRepository.update,
+        // and the session effect's pdfEngine key performs the
+        // drained close + reopen (page position survives — see the
+        // sessionState note above).
+        var engineMenuOpen by remember(path) { mutableStateOf(false) }
+        Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(8.dp)
         ) {
-            Text(
-                text = stringResource(
-                    if (textSelectionMode) Res.string.preview_pdf_done_selecting
-                    else Res.string.preview_pdf_select_text
+            Box {
+                TextButton(onClick = { engineMenuOpen = true }) {
+                    Text(
+                        text = stringResource(
+                            Res.string.preview_pdf_engine,
+                            stringResource(
+                                if (pdfEngine == PdfEngine.PDFIUM) {
+                                    Res.string.preview_pdf_engine_pdfium
+                                } else {
+                                    Res.string.preview_pdf_engine_builtin
+                                }
+                            )
+                        )
+                    )
+                }
+                DropdownMenu(
+                    expanded = engineMenuOpen,
+                    onDismissRequest = { engineMenuOpen = false }
+                ) {
+                    DropdownMenuItem(
+                        text = {
+                            Text(stringResource(Res.string.preview_pdf_engine_builtin))
+                        },
+                        onClick = {
+                            engineMenuOpen = false
+                            scope.launch {
+                                settingsRepository.update {
+                                    it.copy(pdfEngine = PdfEngine.BUILTIN)
+                                }
+                            }
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(stringResource(Res.string.preview_pdf_engine_pdfium))
+                        },
+                        onClick = {
+                            engineMenuOpen = false
+                            scope.launch {
+                                settingsRepository.update {
+                                    it.copy(pdfEngine = PdfEngine.PDFIUM)
+                                }
+                            }
+                        }
+                    )
+                }
+            }
+            TextButton(
+                onClick = { textSelectionMode = !textSelectionMode }
+            ) {
+                Text(
+                    text = stringResource(
+                        if (textSelectionMode) Res.string.preview_pdf_done_selecting
+                        else Res.string.preview_pdf_select_text
+                    )
                 )
-            )
+            }
         }
     }
     }
@@ -1263,8 +1372,7 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
 
 @Composable
 private fun PdfPage(
-    renderer: PdfRenderer,
-    session: PdfRendererSession,
+    session: PdfDocSession,
     renderMutex: Mutex,
     bitmapBudget: PdfBitmapBudget,
     pageCache: BoundedLruCache<PdfPageKey, RenderedPage>,
@@ -1291,7 +1399,7 @@ private fun PdfPage(
     }
     val rendered by produceState<RenderedPage?>(
         initialValue = pageCache.get(baseKey),
-        renderer,
+        session,
         pageIndex
     ) {
         val cached = pageCache.get(baseKey)
@@ -1320,7 +1428,7 @@ private fun PdfPage(
                             null
                         } else {
                             try {
-                                renderer.openPage(pageIndex).use { page ->
+                                session.withPage(pageIndex) { page ->
                                     renderBasePage(page, bitmapBudget) {
                                         pageCache.evictUnpinned()
                                     }
@@ -1534,7 +1642,7 @@ private fun PdfTileImage(
  * The platform only exposes link rectangles from Android 15; older releases render without them
  * rather than ship a parser.
  */
-private fun linksOf(page: PdfRenderer.Page): List<PdfLink> {
+internal fun linksOf(page: PdfRenderer.Page): List<PdfLink> {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return emptyList()
     val width = page.width.toFloat()
     val height = page.height.toFloat()
@@ -1562,7 +1670,7 @@ private fun linksOf(page: PdfRenderer.Page): List<PdfLink> {
  * base-render time, like [linksOf]; any failure yields no text rather
  * than failing the render.
  */
-private fun textSegmentsOf(page: PdfRenderer.Page): List<PdfTextSegment> {
+internal fun textSegmentsOf(page: PdfRenderer.Page): List<PdfTextSegment> {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return emptyList()
     val width = page.width.toFloat()
     val height = page.height.toFloat()
@@ -1584,7 +1692,7 @@ private fun textSegmentsOf(page: PdfRenderer.Page): List<PdfTextSegment> {
     }.getOrDefault(emptyList())
 }
 
-private fun RectF.toLink(
+internal fun RectF.toLink(
     pageWidth: Float,
     pageHeight: Float,
     uri: String? = null,
@@ -1632,56 +1740,6 @@ private data class PdfPendingTile(
 )
 
 /**
- * vc206 — the owner of one opened PdfRenderer and its lifetime.
- *
- * The vc205 teardown closed the renderer synchronously in
- * DisposableEffect.onDispose while Dispatchers.IO renders could
- * still be inside `page.render` on the render mutex (a settle
- * render is exactly what is in flight when a zoomed reader switches
- * files) — a use-after-close in native pdfium, and the PDF->TXT
- * switch crash. This session makes teardown a protocol instead:
- *
- *  1. [closeDrained] flips [closed] FIRST. Every render path checks
- *     [closed] INSIDE the render mutex before touching the
- *     renderer, so no new render can start once closing begins.
- *  2. The actual `renderer.close()` runs on the session's own scope
- *     (never the composition's, which is already being disposed)
- *     and only after acquiring the render mutex — an in-flight
- *     render always completes against a live renderer.
- *  3. [onDrained] (the cache clears) runs after the close, so no
- *     completed render can publish into a cleared cache: publish
- *     paths check [closed] in their NonCancellable step and recycle
- *     instead.
- */
-private class PdfRendererSession(
-    val renderer: PdfRenderer,
-    private val descriptor: ParcelFileDescriptor,
-    private val renderMutex: Mutex
-) {
-    @Volatile
-    var closed: Boolean = false
-        private set
-
-    private val closeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    fun closeDrained(onDrained: () -> Unit) {
-        if (closed) return
-        closed = true
-        closeScope.launch {
-            renderMutex.withLock {
-                runCatching { renderer.close() }
-                // vc208: PdfRenderer.close() does not own the
-                // ParcelFileDescriptor it was opened from; close it
-                // here, after the renderer, inside the same drained
-                // step (previously it leaked on every PDF open).
-                runCatching { descriptor.close() }
-            }
-            onDrained()
-        }
-    }
-}
-
-/**
  * vc205 — render one base page under the global bitmap budget.
  * The render's exact byte count is reserved BEFORE [createBitmap];
  * if the full-width render does not fit, unpinned cache entries are
@@ -1696,7 +1754,7 @@ private class PdfRendererSession(
  * `page.render` threw, because nothing recycled it.
  */
 private fun renderBasePage(
-    page: PdfRenderer.Page,
+    page: PdfPageOps,
     bitmapBudget: PdfBitmapBudget,
     makeRoom: () -> Unit
 ): RenderedPage? {
@@ -1719,8 +1777,8 @@ private fun renderBasePage(
         val created = createBitmap(renderWidth, renderHeight)
         bitmap = created
         created.eraseColor(Color.WHITE)
-        page.render(created, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-        return RenderedPage(created, linksOf(page), textSegmentsOf(page))
+        page.renderFull(created)
+        return RenderedPage(created, page.links(), page.textSegments())
     } catch (t: Throwable) {
         bitmap?.recycle()
         bitmapBudget.release(bytes)
@@ -1745,7 +1803,7 @@ private fun renderBasePage(
  * exception propagates to the orchestrator.
  */
 private fun renderTileForTarget(
-    page: PdfRenderer.Page,
+    page: PdfPageOps,
     area: PdfRegionSpec,
     targetWidth: Int,
     targetHeight: Int,
@@ -1762,11 +1820,21 @@ private fun renderTileForTarget(
             postScale(scaleX, scaleY)
             postTranslate(-areaLeftPx - tile.leftPx, -areaTopPx - tile.topPx)
         }
-        page.render(
+        // vc213: both engines consume this one mapping. The built-in
+        // engine takes the matrix+clip (the exact vc211 call); the
+        // PDFium engine takes the equivalent offset form — the page
+        // rendered at (scaleX x page.width) x (scaleY x page.height)
+        // (the full target rendering of [area] plus the page area
+        // around it at the same pixels-per-point) windowed at
+        // -(areaLeftPx + tile.leftPx), -(areaTopPx + tile.topPx).
+        page.renderTile(
             bitmap,
             Rect(0, 0, tile.widthPx, tile.heightPx),
             matrix,
-            PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
+            startX = (-areaLeftPx - tile.leftPx).toInt(),
+            startY = (-areaTopPx - tile.topPx).toInt(),
+            drawSizeX = (page.width * scaleX).toInt().coerceAtLeast(1),
+            drawSizeY = (page.height * scaleY).toInt().coerceAtLeast(1)
         )
     } catch (t: Throwable) {
         bitmap.recycle()

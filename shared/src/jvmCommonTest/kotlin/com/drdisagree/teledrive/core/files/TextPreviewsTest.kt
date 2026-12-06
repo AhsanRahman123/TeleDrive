@@ -437,9 +437,12 @@ class TextPreviewsTest {
     }
 
     @Test
-    fun pdfSelectionCeilingIsApi35TextContentsAndNoBundledExtractor() {
+    fun pdfSelectionCeilingIsApi35ForBuiltinAndBundledPdfiumAtAllLevels() {
+        // vc213: the API-35 gate now describes the BUILT-IN engine only;
+        // the bundled PDFium engine's FPDFText layer has no API gate.
         assertEquals(35, PdfTextSelectionPolicy.TEXT_CONTENTS_MIN_SDK)
-        assertFalse(PdfTextSelectionPolicy.BUNDLED_TEXT_EXTRACTION_LIBRARY)
+        assertTrue(PdfTextSelectionPolicy.BUNDLED_TEXT_EXTRACTION_LIBRARY)
+        assertTrue(PdfTextSelectionPolicy.BUNDLED_TEXT_EXTRACTION_ALL_API_LEVELS)
         assertTrue(PdfTextSelectionPolicy.SELECTION_PER_PAGE)
     }
 

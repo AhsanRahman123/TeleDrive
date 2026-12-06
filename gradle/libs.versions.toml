@@ -18,6 +18,7 @@ composeBom = "2026.09.00"
 material3 = "1.5.0-alpha22"
 androidMaterial = "1.14.0"
 zxing = "3.5.4"
+pdfiumandroid = "2.0.3"
 coroutines = "1.11.0"
 serializationJson = "1.11.0"
 koinBom = "4.2.2"
@@ -69,6 +70,7 @@ androidx-compose-ui-tooling-preview = { group = "androidx.compose.ui", name = "u
 androidx-compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
 androidx-compose-ui-test-junit4 = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
+pdfiumandroid = { group = "io.legere", name = "pdfiumandroid", version.ref = "pdfiumandroid" }
 google-android-material = { group = "com.google.android.material", name = "material", version.ref = "androidMaterial" }
 androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3", version.ref = "material3" }
 androidx-compose-material-icons-extended = { group = "androidx.compose.material", name = "material-icons-extended" }
