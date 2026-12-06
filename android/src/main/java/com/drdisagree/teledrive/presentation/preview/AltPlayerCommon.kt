@@ -256,7 +256,9 @@ internal fun currentLyricLine(state: AltPlayerState): String? {
     if (!found.content.synced) return null
     val lines = found.content.lines
     if (lines.isEmpty()) return null
-    val index = lines.indexOfLast { it.timeMs <= state.lyricsPositionMs }
+    val index = lines.indexOfLast { line ->
+        line.timeMs?.let { it <= state.lyricsPositionMs } == true
+    }
     return if (index >= 0) lines[index].text else null
 }
 
