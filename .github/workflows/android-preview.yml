@@ -282,6 +282,7 @@ jobs:
           script: |
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfRenderSmokeTest
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfiumEngineReproTest
+            mkdir -p smoke-evidence/pdfium-results && cp -r android/build/outputs/androidTest-results/connected/debug/. smoke-evidence/pdfium-results/ || true
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.AudioPlayerLayoutSmokeTest
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlPreviewRealFileArrivalTest,com.drdisagree.teledrive.presentation.preview.HtmlPreviewTeardownTest
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlPreviewArchiveInteractionTest
