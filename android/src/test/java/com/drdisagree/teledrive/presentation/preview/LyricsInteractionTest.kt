@@ -99,6 +99,44 @@ class LyricsInteractionTest {
         assertFalse(afterSeek.suspended)
     }
 
+    // (c) vc212: unsynced interaction (scroll + selection, NO fake sync) --
+
+    @Test
+    fun unsyncedLyricsGetOneSelectableScrollableTextBlock() {
+        val interaction = unsyncedLyricsInteraction(unsynced)
+        assertTrue("unsynced lyrics must take the selectable path", interaction != null)
+        // The whole song as ONE block, line-for-line, so selection can
+        // span lines and Select-all covers every line.
+        assertEquals("One\nTwo\nThree", interaction!!.selectableText)
+        assertTrue("unsynced text must be freely scrollable", interaction.scrollable)
+        assertTrue("unsynced text must be long-press selectable", interaction.selectable)
+    }
+
+    @Test
+    fun unsyncedInteractionFabricatesNoTimestamps() {
+        val interaction = unsyncedLyricsInteraction(unsynced)!!
+        // No LRC tags or timings are invented for the selectable text,
+        // and no unsynced line gains a seek target through this path.
+        assertFalse(interaction.selectableText.contains("[00:"))
+        unsynced.lines.forEachIndexed { index, line ->
+            assertNull(line.timeMs)
+            assertNull(lyricSeekTargetMs(unsynced, index))
+        }
+        assertEquals(
+            unsynced.lines.map { it.text },
+            interaction.selectableText.lines()
+        )
+    }
+
+    @Test
+    fun syncedLyricsNeverTakeTheUnsyncedSelectionPath() {
+        // The synced rendering (highlight, auto-scroll, tap-a-line) is
+        // protected ground: it must not be rerouted into the plain
+        // selectable block, and its seek targets stay intact.
+        assertNull(unsyncedLyricsInteraction(synced))
+        assertEquals(1_000L, lyricSeekTargetMs(synced, 0))
+    }
+
     // (d) visibility predicate ------------------------------------------
 
     @Test

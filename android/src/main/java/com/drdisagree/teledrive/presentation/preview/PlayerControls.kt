@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
@@ -2533,6 +2534,23 @@ internal fun LyricsLines(
      * the plain read-only marker it has always been. */
     onSourceLabelClick: (() -> Unit)? = null
 ) {
+    // vc212 (vc211 Note 5 tweak): UNSYNCED lyrics leave this shared
+    // composable here and render through their own extracted path
+    // (UnsyncedLyricsLines below) — one selectable, freely scrollable
+    // text block with the platform selection toolbar. Everything below
+    // this branch is the SYNCED path and is unchanged: per-line
+    // LazyColumn, highlight/auto-scroll, tap-a-line-to-jump.
+    if (!content.synced) {
+        UnsyncedLyricsLines(
+            content = content,
+            tokens = tokens,
+            playerTheme = playerTheme,
+            sourceLabel = sourceLabel,
+            modifier = modifier,
+            onSourceLabelClick = onSourceLabelClick
+        )
+        return
+    }
     // vc202 W2 note 3(c): ONE self-contained, bounded region. Before this
     // the caller's sizing modifier landed only on the inner LazyColumn
     // while the source/unsynced labels were emitted as loose siblings in
@@ -2690,6 +2708,107 @@ internal fun LyricsLines(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * vc212 (vc211 Note 5 tweak): the UNSYNCED lyrics rendering — extracted
+ * out of [LyricsLines] so the synced path above stays byte-for-byte the
+ * vc205/vc211 behaviour. What was dead before: the unsynced lines went
+ * through the synced LazyColumn as individual plain `Text`s — no
+ * `SelectionContainer` anywhere in the lyrics sheet, so a long-press
+ * selected nothing, no Copy / Select-all toolbar ever appeared, and no
+ * line carried any interaction at all ("just plain white, like I can't
+ * do anything with this one").
+ *
+ * Delivered interaction set, labelled honestly: FREE SCROLL + LONG-PRESS
+ * TEXT SELECTION with the standard platform selection toolbar (Copy,
+ * Select all). No tap-to-jump and no fake sync: untimed lyrics have no
+ * timestamps and timings are never estimated (Note 37 hard rule).
+ *
+ * Shape: the lines render as ONE text block ([LyricsContent.plainText],
+ * line-for-line) inside a [SelectionContainer] — selection therefore
+ * spans lines and Select-all selects the whole song, which per-line
+ * items in a LazyColumn could never offer. Scroll is a plain
+ * `verticalScroll` column, the same scroll-inside-a-sheet pattern this
+ * file's playback-speed ModalBottomSheet already uses: the scroll state
+ * participates in nested scrolling, so a drag on the text scrolls the
+ * text first and the sheet's own drag/dismiss handling only takes over
+ * at the scroll edge — the sheet does not swallow the text's gestures,
+ * and the drag handle keeps its own. The "Unsynced lyrics" honest label
+ * and the source label (with the vc211 source-picker tap when wired)
+ * render exactly as on the synced path.
+ */
+@Composable
+private fun UnsyncedLyricsLines(
+    content: LyricsContent,
+    tokens: PlayerTokens,
+    playerTheme: PlayerTheme,
+    sourceLabel: String? = null,
+    modifier: Modifier = Modifier,
+    onSourceLabelClick: (() -> Unit)? = null
+) {
+    val interaction = unsyncedLyricsInteraction(content) ?: return
+    val scrollState = rememberScrollState()
+    Column(modifier = modifier.fillMaxSize()) {
+        if (sourceLabel != null) {
+            if (onSourceLabelClick != null) {
+                Row(
+                    modifier = Modifier
+                        .clickable { onSourceLabelClick() }
+                        .padding(horizontal = 24.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = sourceLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = playerSecondaryColor(tokens, playerTheme)
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.ArrowDropDown,
+                        contentDescription = null,
+                        tint = playerSecondaryColor(tokens, playerTheme),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            } else {
+                Text(
+                    text = sourceLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = playerSecondaryColor(tokens, playerTheme),
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+                )
+            }
+        }
+        Text(
+            text = stringResource(Res.string.player_lyrics_unsynced),
+            style = MaterialTheme.typography.labelMedium,
+            color = playerSecondaryColor(tokens, playerTheme),
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
+        )
+        SelectionContainer(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            Text(
+                text = interaction.selectableText,
+                style = MaterialTheme.typography.bodyLarge,
+                color = playerContentColor(tokens, playerTheme),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (interaction.scrollable) {
+                            Modifier.verticalScroll(scrollState)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    // Padding inside the scroll area: the last lines
+                    // scroll fully into the region, never under its edge.
+                    .padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp)
+            )
         }
     }
 }

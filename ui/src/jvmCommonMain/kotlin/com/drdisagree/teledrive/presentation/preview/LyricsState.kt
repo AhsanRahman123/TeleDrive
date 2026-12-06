@@ -141,6 +141,35 @@ fun lyricsFollowOnLineSeek(state: LyricsFollowState): LyricsFollowState =
 fun lyricsShouldAutoScroll(state: LyricsFollowState, synced: Boolean, activeIndex: Int): Boolean =
     synced && !state.suspended && activeIndex >= 0
 
+/**
+ * vc212 (vc211 Note 5 tweak): the honest interaction set for UNSYNCED
+ * lyrics. Lyrics.ovh (and embedded USLT / plain sidecars) serve plain
+ * text with no timestamps, so tap-to-jump is impossible — timings are
+ * never fabricated (Note 37 hard rule) and [lyricSeekTargetMs] stays
+ * null for every unsynced line. What plain text CAN honestly offer is
+ * what this describes: the whole text as ONE selectable block (so a
+ * long-press selects across lines and the platform selection toolbar
+ * offers Copy / Select all) inside a freely scrollable region.
+ * [selectableText] is the content's own plain text, line-for-line —
+ * no timestamps are added, removed lines are never invented.
+ */
+data class UnsyncedLyricsInteraction(
+    val selectableText: String,
+    val scrollable: Boolean = true,
+    val selectable: Boolean = true
+)
+
+/**
+ * vc212: the unsynced interaction for [content], or null when the
+ * content is SYNCED — synced lyrics keep their existing per-line
+ * rendering (highlight, auto-scroll, tap-a-line-to-jump) untouched and
+ * never take this path. Pure decision, unit-tested.
+ */
+fun unsyncedLyricsInteraction(content: LyricsContent): UnsyncedLyricsInteraction? {
+    if (content.synced) return null
+    return UnsyncedLyricsInteraction(selectableText = content.plainText)
+}
+
 /** Whether the return-to-current-line affordance should be offered. */
 fun lyricsShouldShowReturnToCurrentLine(
     state: LyricsFollowState,
