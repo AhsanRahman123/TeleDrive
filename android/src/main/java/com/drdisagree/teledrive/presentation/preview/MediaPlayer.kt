@@ -166,6 +166,8 @@ fun MediaPlayer(
      * labels + pick callback, threaded to the controls unchanged. */
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
+    /** vc215: romanization language toggles for the lyrics sheet. */
+    lyricsRomanizationLanguages: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1269,6 +1271,7 @@ fun MediaPlayer(
                 onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                 lyricsSourceOptions = lyricsSourceOptions,
                 onLyricsSourcePick = onLyricsSourcePick,
+                lyricsRomanizationLanguages = lyricsRomanizationLanguages,
                 onAudioControlsBandChanged = { audioControlsBand = it }
             )
         }

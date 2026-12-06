@@ -214,6 +214,9 @@ fun PlayerControls(
      * never writes the persisted Settings order/disabled prefs. */
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
+    /** vc215: romanization language toggles (Settings → Playback);
+     * threaded to the lyrics sheet only — transport untouched. */
+    lyricsRomanizationLanguages: Set<String> = emptySet(),
     /** vc191 Note 8: reports the measured height of the audio bottom stack
      * (chips row + transport + seek) so the stage can reserve exactly that
      * band and centre its cover+title block in the space above it. Only
@@ -1278,6 +1281,7 @@ fun PlayerControls(
                 tokens = tokens,
                 playerTheme = playerTheme,
                 sourceOptions = lyricsSourceOptions,
+                romanizationLanguages = lyricsRomanizationLanguages,
                 onPickSource = { sourceLabel ->
                     onLyricsSourcePick(sourceLabel)
                     onInteraction()
@@ -2370,7 +2374,9 @@ private fun LyricsSheetContent(
     /** vc211: the manual source picker's enabled labels + pick callback;
      * null/empty = no picker (the sheet renders exactly as before). */
     sourceOptions: List<String> = emptyList(),
-    onPickSource: ((String) -> Unit)? = null
+    onPickSource: ((String) -> Unit)? = null,
+    /** vc215: romanization language toggles for the sheet's readings. */
+    romanizationLanguages: Set<String> = emptySet()
 ) {
     // vc211: the picker is a mode of THIS sheet (no nested sheet, no new
     // surface): tapping the source label swaps the body for the source
@@ -2499,6 +2505,7 @@ private fun LyricsSheetContent(
                 tokens = tokens,
                 playerTheme = playerTheme,
                 sourceLabel = state.sourceLabel,
+                romanizationLanguages = romanizationLanguages,
                 onSeekToLine = onSeekToLine,
                 onSourceLabelClick = if (pickerAvailable) {
                     { showSourcePicker = true }
@@ -2532,7 +2539,11 @@ internal fun LyricsLines(
      * picker's entry point (tap → picker), marked with a drop-down
      * caret in the label's own visual language; null = the label is
      * the plain read-only marker it has always been. */
-    onSourceLabelClick: (() -> Unit)? = null
+    onSourceLabelClick: (() -> Unit)? = null,
+    /** vc215: the user's romanization language toggles (Settings →
+     * Playback). Synced lines in an enabled script get a Latin-script
+     * reading under the line. Display-only; empty = off. */
+    romanizationLanguages: Set<String> = emptySet()
 ) {
     // vc212 (vc211 Note 5 tweak): UNSYNCED lyrics leave this shared
     // composable here and render through their own extracted path
@@ -2559,6 +2570,15 @@ internal fun LyricsLines(
     // for it and a line could render flush against — visually behind —
     // the controls chips row. Now [modifier] bounds the whole region
     // (labels + list) exactly once, and the list pads its own content.
+    // vc215: per-line Latin-script readings for the enabled languages,
+    // computed once per (content, toggles) — the pure decision layer
+    // (LyricsState.lyricsRomanizations) with the platform ICU engine
+    // injected. Readings are display data; content is never modified.
+    val romanizations = remember(content, romanizationLanguages) {
+        lyricsRomanizations(content, romanizationLanguages) { text, script ->
+            LyricsRomanizer.romanize(text, script)
+        }
+    }
     Box(modifier = modifier) {
         // vc202 fix: the lyrics scroll state lives in the Box scope, not
         // inside the Column below — the return pill is a direct Box child
@@ -2653,16 +2673,11 @@ internal fun LyricsLines(
                     // target; unsynced lines get no click action at all
                     // (their timings are never estimated).
                     val seekTarget = lyricSeekTargetMs(content, index)
-                    Text(
-                        text = line.text,
-                        style = if (active) {
-                            MaterialTheme.typography.bodyLarge.copy(
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
-                            )
-                        } else {
-                            MaterialTheme.typography.bodyLarge
-                        },
-                        color = if (active) tokens.accent else playerContentColor(tokens, playerTheme),
+                    // vc215: the row is a column — the line, plus its
+                    // Latin-script reading under it when romanization
+                    // produced one. The seek tap covers the whole row;
+                    // position, follow and scroll behaviour unchanged.
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(
@@ -2676,7 +2691,76 @@ internal fun LyricsLines(
                                 }
                             )
                             .padding(vertical = 6.dp)
-                    )
+                    ) {
+                        val lineStyle = if (active) {
+                            MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
+                            )
+                        } else {
+                            MaterialTheme.typography.bodyLarge
+                        }
+                        val words = line.words
+                        if (active && words != null) {
+                            // vc215: word-by-word sweep — the ACTIVE
+                            // line colours each word as its own start
+                            // time passes (accent once sung, the plain
+                            // content colour dimmed before). The word
+                            // timings are the source's own, never
+                            // derived from line timings.
+                            val upcomingColor =
+                                playerContentColor(tokens, playerTheme).copy(alpha = 0.45f)
+                            Text(
+                                text = androidx.compose.ui.text.buildAnnotatedString {
+                                    for (word in words) {
+                                        androidx.compose.ui.text.withStyle(
+                                            androidx.compose.ui.text.SpanStyle(
+                                                color = if (positionMs >= word.startMs) {
+                                                    tokens.accent
+                                                } else {
+                                                    upcomingColor
+                                                }
+                                            )
+                                        ) { append(word.text) }
+                                    }
+                                },
+                                style = lineStyle,
+                                color = playerContentColor(tokens, playerTheme)
+                            )
+                        } else {
+                            Text(
+                                text = line.text,
+                                style = lineStyle,
+                                color = if (active) {
+                                    tokens.accent
+                                } else {
+                                    playerContentColor(tokens, playerTheme)
+                                }
+                            )
+                        }
+                        val reading = romanizations.getOrNull(index)
+                        if (reading != null) {
+                            Text(
+                                text = reading,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = playerSecondaryColor(tokens, playerTheme),
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
+                    }
+                }
+                // vc215: the source's own credit line (e.g. Unison's
+                // submitter credit, which its terms require) — a small
+                // footer after the last line, never a lyrics line.
+                val credit = content.credit
+                if (credit != null) {
+                    item {
+                        Text(
+                            text = credit,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = playerSecondaryColor(tokens, playerTheme),
+                            modifier = Modifier.padding(top = 12.dp)
+                        )
+                    }
                 }
             }
         }
@@ -2808,6 +2892,17 @@ private fun UnsyncedLyricsLines(
                     // Padding inside the scroll area: the last lines
                     // scroll fully into the region, never under its edge.
                     .padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp)
+            )
+        }
+        // vc215: the source credit (see LyricsLines) — under the text
+        // block, outside the selection container.
+        val credit = content.credit
+        if (credit != null) {
+            Text(
+                text = credit,
+                style = MaterialTheme.typography.labelMedium,
+                color = playerSecondaryColor(tokens, playerTheme),
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
             )
         }
     }
