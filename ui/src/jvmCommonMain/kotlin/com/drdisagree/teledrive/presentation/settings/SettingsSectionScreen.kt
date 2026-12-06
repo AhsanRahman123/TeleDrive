@@ -44,6 +44,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedTextField
+import com.drdisagree.teledrive.resources.settings_player_style
+import com.drdisagree.teledrive.resources.settings_player_style_classic
+import com.drdisagree.teledrive.resources.settings_player_style_expressive
+import com.drdisagree.teledrive.resources.settings_player_style_immersive
+import com.drdisagree.teledrive.resources.settings_player_style_stock
 import com.drdisagree.teledrive.resources.settings_player_pill
 import com.drdisagree.teledrive.resources.settings_player_icon_color
 import com.drdisagree.teledrive.resources.settings_player_icon_color_black
