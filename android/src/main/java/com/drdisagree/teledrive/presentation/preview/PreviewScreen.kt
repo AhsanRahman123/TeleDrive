@@ -284,6 +284,7 @@ fun PreviewScreen(
     val archiveSort by viewModel.archiveSort.collectAsStateWithLifecycle()
     val previewBackgroundMode by viewModel.previewBackgroundMode.collectAsStateWithLifecycle()
     val playerTheme by viewModel.playerTheme.collectAsStateWithLifecycle()
+    val playerStyle by viewModel.playerStyle.collectAsStateWithLifecycle()
     val playerPillEnabled by viewModel.playerPillEnabled.collectAsStateWithLifecycle()
     val playerIconColor by viewModel.playerIconColor.collectAsStateWithLifecycle()
     val doubleTapSeekSeconds by viewModel.doubleTapSeekSeconds.collectAsStateWithLifecycle()
@@ -508,6 +509,7 @@ fun PreviewScreen(
                     isActivePage = pagerState.currentPage == page,
                     previewBackgroundMode = previewBackgroundMode,
                     playerTheme = playerTheme,
+                    playerStyle = playerStyle,
                     playerPillEnabled = playerPillEnabled,
                     playerIconColor = playerIconColor,
                     doubleTapSeekSeconds = doubleTapSeekSeconds,
@@ -1039,6 +1041,7 @@ private fun PreviewPage(
     isActivePage: Boolean,
     previewBackgroundMode: PreviewBackgroundMode,
     playerTheme: PlayerTheme = PlayerTheme.DARK,
+    playerStyle: String = PlayerStyle.STOCK,
     playerPillEnabled: Boolean = true,
     playerIconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
     doubleTapSeekSeconds: Int = 10,
@@ -1198,46 +1201,78 @@ private fun PreviewPage(
             LaunchedEffect(file.id, isAudioContent, isActivePage) {
                 if (isAudioContent && isActivePage) onLoadLyrics(file)
             }
-            MediaPlayer(
-                content = content,
-                title = file.name,
-                fileId = file.id,
-                dataSourceFactory = dataSourceFactory,
-                isActivePage = isActivePage,
-                onPreviousFile = onPreviousFile,
-                onNextFile = onNextFile,
-                hasPreviousFile = hasPreviousFile,
-                hasNextFile = hasNextFile,
-                queueItems = queueItems,
-                currentQueueIndex = currentQueueIndex,
-                onSelectQueueItem = onSelectQueueItem,
-                onPlaybackFinished = onPlaybackFinished,
-                controlsVisible = chromeVisible,
-                allowBackgroundPlayback = allowBackgroundPlayback,
-                onBackgroundPlaybackChange = onBackgroundPlaybackChange,
-                allowPictureInPicture = allowPictureInPicture,
-                onPictureInPictureChange = onPictureInPictureChange,
-                previewBackgroundMode = previewBackgroundMode,
-                playerTheme = playerTheme,
-                playerPillEnabled = playerPillEnabled,
-                playerIconColor = playerIconColor,
-                preferredAudioLanguage = preferredAudioLanguage,
-                preferredSubtitleLanguage = preferredSubtitleLanguage,
-                onPreferredAudioLanguage = onPreferredAudioLanguage,
-                onPreferredSubtitleLanguage = onPreferredSubtitleLanguage,
-                onControlsVisibilityChanged = onChromeRequested,
-                doubleTapSeekSeconds = doubleTapSeekSeconds,
-                onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
-                onDownload = onDownload,
-                session = playerSession,
-                lyricsState = if (isAudioContent) lyricsState else null,
-                lyricsVisible = lyricsVisible,
-                onLyricsVisibleChange = onLyricsVisibleChange,
-                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
-                onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
-                lyricsSourceOptions = lyricsSourceOptions,
-                onLyricsSourcePick = onLyricsSourcePick
-            )
+            // vc216: the Player-style branch — audio pages render the
+            // chosen alternate (Limusic-style) player instead of the stock
+            // player when the user picked one in Settings. The stock call
+            // below is unchanged and remains the default.
+            if (isAudioContent && PlayerStyle.isAlternate(playerStyle)) {
+                AltAudioPlayer(
+                    style = playerStyle,
+                    content = content,
+                    title = file.name,
+                    fileId = file.id,
+                    dataSourceFactory = dataSourceFactory,
+                    isActivePage = isActivePage,
+                    onPreviousFile = onPreviousFile,
+                    onNextFile = onNextFile,
+                    hasPreviousFile = hasPreviousFile,
+                    hasNextFile = hasNextFile,
+                    queueItems = queueItems,
+                    currentQueueIndex = currentQueueIndex,
+                    onSelectQueueItem = onSelectQueueItem,
+                    onPlaybackFinished = onPlaybackFinished,
+                    allowBackgroundPlayback = allowBackgroundPlayback,
+                    playerTheme = playerTheme,
+                    playerPillEnabled = playerPillEnabled,
+                    session = playerSession,
+                    lyricsState = lyricsState,
+                    lyricsVisible = lyricsVisible,
+                    lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                    lyricsSourceOptions = lyricsSourceOptions,
+                    onLyricsSourcePick = onLyricsSourcePick
+                )
+            } else {
+                MediaPlayer(
+                    content = content,
+                    title = file.name,
+                    fileId = file.id,
+                    dataSourceFactory = dataSourceFactory,
+                    isActivePage = isActivePage,
+                    onPreviousFile = onPreviousFile,
+                    onNextFile = onNextFile,
+                    hasPreviousFile = hasPreviousFile,
+                    hasNextFile = hasNextFile,
+                    queueItems = queueItems,
+                    currentQueueIndex = currentQueueIndex,
+                    onSelectQueueItem = onSelectQueueItem,
+                    onPlaybackFinished = onPlaybackFinished,
+                    controlsVisible = chromeVisible,
+                    allowBackgroundPlayback = allowBackgroundPlayback,
+                    onBackgroundPlaybackChange = onBackgroundPlaybackChange,
+                    allowPictureInPicture = allowPictureInPicture,
+                    onPictureInPictureChange = onPictureInPictureChange,
+                    previewBackgroundMode = previewBackgroundMode,
+                    playerTheme = playerTheme,
+                    playerPillEnabled = playerPillEnabled,
+                    playerIconColor = playerIconColor,
+                    preferredAudioLanguage = preferredAudioLanguage,
+                    preferredSubtitleLanguage = preferredSubtitleLanguage,
+                    onPreferredAudioLanguage = onPreferredAudioLanguage,
+                    onPreferredSubtitleLanguage = onPreferredSubtitleLanguage,
+                    onControlsVisibilityChanged = onChromeRequested,
+                    doubleTapSeekSeconds = doubleTapSeekSeconds,
+                    onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
+                    onDownload = onDownload,
+                    session = playerSession,
+                    lyricsState = if (isAudioContent) lyricsState else null,
+                    lyricsVisible = lyricsVisible,
+                    onLyricsVisibleChange = onLyricsVisibleChange,
+                    lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                    onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
+                    lyricsSourceOptions = lyricsSourceOptions,
+                    onLyricsSourcePick = onLyricsSourcePick
+                )
+            }
         }
 
         is PreviewContent.Pdf -> PdfPreview(path = content.path)

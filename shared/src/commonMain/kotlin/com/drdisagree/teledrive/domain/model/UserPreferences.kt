@@ -44,6 +44,10 @@ data class UserPreferences(
     val textPreviewScale: Float = 1f,
     val previewBackgroundMode: PreviewBackgroundMode = PreviewBackgroundMode.THEME,
     val playerTheme: PlayerTheme = PlayerTheme.DARK,
+    /** vc216: selectable audio-player UI. "" = the stock Pranto Drive player
+     * (default, untouched); other values name an alternate Limusic-style
+     * player screen (see PlayerStyle in the android preview package). */
+    val playerStyle: String = "",
     /** vc189 Note 31: transport buttons sit on the pill surface (true) or float over the scrim (false). */
     val playerPillEnabled: Boolean = true,
     /** vc189 Note 32: explicit player control glyph colour; THEME_DEFAULT keeps the theme's colour. */

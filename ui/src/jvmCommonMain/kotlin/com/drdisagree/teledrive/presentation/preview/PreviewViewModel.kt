@@ -704,6 +704,11 @@ class PreviewViewModel(
             PlayerTheme.DARK
         )
 
+    /** vc216: the selectable audio-player UI ("" = stock player). */
+    val playerStyle: StateFlow<String> = settingsRepository.preferences
+        .map { it.playerStyle }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
+
     /** vc189 Note 31: persisted transport-pill on/off for the unified player. */
     val playerPillEnabled: StateFlow<Boolean> = settingsRepository.preferences
         .map { it.playerPillEnabled }

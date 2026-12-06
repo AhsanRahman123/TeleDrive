@@ -172,7 +172,26 @@ fun LocalPreviewScreen(
                     onTap = { controlsVisible = toggledControlsVisible(controlsVisible) }
                 )
 
-                is PreviewContent.LocalMedia -> MediaPlayer(
+                // vc216: the Player-style branch reaches this route too —
+                // a local audio file renders the chosen alternate player.
+                is PreviewContent.LocalMedia -> if (
+                    current.isAudio && PlayerStyle.isAlternate(localPrefs.playerStyle)
+                ) {
+                    AltAudioPlayer(
+                        style = localPrefs.playerStyle,
+                        content = current,
+                        title = displayName,
+                        fileId = "local-$displayName",
+                        dataSourceFactory = dataSourceFactory,
+                        isActivePage = true,
+                        allowBackgroundPlayback = localPrefs.backgroundPlayback,
+                        playerTheme = localPrefs.playerTheme,
+                        playerPillEnabled = localPrefs.playerPillEnabled,
+                        lyricsVisible = localPrefs.showLyrics,
+                        lyricsSyncOffsetMs = localPrefs.lyricsSyncOffsetMs,
+                        session = playerSession
+                    )
+                } else MediaPlayer(
                     content = current,
                     title = displayName,
                     fileId = "local-$displayName",

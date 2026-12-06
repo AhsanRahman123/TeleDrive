@@ -162,6 +162,7 @@ class SettingsRepositoryImpl(
             playerPillEnabled = (this[PreferenceKeys.PLAYER_PILL_ENABLED]
                 ?: defaults.playerPillEnabled) ||
                 this[PreferenceKeys.PLAYER_THEME] == PlayerTheme.TRANSPARENT.name,
+            playerStyle = this[PreferenceKeys.PLAYER_STYLE] ?: defaults.playerStyle,
             playerIconColor = enumOrDefault(
                 this[PreferenceKeys.PLAYER_ICON_COLOR],
                 defaults.playerIconColor
@@ -291,6 +292,7 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.TEXT_PREVIEW_SCALE] = prefs.textPreviewScale
         this[PreferenceKeys.PREVIEW_BACKGROUND_MODE] = prefs.previewBackgroundMode.name
         this[PreferenceKeys.PLAYER_THEME] = prefs.playerTheme.name
+        this[PreferenceKeys.PLAYER_STYLE] = prefs.playerStyle
         this[PreferenceKeys.PLAYER_PILL_ENABLED] = prefs.playerPillEnabled
         this[PreferenceKeys.PLAYER_ICON_COLOR] = prefs.playerIconColor.name
         this[PreferenceKeys.DOUBLE_TAP_SEEK_SECONDS] = prefs.doubleTapSeekSeconds.coerceAtLeast(1)

@@ -1452,6 +1452,28 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
             onDismiss = { showPlayerIconColorDialog = false }
         )
     }
+    var showPlayerStyleDialog by remember { mutableStateOf(false) }
+    // vc216: the audio-player UI choice — the stock player plus the three
+    // Limusic-style players, Limusic's own Settings-picker pattern. The
+    // stock value is "" so an unset preference is the stock player.
+    val playerStyleOptions = listOf(
+        "" to stringResource(Res.string.settings_player_style_stock),
+        "CLASSIC" to stringResource(Res.string.settings_player_style_classic),
+        "M3_EXPRESSIVE" to stringResource(Res.string.settings_player_style_expressive),
+        "IMMERSIVE" to stringResource(Res.string.settings_player_style_immersive)
+    )
+    if (showPlayerStyleDialog) {
+        ChoiceDialog(
+            title = stringResource(Res.string.settings_player_style),
+            options = playerStyleOptions,
+            selected = prefs.playerStyle,
+            onSelect = { style ->
+                showPlayerStyleDialog = false
+                viewModel.update { it.copy(playerStyle = style) }
+            },
+            onDismiss = { showPlayerStyleDialog = false }
+        )
+    }
     var showPlayerThemeDialog by remember { mutableStateOf(false) }
     // vc189 note4 matrix: the theme choice is the MODE (Dark / Light); the
     // transparency form is the pill option below (mode x pill). The old
@@ -1481,6 +1503,18 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                     PreviewBackgroundMode.BLACK -> stringResource(Res.string.settings_preview_background_black)
                 },
                 onClick = { showPreviewBackgroundDialog = true }
+            )
+        }
+        add(visible = isAndroid) {
+            SettingsClickRow(
+                title = stringResource(Res.string.settings_player_style),
+                subtitle = when (prefs.playerStyle) {
+                    "CLASSIC" -> stringResource(Res.string.settings_player_style_classic)
+                    "M3_EXPRESSIVE" -> stringResource(Res.string.settings_player_style_expressive)
+                    "IMMERSIVE" -> stringResource(Res.string.settings_player_style_immersive)
+                    else -> stringResource(Res.string.settings_player_style_stock)
+                },
+                onClick = { showPlayerStyleDialog = true }
             )
         }
         add(visible = isAndroid) {
