@@ -176,3 +176,68 @@ fun lyricsShouldShowReturnToCurrentLine(
     synced: Boolean,
     activeIndex: Int
 ): Boolean = synced && state.suspended && activeIndex >= 0
+
+/**
+ * vc215: a script the romanization option (Limusic's "Lyrics
+ * romanization") can read, with the code it is persisted under in
+ * [com.drdisagree.teledrive.domain.model.UserPreferences.lyricsRomanizationLanguages].
+ */
+enum class LyricsScript(val preferenceCode: String) {
+    CHINESE("zh"),
+    JAPANESE("ja"),
+    KOREAN("ko")
+}
+
+/**
+ * vc215: the script one lyrics line is written in, or null for Latin /
+ * other scripts (which never get a reading). Kana anywhere makes the
+ * line Japanese (kanji in a Japanese line are read as Japanese);
+ * Hangul makes it Korean; Han characters with no kana make it
+ * Chinese. A kanji-only Japanese line is therefore read as Chinese —
+ * the known limit of a per-line heuristic with no dictionary, stated
+ * rather than hidden.
+ */
+fun lyricsScriptOf(text: String): LyricsScript? {
+    var hasKana = false
+    var hasHangul = false
+    var hasHan = false
+    for (c in text) {
+        when (c) {
+            in '\uAC00'..'\uD7A3', in '\u1100'..'\u11FF' -> hasHangul = true
+            in '\u3040'..'\u30FF' -> hasKana = true
+            in '\u4E00'..'\u9FFF', in '\u3400'..'\u4DBF' -> hasHan = true
+        }
+    }
+    return when {
+        hasHangul -> LyricsScript.KOREAN
+        hasKana -> LyricsScript.JAPANESE
+        hasHan -> LyricsScript.CHINESE
+        else -> null
+    }
+}
+
+/**
+ * vc215: the Latin-script reading to show under each of [content]'s
+ * lines — one entry per line, null where no reading is shown. A line
+ * gets a reading only when its script is one of [enabledLanguages]
+ * (the user's per-language toggles) and [transliterate] — the
+ * platform engine, injected so this decision stays host-testable —
+ * returns a real reading for it. A "reading" that comes back
+ * identical to the line (the engine left the script untouched) is
+ * suppressed: printing the same line twice is not a romanization.
+ * Pure display data: the content itself is never modified.
+ */
+fun lyricsRomanizations(
+    content: LyricsContent,
+    enabledLanguages: Set<String>,
+    transliterate: (String, LyricsScript) -> String?
+): List<String?> {
+    if (enabledLanguages.isEmpty()) return content.lines.map { null }
+    return content.lines.map { line ->
+        val script = lyricsScriptOf(line.text) ?: return@map null
+        if (script.preferenceCode !in enabledLanguages) return@map null
+        transliterate(line.text, script)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it != line.text.trim() }
+    }
+}

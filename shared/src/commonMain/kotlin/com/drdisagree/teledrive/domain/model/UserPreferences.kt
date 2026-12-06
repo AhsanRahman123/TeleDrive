@@ -86,6 +86,12 @@ data class UserPreferences(
     /** vc210: online-lyrics sources the user turned off in Settings →
      * Playback (source labels). Empty = every source enabled. */
     val lyricsDisabledSources: Set<String> = emptySet(),
+    /** vc215: the languages whose lyrics get a Latin-script reading
+     * under each line in the player's lyrics view (Limusic's
+     * romanization option) — language codes "zh" (Chinese), "ja"
+     * (Japanese), "ko" (Korean). Empty = romanization off. A display
+     * transform only: stored lyrics are never rewritten. */
+    val lyricsRomanizationLanguages: Set<String> = emptySet(),
     val streamBeforeDownload: Boolean = true,
     val preferredAudioLanguage: String = "",
     val preferredSubtitleLanguage: String = "",

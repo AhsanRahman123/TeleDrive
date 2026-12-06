@@ -688,6 +688,13 @@ class PreviewViewModel(
         }
     }
 
+    /** vc215: the romanization language toggles (Settings → Playback);
+     * the lyrics sheet reads them to add Latin-script readings. */
+    val lyricsRomanizationLanguages: StateFlow<Set<String>> =
+        settingsRepository.preferences
+            .map { it.lyricsRomanizationLanguages }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+
     val previewBackgroundMode: StateFlow<PreviewBackgroundMode> = settingsRepository.preferences
         .map { it.previewBackgroundMode }
         .stateIn(

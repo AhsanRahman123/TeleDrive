@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,7 +27,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import com.drdisagree.teledrive.core.media.LyricsSourcePrefs
+import com.drdisagree.teledrive.resources.settings_lyrics_romanization
+import com.drdisagree.teledrive.resources.settings_lyrics_romanization_chinese
+import com.drdisagree.teledrive.resources.settings_lyrics_romanization_japanese
+import com.drdisagree.teledrive.resources.settings_lyrics_romanization_korean
+import com.drdisagree.teledrive.resources.settings_lyrics_romanization_subtitle
 import com.drdisagree.teledrive.resources.settings_lyrics_sources
+import com.drdisagree.teledrive.resources.settings_lyrics_timing_offset
+import com.drdisagree.teledrive.resources.settings_lyrics_timing_offset_reset
+import com.drdisagree.teledrive.resources.settings_lyrics_timing_offset_subtitle
 import com.drdisagree.teledrive.resources.settings_lyrics_sources_subtitle
 import com.drdisagree.teledrive.resources.settings_lyrics_source_move_down
 import com.drdisagree.teledrive.resources.settings_lyrics_source_move_up
@@ -1592,6 +1601,134 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
             }
         }
     }
+    // vc215: Limusic's other two lyrics options — romanization (a
+    // Latin-script reading under each line, per language) and the
+    // lyrics timing offset as a Settings-level value.
+    SettingsSectionTitle(stringResource(Res.string.settings_lyrics_romanization))
+    SettingsGroup {
+        add {
+            Text(
+                text = stringResource(Res.string.settings_lyrics_romanization_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = space.lg, vertical = 10.dp)
+            )
+        }
+        add {
+            SettingsSwitchRow(
+                title = stringResource(Res.string.settings_lyrics_romanization_chinese),
+                checked = "zh" in prefs.lyricsRomanizationLanguages,
+                onChange = { value ->
+                    viewModel.update {
+                        it.copy(
+                            lyricsRomanizationLanguages =
+                                if (value) it.lyricsRomanizationLanguages + "zh"
+                                else it.lyricsRomanizationLanguages - "zh"
+                        )
+                    }
+                }
+            )
+        }
+        add {
+            SettingsSwitchRow(
+                title = stringResource(Res.string.settings_lyrics_romanization_japanese),
+                checked = "ja" in prefs.lyricsRomanizationLanguages,
+                onChange = { value ->
+                    viewModel.update {
+                        it.copy(
+                            lyricsRomanizationLanguages =
+                                if (value) it.lyricsRomanizationLanguages + "ja"
+                                else it.lyricsRomanizationLanguages - "ja"
+                        )
+                    }
+                }
+            )
+        }
+        add {
+            SettingsSwitchRow(
+                title = stringResource(Res.string.settings_lyrics_romanization_korean),
+                checked = "ko" in prefs.lyricsRomanizationLanguages,
+                onChange = { value ->
+                    viewModel.update {
+                        it.copy(
+                            lyricsRomanizationLanguages =
+                                if (value) it.lyricsRomanizationLanguages + "ko"
+                                else it.lyricsRomanizationLanguages - "ko"
+                        )
+                    }
+                }
+            )
+        }
+    }
+    SettingsSectionTitle(stringResource(Res.string.settings_lyrics_timing_offset))
+    SettingsGroup {
+        add {
+            LyricsTimingOffsetRow(
+                offsetMs = prefs.lyricsSyncOffsetMs,
+                onOffsetChange = { value ->
+                    viewModel.update { it.copy(lyricsSyncOffsetMs = value) }
+                }
+            )
+        }
+    }
+}
+
+/**
+ * vc215: the Settings door to the lyrics timing offset. It edits the
+ * SAME [com.drdisagree.teledrive.domain.model.UserPreferences.lyricsSyncOffsetMs]
+ * value the player's More-sheet stepper edits — one offset, two doors,
+ * never two offsets that stack. The stepper shape (±0.1s / ±0.5s,
+ * reset) and the ±30s clamp mirror the player's sheet exactly (the
+ * player's own constants live in the android module's
+ * AudioPlayerLayout; the values are duplicated here deliberately).
+ */
+@Composable
+private fun LyricsTimingOffsetRow(
+    offsetMs: Long,
+    onOffsetChange: (Long) -> Unit
+) {
+    fun clamp(value: Long): Long = value.coerceIn(-30_000L, 30_000L)
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = space.lg, vertical = 10.dp)) {
+        Text(
+            text = stringResource(Res.string.settings_lyrics_timing_offset_subtitle),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TextButton(onClick = { onOffsetChange(clamp(offsetMs - 500L)) }) { Text("-0.5s") }
+            TextButton(onClick = { onOffsetChange(clamp(offsetMs - 100L)) }) { Text("-0.1s") }
+            Text(
+                text = lyricsTimingOffsetLabel(offsetMs),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            TextButton(onClick = { onOffsetChange(clamp(offsetMs + 100L)) }) { Text("+0.1s") }
+            TextButton(onClick = { onOffsetChange(clamp(offsetMs + 500L)) }) { Text("+0.5s") }
+        }
+        if (offsetMs != 0L) {
+            TextButton(
+                onClick = { onOffsetChange(0L) },
+                modifier = Modifier.fillMaxWidth()
+            ) { Text(stringResource(Res.string.settings_lyrics_timing_offset_reset)) }
+        }
+    }
+}
+
+/** The player's own offset label shape ("0.0s", "+0.5s", "-1.2s"). */
+private fun lyricsTimingOffsetLabel(offsetMs: Long): String {
+    val tenths = (offsetMs + if (offsetMs >= 0) 50 else -50) / 100
+    val sign = when {
+        tenths > 0 -> "+"
+        tenths < 0 -> "-"
+        else -> ""
+    }
+    val abs = kotlin.math.abs(tenths)
+    return "$sign${abs / 10}.${abs % 10}s"
 }
 
 /**
