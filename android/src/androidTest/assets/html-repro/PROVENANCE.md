@@ -29,6 +29,22 @@ bytes. It stands in for the links-heavy page in
 `HtmlPreviewArchiveInteractionTest` (long-press/copy on plain text vs
 anchor text). Do not mistake it for field bytes.
 
+## vc214 addition — `bookmarks_full.html` (REAL field file)
+
+Pranto's real in-archive Bookmarks file: the `bookmarks.html` entry of
+`NAVELLA/…` inside `NAVELLA.zip` (channel 4381296065, message 2080) —
+the exact file whose in-archive opening renders a completely white
+page on his phone (16.7 MB class: 17,507,361 bytes unpacked,
+3,467,797 bytes packed). Fetched 2026-12-06 by the vc214 HTML slice
+through the TeleDrive bridge (alt account) with a ranged download of
+only the ZIP end-of-central-directory, central directory and this
+entry's compressed range; integrity proven against the central
+directory (CRC32 `4f04bff1` matches the decompressed bytes,
+unpacked size matches). SHA-256:
+`bff94b48cfc847244bbbf218cedb9480296035045c60bffed03989752ca2857d`.
+A plain Netscape bookmark export: 18,675 `<A HREF>` anchors, no
+scripts, no styles. Used by `HtmlPreviewArchiveLargeHtmlTest`.
+
 Originals also kept at
 `~/workspace/goals/teledrive-feature-build-on-clean-official-source/hidden_files/vc211-html-repro/`
 (`in-zip_*` and `standalone_*` copies). Do not edit the assets: the repro

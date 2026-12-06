@@ -284,12 +284,63 @@ class TextPreviewsTest {
         assertFalse(archiveHtmlComposedDirectly(isHtmlTextEntry = false))
     }
 
+    // ---- vc214 item 3: in-archive HTML read at the standalone HTML budget ----
+
+    @Test
+    fun archiveHtmlReadLimitMatchesStandaloneHtmlBudget() {
+        // The standalone route's PreviewContentResolver.HTML_PREVIEW_LIMIT
+        // is 10 MiB (ui module; the value is duplicated across modules and
+        // pinned here). Pranto's field bookmarks.html is 17,507,361 bytes:
+        // above this budget, below the old in-archive text budget — the
+        // size class that rendered blank in-archive and works standalone.
+        assertEquals(10 * 1024 * 1024, HtmlArchiveLoadPolicy.HTML_READ_LIMIT_BYTES)
+        assertEquals(
+            HtmlArchiveLoadPolicy.HTML_READ_LIMIT_BYTES,
+            archiveTextReadLimitBytes(isHtml = true)
+        )
+        assertTrue(17_507_361 > archiveTextReadLimitBytes(isHtml = true))
+    }
+
+    @Test
+    fun archiveNonHtmlTextReadLimitUnchanged() {
+        assertEquals(32 * 1024 * 1024, HtmlArchiveLoadPolicy.TEXT_READ_LIMIT_BYTES)
+        assertEquals(
+            HtmlArchiveLoadPolicy.TEXT_READ_LIMIT_BYTES,
+            archiveTextReadLimitBytes(isHtml = false)
+        )
+    }
+
     // ---- vc209 item 6b: selection contract — long-press reaches the WebView unconsumed ----
 
     @Test
     fun htmlSelectionPolicyKeepsLongPressUnconsumed() {
+        // vc214: narrowed, not repealed — the view stays long-clickable
+        // and the one installed listener consumes NOTHING except anchor
+        // hits, so a plain-text long-press still reaches the WebView's
+        // native selection start unconsumed (the vc209 contract).
         assertTrue(HtmlSelectionPolicy.LONG_CLICKABLE)
-        assertFalse(HtmlSelectionPolicy.CONSUMING_LONG_CLICK_LISTENER_INSTALLED)
+        assertTrue(HtmlSelectionPolicy.LONG_CLICK_LISTENER_INSTALLED)
+        assertFalse(HtmlSelectionPolicy.LONG_CLICK_CONSUMES_NON_ANCHOR_PRESSES)
+        assertTrue(HtmlSelectionPolicy.ANCHOR_LONG_PRESS_SELECTS_LINK_TEXT)
+    }
+
+    @Test
+    fun htmlAnchorSelectionScriptSelectsAnchorContentsAtPressPoint() {
+        val script = htmlAnchorSelectionScript(120.5f, 340f, "https://example.org/a?b=1")
+        assertTrue(script.contains("document.elementFromPoint(120.5,340.0)"))
+        assertTrue(script.contains("el.closest('a')"))
+        assertTrue(script.contains("r.selectNodeContents(a)"))
+        assertTrue(script.contains("l.href==='https://example.org/a?b=1'"))
+        assertTrue(script.contains("window.getSelection()"))
+    }
+
+    @Test
+    fun htmlAnchorSelectionScriptEscapesHrefAndToleratesNull() {
+        val script = htmlAnchorSelectionScript(-1f, -1f, "https://x.org/it's\\a")
+        assertTrue(script.contains("l.href==='https://x.org/it\\'s\\\\a'"))
+        val noHref = htmlAnchorSelectionScript(1f, 2f, null)
+        assertTrue(noHref.contains("&&null!==null"))
+        assertTrue(noHref.contains("document.elementFromPoint(1.0,2.0)"))
     }
 
     // ---- Round 3 A10: subresource policy ----

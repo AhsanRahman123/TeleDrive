@@ -427,15 +427,85 @@ object HtmlRenderPolicy {
  * actually reaches the WebView and is not consumed on the way: the view
  * must be long-clickable, and no `OnLongClickListener` returning true may
  * be installed on it (such a listener swallows the press the selection
- * start hangs off). `HtmlPreview` therefore pins long-clickable ON and
- * installs NO long-click listener at all — and no parent of the HTML
- * branch (pager, chrome overlay, side arrows, zoom pill) installs a
- * long-press consumer over the page area either (verified by inspection
- * of PreviewScreen / LocalPreviewScreen for vc209).
+ * start hangs off). `HtmlPreview` therefore pins long-clickable ON — and
+ * no parent of the HTML branch (pager, chrome overlay, side arrows, zoom
+ * pill) installs a long-press consumer over the page area either
+ * (verified by inspection of PreviewScreen / LocalPreviewScreen for
+ * vc209).
+ *
+ * vc214 (item 1-HTML) — the contract is NARROWED for anchors only, on
+ * field evidence that overrules vc212's disposition: on Pranto's phone
+ * WebView build a long-press on an ANCHOR yields no copyable selection
+ * at all (the build routes an anchor long-press to the hit-test /
+ * long-click path and never starts Blink's text selection on the link
+ * text), while the CI emulator's build starts selection on the same
+ * press. WebView exposes no setting that forces selection mode on
+ * anchors, so the app now installs ONE long-click listener whose
+ * consumption is scoped to exactly the broken case:
+ * [LONG_CLICK_CONSUMES_NON_ANCHOR_PRESSES] stays false — a press on
+ * plain text (or an image, or an input) returns false and reaches the
+ * WebView's native selection start exactly as in vc209 — while an
+ * anchor hit ([ANCHOR_LONG_PRESS_SELECTS_LINK_TEXT]) runs
+ * [htmlAnchorSelectionScript] to establish a DOM selection over the
+ * anchor's text, which is what makes Chromium raise its native
+ * selection handles + toolbar (Copy included) on builds that would
+ * otherwise show nothing. A TAP on an anchor never reaches this
+ * listener (a tap is not a long-press) and keeps the vc209
+ * [HtmlLinkRouting] behaviour byte-for-byte.
  */
 object HtmlSelectionPolicy {
     const val LONG_CLICKABLE = true
-    const val CONSUMING_LONG_CLICK_LISTENER_INSTALLED = false
+
+    /** vc214: the one scoped long-click listener described above IS installed. */
+    const val LONG_CLICK_LISTENER_INSTALLED = true
+
+    /** vc214: the listener consumes ONLY anchor hits; every other press returns false unconsumed. */
+    const val LONG_CLICK_CONSUMES_NON_ANCHOR_PRESSES = false
+
+    /** vc214: an anchor long-press establishes a DOM selection over the anchor's text. */
+    const val ANCHOR_LONG_PRESS_SELECTS_LINK_TEXT = true
+}
+
+/** Escapes [value] for embedding inside a single-quoted JavaScript string literal. */
+private fun jsSingleQuoted(value: String): String = buildString(value.length + 8) {
+    for (ch in value) {
+        when (ch) {
+            '\\' -> append("\\\\")
+            '\'' -> append("\\'")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            else -> append(ch)
+        }
+    }
+}
+
+/**
+ * vc214: the script [HtmlSelectionPolicy.ANCHOR_LONG_PRESS_SELECTS_LINK_TEXT]
+ * runs when a long-press lands on an anchor. It locates the pressed
+ * anchor — primarily by hit-testing the recorded press point
+ * ([cssX]/[cssY] are CSS pixels, the coordinate space
+ * `document.elementFromPoint` takes), falling back to the anchor whose
+ * resolved `href` equals [href] (the WebView hit test's extra data) —
+ * and selects the anchor's CONTENTS with the DOM selection API, the
+ * same selection a native long-press on plain text produces, so
+ * Chromium's own selection UI (handles, floating toolbar with Copy)
+ * takes over from there. Returns a diagnostic string; a page with no
+ * matching anchor is a no-op (`'no-anchor'`).
+ */
+fun htmlAnchorSelectionScript(cssX: Float, cssY: Float, href: String?): String {
+    val hrefLiteral = href?.let { "'${jsSingleQuoted(it)}'" } ?: "null"
+    return "(()=>{" +
+        "let a=null;" +
+        "const el=document.elementFromPoint($cssX,$cssY);" +
+        "if(el&&el.closest)a=el.closest('a');" +
+        "if(!a&&$hrefLiteral!==null){" +
+        "a=[...document.querySelectorAll('a')].find(l=>l.href===$hrefLiteral)||null;" +
+        "}" +
+        "if(!a)return 'no-anchor';" +
+        "const s=window.getSelection();s.removeAllRanges();" +
+        "const r=document.createRange();r.selectNodeContents(a);s.addRange(r);" +
+        "return 'selected:'+s.toString().length" +
+        "})()"
 }
 
 /**
@@ -658,6 +728,50 @@ object HtmlArchiveHostPolicy {
     /** A settled in-archive HTML entry is composed directly in the overlay Box. */
     const val HTML_COMPOSED_DIRECTLY_IN_OVERLAY = true
 }
+
+/**
+ * vc214 (item 3): the in-archive TEXT read budget, split by entry kind.
+ *
+ * Field defect: Pranto's real `bookmarks.html` inside NAVELLA.zip —
+ * 17,507,361 bytes unpacked (3,467,797 packed; CRC32-verified bridge
+ * extraction, see the vc214 slice report) — opens as a completely white
+ * page in the archive host: viewer chrome present, no crash, content
+ * never appears. Small in-archive HTMLs work, and the same file class
+ * works OUTSIDE the zip. The two routes feed the identical
+ * `HtmlPreview` / `loadDataWithBaseURL` call; tracing both producers
+ * shows exactly ONE difference for this file: the standalone route's
+ * HTML reader (`PreviewContentResolver.readHtml`) caps the document at
+ * its dedicated HTML budget of 10 MiB and shows the truncated notice
+ * past it, while the in-archive producer read text entries at the
+ * generic 32 MiB text budget and handed the WebView the whole
+ * 17.5 MB string. A 17.5 MB `loadDataWithBaseURL` payload dies
+ * silently in his phone's WebView build — no error, no renderer-gone
+ * callback the app can see, just a blank committed page — while the
+ * ≤10 MiB documents the standalone route produces render fine (the
+ * standalone route is the phone-verified reference for "working").
+ *
+ * Fix, inside the in-archive load path only: an HTML entry is read at
+ * the SAME budget the standalone HTML route uses, so an in-archive
+ * HTML document is byte-for-byte the class of document the proven
+ * route hands the WebView, with the truncated flag (and its on-screen
+ * notice) set past the budget exactly as outside the zip. Non-HTML
+ * text entries keep the 32 MiB budget untouched. The values duplicate
+ * `PreviewContentResolver.HTML_PREVIEW_LIMIT` /
+ * `PreviewViewModel.ARCHIVE_TEXT_PREVIEW_LIMIT` (different modules)
+ * and are pinned equal by the host tests.
+ */
+object HtmlArchiveLoadPolicy {
+    /** In-archive HTML read budget — equals the standalone HTML route's budget. */
+    const val HTML_READ_LIMIT_BYTES = 10 * 1024 * 1024
+
+    /** In-archive non-HTML text read budget — the pre-vc214 budget, unchanged. */
+    const val TEXT_READ_LIMIT_BYTES = 32 * 1024 * 1024
+}
+
+/** vc214: the read budget the in-archive text producer applies to an entry. */
+fun archiveTextReadLimitBytes(isHtml: Boolean): Int =
+    if (isHtml) HtmlArchiveLoadPolicy.HTML_READ_LIMIT_BYTES
+    else HtmlArchiveLoadPolicy.TEXT_READ_LIMIT_BYTES
 
 /**
  * vc212: the pure gate the archive overlay calls — true when the

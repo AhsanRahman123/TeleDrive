@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
@@ -40,6 +41,7 @@ import com.drdisagree.teledrive.core.files.HtmlRepaintPolicy
 import com.drdisagree.teledrive.core.files.HtmlSelectionPolicy
 import com.drdisagree.teledrive.core.files.HtmlTeardownPolicy
 import com.drdisagree.teledrive.core.files.HtmlWebViewPolicy
+import com.drdisagree.teledrive.core.files.htmlAnchorSelectionScript
 import com.drdisagree.teledrive.core.files.htmlSubresourceAllowed
 import com.drdisagree.teledrive.core.files.textZoomPercentForScale
 import com.drdisagree.teledrive.resources.Res
@@ -161,6 +163,13 @@ import java.io.ByteArrayInputStream
  * system. Everything vc210 won stays: hardware layer, native pinch
  * zoom, the start-nothing/remove-nothing teardown, posted callback
  * state changes, attached-only update.
+ *
+ * vc214 (item 1-HTML, additive only): the selection contract gains ONE
+ * scoped long-click listener — see [HtmlSelectionPolicy] and the
+ * registration in the factory below. It consumes anchor hits only and
+ * selects the anchor's text through the DOM selection API; every other
+ * long-press returns false unconsumed, and the load/update/teardown
+ * logic is byte-identical to vc212.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -266,6 +275,56 @@ fun HtmlPreview(
                     // WebView's native text selection starts from
                     // (HtmlSelectionPolicy).
                     isLongClickable = HtmlSelectionPolicy.LONG_CLICKABLE
+                    // vc214 (item 1-HTML): the vc209 note above is
+                    // narrowed for anchors only — see HtmlSelectionPolicy.
+                    // On Pranto's phone WebView build an anchor
+                    // long-press never starts Blink's text selection (the
+                    // CI emulator's build does; his verdict overrules
+                    // vc212's no-defect disposition), so ONE scoped
+                    // listener is now registered. Purely additive
+                    // registration: nothing about the load, update or
+                    // teardown logic changes. The touch listener only
+                    // RECORDS the press point and returns false for every
+                    // event (no gesture is intercepted or consumed); the
+                    // long-click listener consumes an anchor hit only —
+                    // it establishes a DOM selection over the anchor's
+                    // text via htmlAnchorSelectionScript, the selection
+                    // Chromium's native handles + Copy toolbar hang off —
+                    // and returns false for every other hit, so a
+                    // plain-text long-press reaches the WebView's native
+                    // selection start exactly as in vc209. A tap never
+                    // reaches either listener's long-press path and
+                    // keeps the vc209 link routing unchanged.
+                    if (HtmlSelectionPolicy.LONG_CLICK_LISTENER_INSTALLED) {
+                        var lastPressViewX = -1f
+                        var lastPressViewY = -1f
+                        setOnTouchListener { _, event ->
+                            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                                lastPressViewX = event.x
+                                lastPressViewY = event.y
+                            }
+                            false
+                        }
+                        setOnLongClickListener { view ->
+                            val webView = view as WebView
+                            val hit = webView.hitTestResult
+                            if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE &&
+                                HtmlSelectionPolicy.ANCHOR_LONG_PRESS_SELECTS_LINK_TEXT
+                            ) {
+                                @Suppress("DEPRECATION")
+                                val scale = webView.scale
+                                val cssX = if (scale > 0f) lastPressViewX / scale else -1f
+                                val cssY = if (scale > 0f) lastPressViewY / scale else -1f
+                                webView.evaluateJavascript(
+                                    htmlAnchorSelectionScript(cssX, cssY, hit.extra),
+                                    null
+                                )
+                                true
+                            } else {
+                                HtmlSelectionPolicy.LONG_CLICK_CONSUMES_NON_ANCHOR_PRESSES
+                            }
+                        }
+                    }
                     // vc189 Note 21 ghost fix: opaque background on the view
                     // itself (HtmlRepaintPolicy.OPAQUE_BACKGROUND).
                     if (HtmlRepaintPolicy.OPAQUE_BACKGROUND) {
