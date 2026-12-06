@@ -3,8 +3,6 @@ package com.drdisagree.teledrive.presentation.preview
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.os.SystemClock
-import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,8 +12,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -128,32 +130,40 @@ class TextSelectionLinkTest {
         composeRule.waitForIdle()
     }
 
-    // ---- pointer helpers (real MotionEvents, like the vc212 archive test) ----
+    // ---- pointer helpers ----
+    //
+    // vc214 integration finding (first CI execution of this class):
+    // raw MotionEvent injection (sendPointerSync DOWN, Thread.sleep,
+    // UP) NEVER started selection — the hierarchy dump on failure
+    // showed no ActionMode window and the text node unselected, for
+    // link AND plain fixtures alike. The compose test rule's frame
+    // clock does not advance during a instrumentation-thread sleep,
+    // so the selection detector's long-press timeout (scheduled
+    // against that clock) never elapsed before the UP cancelled the
+    // press. performTouchInput dispatches through the test input
+    // pipeline, which handles the clock correctly — the supported
+    // way to drive Compose gestures. The selection TOOLBAR itself is
+    // a real Android ActionMode window, so it is still driven and
+    // asserted through UiAutomator below.
 
-    private fun nodeBounds(nodeText: String): androidx.compose.ui.geometry.Rect =
+    private fun longPressNode(nodeText: String) {
         composeRule.onNodeWithText(nodeText, substring = true)
-            .fetchSemanticsNode().boundsInWindow
-
-    private fun realTap(x: Float, y: Float) {
-        val inst = InstrumentationRegistry.getInstrumentation()
-        val down = SystemClock.uptimeMillis()
-        inst.sendPointerSync(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, y, 0))
-        inst.sendPointerSync(
-            MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0)
-        )
-        Thread.sleep(300)
+            .performTouchInput { longClick() }
         composeRule.waitForIdle()
     }
 
-    private fun realLongPress(x: Float, y: Float) {
-        val inst = InstrumentationRegistry.getInstrumentation()
-        val down = SystemClock.uptimeMillis()
-        inst.sendPointerSync(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, y, 0))
-        Thread.sleep(900) // past the long-press timeout: selection must start
-        inst.sendPointerSync(
-            MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0)
-        )
-        Thread.sleep(500)
+    private fun tapNode(nodeText: String) {
+        composeRule.onNodeWithText(nodeText, substring = true)
+            .performTouchInput { click() }
+        composeRule.waitForIdle()
+    }
+
+    /** Tap at (xPx, yFraction × node height) inside the named node —
+     *  used to tap a specific LINE of a multi-line text node. */
+    private fun tapNodeAt(nodeText: String, xPx: Float, yFraction: Float) {
+        val node = composeRule.onNodeWithText(nodeText, substring = true)
+        val heightPx = node.fetchSemanticsNode().size.height.toFloat()
+        node.performTouchInput { click(Offset(xPx, heightPx * yFraction)) }
         composeRule.waitForIdle()
     }
 
@@ -219,32 +229,30 @@ class TextSelectionLinkTest {
     @Test
     fun allLinkTxt_longPressLinkSelectsAndCopies_tapLinkOpens() {
         setDoc(Doc.TXT_ALL_LINK)
-        val bounds = nodeBounds(ALL_LINK_URL)
-        realLongPress(bounds.center.x, bounds.center.y)
+        longPressNode(ALL_LINK_URL)
         assertTrue("toolbar must offer Copy after long-pressing a link", clickToolbarItem("Copy"))
         assertTrue(
             "clipboard must contain link text, was '${clipboardText()}'",
             clipboardText().contains("example")
         )
         // TAP on the link → open callback with the normalized URL.
-        realTap(bounds.center.x, bounds.center.y)
+        tapNode(ALL_LINK_URL)
         assertEquals(ALL_LINK_URL, awaitOpenedUrl())
     }
 
     @Test
     fun mixedTxt_longPressLinkSelectsAndCopies_tapPlainOpensNothing() {
         setDoc(Doc.TXT_MIXED)
-        val bounds = nodeBounds(MIXED_LINK_URL)
         // The node is the whole document; its centre is the middle
         // (link) line's centre by construction of the fixture.
-        realLongPress(bounds.center.x, bounds.center.y)
+        longPressNode(MIXED_LINK_URL)
         assertTrue("toolbar must offer Copy after long-pressing the link line", clickToolbarItem("Copy"))
         assertTrue(
             "clipboard must contain link text, was '${clipboardText()}'",
             clipboardText().contains("example")
         )
         // TAP on the plain first line → no open.
-        realTap(bounds.left + 20f, bounds.top + bounds.height * 0.16f)
+        tapNodeAt(MIXED_LINK_URL, 20f, 0.16f)
         Thread.sleep(600)
         assertNull("a tap on plain text must not open a URL", openedUrl)
     }
@@ -254,14 +262,13 @@ class TextSelectionLinkTest {
     @Test
     fun allLinkTxtInArchive_longPressLinkSelectsAndCopies_tapLinkOpens() {
         setDoc(Doc.TXT_ALL_LINK, archiveShape = true)
-        val bounds = nodeBounds(ALL_LINK_URL)
-        realLongPress(bounds.center.x, bounds.center.y)
+        longPressNode(ALL_LINK_URL)
         assertTrue("in-archive: toolbar must offer Copy on a link", clickToolbarItem("Copy"))
         assertTrue(
             "in-archive: clipboard must contain link text, was '${clipboardText()}'",
             clipboardText().contains("example")
         )
-        realTap(bounds.center.x, bounds.center.y)
+        tapNode(ALL_LINK_URL)
         assertEquals(ALL_LINK_URL, awaitOpenedUrl())
     }
 
@@ -270,22 +277,20 @@ class TextSelectionLinkTest {
     @Test
     fun allLinkMd_longPressLinkSelectsAndCopies_tapLinkOpens() {
         setDoc(Doc.MD_ALL_LINK)
-        val bounds = nodeBounds("Alpha")
-        realLongPress(bounds.center.x, bounds.center.y)
+        longPressNode("Alpha")
         assertTrue("MD: toolbar must offer Copy after long-pressing a link", clickToolbarItem("Copy"))
         assertTrue(
             "MD: clipboard must contain the link text, was '${clipboardText()}'",
             clipboardText().contains("Alpha")
         )
-        realTap(bounds.center.x, bounds.center.y)
+        tapNode("Alpha")
         assertEquals(ALL_LINK_URL, awaitOpenedUrl())
     }
 
     @Test
     fun mixedMd_longPressLinkSelectsAndCopies() {
         setDoc(Doc.MD_MIXED)
-        val bounds = nodeBounds("alpha beta gamma")
-        realLongPress(bounds.center.x, bounds.center.y)
+        longPressNode("alpha beta gamma")
         assertTrue("MD mixed: toolbar must offer Copy on the link line", clickToolbarItem("Copy"))
         val clip = clipboardText().trim()
         assertTrue(
@@ -302,8 +307,7 @@ class TextSelectionLinkTest {
         // navigation anywhere: the FIRST selection's toolbar must
         // already carry the full menu — the vc214 item-2 defect.
         setDoc(Doc.PLAIN)
-        val bounds = nodeBounds("Plain document body")
-        realLongPress(bounds.center.x, bounds.center.y)
+        longPressNode("Plain document body")
         assertTrue("first open: toolbar must offer Copy", toolbarHas("Copy"))
         assertTrue("first open: toolbar must offer Select all", toolbarHas("Select all"))
         assertNotNull("first open: the Copy item must be clickable", run {
