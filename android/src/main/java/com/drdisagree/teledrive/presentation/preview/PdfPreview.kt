@@ -667,8 +667,7 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                 val pagePlans = mutableMapOf<Int, PdfPassPagePlan>()
                 for (pageIndex in order) {
                     sizes.getOrNull(pageIndex) ?: continue
-                    val existing = tileStatesRef.value[pageIndex]
-                    val freshRegion = pdfViewportTileRegion(
+                    val region = pdfViewportTileRegion(
                         viewport = vp,
                         scale = curScale,
                         offset = curOffset,
@@ -677,40 +676,6 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                         pageWidth = lay.widths[pageIndex],
                         pageHeight = lay.heights[pageIndex]
                     )
-                    // vc209: the strictly-visible rect (no margin,
-                    // no quantization — pdfStrictVisibleRegion),
-                    // computed here because vc212's region-reuse
-                    // decision needs it before the target/grid;
-                    // overscan-only pages get null and keep
-                    // per-tile publication with an empty visible
-                    // set (below).
-                    val strictVisible = if (pageIndex in visiblePageSet) {
-                        pdfStrictVisibleRegion(
-                            viewport = vp,
-                            scale = curScale,
-                            offset = curOffset,
-                            pageLeft = lay.lefts[pageIndex],
-                            pageTop = lay.tops[pageIndex],
-                            pageWidth = lay.widths[pageIndex],
-                            pageHeight = lay.heights[pageIndex]
-                        )
-                    } else {
-                        null
-                    }
-                    // vc212 (flicker): REGION REUSE — while the
-                    // live pass's bucket is unchanged and its
-                    // region still contains the strictly-visible
-                    // rect (pdfPassRegionReusable), the pass keeps
-                    // its EXISTING region: the token, grid, target
-                    // and landed tiles below all derive from it,
-                    // so a 1/16-page region step inside the covered
-                    // area demotes nothing, re-renders nothing and
-                    // re-publishes nothing. A new region (and pass)
-                    // begins only when the visible rect leaves the
-                    // covered region or the bucket changes.
-                    val region = existing?.region?.takeIf {
-                        pdfPassRegionReusable(existing, bucket, strictVisible)
-                    } ?: freshRegion
                     val target = pdfViewportTileTargetSizePx(
                         pageContentWidthPx = lay.widths[pageIndex],
                         pageContentHeightPx = lay.heights[pageIndex],
@@ -721,6 +686,7 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                         target.first, target.second, PDF_VIEWPORT_TILE_MAX_DIM_PX
                     )
                     if (grid.isEmpty()) continue
+                    val existing = tileStatesRef.value[pageIndex]
                     val token = if (existing != null &&
                         existing.token.bucketTenths == bucket &&
                         existing.token.regionKey == pdfViewportTileRegionKey(region)
@@ -757,16 +723,29 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                     if (!admitted) continue
                     if (delta < 0L) tileLedger.release(-delta)
                     tileReservations[pageIndex] = bytes
-                    // vc209 (G1/G5): the strictly-visible tile
-                    // set (from the strictVisible rect hoisted to
-                    // the top of this prep — vc212): those tiles
-                    // are held by pdfPublishTile until the set
-                    // completes and then publish as one wave;
+                    // vc209 (G1/G5): for a VISIBLE page, compute
+                    // the strictly-visible tile set (no margin, no
+                    // quantization — pdfStrictVisibleRegion): those
+                    // tiles are held by pdfPublishTile until the
+                    // set completes and then publish as one wave;
                     // overscan pages get an empty set and keep
                     // vc208's per-tile publication. The pass also
                     // carries its region so PdfPage can clip the
                     // previous layer to the current page viewport
                     // (G3, pdfPreviousLayerVisible).
+                    val strictVisible = if (pageIndex in visiblePageSet) {
+                        pdfStrictVisibleRegion(
+                            viewport = vp,
+                            scale = curScale,
+                            offset = curOffset,
+                            pageLeft = lay.lefts[pageIndex],
+                            pageTop = lay.tops[pageIndex],
+                            pageWidth = lay.widths[pageIndex],
+                            pageHeight = lay.heights[pageIndex]
+                        )
+                    } else {
+                        null
+                    }
                     val visibleTileSet = strictVisible?.let {
                         pdfVisibleTileIndices(
                             grid, target.first, target.second, region, it
