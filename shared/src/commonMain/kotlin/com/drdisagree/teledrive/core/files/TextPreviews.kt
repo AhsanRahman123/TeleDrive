@@ -729,23 +729,34 @@ object DocumentTextSelectionPolicy {
 /**
  * vc212: the PDF text-selection ceiling, as pure values (see the
  * PdfPageText model in the Android preview package for the text model
- * itself). The viewer's renderer is the framework `PdfRenderer`, which
- * before Android 15 (API 35) exposes ONLY bitmap rendering and link
- * rectangles — no page text at all, and the build carries no
- * text-extraction library (checked: gradle/libs.versions.toml has no
- * PDFBox/iText/MuPDF or any other PDF text dependency). API 35 added
+ * itself). The viewer's BUILT-IN engine is the framework `PdfRenderer`,
+ * which before Android 15 (API 35) exposes ONLY bitmap rendering and
+ * link rectangles — no page text at all. API 35 added
  * `PdfRenderer.Page.getTextContents()` (the same Android V feature set
- * the viewer's link support already gates on), so a real text layer
- * exists exactly there. Below it, selection is NOT obtainable from the
- * document's own text with what the app has — and is not faked (no OCR,
- * no invented text).
+ * the viewer's link support already gates on), so on the built-in
+ * engine a real text layer exists exactly there.
+ *
+ * vc213: the viewer gained a second, bundled engine — PDFium
+ * (io.legere:pdfiumandroid, Apache-2.0) — whose FPDFText layer
+ * extracts the document's own text at EVERY API level the library
+ * supports (min API 24). With the PDFium engine selected, selection
+ * is therefore obtainable below API 35 too. On either engine the
+ * text is the document's own — never faked (no OCR, no invented
+ * text), and a scanned book with no text layer yields no segments
+ * on both engines.
  */
 object PdfTextSelectionPolicy {
-    /** First API level whose PdfRenderer exposes page text (`getTextContents`). */
+    /** First API level whose PdfRenderer exposes page text (`getTextContents`).
+     * This gates the BUILT-IN engine's text path only (vc213). */
     const val TEXT_CONTENTS_MIN_SDK = 35 // Build.VERSION_CODES.VANILLA_ICE_CREAM
 
-    /** Whether the current build bundles any PDF text-extraction library. */
-    const val BUNDLED_TEXT_EXTRACTION_LIBRARY = false
+    /** Whether the current build bundles any PDF text-extraction library.
+     * vc213: true — the bundled PDFium engine carries FPDFText. */
+    const val BUNDLED_TEXT_EXTRACTION_LIBRARY = true
+
+    /** Whether the bundled engine's text layer works at every API level
+     * (no API gate, unlike the built-in engine's API-35 text path). */
+    const val BUNDLED_TEXT_EXTRACTION_ALL_API_LEVELS = true
 
     /** Selection, where it exists, is per page (the text model is per page). */
     const val SELECTION_PER_PAGE = true

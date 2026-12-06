@@ -90,6 +90,9 @@ data class UserPreferences(
     /** vc210: online-lyrics sources the user turned off in Settings →
      * Playback (source labels). Empty = every source enabled. */
     val lyricsDisabledSources: Set<String> = emptySet(),
+    /** vc213: the PDF viewer's rendering engine (see [PdfEngine]);
+     * BUILTIN (the framework PdfRenderer) stays the default. */
+    val pdfEngine: PdfEngine = PdfEngine.BUILTIN,
     val streamBeforeDownload: Boolean = true,
     val preferredAudioLanguage: String = "",
     val preferredSubtitleLanguage: String = "",

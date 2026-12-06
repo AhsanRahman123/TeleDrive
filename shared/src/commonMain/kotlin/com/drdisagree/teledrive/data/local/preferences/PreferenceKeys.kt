@@ -80,6 +80,7 @@ object PreferenceKeys {
     val LYRICS_SYNC_OFFSET_MS = longPreferencesKey("lyrics_sync_offset_ms")
     val LYRICS_SOURCE_ORDER = stringPreferencesKey("lyrics_source_order")
     val LYRICS_DISABLED_SOURCES = stringSetPreferencesKey("lyrics_disabled_sources")
+    val PDF_ENGINE = stringPreferencesKey("pdf_engine")
     val STREAM_BEFORE_DOWNLOAD = booleanPreferencesKey("stream_before_download")
     val PREFERRED_AUDIO_LANGUAGE = stringPreferencesKey("preferred_audio_language")
     val PREFERRED_SUBTITLE_LANGUAGE = stringPreferencesKey("preferred_subtitle_language")

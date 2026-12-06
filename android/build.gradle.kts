@@ -156,6 +156,10 @@ dependencies {
     implementation(libs.androidx.exifinterface)
     implementation(libs.zip4j)
     implementation(libs.zxing.core)
+    // vc213: the PDFium PDF engine (Apache-2.0 wrapper, BSD PDFium)
+    // behind the viewer's engine choice; the framework PdfRenderer
+    // path stays as the default/fallback.
+    implementation(libs.pdfiumandroid)
     implementation(libs.tdlib)
 
     testImplementation(libs.junit)
