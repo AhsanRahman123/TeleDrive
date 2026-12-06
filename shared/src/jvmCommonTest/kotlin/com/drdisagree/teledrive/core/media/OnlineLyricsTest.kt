@@ -662,12 +662,17 @@ class OnlineLyricsTest {
         assertEquals(LyricsSourcePrefs.DEFAULT_ORDER, LyricsSourcePrefs.parseOrder(""))
         // Stored order wins; unknown labels drop; missing known labels are
         // appended in default order (a later build's new source appears).
+        // vc215: the appended tail is the vc215 five, below the vc210 five —
+        // the append rule itself is unchanged from vc210.
         assertEquals(
-            listOf("KuGou", "LRCLIB", "NetEase", "QQ Music", "Lyrics.ovh"),
+            listOf(
+                "KuGou", "LRCLIB", "NetEase", "QQ Music", "Lyrics.ovh",
+                "Limusic", "Unison", "LyricsPlus", "Lrc.Red", "YouTube"
+            ),
             LyricsSourcePrefs.parseOrder("KuGou, Bogus ,LRCLIB")
         )
         assertEquals(
-            "KuGou,LRCLIB,NetEase,QQ Music,Lyrics.ovh",
+            "KuGou,LRCLIB,NetEase,QQ Music,Lyrics.ovh,Limusic,Unison,LyricsPlus,Lrc.Red,YouTube",
             LyricsSourcePrefs.serializeOrder(listOf("KuGou", "LRCLIB"))
         )
     }
@@ -1050,16 +1055,25 @@ class OnlineLyricsTest {
             LyricsSourcePrefs.enabledLabels(LyricsSourcePrefs.DEFAULT_ORDER, emptySet())
         )
         // The user's saved order wins; disabled labels drop out.
+        // vc215: labels missing from the saved order are appended by
+        // parseOrder (enabled), so the vc215 five appear at the end.
         assertEquals(
-            listOf("KuGou", "LRCLIB", "Lyrics.ovh"),
+            listOf(
+                "KuGou", "LRCLIB", "Lyrics.ovh",
+                "Limusic", "Unison", "LyricsPlus", "Lrc.Red", "YouTube"
+            ),
             LyricsSourcePrefs.enabledLabels(
                 listOf("KuGou", "LRCLIB", "NetEase", "QQ Music", "Lyrics.ovh"),
                 setOf("NetEase", "QQ Music")
             )
         )
         // A stored order string round-trips through parseOrder first.
+        // vc215: the appended vc215 labels are enabled picker entries too.
         assertEquals(
-            listOf("NetEase", "LRCLIB", "KuGou", "Lyrics.ovh"),
+            listOf(
+                "NetEase", "LRCLIB", "KuGou", "Lyrics.ovh",
+                "Limusic", "Unison", "LyricsPlus", "Lrc.Red", "YouTube"
+            ),
             LyricsSourcePrefs.enabledLabels(
                 LyricsSourcePrefs.parseOrder("NetEase,LRCLIB"),
                 setOf("QQ Music")
