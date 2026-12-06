@@ -108,6 +108,9 @@ import androidx.compose.ui.platform.testTag
 import android.content.res.Configuration
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import android.provider.Settings
@@ -2710,10 +2713,10 @@ internal fun LyricsLines(
                             val upcomingColor =
                                 playerContentColor(tokens, playerTheme).copy(alpha = 0.45f)
                             Text(
-                                text = androidx.compose.ui.text.buildAnnotatedString {
+                                text = buildAnnotatedString {
                                     for (word in words) {
-                                        androidx.compose.ui.text.withStyle(
-                                            androidx.compose.ui.text.SpanStyle(
+                                        withStyle(
+                                            SpanStyle(
                                                 color = if (positionMs >= word.startMs) {
                                                     tokens.accent
                                                 } else {
