@@ -1,0 +1,306 @@
+package com.drdisagree.teledrive.presentation.preview
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.SystemClock
+import android.view.MotionEvent
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.font.FontFamily
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import com.drdisagree.teledrive.presentation.ProvideAppTextToolbar
+import com.drdisagree.teledrive.presentation.common.LinkedText
+import com.drdisagree.teledrive.presentation.common.MarkdownText
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import androidx.test.ext.junit.runners.AndroidJUnit4
+
+/**
+ * vc214 — INSTRUMENTATION (device/emulator only; CI smoke job):
+ * items 1 and 2 of the vc214 text round, driven against the REAL
+ * production composables ([LinkedText] / [MarkdownText] — the exact
+ * composables both text routes render) under the production host
+ * shape (an ancestor [SelectionContainer], the app-provided
+ * [ProvideAppTextToolbar] at the root — the MainActivity shape).
+ *
+ * Field defect being pinned (Pranto's phone, vc212 build): plain text
+ * selects and copies, but LINK text never engages selection — the
+ * vc212 LinkAnnotation.Clickable installed the foundation text
+ * layer's own press detector on the text node, which starved the
+ * SelectionContainer's long-press detector on link spans. vc214
+ * renders links as styled spans only and opens them through an
+ * observe-only tap observer (LinkTapText). These tests pin, per
+ * format and route shape:
+ *  (a) long-press ON A LINK → selection starts → toolbar Copy →
+ *      the link text reaches the clipboard;
+ *  (b) TAP on a link → the open callback fires with the normalized
+ *      URL (and a tap on plain text fires nothing);
+ *  (c) FIRST-OPEN toolbar: in a FRESH activity, with no prior
+ *      navigation, the first long-press's toolbar already offers
+ *      BOTH Copy and Select all (the vc214 item-2 defect offered
+ *      only Select all on first open under the platform toolbar).
+ *
+ * The in-archive cases use the archive overlay's text-branch shape
+ * (SelectionContainer { Column { … } } in a full-size Box — the
+ * ArchiveEntryPreviewOverlay composition, mirrored like the vc212
+ * archive HTML test mirrors its host; the composables under test are
+ * the production ones the overlay renders).
+ */
+@RunWith(AndroidJUnit4::class)
+class TextSelectionLinkTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Volatile
+    private var openedUrl: String? = null
+
+    private enum class Doc { TXT_ALL_LINK, TXT_MIXED, MD_ALL_LINK, MD_MIXED, PLAIN }
+
+    @Composable
+    private fun TextHost(doc: Doc, archiveShape: Boolean) {
+        ProvideAppTextToolbar {
+            MaterialTheme {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    SelectionContainer {
+                        Column {
+                            val style = MaterialTheme.typography.bodySmall
+                                .copy(fontFamily = FontFamily.Monospace)
+                                .copy(color = MaterialTheme.colorScheme.onSurface)
+                            when (doc) {
+                                Doc.TXT_ALL_LINK -> LinkedText(
+                                    text = ALL_LINK_URL,
+                                    style = style,
+                                    linkColor = Color(0xFFD81B60),
+                                    onOpenUrl = { openedUrl = it }
+                                )
+                                Doc.TXT_MIXED -> LinkedText(
+                                    text = "top\n$MIXED_LINK_URL\nend",
+                                    style = style,
+                                    linkColor = Color(0xFFD81B60),
+                                    onOpenUrl = { openedUrl = it }
+                                )
+                                Doc.MD_ALL_LINK -> MarkdownText(
+                                    text = "[Alpha]($ALL_LINK_URL)",
+                                    onOpenUrl = { openedUrl = it }
+                                )
+                                Doc.MD_MIXED -> MarkdownText(
+                                    text = "top\n\n[alpha beta gamma delta epsilon zeta eta theta]" +
+                                        "($ALL_LINK_URL)\n\ndone",
+                                    onOpenUrl = { openedUrl = it }
+                                )
+                                Doc.PLAIN -> LinkedText(
+                                    text = "Plain document body text for the first open toolbar check",
+                                    style = style,
+                                    linkColor = Color(0xFFD81B60),
+                                    onOpenUrl = { openedUrl = it }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun setDoc(doc: Doc, archiveShape: Boolean = false) {
+        openedUrl = null
+        clearClipboard()
+        composeRule.setContent { TextHost(doc, archiveShape) }
+        composeRule.waitForIdle()
+    }
+
+    // ---- pointer helpers (real MotionEvents, like the vc212 archive test) ----
+
+    private fun nodeBounds(nodeText: String): androidx.compose.ui.geometry.Rect =
+        composeRule.onNodeWithText(nodeText, substring = true)
+            .fetchSemanticsNode().boundsInWindow
+
+    private fun realTap(x: Float, y: Float) {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val down = SystemClock.uptimeMillis()
+        inst.sendPointerSync(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, y, 0))
+        inst.sendPointerSync(
+            MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0)
+        )
+        Thread.sleep(300)
+        composeRule.waitForIdle()
+    }
+
+    private fun realLongPress(x: Float, y: Float) {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val down = SystemClock.uptimeMillis()
+        inst.sendPointerSync(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, y, 0))
+        Thread.sleep(900) // past the long-press timeout: selection must start
+        inst.sendPointerSync(
+            MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0)
+        )
+        Thread.sleep(500)
+        composeRule.waitForIdle()
+    }
+
+    private fun clickToolbarItem(label: String): Boolean {
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val item = device.wait(Until.findObject(By.text(label)), 5_000) ?: return false
+        item.click()
+        Thread.sleep(400)
+        composeRule.waitForIdle()
+        return true
+    }
+
+    private fun toolbarHas(label: String): Boolean {
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        return device.wait(Until.hasObject(By.text(label)), 5_000)
+    }
+
+    private fun clearClipboard() {
+        composeRule.activityRule.scenario.onActivity { activity ->
+            val clipboard =
+                activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+        }
+    }
+
+    private fun clipboardText(): String {
+        var text = ""
+        composeRule.activityRule.scenario.onActivity { activity ->
+            val clipboard =
+                activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            text = clipboard.primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(activity)?.toString() ?: ""
+        }
+        return text
+    }
+
+    private fun awaitOpenedUrl(): String? {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline) {
+            openedUrl?.let { return it }
+            Thread.sleep(100)
+        }
+        return null
+    }
+
+    // ---- (a)+(b) TXT, standalone (Files-route shape) ----
+
+    @Test
+    fun allLinkTxt_longPressLinkSelectsAndCopies_tapLinkOpens() {
+        setDoc(Doc.TXT_ALL_LINK)
+        val bounds = nodeBounds(ALL_LINK_URL)
+        realLongPress(bounds.center.x, bounds.center.y)
+        assertTrue("toolbar must offer Copy after long-pressing a link", clickToolbarItem("Copy"))
+        assertTrue(
+            "clipboard must contain link text, was '${clipboardText()}'",
+            clipboardText().contains("example")
+        )
+        // TAP on the link → open callback with the normalized URL.
+        realTap(bounds.center.x, bounds.center.y)
+        assertEquals(ALL_LINK_URL, awaitOpenedUrl())
+    }
+
+    @Test
+    fun mixedTxt_longPressLinkSelectsAndCopies_tapPlainOpensNothing() {
+        setDoc(Doc.TXT_MIXED)
+        val bounds = nodeBounds(MIXED_LINK_URL)
+        // The node is the whole document; its centre is the middle
+        // (link) line's centre by construction of the fixture.
+        realLongPress(bounds.center.x, bounds.center.y)
+        assertTrue("toolbar must offer Copy after long-pressing the link line", clickToolbarItem("Copy"))
+        assertTrue(
+            "clipboard must contain link text, was '${clipboardText()}'",
+            clipboardText().contains("example")
+        )
+        // TAP on the plain first line → no open.
+        realTap(bounds.left + 20f, bounds.top + bounds.height * 0.16f)
+        Thread.sleep(600)
+        assertNull("a tap on plain text must not open a URL", openedUrl)
+    }
+
+    // ---- (a)+(b) TXT, in-archive overlay shape ----
+
+    @Test
+    fun allLinkTxtInArchive_longPressLinkSelectsAndCopies_tapLinkOpens() {
+        setDoc(Doc.TXT_ALL_LINK, archiveShape = true)
+        val bounds = nodeBounds(ALL_LINK_URL)
+        realLongPress(bounds.center.x, bounds.center.y)
+        assertTrue("in-archive: toolbar must offer Copy on a link", clickToolbarItem("Copy"))
+        assertTrue(
+            "in-archive: clipboard must contain link text, was '${clipboardText()}'",
+            clipboardText().contains("example")
+        )
+        realTap(bounds.center.x, bounds.center.y)
+        assertEquals(ALL_LINK_URL, awaitOpenedUrl())
+    }
+
+    // ---- (a)+(b) MD equivalents ----
+
+    @Test
+    fun allLinkMd_longPressLinkSelectsAndCopies_tapLinkOpens() {
+        setDoc(Doc.MD_ALL_LINK)
+        val bounds = nodeBounds("Alpha")
+        realLongPress(bounds.center.x, bounds.center.y)
+        assertTrue("MD: toolbar must offer Copy after long-pressing a link", clickToolbarItem("Copy"))
+        assertTrue(
+            "MD: clipboard must contain the link text, was '${clipboardText()}'",
+            clipboardText().contains("Alpha")
+        )
+        realTap(bounds.center.x, bounds.center.y)
+        assertEquals(ALL_LINK_URL, awaitOpenedUrl())
+    }
+
+    @Test
+    fun mixedMd_longPressLinkSelectsAndCopies() {
+        setDoc(Doc.MD_MIXED)
+        val bounds = nodeBounds("alpha beta gamma")
+        realLongPress(bounds.center.x, bounds.center.y)
+        assertTrue("MD mixed: toolbar must offer Copy on the link line", clickToolbarItem("Copy"))
+        val clip = clipboardText().trim()
+        assertTrue(
+            "MD mixed: clipboard must hold a word of the link text, was '$clip'",
+            clip.isNotEmpty() && "alpha beta gamma delta epsilon zeta eta theta".contains(clip)
+        )
+    }
+
+    // ---- (c) FIRST-OPEN toolbar ----
+
+    @Test
+    fun firstOpen_firstLongPressToolbarOffersCopyAndSelectAll() {
+        // Fresh activity (the rule creates one per test), no prior
+        // navigation anywhere: the FIRST selection's toolbar must
+        // already carry the full menu — the vc214 item-2 defect.
+        setDoc(Doc.PLAIN)
+        val bounds = nodeBounds("Plain document body")
+        realLongPress(bounds.center.x, bounds.center.y)
+        assertTrue("first open: toolbar must offer Copy", toolbarHas("Copy"))
+        assertTrue("first open: toolbar must offer Select all", toolbarHas("Select all"))
+        assertNotNull("first open: the Copy item must be clickable", run {
+            val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+            device.findObject(By.text("Copy"))
+        })
+        assertTrue(clickToolbarItem("Copy"))
+        assertTrue("first open: Copy must reach the clipboard", clipboardText().isNotBlank())
+    }
+
+    private companion object {
+        const val ALL_LINK_URL = "https://example.com/alpha"
+        const val MIXED_LINK_URL = "https://example.com/alpha-beta-gamma-delta-epsilon"
+    }
+}

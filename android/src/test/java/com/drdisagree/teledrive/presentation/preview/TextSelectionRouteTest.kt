@@ -45,15 +45,84 @@ class TextSelectionRouteTest {
 
     @Test
     fun `plain text renders through a selectable Text with link annotations, never ClickableText`() {
+        // vc214 SUPERSEDES the mechanism half of this pin (see the
+        // vc214 pins below): LinkAnnotation.Clickable is GONE — it
+        // starved long-press selection on link spans. The vc212 core
+        // (selectable Text, never ClickableText) still holds.
         assertFalse(linkedText.contains("ClickableText("))
-        assertTrue(linkedText.contains("LinkAnnotation.Clickable"))
         assertTrue(linkedText.contains("Text("))
     }
 
     @Test
     fun `markdown lines render through a selectable Text with link annotations, never ClickableText`() {
         assertFalse(markdownText.contains("ClickableText("))
-        assertTrue(markdownText.contains("LinkAnnotation.Clickable"))
+    }
+
+    // ---- vc214 (item 1): styled spans + observe-only tap ----
+
+    private val linkTapText by lazy {
+        source("ui/src/jvmCommonMain/kotlin/com/drdisagree/teledrive/presentation/common/LinkTapText.kt")
+    }
+    private val appTextToolbar by lazy {
+        source("android/src/main/java/com/drdisagree/teledrive/presentation/AppTextToolbar.kt")
+    }
+    private val mainActivity by lazy {
+        source("android/src/main/java/com/drdisagree/teledrive/presentation/MainActivity.kt")
+    }
+
+    @Test
+    fun `vc214 no LinkAnnotation remains in the text composables`() {
+        // (The name survives in explanatory comments; the API use —
+        // a construction call or an import — must not.)
+        assertFalse(linkedText.contains("LinkAnnotation.Clickable("))
+        assertFalse(markdownText.contains("LinkAnnotation.Clickable("))
+        assertFalse(linkedText.contains("import androidx.compose.ui.text.LinkAnnotation"))
+        assertFalse(markdownText.contains("import androidx.compose.ui.text.LinkAnnotation"))
+        assertFalse(linkedText.contains("withLink"))
+        assertFalse(markdownText.contains("withLink"))
+    }
+
+    @Test
+    fun `vc214 linked and markdown text render through LinkTapText with pure ranges`() {
+        assertTrue(linkedText.contains("LinkTapText("))
+        assertTrue(linkedText.contains("textLinkRanges"))
+        assertTrue(markdownText.contains("LinkTapText("))
+        assertTrue(markdownText.contains("TextLinkRange"))
+    }
+
+    @Test
+    fun `vc214 tap observer never consumes a pointer change`() {
+        // The observe-only contract: the observer watches the Initial
+        // pass and must contain no consume call anywhere — a single
+        // consume would put it back in competition with selection.
+        assertTrue(linkTapText.contains("PointerEventPass.Initial"))
+        assertFalse(linkTapText.contains(".consume()"))
+        assertFalse(linkTapText.contains("consumeAllChanges"))
+    }
+
+    // ---- vc214 (item 2): app-provided deterministic TextToolbar ----
+
+    @Test
+    fun `vc214 app provides its TextToolbar at the activity root`() {
+        assertTrue(mainActivity.contains("ProvideAppTextToolbar"))
+        assertTrue(appTextToolbar.contains("TextToolbar"))
+        // The determinism contract: menu rebuilt on create AND prepare.
+        assertTrue(appTextToolbar.contains("onCreateActionMode"))
+        assertTrue(appTextToolbar.contains("onPrepareActionMode"))
+        assertTrue(appTextToolbar.contains("rebuildMenu"))
+    }
+
+    // ---- vc214 (item 5): text routes inset by the arrow band ----
+
+    @Test
+    fun `vc214 text routes use the arrow-inset padding, non-text routes keep the old one`() {
+        // Definition + Files (sole-URL, large, small) + overlay
+        // (large, small) = at least 6 mentions of the helper.
+        val mentions = previewScreen.split("previewTextContentPadding").size - 1
+        assertTrue("expected >= 6 previewTextContentPadding mentions, found $mentions", mentions >= 6)
+        assertTrue(previewScreen.contains("TextArrowInsetPolicy"))
+        // The archive LIST (a non-text route) keeps the plain padding.
+        assertTrue(previewScreen.contains("contentPadding = previewContentPadding()"))
     }
 
     @Test
