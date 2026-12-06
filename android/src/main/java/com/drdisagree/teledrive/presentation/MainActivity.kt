@@ -230,6 +230,12 @@ class MainActivity : FragmentActivity() {
         observePictureInPicturePreference()
         handleIntent(intent)
         setContent {
+            // vc214 (item 2): the app provides its own TextToolbar at
+            // the root (AppTextToolbar) so the selection menu — Copy
+            // included — is deterministic from a text file's FIRST
+            // open; the platform default offered only "Select all" on
+            // first composition. See TextToolbarPolicy.
+            ProvideAppTextToolbar {
             CompositionLocalProvider(LocalAndroidLayout provides true) {
                 ProvidePlatformActions(
                     // vc186 A6: the floating transfer widget's tap lands here;
@@ -272,6 +278,7 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 }
+            }
             }
         }
     }
