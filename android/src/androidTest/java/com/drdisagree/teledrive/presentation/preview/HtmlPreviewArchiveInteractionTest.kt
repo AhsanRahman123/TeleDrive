@@ -156,8 +156,16 @@ class HtmlPreviewArchiveInteractionTest {
                 ".getBoundingClientRect(); return r.left+','+r.top+','+r.width+','+r.height})()"
         ).split(",").map { it.toDouble() }
         val location = IntArray(2)
-        composeRule.activityRule.scenario.onActivity { webView.getLocationOnScreen(location) }
-        val scale = webView.scale
+        // vc212 CI fix: WebView methods must run on the main thread —
+        // read the scale inside the same onActivity block as the
+        // location (the bare read failed checkThread on the Instr
+        // thread in run 47640409632; test-side only, app never crashed).
+        var scale = 1f
+        composeRule.activityRule.scenario.onActivity {
+            webView.getLocationOnScreen(location)
+            @Suppress("DEPRECATION")
+            scale = webView.scale
+        }
         val x = (location[0] + (rect[0] + rect[2] / 2) * scale).toFloat()
         val y = (location[1] + (rect[1] + rect[3] / 2) * scale).toFloat()
         val instrumentation = InstrumentationRegistry.getInstrumentation()
