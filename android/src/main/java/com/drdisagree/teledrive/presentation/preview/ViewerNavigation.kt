@@ -90,6 +90,22 @@ fun archivePagerUserScrollEnabled(preview: ArchiveEntryPreview): Boolean =
     !(preview is ArchiveEntryPreview.Text && preview.isHtml)
 
 /**
+ * vc212 — whether the archive overlay composes the settled entry
+ * DIRECTLY in its Box instead of inside its HorizontalPager. True only
+ * for an HTML text entry, keyed on the same
+ * [ArchiveEntryPreview.Text.isHtml] flag the overlay's page `when`
+ * branches on; the pure policy (and the retraced vc211 crash mechanism
+ * behind it) lives in
+ * [com.drdisagree.teledrive.core.files.archiveHtmlComposedDirectly].
+ * Every other entry type returns false and keeps the pager host
+ * exactly as before.
+ */
+fun archiveHtmlComposedDirectly(preview: ArchiveEntryPreview): Boolean =
+    com.drdisagree.teledrive.core.files.archiveHtmlComposedDirectly(
+        preview is ArchiveEntryPreview.Text && preview.isHtml
+    )
+
+/**
  * vc208 NAV — whether the viewer's in-content Previous/Next side arrows
  * (ViewerSideArrows) show. Pranto's rule (2026-12-05): the arrows are part
  * of the viewer's chrome, not a separate layer — one tap shows them

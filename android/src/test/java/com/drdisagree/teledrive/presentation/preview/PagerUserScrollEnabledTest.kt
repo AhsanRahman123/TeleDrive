@@ -84,4 +84,38 @@ class PagerUserScrollEnabledTest {
             assertTrue("swipe must stay enabled for $preview", archivePagerUserScrollEnabled(preview))
         }
     }
+
+    // ---- vc212: archiveHtmlComposedDirectly(ArchiveEntryPreview) ----
+
+    @Test
+    fun `a settled in-zip HTML entry is composed directly, not in the pager`() {
+        val html = ArchiveEntryPreview.Text(
+            name = "checklist.html",
+            text = "<p>x</p>",
+            entryIndex = 3,
+            isHtml = true
+        )
+        assertTrue(archiveHtmlComposedDirectly(html))
+    }
+
+    @Test
+    fun `every other settled in-zip entry type keeps the pager host`() {
+        val others: List<ArchiveEntryPreview> = listOf(
+            ArchiveEntryPreview.Text(
+                name = "notes.txt", text = "hello", entryIndex = 0, isHtml = false
+            ),
+            ArchiveEntryPreview.Text(
+                name = "readme.md", text = "# hi", entryIndex = 1,
+                isMarkdown = true, isHtml = false
+            ),
+            ArchiveEntryPreview.Image(name = "a.jpg", path = "/tmp/a.jpg", entryIndex = 2),
+            ArchiveEntryPreview.Audio(name = "a.mp3", path = "/tmp/a.mp3", entryIndex = 3),
+            ArchiveEntryPreview.Video(name = "a.mp4", path = "/tmp/a.mp4", entryIndex = 4),
+            ArchiveEntryPreview.VideoPlaceholder(name = "b.mp4", entryIndex = 5, sizeBytes = 10L),
+            ArchiveEntryPreview.Pdf(name = "a.pdf", path = "/tmp/a.pdf", entryIndex = 6)
+        )
+        for (preview in others) {
+            assertFalse("pager host must be kept for $preview", archiveHtmlComposedDirectly(preview))
+        }
+    }
 }

@@ -610,6 +610,66 @@ class HtmlLoadedDocumentTracker {
 }
 
 /**
+ * vc212: WHERE a settled in-archive HTML entry is composed, as pure
+ * values so host tests can pin them (the Android composition is not
+ * host-testable).
+ *
+ * The vc211 field crashes (2026-12-06 16:05:44 / 16:07:02 / 16:07:47 /
+ * 16:08:19 / 16:09:05, five `LayoutNode should be attached to an owner`
+ * deaths, retraced exactly against the vc211 mapping, map-id 5e65621f)
+ * all place a detached direct child of HtmlPreview's Column under the
+ * archive pager's `MeasuredPage.place`. In three of the five stacks the
+ * removal that detached the child is visible in the tail: a
+ * recomposition removed the AndroidView node
+ * (Recomposer.applyChanges → UiApplier.remove → LayoutNode.detach →
+ * AndroidComposeView.removeAndroidView), and because the WebView held
+ * View focus from the interaction (long-press selection, copy, link
+ * tap), `ViewGroup.removeViewInternal` called
+ * `View.rootViewRequestFocus`; the resulting Compose focus search
+ * synchronously force-remeasured an ancestor
+ * (TwoDimensionalFocusSearch → remeasureSync → forceRemeasure),
+ * running a nested measureAndLayout that placed the pager page from
+ * its STALE measured result — the page whose AndroidView child had
+ * just been detached. The other two stacks reach the same place
+ * through dispatchDraw's remeasureAndRelayoutIfNeeded loop after the
+ * same kind of restructure.
+ *
+ * Both preconditions are properties of the PAGER host shape, not of
+ * the WebView: (1) the pager retains a measured page whose placeables
+ * can be re-placed after a recomposition removed its content, and
+ * (2) the archive overlay additionally swaps a page's content by
+ * recomposition (its `page != pagerPosition` gate republishes
+ * LoadingState over the settled page) instead of letting the pager's
+ * own measure pass retire the page. The standalone Files route —
+ * HtmlPreview composed directly in a Box — has neither precondition
+ * and is phone-verified perfect for arrival, interaction and copy in
+ * vc211. So a settled in-archive HTML entry is composed the same way:
+ * directly in the overlay's Box, keyed by entry index, NEVER inside
+ * the overlay's HorizontalPager. No swipe behaviour is lost: the
+ * pager already refused user scroll on HTML entries
+ * (archivePagerUserScrollEnabled), and entry stepping stays on the
+ * overlay's header/side-arrow path (onPageSelected), which is not
+ * pager-composed. Non-HTML entries keep the pager exactly as before.
+ */
+object HtmlArchiveHostPolicy {
+    /** A settled in-archive HTML entry is composed inside the pager. */
+    const val HTML_COMPOSED_INSIDE_PAGER = false
+
+    /** A settled in-archive HTML entry is composed directly in the overlay Box. */
+    const val HTML_COMPOSED_DIRECTLY_IN_OVERLAY = true
+}
+
+/**
+ * vc212: the pure gate the archive overlay calls — true when the
+ * settled entry is an HTML text entry and must therefore be composed
+ * directly (see [HtmlArchiveHostPolicy]), false for every other entry
+ * type, which keeps the pager host.
+ */
+fun archiveHtmlComposedDirectly(isHtmlTextEntry: Boolean): Boolean =
+    isHtmlTextEntry && HtmlArchiveHostPolicy.HTML_COMPOSED_DIRECTLY_IN_OVERLAY &&
+        !HtmlArchiveHostPolicy.HTML_COMPOSED_INSIDE_PAGER
+
+/**
  * vc189 Note 21 (ghost-flicker): the checklist progress header ghost-flickers
  * between its pre-tick and post-tick states while scrolling — stale
  * compositor tiles inside the ONE live WebView, exposed because nothing

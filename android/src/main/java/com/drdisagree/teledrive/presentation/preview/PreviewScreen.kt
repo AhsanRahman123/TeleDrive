@@ -1509,11 +1509,20 @@ private fun ArchiveEntryPreviewOverlay(
             .distinctUntilChanged()
             .collect { page -> onPageSelected(page) }
     }
+    // vc212: a settled HTML entry is composed directly in the overlay
+    // Box below, not inside the pager (see the Box body) — while it is
+    // settled the pager is not composed at all, so the resync effect
+    // must not drive a pager that does not exist; when a non-HTML entry
+    // settles again the pager is recomposed and this effect (re-keyed
+    // on the flag) resyncs it to the published position as before.
+    val overlayHtmlDirect = archiveHtmlComposedDirectly(preview)
     // Keyed on the resync count as well as the position: a failed or refused step
     // never changes pagerPosition, so the count is what re-runs this effect and
     // scrolls the pager back to the published page after such a step.
-    LaunchedEffect(pagerPosition, pagerResyncCount) {
-        if (pagerState.currentPage != pagerPosition && !pagerState.isScrollInProgress) {
+    LaunchedEffect(pagerPosition, pagerResyncCount, overlayHtmlDirect) {
+        if (!overlayHtmlDirect &&
+            pagerState.currentPage != pagerPosition && !pagerState.isScrollInProgress
+        ) {
             pagerState.scrollToPage(pagerPosition)
         }
     }
@@ -1522,6 +1531,40 @@ private fun ArchiveEntryPreviewOverlay(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.surface)
     ) {
+        // vc212: smart-cast form of the overlayHtmlDirect gate (the
+        // gate function decides; this cast only recovers the Text
+        // fields for the composition below and is null exactly when
+        // the gate is false).
+        val directHtmlEntry = (preview as? ArchiveEntryPreview.Text)
+            ?.takeIf { it.isHtml && overlayHtmlDirect }
+        if (directHtmlEntry != null) {
+            // vc212: a settled HTML entry is composed DIRECTLY here —
+            // the standalone Files route's Box host shape, which is
+            // phone-verified for arrival, interaction and copy — and
+            // never inside the pager. The retraced vc211 in-archive
+            // interaction crashes (16:05–16:09, five LayoutNode-owner
+            // deaths) all place a detached child of HtmlPreview's
+            // Column under the pager's MeasuredPage.place, after a
+            // recomposition removed the FOCUSED WebView's AndroidView
+            // and the removal's focus relocation
+            // (rootViewRequestFocus → Compose focus search →
+            // remeasureSync) placed the pager's stale measured page.
+            // With no pager there is no MeasuredPage to re-place, and
+            // an entry switch removes the WebView by plain
+            // recomposition — the Files route's proven path. Keyed by
+            // entry exactly as the old in-pager branch was (vc188
+            // Note 14), so each document still gets a fresh WebView.
+            // No swipe is lost: the pager already refused user scroll
+            // on HTML entries, and stepping stays on the header /
+            // side-arrow onPageSelected path composed below.
+            key(directHtmlEntry.entryIndex) {
+                HtmlPreview(
+                    html = directHtmlEntry.text,
+                    truncated = directHtmlEntry.truncated,
+                    textScale = overlayTextScale
+                )
+            }
+        } else {
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 0,
@@ -1679,6 +1722,12 @@ private fun ArchiveEntryPreviewOverlay(
                     }
 
                     is ArchiveEntryPreview.Text -> if (preview.isHtml) {
+                        // vc212: unreachable for a settled entry — an HTML
+                        // entry is composed directly in the overlay Box
+                        // (see overlayHtmlDirect above) and the pager is
+                        // not composed at all. Kept so the pager's `when`
+                        // stays exhaustive over the same branch shape if
+                        // the host policy ever changes.
                         // The WebView scrolls itself; it must not sit inside the
                         // scrolling text column below.
                         // vc188 Note 14: keyed by entry, so each document gets
@@ -1770,6 +1819,7 @@ private fun ArchiveEntryPreviewOverlay(
                 }
             }
         }
+        } // vc212: else — non-HTML entries keep the pager host above.
         // vc208 NAV: in-viewer Previous/Next side arrows over the overlay
         // pager, stepping through the SAME onPageSelected path the header
         // < > pair and a settled swipe use (viewerStepTarget, linear, no

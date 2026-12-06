@@ -18,6 +18,17 @@ below), verified against the ZIP central directory CRC32 at fetch time.
 | `app_reinstall_tracker.html` | `NAVELLA/app_reinstall_tracker.html` | 2159 | 102,290 (99.9 KiB) | `e53bd403b784e4d41be6296d8f617c0b6c5beb454f2dc62db7df5262d732415d` |
 | `PoliticalScience4_Ka.html` | `NAVELLA/PoliticalScience4_Ka.html` | 2151 | 117,461 (114.7 KiB) | `16292db9a716d95eb5160cf92aeca77996204eec34197ba5feb34ef83eb4218e` |
 
+## vc212 addition — `bookmarks_links.html` (CONSTRUCTED, not a field file)
+
+Pranto's real Bookmarks file (`Bookmarks_2026-10-2….html`, seen in his
+vc211 screen recording at pager 7/111) was not fetched for vc212; this
+asset is a faithful construction of its shape for the interaction
+repro: 300 `<a href="https://exampleN.org/bookmark-N">` links with
+short link texts and minimal plain text (one marker paragraph), 27,522
+bytes. It stands in for the links-heavy page in
+`HtmlPreviewArchiveInteractionTest` (long-press/copy on plain text vs
+anchor text). Do not mistake it for field bytes.
+
 Originals also kept at
 `~/workspace/goals/teledrive-feature-build-on-clean-official-source/hidden_files/vc211-html-repro/`
 (`in-zip_*` and `standalone_*` copies). Do not edit the assets: the repro

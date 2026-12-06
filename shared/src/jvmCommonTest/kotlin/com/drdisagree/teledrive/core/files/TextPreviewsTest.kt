@@ -267,6 +267,23 @@ class TextPreviewsTest {
         assertTrue(second.needsLoad("<html>shared-text</html>"))
     }
 
+    // ---- vc212: in-archive HTML host — composed directly, never inside the pager ----
+
+    @Test
+    fun htmlArchiveHostPolicyComposesHtmlDirectlyNotInPager() {
+        // The retraced vc211 in-archive interaction crashes need the
+        // pager's stale MeasuredPage.place; the policy removes the
+        // pager from the HTML host shape entirely.
+        assertFalse(HtmlArchiveHostPolicy.HTML_COMPOSED_INSIDE_PAGER)
+        assertTrue(HtmlArchiveHostPolicy.HTML_COMPOSED_DIRECTLY_IN_OVERLAY)
+    }
+
+    @Test
+    fun archiveHtmlComposedDirectlyOnlyForHtmlTextEntries() {
+        assertTrue(archiveHtmlComposedDirectly(isHtmlTextEntry = true))
+        assertFalse(archiveHtmlComposedDirectly(isHtmlTextEntry = false))
+    }
+
     // ---- vc209 item 6b: selection contract — long-press reaches the WebView unconsumed ----
 
     @Test
