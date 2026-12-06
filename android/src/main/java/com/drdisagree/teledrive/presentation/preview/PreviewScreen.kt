@@ -133,6 +133,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.widget.Toast
 import androidx.media3.common.util.UnstableApi
 import com.drdisagree.teledrive.core.files.MimeTypes
+import com.drdisagree.teledrive.core.files.TextArrowInsetPolicy
 import com.drdisagree.teledrive.core.media.PipController
 import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
 import com.drdisagree.teledrive.domain.model.DriveFile
@@ -1274,7 +1275,7 @@ private fun PreviewPage(
                     .verticalScroll(rememberScrollState())
                     .then(textPinch.input)
                     .then(textPinch.transform)
-                    .padding(previewContentPadding())
+                    .padding(previewTextContentPadding())
             ) {
                 SavedLink(
                     textScale = textScale,
@@ -1295,7 +1296,7 @@ private fun PreviewPage(
                 truncated = content.truncated,
                 textScale = textScale,
                 pinch = textPinch,
-                contentPadding = previewContentPadding(),
+                contentPadding = previewTextContentPadding(),
                 onOpenUrl = { url -> openUrl(largeLinkContext, url) }
             )
         } else Column(
@@ -1304,7 +1305,7 @@ private fun PreviewPage(
                 .verticalScroll(rememberScrollState())
                 .then(textPinch.input)
                 .then(textPinch.transform)
-                .padding(previewContentPadding())
+                .padding(previewTextContentPadding())
         ) {
             val linkContext = LocalContext.current
             // vc212 (vc211 Note 3): the small-document selection
@@ -1793,7 +1794,7 @@ private fun ArchiveEntryPreviewOverlay(
                                 truncated = preview.truncated,
                                 textScale = overlayTextScale,
                                 pinch = entryPinch,
-                                contentPadding = previewContentPadding(),
+                                contentPadding = previewTextContentPadding(),
                                 onOpenUrl = { url -> openUrl(largeOverlayContext, url) },
                                 // The overlay's small path renders plain
                                 // text with a bare Text (no link annotation);
@@ -1807,7 +1808,7 @@ private fun ArchiveEntryPreviewOverlay(
                             .verticalScroll(rememberScrollState())
                             .then(entryPinch.input)
                             .then(entryPinch.transform)
-                            .padding(previewContentPadding())
+                            .padding(previewTextContentPadding())
                     ) {
                         val overlayContext = LocalContext.current
                         // vc212: in-archive small documents get the
@@ -1815,6 +1816,14 @@ private fun ArchiveEntryPreviewOverlay(
                         // copy OUT of an archive document is Pranto's
                         // study workflow (editing inside the archive is
                         // impossible and accepted).
+                        // vc214 (item 1): plain text here now goes
+                        // through LinkedText, exactly like the Files
+                        // route — before this it was a bare Text, so
+                        // in-archive TXT links were not tappable at
+                        // all and the two routes behaved differently;
+                        // both now carry styled-span links with the
+                        // observe-only tap observer, and selection is
+                        // the SelectionContainer's everywhere.
                         SelectionContainer {
                             Column {
                                 if (preview.isMarkdown) {
@@ -1824,12 +1833,14 @@ private fun ArchiveEntryPreviewOverlay(
                                         onOpenUrl = { url -> openUrl(overlayContext, url) }
                                     )
                                 } else {
-                                    Text(
+                                    LinkedText(
                                         text = preview.text,
                                         style = MaterialTheme.typography.bodySmall
                                             .copy(fontFamily = FontFamily.Monospace)
                                             .copy(color = MaterialTheme.colorScheme.onSurface)
-                                            .scaledBy(overlayTextScale)
+                                            .scaledBy(overlayTextScale),
+                                        linkColor = MaterialTheme.colorScheme.primary,
+                                        onOpenUrl = { url -> openUrl(overlayContext, url) }
                                     )
                                 }
                                 if (preview.truncated) {
@@ -2052,6 +2063,25 @@ private fun previewContentPadding(): PaddingValues =
     WindowInsets.systemBars
         .asPaddingValues()
         .add(horizontal = space.lg, top = PreviewTopBarHeight + space.sm, bottom = space.lg)
+
+/**
+ * vc214 (item 5): the TEXT routes' padding — [previewContentPadding]
+ * plus the ViewerSideArrows band ([TextArrowInsetPolicy], 48dp) on
+ * each side, so text lines never run beneath the ‹ › arrows (Pranto's
+ * 110%-zoom screenshots showed the circles covering line starts/ends).
+ * The inset is permanent for text routes — it does not follow chrome
+ * visibility, so showing/hiding the arrows never reflows the text.
+ * The arrows themselves are untouched (size, hitbox, show/hide).
+ */
+@Composable
+private fun previewTextContentPadding(): PaddingValues =
+    WindowInsets.systemBars
+        .asPaddingValues()
+        .add(
+            horizontal = space.lg + TextArrowInsetPolicy.textInsetDp().dp,
+            top = PreviewTopBarHeight + space.sm,
+            bottom = space.lg
+        )
 
 @Composable
 private fun ArchiveList(
