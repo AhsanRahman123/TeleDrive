@@ -85,6 +85,8 @@ import com.drdisagree.teledrive.resources.preview_pdf_engine
 import com.drdisagree.teledrive.resources.preview_pdf_engine_builtin
 import com.drdisagree.teledrive.resources.preview_pdf_engine_pdfium
 import com.drdisagree.teledrive.resources.preview_pdf_select_text
+import com.drdisagree.teledrive.resources.preview_pdf_no_text_builtin_engine
+import com.drdisagree.teledrive.resources.preview_pdf_no_text_on_page
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -511,8 +513,27 @@ fun PdfPreview(
             // could still be inside page.render — the PDF->TXT
             // switch crash.
             session?.closeDrained {
-                pageCache.clear()
-                releaseAllTileStates()
+                // vc219: this clear runs ASYNCHRONOUSLY, after the
+                // render mutex drains — and an engine switch (or an
+                // open Retry) installs the successor session BEFORE
+                // the drain on a slow device, whose fresh renders
+                // then publish into these same caches. Clearing
+                // unconditionally wiped the NEW session's pages and
+                // tile states seconds after the switch, leaving the
+                // zoom on the blurry base render with no pass left
+                // to re-render it. The clear now runs only when no
+                // successor has taken over (sessionState is null, or
+                // still this session); a successor's own teardown
+                // clears when IT closes, and its stale entries are
+                // unreachable meanwhile (engine-keyed base cache,
+                // token-keyed tile passes).
+                val successor = sessionState.value
+                if (successor == null || successor === session) {
+                    pageCache.clear()
+                    releaseAllTileStates()
+                } else {
+                    PdfViewerLog.drainedClearSkipped(session.engine)
+                }
             }
             sessionState.value = null
         }
@@ -671,8 +692,23 @@ fun PdfPreview(
     // (the sync fill), and on a motion-ended pass they publish in
     // one burst when the fill completes; margin/overscan work
     // follows. Motion passes publish per tile exactly as vc208.
+    // vc219 ROOT-CAUSE FIX (report 135): this effect is keyed by
+    // (path, session) — NOT path alone. The pass body captures the
+    // enclosing `session` val and renders/publishes through it
+    // (every run checks session.closed, every publish is gated on
+    // it). Keyed by path alone, the effect NEVER restarted on an
+    // engine switch or an open Retry: it kept the FIRST session
+    // forever, that session was closed by the switch's drained
+    // teardown, and from then on every tile run early-returned and
+    // every publish was gated off — silently (the catch below
+    // swallowed, nothing logged). The zoom stayed on the blurry
+    // base render for the rest of the viewing, under BOTH engine
+    // labels, exactly Pranto's vc218 recording (he had already
+    // switched engines before the recording started). Keying by
+    // session restarts the orchestrator against the live session
+    // on every open, switch and retry.
     var renderGeneration by remember(path) { mutableIntStateOf(0) }
-    LaunchedEffect(path) {
+    LaunchedEffect(path, session) {
         var lastOffsetY = offset.y
         snapshotFlow { Triple(scale, offset, gestureActive) to settled }
             .collectLatest { (triple, _) ->
@@ -893,6 +929,12 @@ fun PdfPreview(
                         if (next !== current) {
                             tileStates = tileStatesRef.value +
                                 (pending.pageIndex to next)
+                            if (next.isComplete) {
+                                PdfViewerLog.tilePassCompleted(
+                                    session.engine, pending.pageIndex,
+                                    next.token.bucketTenths
+                                )
+                            }
                         } else {
                             // Duplicate index: never published,
                             // safe to recycle.
@@ -953,6 +995,16 @@ fun PdfPreview(
                         if (next !== current) {
                             tileStates = tileStatesRef.value +
                                 (pageIndex to next)
+                            // vc219: the zoom-sharpness proof line —
+                            // a completed pass is what turns a zoomed
+                            // page sharp; logging it makes a dead tile
+                            // pipeline visible in any future field log.
+                            if (next.isComplete) {
+                                PdfViewerLog.tilePassCompleted(
+                                    session.engine, pageIndex,
+                                    next.token.bucketTenths
+                                )
+                            }
                         } else {
                             fresh.forEach { it.tile.bitmap.recycle() }
                         }
@@ -1018,7 +1070,15 @@ fun PdfPreview(
                                         if (t is CancellationException) throw t
                                         // A failed page render keeps whatever
                                         // the page already shows; a later pass
-                                        // retries the missing tiles.
+                                        // retries the missing tiles. vc219:
+                                        // the failure is LOGGED now — this
+                                        // swallow is one of the places the
+                                        // vc218 defect hid (a tile render
+                                        // dying on device left no trace
+                                        // anywhere, in-app or in the log).
+                                        PdfViewerLog.tileRenderFailed(
+                                            session.engine, first.pageIndex, t
+                                        )
                                     }
                                 }
                             }
@@ -1426,7 +1486,12 @@ private fun PdfPage(
     // not been evicted) skips the mutex render entirely — this is what
     // makes scroll-back warm. A miss renders as before and is then cached.
     // vc189 Note 11: the base render lives under the bucket-0 key.
-    val baseKey = PdfPageKey(pageIndex, bucketTenths = 0)
+    // vc219: the key also carries the SESSION's engine (see
+    // PdfPageKey.engineKey) — a cache hit must never serve one
+    // engine's render (or its text segments) as another engine's.
+    val baseKey = PdfPageKey(
+        pageIndex, bucketTenths = 0, engineKey = session.engine.ordinal
+    )
     // vc191 Note 9: while this page is composed its base render is on
     // screen (or one recomposition away), so its key stays pinned —
     // the base cache can never recycle it from under the Image below.
@@ -1472,6 +1537,13 @@ private fun PdfPage(
                                 }
                             } catch (t: Throwable) {
                                 if (t is CancellationException) throw t
+                                // vc219: logged, not just swallowed —
+                                // a base render dying on device (the
+                                // page then sits on the loading state)
+                                // must leave a trace in the app log.
+                                PdfViewerLog.baseRenderFailed(
+                                    session.engine, pageIndex, t
+                                )
                                 null
                             }
                         }
@@ -1637,6 +1709,40 @@ private fun PdfPage(
                         }
                     }
                 }
+            }
+        }
+        // vc219: selection mode on a page with NO segments used to
+        // show literally nothing — indistinguishable from a broken
+        // feature (Pranto's vc218 verdict: "select text is also a
+        // useless feature. None of them works."). The page now says
+        // why, in selection mode only: a page whose document has no
+        // text layer (a scanned book) says so plainly, and under
+        // the Built-in engine below API 35 — where the framework
+        // exposes no text at all — the pill names the working
+        // alternative (PDFium reads text at every API level).
+        if (textSelectionEnabled && page != null && !pdfPageHasText(page.textSegments)) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(16.dp),
+                shadowElevation = 3.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp, start = 16.dp, end = 16.dp)
+            ) {
+                Text(
+                    text = stringResource(
+                        if (session.engine == PdfEngine.BUILTIN &&
+                            Build.VERSION.SDK_INT <
+                            Build.VERSION_CODES.VANILLA_ICE_CREAM
+                        ) {
+                            Res.string.preview_pdf_no_text_builtin_engine
+                        } else {
+                            Res.string.preview_pdf_no_text_on_page
+                        }
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
             }
         }
     }
