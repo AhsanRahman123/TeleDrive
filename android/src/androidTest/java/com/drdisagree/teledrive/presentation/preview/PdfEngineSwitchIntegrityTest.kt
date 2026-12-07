@@ -12,9 +12,8 @@ import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performClick
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -72,12 +71,17 @@ import org.koin.core.context.GlobalContext
  *     the field scenario in one composition: open on Built-in,
  *     zoom, switch to PDFium mid-viewing, and WITHOUT any further
  *     gesture a tile pass must complete through the NEW session
- *     (the vc219 root-cause regression), and Select text must then
+ *     (the vc219 root-cause regression), and selection must then
  *     show the PDFium text layer (the active engine proven by its
  *     extraction, not its label). Then switch BACK to Built-in:
  *     a tile pass must complete again and the selection overlay
  *     must honestly disappear (with the explanatory pill in its
  *     place).
+ *
+ *     vc220: selection is AUTOMATIC — there is no Select-text
+ *     toggle to tap any more. The selection legs below drive a
+ *     long-press (and small drag) directly on the page, which is
+ *     the only way selection (or the no-text pill) surfaces now.
  *
  *     The tile-pass proof is the viewer's own render-path marker:
  *     the test installs a recording [SafeLog] sink and waits for
@@ -101,8 +105,6 @@ class PdfEngineSwitchIntegrityTest {
     companion object {
         private const val EXCERPT_NAME = "pdfium-book-excerpt.pdf"
         private const val SMOKE_BOOK_NAME = "smoke-book.pdf"
-        private const val SELECT_LABEL = "Select text"
-        private const val DONE_LABEL = "Done"
 
         @JvmStatic
         @AfterClass
@@ -187,6 +189,36 @@ class PdfEngineSwitchIntegrityTest {
                 "PdfSwitchIntegrity[$label] page nodes never disappeared " +
                     "within ${timeoutMs}ms (recorded): ${e.message}"
             )
+        }
+        composeRule.waitForIdle()
+    }
+
+    /**
+     * vc220: a long-press (held past the long-press timeout) with a
+     * small drag, centred on the root — the gesture that surfaces
+     * selection on a text page and the no-text pill on a page
+     * without extractable text, now that there is no mode toggle.
+     */
+    private fun longPressAndSmallDragOnPage() {
+        composeRule.onRoot().performTouchInput {
+            down(center)
+            advanceEventTime(700)
+            moveTo(center + Offset(40f, 0f))
+            advanceEventTime(100)
+            up()
+        }
+        composeRule.waitForIdle()
+    }
+
+    /** Wait for the no-text pill (its Built-in variant) to appear. */
+    private fun waitForBuiltinPill(timeoutMs: Long = 20_000) {
+        try {
+            composeRule.waitUntil(timeoutMillis = timeoutMs) {
+                composeRule.onAllNodesWithText("Built-in engine", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (e: Throwable) {
+            fail("the Built-in no-text pill never appeared: ${e.message}")
         }
         composeRule.waitForIdle()
     }
@@ -466,23 +498,15 @@ class PdfEngineSwitchIntegrityTest {
         )
 
         // Selection under Built-in at API 31: NO overlay (the honest
-        // ceiling) and the explanatory pill IS shown — never the
-        // vc218 silent nothing.
-        composeRule.onNodeWithText(SELECT_LABEL).performClick()
-        composeRule.waitForIdle()
-        Thread.sleep(1_000)
-        composeRule.waitForIdle()
+        // ceiling) and a long-press summons the explanatory pill —
+        // never the vc218 silent nothing. vc220: no toggle tap; the
+        // long-press alone must do it.
+        longPressAndSmallDragOnPage()
         composeRule.onAllNodesWithText("SMOKE", substring = true)
             .assertCountEquals(0)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            assertTrue(
-                "[d] the Built-in no-text pill must be shown in selection mode",
-                composeRule.onAllNodesWithText("Built-in engine", substring = true)
-                    .fetchSemanticsNodes().isNotEmpty()
-            )
+            waitForBuiltinPill()
         }
-        composeRule.onNodeWithText(DONE_LABEL).performClick()
-        composeRule.waitForIdle()
 
         // THE SWITCH — mid-viewing, still zoomed, no further gesture.
         // On the defective code the tile orchestrator keeps the
@@ -500,9 +524,11 @@ class PdfEngineSwitchIntegrityTest {
         )
 
         // The active engine proven by its EXTRACTION, not its label:
-        // Select text now surfaces the PDFium text layer on screen.
-        composeRule.onNodeWithText(SELECT_LABEL).performClick()
-        composeRule.waitForIdle()
+        // a long-press on the page now surfaces the PDFium text
+        // layer on screen (vc220: no toggle — the overlay is live
+        // whenever the page carries text, and the long-press is
+        // what the reader actually does to select it).
+        longPressAndSmallDragOnPage()
         try {
             composeRule.waitUntil(timeoutMillis = 20_000) {
                 composeRule.onAllNodesWithText("SMOKE", substring = true)
@@ -510,14 +536,12 @@ class PdfEngineSwitchIntegrityTest {
             }
         } catch (e: Throwable) {
             fail(
-                "[d] after switching to PDFIUM, Select text must show the " +
-                    "PDFium text layer ('SMOKE…' overlay) on the text fixture: " +
-                    "${e.message}"
+                "[d] after switching to PDFIUM, a long-press must surface " +
+                    "the PDFium text layer ('SMOKE…' overlay) on the text " +
+                    "fixture: ${e.message}"
             )
         }
         println("PdfSwitchIntegrity[d] PDFIUM selection overlay present after switch")
-        composeRule.onNodeWithText(DONE_LABEL).performClick()
-        composeRule.waitForIdle()
 
         // Switch BACK: a tile pass must complete again under
         // Built-in, and the selection overlay must honestly
@@ -532,21 +556,12 @@ class PdfEngineSwitchIntegrityTest {
             "PdfSwitchIntegrity[d] BUILTIN-after-switch-back sharpness(recorded)=" +
                 laplacianVariance(captureRoot())
         )
-        composeRule.onNodeWithText(SELECT_LABEL).performClick()
-        composeRule.waitForIdle()
-        Thread.sleep(1_000)
-        composeRule.waitForIdle()
+        longPressAndSmallDragOnPage()
         composeRule.onAllNodesWithText("SMOKE", substring = true)
             .assertCountEquals(0)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            assertTrue(
-                "[d] the Built-in no-text pill must be shown in selection mode",
-                composeRule.onAllNodesWithText("Built-in engine", substring = true)
-                    .fetchSemanticsNodes().isNotEmpty()
-            )
+            waitForBuiltinPill()
         }
-        composeRule.onNodeWithText(DONE_LABEL).performClick()
-        composeRule.waitForIdle()
         println("PdfSwitchIntegrity[d] both directions verified")
     }
 }
