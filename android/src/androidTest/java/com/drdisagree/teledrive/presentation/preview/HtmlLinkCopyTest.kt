@@ -277,16 +277,13 @@ class HtmlLinkCopyTest {
         val webView = findWebView() ?: error("no WebView in the hierarchy")
         var viewWidth = 0
         var screenWidth = 0
+        var density = 1f
         composeRule.activityRule.scenario.onActivity { activity ->
             viewWidth = webView.width
             screenWidth = activity.resources.displayMetrics.widthPixels
+            density = activity.resources.displayMetrics.density
         }
-        val insetPx = (TextArrowInsetPolicy.textInsetDp() *
-            composeRule.activityRule.scenario.let {
-                var density = 1f
-                it.onActivity { activity -> density = activity.resources.displayMetrics.density }
-                density
-            }).toInt()
+        val insetPx = (TextArrowInsetPolicy.textInsetDp() * density).toInt()
         assertTrue(
             "inset host: WebView width $viewWidth must be the screen width $screenWidth " +
                 "minus both arrow bands (${2 * insetPx}px), within tolerance",
