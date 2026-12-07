@@ -296,6 +296,8 @@ jobs:
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.AltPlayerStylesSmokeTest
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.Vc218VerifyTest
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfEngineSwitchIntegrityTest
+            mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/pdf-switch-integrity" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/pdf-switch-integrity/results.xml" || true
+            cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*PdfEngineSwitchIntegrityTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/pdf-switch-integrity/" || true
 
       - name: Upload smoke evidence
         if: always()
