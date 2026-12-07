@@ -54,6 +54,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
@@ -155,6 +156,7 @@ import com.drdisagree.teledrive.presentation.common.scaledBy
 import com.drdisagree.teledrive.presentation.common.soleUrlOf
 import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.presentation.components.ArchiveEntryInfoSheet
+import com.drdisagree.teledrive.presentation.components.DOWNLOADED_CONTENT_DESCRIPTION
 import com.drdisagree.teledrive.presentation.components.ConfirmDialog
 import com.drdisagree.teledrive.presentation.files.FolderPickerHost
 import com.drdisagree.teledrive.presentation.components.EmptyState
@@ -637,12 +639,29 @@ fun PreviewScreen(
                 TopAppBar(
                     title = {
                         Column {
-                            Text(
-                                currentFile.name,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.titleMedium
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    currentFile.name,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                // vc222: the same downloaded-presence marker
+                                // as the thumbnail badge, beside the pager's
+                                // file name — presence is hasLocalCopy only.
+                                if (currentFile.hasLocalCopy) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DownloadDone,
+                                        contentDescription = DOWNLOADED_CONTENT_DESCRIPTION,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                             Text(
                                 "$previewFolderName · ${pagerState.currentPage + 1}/${state.files.size}",
                                 maxLines = 1,
