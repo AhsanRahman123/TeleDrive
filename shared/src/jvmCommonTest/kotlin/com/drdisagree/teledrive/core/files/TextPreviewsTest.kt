@@ -340,11 +340,27 @@ class TextPreviewsTest {
     }
 
     @Test
+    fun htmlAnchorSelectionScriptKeysIdentityToHitHrefAndDisambiguatesDuplicatesByPoint() {
+        // vc219 (item C): the hit test's href is the pressed link's
+        // identity — the point anchor is accepted only when its href
+        // EQUALS it, and duplicate-href candidates are resolved by
+        // nearest bounding-rect centre to the press point, never by
+        // first-in-document order (the vc214 `.find(...)` fallback
+        // highlighted an earlier twin of the pressed link).
+        val script = htmlAnchorSelectionScript(120.5f, 340f, "https://example.org/a?b=1")
+        assertTrue(script.contains("pa.href==='https://example.org/a?b=1'"))
+        assertTrue(script.contains(".filter(l=>l.href==='https://example.org/a?b=1')"))
+        assertTrue(script.contains("getBoundingClientRect()"))
+        assertTrue(script.contains("if(d<bd){bd=d;a=l;}"))
+        assertFalse(script.contains(".find(l=>l.href==="))
+    }
+
+    @Test
     fun htmlAnchorSelectionScriptEscapesHrefAndToleratesNull() {
         val script = htmlAnchorSelectionScript(-1f, -1f, "https://x.org/it's\\a")
         assertTrue(script.contains("l.href==='https://x.org/it\\'s\\\\a'"))
         val noHref = htmlAnchorSelectionScript(1f, 2f, null)
-        assertTrue(noHref.contains("&&null!==null"))
+        assertTrue(noHref.contains("null===null"))
         assertTrue(noHref.contains("document.elementFromPoint(1.0,2.0)"))
     }
 

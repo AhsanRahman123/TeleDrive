@@ -499,26 +499,64 @@ private fun jsSingleQuoted(value: String): String = buildString(value.length + 8
 
 /**
  * vc214: the script [HtmlSelectionPolicy.ANCHOR_LONG_PRESS_SELECTS_LINK_TEXT]
- * runs when a long-press lands on an anchor. It locates the pressed
- * anchor — primarily by hit-testing the recorded press point
- * ([cssX]/[cssY] are CSS pixels, the coordinate space
- * `document.elementFromPoint` takes), falling back to the anchor whose
- * resolved `href` equals [href] (the WebView hit test's extra data) —
- * and selects the anchor's CONTENTS with the DOM selection API, the
- * same selection a native long-press on plain text produces, so
- * Chromium's own selection UI (handles, floating toolbar with Copy)
- * takes over from there. Returns a diagnostic string; a page with no
- * matching anchor is a no-op (`'no-anchor'`).
+ * runs when a long-press lands on an anchor and selects the anchor's
+ * CONTENTS with the DOM selection API, the same selection a native
+ * long-press on plain text produces, so Chromium's own selection UI
+ * (handles, floating toolbar with Copy) takes over from there.
+ * Returns a diagnostic string; a page with no matching anchor is a
+ * no-op (`'no-anchor'`).
+ *
+ * vc219 (item C) — WHICH anchor gets selected is reworked. The vc214
+ * script trusted the press point first (`elementFromPoint`) and fell
+ * back to the FIRST anchor in document order whose `href` equalled
+ * the hit test's extra. Field evidence on vc218 (Pranto's phone):
+ * "sometimes copying one link makes highlighted another" — the
+ * clipboard (copied from the WebView hit test's extra, the pressed
+ * link's resolved URL) was correct, but the highlight landed on a
+ * different link. Two divergence paths existed in that script:
+ *  1. The point path and the copy path are independent sources of
+ *     truth: any disagreement between the recorded DOWN point /
+ *     `elementFromPoint` and the WebView's own hit test (which uses
+ *     the finger's position when the long-press fires, after any
+ *     roll/drift, and its own content transform — on vc218's broken
+ *     inset layout the page sat horizontally offset/clipped, which
+ *     widened exactly this gap) selects a neighbour of the pressed
+ *     link while the clipboard gets the pressed link's URL.
+ *  2. The fallback's `.find(...)` returns the first-in-document
+ *     anchor with the pressed href. Bookmark pages — the field case —
+ *     are dense with DUPLICATE hrefs (the same profile/page linked
+ *     two or three times in a row), so the fallback highlights an
+ *     earlier twin of the pressed link.
+ * The vc219 script therefore makes the hit test's [href] the IDENTITY
+ * of the pressed link (the same value the clipboard receives — the
+ * highlight and the copy can no longer name different URLs):
+ * the anchor under the press point is used only when its resolved
+ * href EQUALS [href]; otherwise the candidates are exactly the
+ * anchors whose href equals [href], and the press point only
+ * DISAMBIGUATES among those duplicates — the candidate whose
+ * bounding-rect centre is nearest the point wins (the pressed twin,
+ * not the first twin). With a null [href] (no hit-test extra) the
+ * point's anchor is used as in vc214. [cssX]/[cssY] are CSS pixels,
+ * the coordinate space `document.elementFromPoint` and
+ * `getBoundingClientRect` share.
  */
 fun htmlAnchorSelectionScript(cssX: Float, cssY: Float, href: String?): String {
     val hrefLiteral = href?.let { "'${jsSingleQuoted(it)}'" } ?: "null"
     return "(()=>{" +
         "let a=null;" +
         "const el=document.elementFromPoint($cssX,$cssY);" +
-        "if(el&&el.closest)a=el.closest('a');" +
+        "const pa=(el&&el.closest)?el.closest('a'):null;" +
+        "if(pa&&($hrefLiteral===null||pa.href===$hrefLiteral))a=pa;" +
         "if(!a&&$hrefLiteral!==null){" +
-        "a=[...document.querySelectorAll('a')].find(l=>l.href===$hrefLiteral)||null;" +
+        "const cands=[...document.querySelectorAll('a')].filter(l=>l.href===$hrefLiteral);" +
+        "let bd=Infinity;" +
+        "for(const l of cands){" +
+        "const r=l.getBoundingClientRect();" +
+        "const dx=r.left+r.width/2-$cssX;const dy=r.top+r.height/2-$cssY;" +
+        "const d=dx*dx+dy*dy;if(d<bd){bd=d;a=l;}" +
         "}" +
+        "}" +
+        "if(!a)a=pa;" +
         "if(!a)return 'no-anchor';" +
         "const s=window.getSelection();s.removeAllRanges();" +
         "const r=document.createRange();r.selectNodeContents(a);s.addRange(r);" +

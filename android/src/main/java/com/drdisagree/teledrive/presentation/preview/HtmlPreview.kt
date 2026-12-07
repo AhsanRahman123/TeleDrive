@@ -190,6 +190,17 @@ import java.io.ByteArrayInputStream
  * non-anchor presses still return false, taps still route through
  * vc209 link routing, and the load/update/teardown logic is
  * byte-identical to vc212.
+ *
+ * vc219 (items B+C, selection layer only): the vc218 call-site inset
+ * is removed in PreviewScreen (item B — full-width vc217 geometry
+ * restored; nothing changes in this file for it). For item C
+ * ("sometimes copying one link makes highlighted another"), the
+ * scoped listener now also records ACTION_MOVE points (the hit test
+ * reads the finger's resting position, not its DOWN position), and
+ * [htmlAnchorSelectionScript] treats the hit test's extra as the
+ * pressed link's identity — the same value the clipboard receives —
+ * using the press point only to disambiguate duplicate-href anchors.
+ * Load/update/teardown logic remains byte-identical to vc212.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -319,7 +330,20 @@ fun HtmlPreview(
                         var lastPressViewX = -1f
                         var lastPressViewY = -1f
                         setOnTouchListener { _, event ->
-                            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                            // vc219 (item C): record the finger's
+                            // position on MOVE as well as DOWN. The
+                            // WebView's own hit test (whose extra the
+                            // clipboard copies) is taken where the
+                            // finger rests when the long-press fires;
+                            // a DOWN-only record let a small finger
+                            // roll between DOWN and the long-press
+                            // timeout point the DOM selection script
+                            // at a neighbouring link in dense lists.
+                            // Still records only, returns false for
+                            // every event — nothing is intercepted.
+                            if (event.actionMasked == MotionEvent.ACTION_DOWN ||
+                                event.actionMasked == MotionEvent.ACTION_MOVE
+                            ) {
                                 lastPressViewX = event.x
                                 lastPressViewY = event.y
                             }
