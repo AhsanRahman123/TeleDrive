@@ -11,7 +11,6 @@ import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
@@ -20,10 +19,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.drdisagree.teledrive.core.files.TextArrowInsetPolicy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -62,13 +59,18 @@ import org.junit.runner.RunWith
  *      routing (an https tap's external hand-off is that same
  *      byte-identical routing code and is not re-proven here).
  *
- * ITEM E — SIDE-ARROW INSET. The second test composes [HtmlPreview]
- * with the exact horizontal inset modifier the PreviewScreen HTML
- * route now applies (TextArrowInsetPolicy band) and pins that the
- * WebView really is narrowed by the band on both sides, the page
- * still renders its content, and the item-D long-press copy still
- * works inside the inset container (gesture coordinates are read
- * from the view's real on-screen location).
+ * ITEM E — SIDE-ARROW INSET (vc219: REMOVED). vc218's second test
+ * composed [HtmlPreview] with the inset modifier and pinned the
+ * narrowing. Pranto's vc218 phone test proved the inset breaks real
+ * pages (clipped/squeezed/crushed layouts — see report 134), and
+ * vc219 item B removed it from both production routes at his order.
+ * The second test now pins the restored vc217 geometry in this
+ * full-width host: the WebView spans the host's full width (no arrow
+ * band subtracted), the page renders, and the item-D long-press copy
+ * still works (gesture coordinates are read from the view's real
+ * on-screen location). The production call-site shape is pinned by
+ * HtmlNoArrowInsetRouteTest (unit) and the multi-zoom layout/link
+ * identity coverage is HtmlLayoutAndLinkIdentityTest.
  *
  * HONEST LIMIT: the CI emulator's WebView build is not Pranto's
  * phone build. These tests prove the app-side mechanism (listener →
@@ -82,8 +84,6 @@ class HtmlLinkCopyTest {
 
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
-
-    private var insetHost by mutableStateOf(false)
 
     /** Bumping this disposes and recreates the WebView (fresh page,
      *  no leftover selection state) inside the single setContent the
@@ -106,16 +106,7 @@ class HtmlLinkCopyTest {
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (pageShown) {
                         key(pageKey) {
-                            if (insetHost) {
-                                HtmlPreview(
-                                    html = PAGE,
-                                    modifier = Modifier.padding(
-                                        horizontal = TextArrowInsetPolicy.textInsetDp().dp
-                                    )
-                                )
-                            } else {
-                                HtmlPreview(html = PAGE)
-                            }
+                            HtmlPreview(html = PAGE)
                         }
                     } else {
                         Text("placeholder")
@@ -190,7 +181,7 @@ class HtmlLinkCopyTest {
     }
 
     /** Centre of [cssSelector] in raw screen pixels, via the view's
-     *  real on-screen location — correct under the item-E inset too. */
+     *  real on-screen location. */
     private fun elementScreenCentre(cssSelector: String): Pair<Float, Float> {
         val webView = findWebView() ?: error("no WebView in the hierarchy")
         eval(
@@ -266,7 +257,6 @@ class HtmlLinkCopyTest {
     @Test
     fun anchorLongPressCopiesHrefDirectly_plainLongPressDoesNot_tapStaysInside() {
         Runtime.getRuntime().exec("logcat -c").waitFor()
-        insetHost = false
         setPage()
 
         // (a) ANCHOR long-press → clipboard holds the HREF, with no
@@ -365,35 +355,35 @@ class HtmlLinkCopyTest {
     }
 
     @Test
-    fun insetHost_webViewIsNarrowedByArrowBand_pageRendersAndLinkCopyStillWorks() {
-        insetHost = true
+    fun fullWidthHost_webViewSpansFullWidth_pageRendersAndLinkCopyStillWorks() {
+        // vc219 (item B): the production geometry after the inset's
+        // removal — the WebView takes the host's FULL width. (On the
+        // vc218 inset host this assertion fails by exactly the two
+        // arrow bands, 2 × 52 dp; see report 134.)
         setPage()
 
         val webView = findWebView() ?: error("no WebView in the hierarchy")
         var viewWidth = 0
         var screenWidth = 0
-        var density = 1f
         composeRule.activityRule.scenario.onActivity { activity ->
             viewWidth = webView.width
             screenWidth = activity.resources.displayMetrics.widthPixels
-            density = activity.resources.displayMetrics.density
         }
-        val insetPx = (TextArrowInsetPolicy.textInsetDp() * density).toInt()
         assertTrue(
-            "inset host: WebView width $viewWidth must be the screen width $screenWidth " +
-                "minus both arrow bands (${2 * insetPx}px), within tolerance",
-            viewWidth in (screenWidth - 2 * insetPx - 4)..(screenWidth - 2 * insetPx + 4)
+            "full-width host: WebView width $viewWidth must span the full " +
+                "screen width $screenWidth (within tolerance)",
+            viewWidth in (screenWidth - 4)..(screenWidth + 4)
         )
-        // The page still renders inside the narrowed viewport.
+        // The page still renders at full width.
         assertTrue(
-            "inset host: page content must render",
+            "full-width host: page content must render",
             eval("document.body ? document.body.innerText : ''").contains("Vc218LinkText")
         )
-        // Item D still works inside the inset container.
+        // Item D still works.
         setClipboard(SENTINEL)
         realLongPress("#link")
         assertEquals(
-            "inset host: anchor long-press must still copy the link URL",
+            "full-width host: anchor long-press must still copy the link URL",
             LINK_URL, clipboardText()
         )
     }
