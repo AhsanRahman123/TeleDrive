@@ -13,6 +13,8 @@ import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -22,14 +24,13 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color as UiColor
-import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -60,12 +61,17 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -73,7 +79,9 @@ import androidx.core.graphics.createBitmap
 import com.drdisagree.teledrive.presentation.components.ErrorState
 import com.drdisagree.teledrive.presentation.components.LoadingState
 import com.drdisagree.teledrive.resources.Res
+import com.drdisagree.teledrive.resources.common_select_all
 import com.drdisagree.teledrive.resources.preview_page_number
+import com.drdisagree.teledrive.resources.preview_pdf_copy
 import com.drdisagree.teledrive.resources.preview_pdf_open_failed
 import com.drdisagree.teledrive.resources.preview_pdf_no_text_builtin_engine
 import com.drdisagree.teledrive.resources.preview_pdf_no_text_on_page
@@ -389,6 +397,21 @@ fun PdfPreview(
             noTextNote = null
         }
     }
+    // vc221: the geometry-true selection layer's UI report (report
+    // 140): the page that owns the live selection reports its text
+    // and page-fraction anchors here; PdfPreview owns the Copy /
+    // Select-all toolbar and the transform handler's handle gate
+    // from it. Null = no selection on any page.
+    var selectionUi by remember(path) { mutableStateOf<PdfSelectionUi?>(null) }
+    val currentSelectionUi = rememberUpdatedState(selectionUi)
+    // vc221: bumped to make the owning page drop its selection —
+    // a new gesture anywhere else, a Copy, a Select all cycle.
+    var selectionClearEpoch by remember(path) { mutableIntStateOf(0) }
+    // vc221: bumped by the toolbar's Select all; only the page
+    // that owns the current selection reacts (it expands to its
+    // whole page text and re-reports).
+    var selectAllEpoch by remember(path) { mutableIntStateOf(0) }
+    val clipboard = LocalClipboardManager.current
     var viewport by remember(path) { mutableStateOf(IntSize.Zero) }
     val sessionState = remember(path) { mutableStateOf<PdfDocSession?>(null) }
     // vc213: the persisted engine choice (LocalPreviewScreen pattern:
@@ -1294,6 +1317,48 @@ fun PdfPreview(
                     )
                     flingJob?.cancel()
                     gestureActive = true
+                    // vc221 handle gate + dismiss (report 140,
+                    // defect 3): a selection is showing. A down ON
+                    // one of its handles makes THIS gesture
+                    // selection-owned from its first event — the
+                    // loop below drains it untouched and the
+                    // handle's own detector drives the drag (in
+                    // vc220 a handle drag was also a page pan: the
+                    // yield only covered gestures that BECAME
+                    // long-presses, and a handle drag never does).
+                    // A down anywhere else dismisses the selection
+                    // first, the way every reader behaves; the same
+                    // gesture may still go on to long-press a new
+                    // selection on its own page.
+                    var handleOwned = false
+                    val selAtDown = currentSelectionUi.value
+                    if (selAtDown != null) {
+                        val layAtDown = currentLayout.value
+                        if (layAtDown != null &&
+                            selAtDown.pageIndex in layAtDown.tops.indices
+                        ) {
+                            val handleRadiusPx = 36.dp.toPx()
+                            val startVp = pdfSelectionViewportPoint(
+                                selAtDown.startHandle.x,
+                                selAtDown.startHandle.y,
+                                selAtDown.pageIndex, layAtDown, scale, offset
+                            )
+                            val endVp = pdfSelectionViewportPoint(
+                                selAtDown.endHandle.x,
+                                selAtDown.endHandle.y,
+                                selAtDown.pageIndex, layAtDown, scale, offset
+                            )
+                            handleOwned =
+                                (firstDown.position - startVp).getDistance() <=
+                                    handleRadiusPx ||
+                                (firstDown.position - endVp).getDistance() <=
+                                    handleRadiusPx
+                        }
+                        if (!handleOwned) {
+                            selectionUi = null
+                            selectionClearEpoch++
+                        }
+                    }
                     // vc220 gesture-yield: a gesture that stays
                     // within touch slop until the long-press timeout
                     // becomes SELECTION-OWNED — from then on this
@@ -1312,7 +1377,9 @@ fun PdfPreview(
                     val downTimeMillis = firstDown.uptimeMillis
                     val downPosition = firstDown.position
                     var withinSlop = true
-                    var selectionOwned = false
+                    // vc221: starts true when the handle gate above
+                    // claimed this gesture for a handle drag.
+                    var selectionOwned = handleOwned
                     var prevPressedCount = 0
                     // vc201: steps are applied through the one-event
                     // holdback (PdfStepHoldback) — a step lands when
@@ -1331,8 +1398,14 @@ fun PdfPreview(
                                 velocityTracker.resetTracking()
                                 // vc220: a pointer-count change (a
                                 // pinch starting or ending) cancels
-                                // any selection yield.
-                                selectionOwned = false
+                                // any selection yield. vc221: the
+                                // 0 -> 1 "transition" is the gesture's
+                                // own first event, not a change — it
+                                // must not cancel a handle-gate claim
+                                // made at that very down.
+                                if (prevPressedCount != 0) {
+                                    selectionOwned = false
+                                }
                             } else if (selectionOwned) {
                                 // vc220: selection-owned gesture —
                                 // drain only: consume nothing, apply
@@ -1471,6 +1544,16 @@ fun PdfPreview(
                 onNoTextLongPress = {
                     noTextNote = pageIndex to System.currentTimeMillis()
                 },
+                selectionClearEpoch = selectionClearEpoch,
+                selectAllEpoch = selectAllEpoch,
+                scaleProvider = { scale },
+                onSelectionUi = { idx, ui ->
+                    if (ui != null) {
+                        selectionUi = ui
+                    } else if (selectionUi?.pageIndex == idx) {
+                        selectionUi = null
+                    }
+                },
                 onJumpToPage = { target ->
                     val lay = currentLayout.value
                     if (lay != null && target in lay.tops.indices) {
@@ -1509,6 +1592,139 @@ fun PdfPreview(
         }
     }
     }
+    // vc221: the selection toolbar (Copy / Select all) — a viewer-
+    // root child (unscaled, unlike the in-layer handles), anchored
+    // over the live selection's viewport bounds. Copy writes the
+    // range's own text and dismisses; Select all signals the
+    // owning page (see selectAllEpoch).
+    val selToolbar = selectionUi
+    val layToolbar = layout
+    if (selToolbar != null && layToolbar != null &&
+        selToolbar.pageIndex in layToolbar.tops.indices &&
+        viewport.width > 0 && viewport.height > 0
+    ) {
+        PdfSelectionToolbar(
+            selection = selToolbar,
+            layout = layToolbar,
+            scale = scale,
+            offset = offset,
+            viewport = viewport,
+            onCopy = {
+                clipboard.setText(AnnotatedString(selToolbar.text))
+                selectionUi = null
+                selectionClearEpoch++
+            },
+            onSelectAll = { selectAllEpoch++ }
+        )
+    }
+    }
+}
+
+/**
+ * vc221 — what a page's selection layer reports to the viewer: the
+ * selection's own text (what Copy puts on the clipboard), its
+ * handle anchors and its union bounds, all in PAGE-FRACTION space
+ * (the space the tiles, links and highlight share). The viewer
+ * converts to viewport coordinates with [pdfSelectionViewportPoint]
+ * for the toolbar and the transform handler's handle gate.
+ */
+internal data class PdfSelectionUi(
+    val pageIndex: Int,
+    val text: String,
+    val startHandle: Offset,
+    val endHandle: Offset,
+    val bounds: PdfTextRect
+)
+
+/** vc221 — a page-fraction point's viewport position under the
+ * viewer's one document transform (content point = page origin +
+ * fraction × page size; viewport = content × scale + offset — the
+ * same mapping the pages' graphicsLayer applies). */
+internal fun pdfSelectionViewportPoint(
+    fractionX: Float,
+    fractionY: Float,
+    pageIndex: Int,
+    layout: PdfContentLayout,
+    scale: Float,
+    offset: Offset
+): Offset = Offset(
+    x = (layout.lefts[pageIndex] + fractionX * layout.widths[pageIndex]) *
+        scale + offset.x,
+    y = (layout.tops[pageIndex] + fractionY * layout.heights[pageIndex]) *
+        scale + offset.y
+)
+
+/**
+ * vc221 — the Copy / Select-all pill for the geometry-true
+ * selection layer. Positioned by a measuring layout pass: centred
+ * over the selection's viewport bounds, above them when there is
+ * room, below otherwise, always inside the viewport margins.
+ */
+@Composable
+private fun PdfSelectionToolbar(
+    selection: PdfSelectionUi,
+    layout: PdfContentLayout,
+    scale: Float,
+    offset: Offset,
+    viewport: IntSize,
+    onCopy: () -> Unit,
+    onSelectAll: () -> Unit
+) {
+    val topLeft = pdfSelectionViewportPoint(
+        selection.bounds.left, selection.bounds.top,
+        selection.pageIndex, layout, scale, offset
+    )
+    val bottomRight = pdfSelectionViewportPoint(
+        selection.bounds.right, selection.bounds.bottom,
+        selection.pageIndex, layout, scale, offset
+    )
+    val centreX = (topLeft.x + bottomRight.x) / 2f
+    Surface(
+        color = MaterialTheme.colorScheme.inverseSurface,
+        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+        shape = RoundedCornerShape(8.dp),
+        shadowElevation = 4.dp,
+        modifier = Modifier
+            .semantics { contentDescription = "pdf-selection-toolbar" }
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                val margin = 8.dp.roundToPx()
+                val gap = 8.dp.roundToPx()
+                val maxX = (viewport.width - placeable.width - margin)
+                    .coerceAtLeast(margin)
+                val x = (centreX - placeable.width / 2f).toInt()
+                    .coerceIn(margin, maxX)
+                val above = topLeft.y.toInt() - placeable.height - gap
+                val y = if (above >= margin) {
+                    above
+                } else {
+                    (bottomRight.y.toInt() + gap)
+                        .coerceAtMost(
+                            (viewport.height - placeable.height - margin)
+                                .coerceAtLeast(margin)
+                        )
+                }
+                layout(placeable.width, placeable.height) {
+                    placeable.place(x, y)
+                }
+            }
+    ) {
+        androidx.compose.foundation.layout.Row {
+            Text(
+                text = stringResource(Res.string.preview_pdf_copy),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .clickable(role = Role.Button) { onCopy() }
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            )
+            Text(
+                text = stringResource(Res.string.common_select_all),
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier
+                    .clickable(role = Role.Button) { onSelectAll() }
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            )
+        }
     }
 }
 
@@ -1524,6 +1740,15 @@ private fun PdfPage(
     tileState: PdfPageTileState<PdfTileBitmap>?,
     noTextNoteVisible: Boolean,
     onNoTextLongPress: () -> Unit,
+    // vc221: selection-layer wiring — the epoch counters and the
+    // UI report callback PdfPreview owns (see the state block
+    // there), plus a scale provider the layer's hit-test reads at
+    // gesture time (a lambda, so no composition subscribes to the
+    // draw-phase scale).
+    selectionClearEpoch: Int,
+    selectAllEpoch: Int,
+    onSelectionUi: (Int, PdfSelectionUi?) -> Unit,
+    scaleProvider: () -> Float,
     onJumpToPage: (Int) -> Unit,
     pageModifier: Modifier
 ) {
@@ -1638,7 +1863,11 @@ private fun PdfPage(
     // starve the page's own link taps and the outer transform. The
     // detector is composed only in the no-text branch; on text pages
     // the selection overlay owns long-presses and this never fires.
-    val pageHasText = page != null && pdfPageHasText(page.textSegments)
+    // vc221: "has text" reads BOTH feeds — the layer lives on the
+    // char cells, the pill on their absence; a page must never run
+    // the no-text detector while its selection layer is composed.
+    val pageHasText = page != null &&
+        (pdfPageHasText(page.textSegments) || page.textCells.isNotEmpty())
     val rootModifier = if (page != null && !pageHasText) {
         pageModifier.pointerInput(pageIndex) {
             awaitEachGesture {
@@ -1744,56 +1973,36 @@ private fun PdfPage(
                     .semantics { linkLabel?.let { contentDescription = it } }
             )
         }
-        // vc212: the selection overlay — one transparent Text per text
-        // segment, positioned at the segment's page-fraction bounds
-        // (the same fraction space the links above use), inside ONE
-        // SelectionContainer for the page: long-press gives handles +
-        // the standard toolbar (Copy / Select all for this page).
-        // The text is transparent — the rendered bitmap underneath is
-        // what the user reads; the overlay only carries selection.
-        // Font size is approximated from the segment's bounds height,
-        // so handle positions track the printed line. Composed
-        // whenever the page actually carries text (extraction is
-        // engine-dependent; empty where the engine exposes no text —
-        // no fake layer).
-        // vc220: the overlay is composed WHENEVER the page has
-        // extractable text — selection is automatic, there is no
-        // mode to enter.
-        if (page != null && pdfPageHasText(page.textSegments)) {
-            val density = LocalDensity.current
-            // vc212 CI fix: hoist the page size into plain locals before
-            // the nested Box — inside that BoxScope lambda the
-            // BoxWithConstraintsScope maxWidth/maxHeight are unreachable
-            // through the implicit receiver (same fix as vc209's above).
-            val overlayPageMaxWidth = maxWidth
-            val overlayPageMaxHeight = maxHeight
-            SelectionContainer {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    page.textSegments.forEach { segment ->
-                        if (segment.text.isNotBlank()) {
-                            val segmentHeight = overlayPageMaxHeight * (segment.bottom - segment.top)
-                            val fontSize = with(density) { segmentHeight.toSp() } * 0.85f
-                            Text(
-                                text = segment.text,
-                                color = UiColor.Transparent,
-                                fontSize = fontSize,
-                                lineHeight = fontSize,
-                                softWrap = false,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .offset(
-                                        x = overlayPageMaxWidth * segment.left,
-                                        y = overlayPageMaxHeight * segment.top
-                                    )
-                                    .size(
-                                        width = overlayPageMaxWidth * (segment.right - segment.left),
-                                        height = segmentHeight
-                                    )
-                            )
-                        }
-                    }
-                }
-            }
+        // vc221: the geometry-true selection layer (report 140) —
+        // REPLACES the vc212/vc220 overlay (one transparent
+        // re-typeset Text per segment inside a SelectionContainer).
+        // That overlay's geometry was the app font's, not the
+        // document's, and its ranges ran in composition order, not
+        // reading order: the vc220 field failure. The new layer
+        // hit-tests, highlights and anchors its handles from the
+        // page's per-char cells (PdfSelectionModel) in the same
+        // page-fraction space as the tiles and links above, so the
+        // three can never disagree. Composed whenever the page
+        // carries cells (PDFium at every API level; Built-in on
+        // API 35+ — empty where the engine exposes no text, so no
+        // fake layer, and the no-text pill below keeps its page).
+        if (page != null && page.textCells.isNotEmpty()) {
+            // Hoisted like the tile layers above: inside the layer's
+            // own scope the BoxWithConstraintsScope sizes are
+            // unreachable through the implicit receiver.
+            val layerPageMaxWidth = maxWidth
+            val layerPageMaxHeight = maxHeight
+            PdfSelectionLayer(
+                cells = page.textCells,
+                pageIndex = pageIndex,
+                pageWidth = layerPageMaxWidth,
+                pageHeight = layerPageMaxHeight,
+                selectionClearEpoch = selectionClearEpoch,
+                selectAllEpoch = selectAllEpoch,
+                onSelectionUi = onSelectionUi,
+                scaleProvider = scaleProvider,
+                modifier = Modifier.fillMaxSize()
+            )
         }
         // vc219: a page with NO segments used to show literally
         // nothing in selection mode — indistinguishable from a
@@ -1808,7 +2017,7 @@ private fun PdfPage(
         // vc220: the pill shows only when this page's long-press
         // detector fired (noTextNoteVisible) — never merely because
         // the page has no text.
-        if (noTextNoteVisible && page != null && !pdfPageHasText(page.textSegments)) {
+        if (noTextNoteVisible && page != null && !pageHasText) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(16.dp),
@@ -1837,6 +2046,274 @@ private fun PdfPage(
 }
 
 /**
+ * vc221 — the geometry-true selection layer for one page (report
+ * 140). ONE pointer detector does everything, in the layer's own
+ * (unscaled page) coordinates mapped to page fractions:
+ *
+ *  - a down on a live handle drags that selection end char by char
+ *    (the transform handler has already drained the gesture — the
+ *    handle gate in PdfPreview — so the page cannot pan under it);
+ *  - a long-press (the transform handler yields it, vc220) selects
+ *    the pressed cell's word, and the continuing drag extends the
+ *    far end word by word;
+ *  - anything else is ignored and left unconsumed (link taps and
+ *    the pager keep their gestures).
+ *
+ * Highlight boxes and handles are drawn from the model's cells in
+ * page fractions — the same space the tiles use — so what is
+ * pressed, what lights up, where the handles sit and what Copy
+ * returns are four views of ONE range and cannot disagree. The
+ * layer also carries the page's text as a semantics node (screen
+ * readers get the page text; the vc220 suites' text-layer seam).
+ */
+@Composable
+private fun PdfSelectionLayer(
+    cells: List<PdfCharCell>,
+    pageIndex: Int,
+    pageWidth: Dp,
+    pageHeight: Dp,
+    selectionClearEpoch: Int,
+    selectAllEpoch: Int,
+    onSelectionUi: (Int, PdfSelectionUi?) -> Unit,
+    scaleProvider: () -> Float,
+    modifier: Modifier = Modifier
+) {
+    val model = remember(cells) { pdfBuildTextModel(cells) }
+    var range by remember(model) { mutableStateOf<IntRange?>(null) }
+
+    // Report the live selection (or its end) to the viewer, which
+    // owns the toolbar and the handle gate from it.
+    LaunchedEffect(range, model) {
+        val r = range
+        if (r == null) {
+            onSelectionUi(pageIndex, null)
+        } else {
+            val rects = model.highlightRects(r)
+            val (sx, sy) = model.startHandle(r)
+            val (ex, ey) = model.endHandle(r)
+            onSelectionUi(
+                pageIndex,
+                PdfSelectionUi(
+                    pageIndex = pageIndex,
+                    text = model.textInRange(r),
+                    startHandle = Offset(sx, sy),
+                    endHandle = Offset(ex, ey),
+                    bounds = PdfTextRect(
+                        left = rects.minOf { it.left },
+                        top = rects.minOf { it.top },
+                        right = rects.maxOf { it.right },
+                        bottom = rects.maxOf { it.bottom }
+                    )
+                )
+            )
+        }
+    }
+    DisposableEffect(model) {
+        onDispose { onSelectionUi(pageIndex, null) }
+    }
+    // The viewer's dismissals (a new gesture elsewhere, a Copy).
+    LaunchedEffect(selectionClearEpoch) {
+        if (range != null) range = null
+    }
+    // The toolbar's Select all — honoured only by the page that
+    // owns the live selection (the only one whose range is set).
+    LaunchedEffect(selectAllEpoch) {
+        if (selectAllEpoch > 0 && range != null && !model.isEmpty) {
+            range = 0..model.cells.lastIndex
+        }
+    }
+    if (model.isEmpty) return
+
+    val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+    val handleColor = MaterialTheme.colorScheme.primary
+    Box(
+        modifier = modifier
+            .semantics {
+                // vc221: a stable seam whose bounds track the page
+                // transform (the geometry suite's ruler; screen
+                // readers get the page text from the same node).
+                contentDescription = "pdf-page-layer"
+                text = AnnotatedString(model.pageText)
+            }
+            .pointerInput(model) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (size.width <= 0 || size.height <= 0) {
+                        return@awaitEachGesture
+                    }
+                    fun fractionOf(pos: Offset): Offset = Offset(
+                        pos.x / size.width, pos.y / size.height
+                    )
+                    // (a) Handle drag: the down sits on a live
+                    // handle. The radius is slightly SMALLER than
+                    // the transform handler's gate (32dp vs 36dp of
+                    // screen space), so every down accepted here
+                    // was already drained there.
+                    val live = range
+                    if (live != null) {
+                        val (sx, sy) = model.startHandle(live)
+                        val (ex, ey) = model.endHandle(live)
+                        val radiusPx = 32.dp.toPx() /
+                            scaleProvider().coerceAtLeast(0.25f)
+                        val startPx = Offset(sx * size.width, sy * size.height)
+                        val endPx = Offset(ex * size.width, ey * size.height)
+                        val dragStart =
+                            (down.position - startPx).getDistance() <= radiusPx
+                        val dragEnd = !dragStart &&
+                            (down.position - endPx).getDistance() <= radiusPx
+                        if (dragStart || dragEnd) {
+                            down.consume()
+                            var event = awaitPointerEvent()
+                            while (event.changes.any { it.pressed }) {
+                                val change = event.changes
+                                    .firstOrNull { it.id == down.id }
+                                if (change != null &&
+                                    event.changes.count { it.pressed } == 1
+                                ) {
+                                    change.consume()
+                                    val f = fractionOf(change.position)
+                                    val cell = model.hitCell(f.x, f.y)
+                                    val cur = range
+                                    if (cell != null && cur != null) {
+                                        range = if (dragStart) {
+                                            if (cell <= cur.last) {
+                                                cell..cur.last
+                                            } else {
+                                                cur.last..cur.last
+                                            }
+                                        } else {
+                                            if (cell >= cur.first) {
+                                                cur.first..cell
+                                            } else {
+                                                cur.first..cur.first
+                                            }
+                                        }
+                                    }
+                                }
+                                event = awaitPointerEvent()
+                            }
+                            return@awaitEachGesture
+                        }
+                    }
+                    // (b) Long-press: word select + extend drag.
+                    val fired = pdfAwaitLongPress(
+                        down,
+                        viewConfiguration.longPressTimeoutMillis,
+                        viewConfiguration.touchSlop,
+                        PointerEventPass.Main
+                    )
+                    if (!fired) return@awaitEachGesture
+                    val f0 = fractionOf(down.position)
+                    val hit = model.hitCell(f0.x, f0.y)
+                        ?: return@awaitEachGesture
+                    down.consume()
+                    val word = model.wordRange(hit)
+                    val anchorLo = word.first
+                    val anchorHi = word.last
+                    range = word
+                    var event = awaitPointerEvent()
+                    while (event.changes.any { it.pressed }) {
+                        val change = event.changes
+                            .firstOrNull { it.id == down.id }
+                        if (change != null &&
+                            event.changes.count { it.pressed } == 1
+                        ) {
+                            change.consume()
+                            val f = fractionOf(change.position)
+                            val cell = model.hitCell(f.x, f.y)
+                            if (cell != null) {
+                                range = when {
+                                    cell < anchorLo ->
+                                        model.wordRange(cell).first..anchorHi
+                                    cell > anchorHi ->
+                                        anchorLo..model.wordRange(cell).last
+                                    else -> anchorLo..anchorHi
+                                }
+                            }
+                        }
+                        event = awaitPointerEvent()
+                    }
+                }
+            }
+    ) {
+        val r = range
+        if (r != null) {
+            // The selection's own semantics node: the selected text
+            // for accessibility (and the geometry suite's seam),
+            // beside the highlight rects it describes.
+            Box(
+                modifier = Modifier
+                    .size(0.dp)
+                    .semantics {
+                        contentDescription = "pdf-selection"
+                        text = AnnotatedString(model.textInRange(r))
+                    }
+            )
+            model.highlightRects(r).forEach { rect ->
+                Box(
+                    modifier = Modifier
+                        .offset(
+                            x = pageWidth * rect.left,
+                            y = pageHeight * rect.top
+                        )
+                        .size(
+                            width = pageWidth * (rect.right - rect.left),
+                            height = pageHeight * (rect.bottom - rect.top)
+                        )
+                        .background(highlightColor)
+                        .semantics { contentDescription = "pdf-highlight" }
+                )
+            }
+            val (sx, sy) = model.startHandle(r)
+            val (ex, ey) = model.endHandle(r)
+            PdfSelectionHandle(
+                anchor = Offset(sx, sy),
+                pageWidth = pageWidth,
+                pageHeight = pageHeight,
+                lineHeight = pageHeight * model.cells[r.first].height,
+                color = handleColor,
+                description = "pdf-handle-start"
+            )
+            PdfSelectionHandle(
+                anchor = Offset(ex, ey),
+                pageWidth = pageWidth,
+                pageHeight = pageHeight,
+                lineHeight = pageHeight * model.cells[r.last].height,
+                color = handleColor,
+                description = "pdf-handle-end"
+            )
+        }
+    }
+}
+
+/**
+ * vc221 — one selection handle: a knob hanging below its anchor —
+ * the selection end's true page-fraction position (the first cell's
+ * left edge / the last cell's right edge, at their line's bottom) —
+ * drawn inside the page's layer so it tracks the text exactly at
+ * every zoom, the property the vc220 handles lacked.
+ */
+@Composable
+private fun PdfSelectionHandle(
+    anchor: Offset,
+    pageWidth: Dp,
+    pageHeight: Dp,
+    lineHeight: Dp,
+    color: UiColor,
+    description: String
+) {
+    val knob = (lineHeight * 1.15f).coerceIn(14.dp, 44.dp)
+    Box(
+        modifier = Modifier
+            .offset(x = pageWidth * anchor.x - knob / 2, y = pageHeight * anchor.y)
+            .size(knob)
+            .background(color, CircleShape)
+            .border(2.dp, UiColor.White, CircleShape)
+            .semantics { contentDescription = description }
+    )
+}
+
+/**
  * vc220 — observe-only long-press watch for the no-text pill: waits
  * on the Initial pass for [down] to survive [timeoutMillis] without
  * lifting and without moving beyond [touchSlop]. Consumes nothing.
@@ -1847,19 +2324,24 @@ private fun PdfPage(
 internal suspend fun AwaitPointerEventScope.pdfAwaitLongPress(
     down: PointerInputChange,
     timeoutMillis: Long,
-    touchSlop: Float
+    touchSlop: Float,
+    // vc221: the selection layer watches on the Main pass (it must
+    // see consumption by other Main-pass consumers); the vc220
+    // no-text detector keeps the Initial-pass default.
+    pass: PointerEventPass = PointerEventPass.Initial
 ): Boolean {
     var lastUptime = down.uptimeMillis
     while (true) {
         val remaining = timeoutMillis - (lastUptime - down.uptimeMillis)
         if (remaining <= 0L) return true
         val event = withTimeoutOrNull(remaining) {
-            awaitPointerEvent(PointerEventPass.Initial)
+            awaitPointerEvent(pass)
         } ?: return true
         val change = event.changes.firstOrNull { it.id == down.id } ?: continue
         lastUptime = change.uptimeMillis
         if (!change.pressed) return false
         if ((change.position - down.position).getDistance() > touchSlop) return false
+        if (change.isConsumed) return false
         if (change.uptimeMillis - down.uptimeMillis >= timeoutMillis) return true
     }
 }
@@ -2037,7 +2519,9 @@ private fun renderBasePage(
         bitmap = created
         created.eraseColor(Color.WHITE)
         page.renderFull(created)
-        return RenderedPage(created, page.links(), page.textSegments())
+        return RenderedPage(
+            created, page.links(), page.textSegments(), page.textCells()
+        )
     } catch (t: Throwable) {
         bitmap?.recycle()
         bitmapBudget.release(bytes)

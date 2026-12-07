@@ -140,6 +140,34 @@ internal fun pdfiumRectToSegment(
 }
 
 /**
+ * vc221 — convert one FPDFText CHAR BOX to a [PdfCharCell]. Same
+ * space contract as [pdfiumRectToSegment] (page points, bottom-left
+ * origin, y-flip into top-left fractions) but char-level: blank
+ * characters (spaces) are KEPT — they carry word structure — and a
+ * degenerate box is passed through for the model builder to repair
+ * against its neighbour (see pdfBuildTextModel), because a dropped
+ * char would shift every later index in the page's text.
+ */
+internal fun pdfiumCharBoxToCell(
+    char: Char,
+    left: Float,
+    bottom: Float,
+    right: Float,
+    top: Float,
+    pageWidth: Float,
+    pageHeight: Float
+): PdfCharCell? {
+    if (pageWidth <= 0f || pageHeight <= 0f) return null
+    return PdfCharCell(
+        char = char,
+        left = (left / pageWidth).coerceIn(0f, 1f),
+        top = (1f - top / pageHeight).coerceIn(0f, 1f),
+        right = (right / pageWidth).coerceIn(0f, 1f),
+        bottom = (1f - bottom / pageHeight).coerceIn(0f, 1f)
+    )
+}
+
+/**
  * vc213 — group raw FPDFText rect segments (reading order) into
  * LINE segments for the selection overlay: consecutive segments that
  * share a visual line ([pdfSegmentsShareLine]) merge into one
