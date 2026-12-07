@@ -2128,7 +2128,13 @@ private fun PdfSelectionLayer(
     val handleColor = MaterialTheme.colorScheme.primary
     Box(
         modifier = modifier
-            .semantics { text = AnnotatedString(model.pageText) }
+            .semantics {
+                // vc221: a stable seam whose bounds track the page
+                // transform (the geometry suite's ruler; screen
+                // readers get the page text from the same node).
+                contentDescription = "pdf-page-layer"
+                text = AnnotatedString(model.pageText)
+            }
             .pointerInput(model) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)

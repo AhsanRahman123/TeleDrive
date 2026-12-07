@@ -170,8 +170,17 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
     }
 
-    /** The page's CURRENT on-screen rect (root px), from its node. */
+    /** The page's CURRENT on-screen rect (root px). Measured on
+     * the selection layer's root node: the base Image's semantics
+     * bounds do NOT track the page graphicsLayer under zoom in
+     * this Compose version (proven in CI run 47906834995 attempt
+     * 4: the Image stayed 1080 wide at 2.5x while the highlight
+     * moved by exactly the true zoom-about-tap transform), so the
+     * Image is only the scale-1 fallback. */
     private fun pageRect(): androidx.compose.ui.geometry.Rect {
+        val layer = composeRule.onAllNodesWithContentDescription("pdf-page-layer")
+            .fetchSemanticsNodes()
+        if (layer.isNotEmpty()) return layer.first().boundsInRoot
         val nodes = composeRule.onAllNodesWithContentDescription("Page 1")
             .fetchSemanticsNodes()
         assertTrue("Page 1 node must exist", nodes.isNotEmpty())
@@ -309,6 +318,7 @@ class PdfSelectionGeometryTest {
         openViewer(fixtureA())
         // Double-tap on the word cycles the viewer to 2.5x, anchored
         // on the tap point.
+        val widthAtOpen = pageRect().width
         val before = pointFor(180.0, 640.0)
         composeRule.onRoot().performTouchInput {
             down(before); up()
@@ -318,6 +328,10 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
         Thread.sleep(600) // zoom animation (250ms) + settle
         composeRule.waitForIdle()
+        assertTrue(
+            "page ruler must track the zoom (was $widthAtOpen, now ${pageRect().width})",
+            pageRect().width > 1.8f * widthAtOpen
+        )
         longPressAt(pointFor(180.0, 640.0))
         waitForSelection("SECOND")
         assertGeometryOnWord(144.0, 216.0, 640.0)
