@@ -322,6 +322,11 @@ class TextPreviewsTest {
         assertTrue(HtmlSelectionPolicy.LONG_CLICK_LISTENER_INSTALLED)
         assertFalse(HtmlSelectionPolicy.LONG_CLICK_CONSUMES_NON_ANCHOR_PRESSES)
         assertTrue(HtmlSelectionPolicy.ANCHOR_LONG_PRESS_SELECTS_LINK_TEXT)
+        // vc218 (item D): the anchor branch also copies the link URL
+        // directly — the copy path that does not depend on the
+        // ActionMode his phone's WebView build never raises for the
+        // programmatic selection.
+        assertTrue(HtmlSelectionPolicy.ANCHOR_LONG_PRESS_COPIES_LINK_URL)
     }
 
     @Test

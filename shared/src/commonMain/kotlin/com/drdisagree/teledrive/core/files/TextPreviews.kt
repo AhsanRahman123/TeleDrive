@@ -464,6 +464,24 @@ object HtmlSelectionPolicy {
 
     /** vc214: an anchor long-press establishes a DOM selection over the anchor's text. */
     const val ANCHOR_LONG_PRESS_SELECTS_LINK_TEXT = true
+
+    /**
+     * vc218 (item D): an anchor long-press ALSO copies the anchor's URL
+     * (the hit test's extra data) straight to the clipboard, with a
+     * "Link copied" toast as the visible confirmation. Field evidence
+     * on vc217 (Pranto's phone): the vc214 DOM selection DOES appear
+     * (highlight) but his WebView build never raises the ActionMode
+     * toolbar for a programmatic DOM selection, so there was no Copy
+     * action to press — the exact ceiling the vc214 report flagged as
+     * phone-owed. This copy path never depends on the ActionMode: it
+     * runs inside the same scoped anchor branch of the same listener,
+     * alongside (not instead of) the DOM selection, so if a build DOES
+     * raise the toolbar the selection + Copy still work as in vc214,
+     * and plain-text long-presses are untouched (they never enter the
+     * anchor branch). A tap never reaches the long-press path, so
+     * tap-to-open routing is unchanged.
+     */
+    const val ANCHOR_LONG_PRESS_COPIES_LINK_URL = true
 }
 
 /** Escapes [value] for embedding inside a single-quoted JavaScript string literal. */
