@@ -55,6 +55,48 @@ internal object PdfViewerLog {
         )
     }
 
+    /** A motion-ended (sync-fill) tile pass begins — sparse by
+     * construction (one line per settle, not per gesture frame).
+     * Paired with [tilePassEnd], a field log can show a pass that
+     * began but never completed, and on which page it stalled. */
+    fun tilePassBegin(engine: PdfEngine, bucketTenths: Int, pages: Int) {
+        SafeLog.w(TAG, "tile pass begin engine=$engine bucket=$bucketTenths pages=$pages")
+    }
+
+    /** A sync-fill pass finished executing: per page, whether its
+     * tile set is complete and how many tiles landed of how many
+     * expected. */
+    fun tilePassEnd(
+        engine: PdfEngine,
+        pageIndex: Int,
+        complete: Boolean,
+        tiles: Int,
+        expected: Int
+    ) {
+        SafeLog.w(
+            TAG,
+            "tile pass end engine=$engine page=$pageIndex complete=$complete " +
+                "tiles=$tiles/$expected"
+        )
+    }
+
+    /** The tile ledger refused a VISIBLE page's set — the page
+     * keeps its base render this pass. A refusal line in a field
+     * log is the difference between "tiles are broken" and "the
+     * budget arithmetic refused this set". */
+    fun tileAdmissionRefused(
+        engine: PdfEngine,
+        pageIndex: Int,
+        bytes: Long,
+        reservedBytes: Long
+    ) {
+        SafeLog.w(
+            TAG,
+            "tile admission REFUSED engine=$engine page=$pageIndex " +
+                "setBytes=$bytes ledgerReserved=$reservedBytes"
+        )
+    }
+
     /** The drained cache clear of a closing session was skipped
      * because a successor session already owns the caches (see the
      * open effect in PdfPreview) — recorded so a field log can

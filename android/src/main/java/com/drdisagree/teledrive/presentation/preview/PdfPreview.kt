@@ -831,7 +831,19 @@ fun PdfPreview(
                         droppable.forEach(dropTileState)
                         admitted = tileLedger.tryAcquire(delta)
                     }
-                    if (!admitted) continue
+                    if (!admitted) {
+                        // vc219: a refused VISIBLE page is logged —
+                        // it keeps the blurry base render this pass,
+                        // and "the ledger refused" must not look
+                        // identical to "the pipeline is dead".
+                        if (pageIndex in visiblePageSet) {
+                            PdfViewerLog.tileAdmissionRefused(
+                                session.engine, pageIndex, bytes,
+                                tileLedger.reservedBytes
+                            )
+                        }
+                        continue
+                    }
                     if (delta < 0L) tileLedger.release(-delta)
                     tileReservations[pageIndex] = bytes
                     // vc209 (G1/G5): for a VISIBLE page, compute
@@ -916,6 +928,9 @@ fun PdfPreview(
                 // publishes what it rendered (the token gate inside
                 // decides), never strands it.
                 val renderOrder = pdfPassRenderOrder(work)
+                if (syncFill && work.isNotEmpty()) {
+                    PdfViewerLog.tilePassBegin(session.engine, bucket, work.size)
+                }
                 val pendingSyncFill = mutableListOf<PdfPendingTile>()
                 fun publishRenderedTile(pending: PdfPendingTile) {
                     val current = tileStatesRef.value[pending.pageIndex]
@@ -1088,6 +1103,17 @@ fun PdfPreview(
                         runStart = runEnd
                     }
                     flushSyncFill()
+                    if (syncFill) {
+                        for ((pageIndex, plan) in pagePlans) {
+                            val state = tileStatesRef.value[pageIndex]
+                            PdfViewerLog.tilePassEnd(
+                                session.engine, pageIndex,
+                                complete = state?.isComplete == true,
+                                tiles = state?.tiles?.size ?: 0,
+                                expected = state?.expectedTiles ?: plan.grid.size
+                            )
+                        }
+                    }
                 } catch (ce: CancellationException) {
                     // The fill was superseded mid-flight (a new
                     // gesture, a settle republication): publish what
