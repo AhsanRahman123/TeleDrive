@@ -32,6 +32,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -111,91 +113,67 @@ class Vc218VerifyTest {
 
     private fun dumpHierarchy(name: String): String {
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        val out = File(composeRule.activity.getExternalFilesDir(null), name)
-        FileOutputStream(out).use { device.dumpWindowHierarchy(it) }
-        val text = out.readText()
-        Log.i(TAG, "hierarchy saved: ${out.absolutePath} (${text.length} chars)")
-        return text
-    }
-
-    private fun realLongPress(x: Float, y: Float) {
-        val inst = InstrumentationRegistry.getInstrumentation()
-        val down = SystemClock.uptimeMillis()
-        inst.sendPointerSync(MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, x, y, 0))
-        Thread.sleep(900)
-        inst.sendPointerSync(
-            MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0)
-        )
-        Thread.sleep(600)
-        composeRule.waitForIdle()
-    }
-
-    // ---------- CHECK 1: first-open TXT toolbar through PreviewScreen's text branch ----------
-
-    @Test
-    fun check1_firstOpenTxt_firstLongPressToolbarShowsCopyImmediately() {
-        val docText = "Plain document body text for the vc218 first open toolbar check"
-        // Fresh activity (rule creates one per test), NO prior
-        // navigation / selection anywhere in this process's activity.
-        composeRule.setContent {
-            ProvideAppTextToolbar {
-                MaterialTheme {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        // previewTextContentPadding() shape (private in
-                        // PreviewScreen): systemBars + top-bar height +
-                        // space — the text sits BELOW the status bar and
-                        // header, never under them. (Run 4 of this test
-                        // omitted it; the text rendered under the status
-                        // bar and the long-press never reached it:
-                        // hasCopy=false AND hasSelectAll=false.)
-                        Column(
-                            modifier = Modifier.fillMaxSize()
-                                .verticalScroll(rememberScrollState())
-                                .padding(top = 96.dp, start = 24.dp, end = 24.dp)
-                        ) {
-                            SelectionContainer {
-                                Column {
-                                    LinkedText(
-                                        text = docText,
-                                        style = MaterialTheme.typography.bodySmall
-                                            .copy(fontFamily = FontFamily.Monospace)
-                                            .copy(color = MaterialTheme.colorScheme.onSurface),
-                                        linkColor = MaterialTheme.colorScheme.primary,
-                                        onOpenUrl = {}
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        composeRule.waitForIdle()
-        clearClipboard()
-        val bounds = composeRule.onNodeWithText("Plain document body", substring = true)
-            .fetchSemanticsNode().boundsInWindow
-        Log.i(TAG, "check1: text bounds=$bounds longPressAt=${bounds.center}")
-        // The FIRST long-press of this fresh activity.
-        realLongPress(bounds.center.x, bounds.center.y)
-
-        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         val hasCopy = device.wait(Until.hasObject(By.text("Copy")), 5_000)
         val hasSelectAll = device.wait(Until.hasObject(By.text("Select all")), 5_000)
         saveScreenshot("vc218-check1-toolbar.png")
         val hierarchy = dumpHierarchy("vc218-check1-toolbar-hierarchy.xml")
-        Log.i(TAG, "check1: hasCopy=$hasCopy hasSelectAll=$hasSelectAll")
-        assertTrue("FIRST open: toolbar must show Copy immediately", hasCopy)
+        logHierarchy("A-raw-longpress", hierarchy)
+        Log.i(TAG, "check1 attemptA: hasCopy=$hasCopy hasSelectAll=$hasSelectAll")
+
+        var attemptBCopy = false
+        var attemptBSelectAll = false
+        if (!hasCopy) {
+            // DIAGNOSTIC attempt B (does NOT affect the verdict, which is
+            // attempt A's): dismiss any selection with a tap far from the
+            // text, then drive the SAME text node with the Compose test
+            // framework's own long-click (a different injection path
+            // through the same production gesture pipeline). This splits
+            // "raw MotionEvent injection never started selection" from
+            // "selection starts but no toolbar renders".
+            val inst = InstrumentationRegistry.getInstrumentation()
+            val down0 = SystemClock.uptimeMillis()
+            inst.sendPointerSync(MotionEvent.obtain(down0, down0, MotionEvent.ACTION_DOWN, bounds.center.x, 900f, 0))
+            inst.sendPointerSync(MotionEvent.obtain(down0, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, bounds.center.x, 900f, 0))
+            Thread.sleep(400); composeRule.waitForIdle()
+            composeRule.onNodeWithText("Plain document body", substring = true)
+                .performTouchInput { longClick() }
+            Thread.sleep(600); composeRule.waitForIdle()
+            attemptBCopy = device.wait(Until.hasObject(By.text("Copy")), 5_000)
+            attemptBSelectAll = device.wait(Until.hasObject(By.text("Select all")), 5_000)
+            saveScreenshot("vc218-check1-toolbar-attemptB.png")
+            logHierarchy("B-compose-longclick", dumpHierarchy("vc218-check1-toolbar-hierarchy-B.xml"))
+            Log.i(TAG, "check1 attemptB: hasCopy=$attemptBCopy hasSelectAll=$attemptBSelectAll")
+            if (attemptBCopy) {
+                device.findObject(By.text("Copy"))?.click()
+                Thread.sleep(400); composeRule.waitForIdle()
+                Log.i(TAG, "check1 attemptB clipboard='${clipboardText()}'")
+            }
+        }
+
+        // VERDICT is attempt A's (the tasked first long-press).
+        assertTrue("FIRST open: toolbar must show Copy immediately (attemptB diagnostic: copy=$attemptBCopy selectAll=$attemptBSelectAll)", hasCopy)
         assertTrue("FIRST open: toolbar must show Select all", hasSelectAll)
         assertTrue("hierarchy must contain Copy", hierarchy.contains("Copy"))
         assertTrue("hierarchy must contain Select all", hierarchy.contains("Select all"))
-        // Copy actually works on first open.
         val copyItem = device.findObject(By.text("Copy"))
         assertNotNull(copyItem)
         copyItem.click()
         Thread.sleep(400)
         composeRule.waitForIdle()
-        assertTrue("first-open Copy must reach clipboard, was '${clipboardText()}'",
+        assertTrue("first-open Copy must reach the clipboard, was '${clipboardText()}'",
             clipboardText().isNotBlank())
+    }
+
+    private fun logHierarchy(tag: String, xml: String) {
+        // The per-test logcat is uploaded as CI evidence, so the toolbar
+        // moment's window hierarchy is preserved there in chunks.
+        var i = 0
+        var part = 0
+        while (i < xml.length) {
+            val end = minOf(i + 3000, xml.length)
+            Log.i(TAG, "HIER[$tag#$part] ${xml.substring(i, end)}")
+            i = end; part++
+        }
     }
 
     private fun clearClipboard() {
