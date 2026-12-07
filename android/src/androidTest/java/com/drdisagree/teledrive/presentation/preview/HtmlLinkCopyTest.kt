@@ -264,14 +264,17 @@ class HtmlLinkCopyTest {
         // fresh page for the same reason). Assertions unchanged.
         reloadPage()
         setClipboard(SENTINEL)
-        // A plain tap first: on this emulator build the FIRST touch
-        // on a fresh WebView is consumed by window-focus gain and a
-        // long-press delivered as that first touch never starts
-        // Blink's selection (the archive suite's cycles always touch
-        // the page before long-pressing, which is why the identical
-        // stream selects there). A tap on plain text fires nothing —
-        // leg (c) pins that taps never copy.
-        realTap("#plain")
+        // The WebView must hold View focus for the platform's
+        // long-press selection to engage — the exact precondition
+        // the archive interaction suite applies before every one of
+        // its (passing) plain-text long-press cycles ("The WebView
+        // must hold View focus after a tap, as it did in the field").
+        // Without it, the synthetic long-press starts no Blink
+        // selection on this emulator build (legs in runs
+        // 47770464396/47775263215/47778114192 all read '').
+        composeRule.activityRule.scenario.onActivity {
+            findWebView()?.requestFocus()
+        }
         realLongPress("#plain")
         val plainSelection =
             eval("window.getSelection() ? window.getSelection().toString() : ''")
