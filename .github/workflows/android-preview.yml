@@ -284,6 +284,8 @@ jobs:
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfiumEngineReproTest
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfEngineRowHostTest
             mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/pdf-engine-row" && adb pull /sdcard/Android/data/com.drdisagree.teledrive.preview2/files/pdf-engine-row "$GITHUB_WORKSPACE/smoke-evidence/pdf-engine-row/" || true
+            cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/pdf-engine-row/results.xml" || true
+            cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*PdfEngineRowHostTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/pdf-engine-row/" || true
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.AudioPlayerLayoutSmokeTest
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlPreviewRealFileArrivalTest,com.drdisagree.teledrive.presentation.preview.HtmlPreviewTeardownTest
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlPreviewArchiveInteractionTest
