@@ -467,8 +467,10 @@ class Vc218VerifyTest {
     private fun verifySweepInStyle(styleName: String, style: AltStyle) {
         val content = wordContent()
         var state by mutableStateOf(altState(500L, content))
+        var accent = Color.Unspecified
         composeRule.setContent {
             MaterialTheme {
+                accent = playerTokens(PlayerTheme.DARK, true).accent
                 val actions = altActions()
                 when (style) {
                     AltStyle.CLASSIC -> AltPlayerClassic(state, actions)
@@ -480,7 +482,6 @@ class Vc218VerifyTest {
         composeRule.waitForIdle()
         openLyricsView()
         assertTrue("$styleName: lyrics view must open (word-timed line visible)", lyricsLineExists())
-        val accent = playerTokens(PlayerTheme.DARK, true).accent
         val early = sungWordCount(accent)
         saveScreenshot("vc218-check4-$styleName-pos500.png")
         state = altState(2_500L, content)
