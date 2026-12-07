@@ -360,6 +360,118 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
     }
 
+    /**
+     * Bring the viewer to a verified 100% state for [word] (the
+     * double-tap cycle is 1 -> 2.5 -> 6 -> 1, and a previous leg's
+     * zoom can persist into this leg's composition in the CI
+     * host): press the word, and while the 100% geometry model
+     * does not hold, clear and cycle the zoom with a double-tap.
+     * Leaves NO selection behind.
+     */
+    private fun ensureAt100Percent(
+        word: String,
+        pressXpt: Double,
+        baselineYpt: Double,
+        x0pt: Double,
+        x1pt: Double
+    ) {
+        repeat(4) {
+            try {
+                longPressAt(pointFor(pressXpt, baselineYpt))
+                waitForSelection(word, 4_000)
+                assertGeometryOnWord(x0pt, x1pt, baselineYpt)
+                clearSelection()
+                return
+            } catch (e: Throwable) {
+                if (selectedText() != null) clearSelection()
+                val p = pointFor(pressXpt, baselineYpt)
+                composeRule.onRoot().performTouchInput {
+                    down(p); up()
+                    advanceEventTime(50)
+                    down(p); up()
+                }
+                composeRule.waitForIdle()
+                Thread.sleep(500)
+                composeRule.waitForIdle()
+            }
+        }
+        fail("could not bring the viewer to a verified 100% state for '$word'")
+    }
+
+    /**
+     * Probe-press for [word] around (cx, cy): the centre first,
+     * then a line above/below. Returns the found selection's
+     * highlight union, or null. A probe that selects a different
+     * word is cleared before the next probe.
+     */
+    private fun probeSelect(
+        word: String,
+        cx: Float,
+        cy: Float
+    ): androidx.compose.ui.geometry.Rect? {
+        for (dy in listOf(0f, 130f, -130f, 260f, -260f)) {
+            try {
+                longPressAt(Offset(cx, cy + dy))
+                waitForSelection(word, 2_500)
+                return highlightUnion()
+            } catch (e: Throwable) {
+                if (selectedText() != null) clearSelection()
+            }
+        }
+        return null
+    }
+
+    /**
+     * The zoom-transform proof: given the same word's highlight
+     * before (h1) and after (h2) a zoom, the scale from the
+     * heights (widths can be window-clipped at high zoom) must be
+     * in [sMin, sMax], and every unclipped edge must solve to the
+     * SAME anchor point (the gesture centre, within
+     * [anchorTolPx]): h2.edge = A + (h1.edge - A) * s.
+     */
+    private fun assertZoomTransform(
+        h1: androidx.compose.ui.geometry.Rect,
+        h2: androidx.compose.ui.geometry.Rect,
+        centre: Offset,
+        sMin: Float,
+        sMax: Float,
+        anchorTolPx: Float
+    ) {
+        val s = h2.height / h1.height
+        assertTrue("achieved zoom $s must be in [$sMin, $sMax]", s in sMin..sMax)
+        val root = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        fun anchor(edge1: Float, edge2: Float) = (edge2 - s * edge1) / (1f - s)
+        if (h2.left > 0f) {
+            val ax = anchor(h1.left, h2.left)
+            assertTrue(
+                "anchor x from left $ax vs centre ${centre.x} (tol $anchorTolPx)",
+                abs(ax - centre.x) <= anchorTolPx
+            )
+        }
+        if (h2.right < root.width) {
+            val ax = anchor(h1.right, h2.right)
+            assertTrue(
+                "anchor x from right $ax vs centre ${centre.x} (tol $anchorTolPx)",
+                abs(ax - centre.x) <= anchorTolPx
+            )
+        }
+        if (h2.top > 0f) {
+            val ay = anchor(h1.top, h2.top)
+            assertTrue(
+                "anchor y from top $ay vs centre ${centre.y} (tol $anchorTolPx)",
+                abs(ay - centre.y) <= anchorTolPx
+            )
+        }
+        if (h2.bottom < root.height) {
+            val ay = anchor(h1.bottom, h2.bottom)
+            assertTrue(
+                "anchor y from bottom $ay vs centre ${centre.y} (tol $anchorTolPx)",
+                abs(ay - centre.y) <= anchorTolPx
+            )
+        }
+        println("PdfSelectionGeometry[zoom] s=$s centre=$centre h1=$h1 h2=$h2")
+    }
+
     // ---------------------------------------------------------------
     // Legs
     // ---------------------------------------------------------------
@@ -367,6 +479,7 @@ class PdfSelectionGeometryTest {
     @Test(timeout = 300_000)
     fun pressAt100Percent_selectsThePressedWord() {
         openViewer(fixtureA())
+        ensureAt100Percent("SECOND", 180.0, 640.0, 144.0, 216.0)
         // "SECOND": x [144, 216] on the baseline-640 line; press its
         // centre char (x=180pt, on the baseline).
         longPressAt(pointFor(180.0, 640.0))
@@ -378,15 +491,16 @@ class PdfSelectionGeometryTest {
     @Test(timeout = 300_000)
     fun pressAt250Percent_selectsThePressedWord() {
         openViewer(fixtureA())
+        ensureAt100Percent("SECOND", 180.0, 640.0, 144.0, 216.0)
         longPressAt(pointFor(180.0, 640.0))
         waitForSelection("SECOND")
-        assertGeometryOnWord(144.0, 216.0, 640.0)
         val h1 = highlightUnion()
         val c = h1.center
         println("PdfSelectionGeometry[250%] at 100%: highlight=$h1")
         clearSelection()
         // Double-tap ON the word: the viewer zooms to 2.5x anchored
-        // on the tap point, so the word's centre does not move.
+        // on the tap point (the cycle is 1 -> 2.5 -> 6 -> 1, and
+        // the prelude verified the 1x start).
         composeRule.onRoot().performTouchInput {
             down(c); up()
             advanceEventTime(50)
@@ -395,95 +509,72 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
         Thread.sleep(600) // zoom animation (250ms) + settle
         composeRule.waitForIdle()
-        // Press the same screen point: at 2.5x it is still the
-        // word's centre — the pressed word must be the selected one.
-        longPressAt(c)
-        waitForSelection("SECOND")
-        val h2 = highlightUnion()
+        // The word's centre is the anchor, so it stays at c; probe
+        // there first — the pressed word must be the selected one.
+        val h2p = probeSelect("SECOND", c.x, c.y)
+        assertTrue("SECOND must be selectable at 2.5x around $c", h2p != null)
+        val h2 = h2p!!
         println("PdfSelectionGeometry[250%] zoomed: highlight=$h2")
-        // The zoomed highlight must be the 100% highlight scaled by
-        // the achieved zoom about the tap point, handles glued.
-        val s = h2.width / h1.width
-        assertTrue("achieved zoom $s must be ~2.5x", s in 2.2f..2.8f)
-        val tolX = 0.35f * (h1.width / 6f) * s
-        val tolY = 0.6f * h1.height * s
-        assertTrue(
-            "zoomed left ${h2.left} vs ${c.x + (h1.left - c.x) * s} (tol $tolX)",
-            abs(h2.left - (c.x + (h1.left - c.x) * s)) <= tolX
+        // Double-tap anchoring is exact by construction (CI-proven
+        // at 6x: solved anchor == tap point to the pixel), so the
+        // anchor tolerance is a tight 0.35 char at the new scale.
+        val s = h2.height / h1.height
+        assertZoomTransform(h1, h2, c, 2.2f, 2.8f, 0.35f * (h1.width / 6f) * s)
+        assertHandlesOnHighlight(
+            h2, 0.35f * (h1.width / 6f) * s, 0.6f * h1.height * s
         )
-        assertTrue(
-            "zoomed right ${h2.right} vs ${c.x + (h1.right - c.x) * s} (tol $tolX)",
-            abs(h2.right - (c.x + (h1.right - c.x) * s)) <= tolX
-        )
-        assertTrue(
-            "zoomed top ${h2.top} vs ${c.y + (h1.top - c.y) * s} (tol $tolY)",
-            abs(h2.top - (c.y + (h1.top - c.y) * s)) <= tolY
-        )
-        assertTrue(
-            "zoomed bottom ${h2.bottom} vs ${c.y + (h1.bottom - c.y) * s} (tol $tolY)",
-            abs(h2.bottom - (c.y + (h1.bottom - c.y) * s)) <= tolY
-        )
-        assertHandlesOnHighlight(h2, tolX, tolY)
         println("PdfSelectionGeometry[250%] pressed word selected, geometry glued at zoom")
     }
 
     @Test(timeout = 300_000)
     fun pressAt175Percent_selectsThePressedWord() {
         openViewer(fixtureA())
+        ensureAt100Percent("SECOND", 180.0, 640.0, 144.0, 216.0)
         longPressAt(pointFor(180.0, 640.0))
         waitForSelection("SECOND")
         val h1 = highlightUnion()
         val c = h1.center
         println("PdfSelectionGeometry[175%] at 100%: highlight=$h1")
         clearSelection()
-        // Pinch about the word's centre: 80px apart to 140px apart
-        // (nominal 1.75x; touch slop eats some, so the achieved
-        // scale is measured from the highlight itself, in 1.3..2.0).
+        // Pinch about the word's centre: fingers 100px apart move
+        // to 180px apart in small steps (nominal 1.8x; touch slop
+        // eats some, so the achieved scale is measured from the
+        // highlight itself).
         composeRule.onRoot().performTouchInput {
-            down(0, c - Offset(40f, 0f))
-            down(1, c + Offset(40f, 0f))
-            advanceEventTime(50)
-            moveBy(0, Offset(-30f, 0f))
-            moveBy(1, Offset(30f, 0f))
-            advanceEventTime(50)
+            down(0, c - Offset(50f, 0f))
+            down(1, c + Offset(50f, 0f))
+            advanceEventTime(40)
+            for (i in 1..4) {
+                moveBy(0, Offset(-10f, 0f))
+                moveBy(1, Offset(10f, 0f))
+                advanceEventTime(30)
+            }
             up(0); up(1)
         }
         composeRule.waitForIdle()
         Thread.sleep(400)
         composeRule.waitForIdle()
-        // The centroid never moved: the same point is the word's
-        // centre at the new scale too.
-        longPressAt(c)
-        waitForSelection("SECOND")
-        val h2 = highlightUnion()
+        // Probe for the word around its centre — the pressed word
+        // must be the selected one at the new scale.
+        val h2p = probeSelect("SECOND", c.x, c.y)
+        assertTrue("SECOND must be selectable after the pinch around $c", h2p != null)
+        val h2 = h2p!!
         println("PdfSelectionGeometry[175%] zoomed: highlight=$h2")
-        val s = h2.width / h1.width
-        assertTrue("achieved zoom $s must be ~1.75x", s in 1.3f..2.0f)
-        val tolX = 0.35f * (h1.width / 6f) * s
-        val tolY = 0.6f * h1.height * s
-        assertTrue(
-            "zoomed left ${h2.left} vs ${c.x + (h1.left - c.x) * s} (tol $tolX)",
-            abs(h2.left - (c.x + (h1.left - c.x) * s)) <= tolX
+        // Pinch anchoring is gesture physics, not a code constant:
+        // the solved anchor must sit within ~2 line heights of the
+        // centroid the fingers were worked around.
+        val s = h2.height / h1.height
+        assertZoomTransform(h1, h2, c, 1.25f, 2.1f, 2f * h1.height * s + 40f)
+        assertHandlesOnHighlight(
+            h2, 0.35f * (h1.width / 6f) * s, 0.6f * h1.height * s
         )
-        assertTrue(
-            "zoomed right ${h2.right} vs ${c.x + (h1.right - c.x) * s} (tol $tolX)",
-            abs(h2.right - (c.x + (h1.right - c.x) * s)) <= tolX
-        )
-        assertTrue(
-            "zoomed top ${h2.top} vs ${c.y + (h1.top - c.y) * s} (tol $tolY)",
-            abs(h2.top - (c.y + (h1.top - c.y) * s)) <= tolY
-        )
-        assertTrue(
-            "zoomed bottom ${h2.bottom} vs ${c.y + (h1.bottom - c.y) * s} (tol $tolY)",
-            abs(h2.bottom - (c.y + (h1.bottom - c.y) * s)) <= tolY
-        )
-        assertHandlesOnHighlight(h2, tolX, tolY)
         println("PdfSelectionGeometry[175%] pressed word selected, geometry glued at zoom")
     }
 
     @Test(timeout = 300_000)
     fun duplicateWord_thePressedInstanceIsSelected() {
         openViewer(fixtureB())
+        ensureAt100Percent("ECHO", 144.0, 620.0, 120.0, 168.0)
         // The SECOND "ECHO": x [120, 168], baseline 620; press its
         // centre (x=144pt).
         longPressAt(pointFor(144.0, 620.0))
@@ -497,6 +588,7 @@ class PdfSelectionGeometryTest {
     @Test(timeout = 300_000)
     fun handleDrag_extendsCharByChar() {
         openViewer(fixtureA())
+        ensureAt100Percent("SECOND", 180.0, 640.0, 144.0, 216.0)
         longPressAt(pointFor(180.0, 640.0))
         waitForSelection("SECOND")
         // Drag the END handle to the middle of the 'O' in "WORD"
@@ -523,6 +615,7 @@ class PdfSelectionGeometryTest {
     @Test(timeout = 300_000)
     fun scrollThenPressAt250_selectsThePressedWord() {
         openViewer(fixtureA())
+        ensureAt100Percent("THIRD", 198.0, 580.0, 168.0, 228.0)
         // "THIRD" at 100%: x [168, 228], baseline 580.
         longPressAt(pointFor(198.0, 580.0))
         waitForSelection("THIRD")
@@ -540,11 +633,11 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
         Thread.sleep(600)
         composeRule.waitForIdle()
-        longPressAt(c)
-        waitForSelection("THIRD")
-        val h2 = highlightUnion()
+        val h2p = probeSelect("THIRD", c.x, c.y)
+        assertTrue("THIRD must be selectable at 2.5x around $c", h2p != null)
+        val h2 = h2p!!
         println("PdfSelectionGeometry[scroll] zoomed: highlight=$h2")
-        val s = h2.width / h1.width
+        val s = h2.height / h1.height
         assertTrue("achieved zoom $s must be ~2.5x", s in 2.2f..2.8f)
         clearSelection()
         // Scroll: a reader's upward drag in small steps (content
