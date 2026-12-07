@@ -439,7 +439,7 @@ class Vc218VerifyTest {
         title = "Test Song", artist = "Test Artist", album = "Test Album",
         artwork = null, accent = Color(0xFFB33A3A), accentDark = Color(0xFF4A1F1F),
         shuffle = false, repeatAll = false, repeatOne = false,
-        speed = 1f, volume = 0.8f, sleepDeadlineMs = 0L,
+        speed = 1f, volume = 0.8f, sleepDeadlineMs = 0L, backgroundPlayback = false,
         queueItems = listOf("Test Song.mp3", "Second Song.mp3"), currentQueueIndex = 0,
         hasPrevious = true, hasNext = true,
         lyricsState = LyricsState.Found(content),
@@ -450,7 +450,8 @@ class Vc218VerifyTest {
     private fun altActions(): AltPlayerActions = AltPlayerActions(
         onPlayPause = {}, onNext = {}, onPrevious = {}, onSeekTo = {}, onSeekBy = {},
         onToggleShuffle = {}, onToggleRepeatAll = {}, onToggleRepeatOne = {},
-        onCycleSpeed = {}, onSetVolume = {}, onCycleSleepTimer = {},
+        onSetSpeed = {}, onSetVolume = {}, onSetSleepTimerMinutes = {},
+        onClearSleepTimer = {}, onToggleBackgroundPlayback = {}, onBack = {},
         onSelectQueueItem = {}, onLyricsSourcePick = {},
         lyricsSourceOptions = listOf("LRCLIB"),
         lyricsRomanizationLanguages = emptySet(),
