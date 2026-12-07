@@ -29,7 +29,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodes
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.text.font.FontFamily
@@ -430,7 +429,7 @@ class Vc218VerifyTest {
                 ?: continue
             var count = 0
             for (span in annotated.spanStyles) if (span.item.color == accent) count++
-            Log.i(TAG, "check4: spans=${annotated.spanStyles.map { "${it.range.start}-${it.range.end}:${it.item.color}" }} accentCount=$count")
+            Log.i(TAG, "check4: spans=${annotated.spanStyles.map { "${it.start}-${it.end}:${it.item.color}" }} accentCount=$count")
             return count
         }
         Log.i(TAG, "check4: no spanned Alpha node among $size candidates")
@@ -463,11 +462,20 @@ class Vc218VerifyTest {
         }
     }
 
-    private fun verifySweepInStyle(styleName: String, composeStyle: @Composable (AltPlayerState, AltPlayerActions) -> Unit) {
+    private enum class AltStyle { CLASSIC, EXPRESSIVE, IMMERSIVE }
+
+    private fun verifySweepInStyle(styleName: String, style: AltStyle) {
         val content = wordContent()
         var state by mutableStateOf(altState(500L, content))
         composeRule.setContent {
-            MaterialTheme { composeStyle(state, altActions()) }
+            MaterialTheme {
+                val actions = altActions()
+                when (style) {
+                    AltStyle.CLASSIC -> AltPlayerClassic(state, actions)
+                    AltStyle.EXPRESSIVE -> AltPlayerExpressive(state, actions)
+                    AltStyle.IMMERSIVE -> AltPlayerImmersive(state, actions)
+                }
+            }
         }
         composeRule.waitForIdle()
         openLyricsView()
@@ -487,17 +495,17 @@ class Vc218VerifyTest {
 
     @Test
     fun check4a_wordSweep_classicLyricsView() {
-        verifySweepInStyle("classic") { s, a -> AltPlayerClassic(s, a) }
+        verifySweepInStyle("classic", AltStyle.CLASSIC)
     }
 
     @Test
     fun check4b_wordSweep_expressiveLyricsView() {
-        verifySweepInStyle("expressive") { s, a -> AltPlayerExpressive(s, a) }
+        verifySweepInStyle("expressive", AltStyle.EXPRESSIVE)
     }
 
     @Test
     fun check4c_wordSweep_immersiveLyricsView() {
-        verifySweepInStyle("immersive") { s, a -> AltPlayerImmersive(s, a) }
+        verifySweepInStyle("immersive", AltStyle.IMMERSIVE)
     }
 
     private companion object { const val TAG = "Vc218Verify" }
