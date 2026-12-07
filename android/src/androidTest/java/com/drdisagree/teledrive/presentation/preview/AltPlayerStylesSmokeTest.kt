@@ -532,4 +532,73 @@ class AltPlayerStylesSmokeTest {
             AltPlayerImmersive(state(), actions(counter))
         }
     }
+
+    // ---- vc219: the M3 seek row clears the ViewerSideArrows bands ----
+    //
+    // Pranto's vc218 Note 1 screenshot: in the M3 Expressive style the
+    // seek bar spans the full width UNDERNEATH the viewer's ‹ ›
+    // file-switch chevrons (ViewerSideArrows: a 40dp circle 8dp off each
+    // screen edge, vertically centred — a 48dp band per side), and both
+    // time labels are half-covered. Classic/Immersive never collide
+    // because their seek rows sit in the bottom cluster, far below the
+    // centred chevrons; the M3 fold lands its seek row at mid-screen.
+    // The text routes' settled clearance is TextArrowInsetPolicy:
+    // 48dp band + 4dp breathing = 52dp total inset per side.
+    //
+    // At the pinned 720×1600 surface (Density 2, 360×800dp) the seek
+    // bar's and both time labels' bounds must stay out of the 48dp
+    // (96px) edge bands, and the bar must still span the remaining
+    // width sensibly. On the vc218 code the M3 column pads only 24dp,
+    // so the bar starts at 48px and the labels sit inside the bands —
+    // every band assertion below fails there by construction.
+
+    @Test
+    fun expressiveSeekRowClearsSideArrowBandsAt720x1600() {
+        val counter = Counter()
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(2f)) {
+                Box(
+                    Modifier
+                        .requiredSize(360.dp, 800.dp)
+                        .testTag("altBoundsRoot")
+                ) {
+                    MaterialTheme {
+                        AltPlayerExpressive(state(), actions(counter))
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val root = composeRule.onNodeWithTag("altBoundsRoot")
+            .fetchSemanticsNode().boundsInRoot
+        val bandPx = 96f // 48dp arrow band at the pinned density of 2
+        val seek = composeRule.onNodeWithTag(ALT_SEEK_BAR_TAG)
+            .fetchSemanticsNode().boundsInRoot
+        val elapsed = composeRule.onNodeWithText("0:30")
+            .fetchSemanticsNode().boundsInRoot
+        val total = composeRule.onNodeWithText("3:00")
+            .fetchSemanticsNode().boundsInRoot
+        for ((name, bounds) in listOf(
+            "seek bar" to seek, "elapsed label" to elapsed, "total label" to total
+        )) {
+            assertTrue(
+                "expressive $name must clear the left 48dp arrow band: " +
+                    "left=${bounds.left}, root left=${root.left}, band=$bandPx",
+                bounds.left >= root.left + bandPx - 1f
+            )
+            assertTrue(
+                "expressive $name must clear the right 48dp arrow band: " +
+                    "right=${bounds.right}, root right=${root.right}, band=$bandPx",
+                bounds.right <= root.right - bandPx + 1f
+            )
+        }
+        // Not shrunk to a stub: with the settled 52dp-per-side inset the
+        // bar is 720 − 2×104 = 512px wide; require at least 60% of the
+        // surface width.
+        assertTrue(
+            "expressive seek bar must still span the cleared width: " +
+                "width=${seek.width}, root width=${root.width}",
+            seek.width >= root.width * 0.6f
+        )
+    }
 }
