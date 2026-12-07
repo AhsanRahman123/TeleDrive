@@ -70,14 +70,27 @@ import org.koin.core.context.GlobalContext
  *     empty below API 35.
  *  d. [switch_activeEngineProvable_andZoomSharpensAfterSwitch] —
  *     the field scenario in one composition: open on Built-in,
- *     zoom (tiles land, sharpness measured), switch to PDFium
- *     mid-viewing, and WITHOUT any further gesture the zoom must
- *     sharpen again through the NEW session (the vc219 root-cause
- *     regression), and Select text must then show the PDFium text
- *     layer (the active engine proven by its extraction, not its
- *     label). Then switch BACK to Built-in: tiles must land again
- *     and the selection overlay must honestly disappear (with the
- *     explanatory pill in its place).
+ *     zoom, switch to PDFium mid-viewing, and WITHOUT any further
+ *     gesture a tile pass must complete through the NEW session
+ *     (the vc219 root-cause regression), and Select text must then
+ *     show the PDFium text layer (the active engine proven by its
+ *     extraction, not its label). Then switch BACK to Built-in:
+ *     a tile pass must complete again and the selection overlay
+ *     must honestly disappear (with the explanatory pill in its
+ *     place).
+ *
+ *     The tile-pass proof is the viewer's own render-path marker:
+ *     the test installs a recording [SafeLog] sink and waits for
+ *     PdfViewerLog's "tile pass complete engine=<X>" line — a line
+ *     the orchestrator can only emit after publishing a complete
+ *     tile pass rendered through the session it is bound to. (An
+ *     earlier draft of this test compared capture sharpness
+ *     across zooms; run 47838209193 showed whole-capture Laplacian
+ *     variance at a fixed 270-px downscale measures the frame's
+ *     edge DENSITY, not the render resolution — the zoomed value
+ *     sat at exactly 389.137… for 30 s while the 1x value was
+ *     2157.6 — so pixel statistics are printed for the record
+ *     only and never asserted.)
  */
 @RunWith(AndroidJUnit4::class)
 class PdfEngineSwitchIntegrityTest {
@@ -222,24 +235,46 @@ class PdfEngineSwitchIntegrityTest {
     }
 
     /**
-     * Poll the on-screen sharpness until it reaches [minValue] or
-     * [timeoutMs] elapses; returns the last measured value. On the
-     * vc218-defective code the post-switch poll NEVER reaches the
-     * threshold: the orchestrator is dead, the zoom stays an
-     * upscale of the 1080-px base render, and its variance sits far
-     * below the native-resolution value.
+     * The recorded PdfViewer log lines (the test installs a
+     * recording SafeLog sink — see the class doc for why the
+     * tile-pass proof rides on the viewer's own render-path
+     * marker instead of pixel statistics).
      */
-    private fun pollSharpness(label: String, minValue: Double, timeoutMs: Long): Double {
+    private val pdfLogLines = java.util.Collections.synchronizedList(
+        mutableListOf<String>()
+    )
+
+    private fun installPdfLogRecorder() {
+        com.drdisagree.teledrive.core.common.SafeLog.sink =
+            com.drdisagree.teledrive.core.common.LogSink { _, tag, message, _ ->
+                if (tag == PdfViewerLog.TAG) pdfLogLines += message
+            }
+    }
+
+    /**
+     * Wait until a recorded PdfViewer line contains [needle]
+     * (e.g. "tile pass complete engine=PDFIUM"). On the
+     * vc218-defective code the post-switch wait NEVER succeeds:
+     * the orchestrator stays bound to the closed first session,
+     * no tile pass ever completes through the new engine, and
+     * the line is never written.
+     */
+    private fun awaitPdfLog(label: String, needle: String, timeoutMs: Long = 60_000) {
         val startedAt = System.currentTimeMillis()
-        var last = 0.0
         while (true) {
-            composeRule.waitForIdle()
-            last = laplacianVariance(captureRoot())
+            val snapshot = synchronized(pdfLogLines) { pdfLogLines.toList() }
+            if (snapshot.any { it.contains(needle) }) {
+                println("PdfSwitchIntegrity[$label] log line landed: '$needle'")
+                return
+            }
             val elapsed = System.currentTimeMillis() - startedAt
-            println("PdfSwitchIntegrity[$label] t=${elapsed}ms sharpness=$last (need >= $minValue)")
-            if (last >= minValue) return last
-            if (elapsed >= timeoutMs) return last
-            Thread.sleep(500)
+            if (elapsed >= timeoutMs) {
+                fail(
+                    "[$label] no PdfViewer log line containing '$needle' within " +
+                        "${timeoutMs}ms. Recorded PdfViewer lines: $snapshot"
+                )
+            }
+            Thread.sleep(250)
         }
     }
 
@@ -400,6 +435,7 @@ class PdfEngineSwitchIntegrityTest {
     @Test(timeout = 900_000)
     fun switch_activeEngineProvable_andZoomSharpensAfterSwitch() {
         val smokeBook = localFixture(SMOKE_BOOK_NAME)
+        installPdfLogRecorder()
 
         setEngine(PdfEngine.BUILTIN)
         composeRule.setContent {
@@ -408,25 +444,25 @@ class PdfEngineSwitchIntegrityTest {
             }
         }
         waitForPage()
+        awaitPdfLog("builtin-open", "session opened engine=BUILTIN")
         Thread.sleep(1_000)
         composeRule.waitForIdle()
-        val sharp1x = laplacianVariance(captureRoot())
-        println("PdfSwitchIntegrity[d] BUILTIN 1x sharpness=$sharp1x")
-        assertTrue("[d] 1x page must have measurable content", sharp1x > 0.0)
+        println(
+            "PdfSwitchIntegrity[d] BUILTIN 1x sharpness(recorded)=" +
+                laplacianVariance(captureRoot())
+        )
 
         // Zoom to 2.5x (the viewer's double-tap cycle) on Built-in:
-        // the orchestrator is alive on the first session, tiles land.
+        // the orchestrator is alive on the first session, and a tile
+        // pass completes through it — the baseline the switch legs
+        // are compared against.
+        pdfLogLines.clear()
         composeRule.onRoot().performTouchInput { doubleClick(center) }
         composeRule.waitForIdle()
-        val builtinZoomSharp = pollSharpness(
-            "builtin-zoom", minValue = 0.4 * sharp1x, timeoutMs = 30_000
-        )
-        println("PdfSwitchIntegrity[d] BUILTIN zoomed sharpness=$builtinZoomSharp")
-        assertTrue(
-            "[d] Built-in zoom must sharpen via tiles before the switch " +
-                "(baseline for the post-switch comparison): " +
-                "sharp=$builtinZoomSharp 1x=$sharp1x",
-            builtinZoomSharp >= 0.4 * sharp1x
+        awaitPdfLog("builtin-zoom", "tile pass complete engine=BUILTIN")
+        println(
+            "PdfSwitchIntegrity[d] BUILTIN zoomed sharpness(recorded)=" +
+                laplacianVariance(captureRoot())
         )
 
         // Selection under Built-in at API 31: NO overlay (the honest
@@ -447,24 +483,17 @@ class PdfEngineSwitchIntegrityTest {
 
         // THE SWITCH — mid-viewing, still zoomed, no further gesture.
         // On the defective code the tile orchestrator keeps the
-        // closed Built-in session and the zoom NEVER sharpens again.
+        // closed Built-in session: no tile pass ever completes
+        // through PDFium and the zoom stays an upscale forever.
+        pdfLogLines.clear()
         setEngine(PdfEngine.PDFIUM)
         waitForReopen("to-pdfium")
         waitForPage()
-        val pdfiumZoomSharp = pollSharpness(
-            "pdfium-after-switch", minValue = 0.6 * builtinZoomSharp, timeoutMs = 45_000
-        )
+        awaitPdfLog("pdfium-open", "session opened engine=PDFIUM")
+        awaitPdfLog("pdfium-after-switch", "tile pass complete engine=PDFIUM")
         println(
-            "PdfSwitchIntegrity[d] PDFIUM-after-switch zoomed sharpness=$pdfiumZoomSharp " +
-                "(builtin zoomed was $builtinZoomSharp)"
-        )
-        assertTrue(
-            "[d] after switching to PDFIUM the still-zoomed page must sharpen " +
-                "again through the NEW session with no further gesture " +
-                "(sharp=$pdfiumZoomSharp, need >= ${0.6 * builtinZoomSharp}) — " +
-                "on the vc218 code the orchestrator stayed bound to the closed " +
-                "Built-in session and this never recovered",
-            pdfiumZoomSharp >= 0.6 * builtinZoomSharp
+            "PdfSwitchIntegrity[d] PDFIUM-after-switch zoomed sharpness(recorded)=" +
+                laplacianVariance(captureRoot())
         )
 
         // The active engine proven by its EXTRACTION, not its label:
@@ -487,21 +516,18 @@ class PdfEngineSwitchIntegrityTest {
         composeRule.onNodeWithText(DONE_LABEL).performClick()
         composeRule.waitForIdle()
 
-        // Switch BACK: tiles must land again under Built-in, and the
-        // selection overlay must honestly disappear (pill returns).
+        // Switch BACK: a tile pass must complete again under
+        // Built-in, and the selection overlay must honestly
+        // disappear (pill returns).
+        pdfLogLines.clear()
         setEngine(PdfEngine.BUILTIN)
         waitForReopen("back-to-builtin")
         waitForPage()
-        val builtinAgainSharp = pollSharpness(
-            "builtin-after-switch-back",
-            minValue = 0.6 * builtinZoomSharp,
-            timeoutMs = 45_000
-        )
-        println("PdfSwitchIntegrity[d] BUILTIN-after-switch-back sharpness=$builtinAgainSharp")
-        assertTrue(
-            "[d] after switching BACK to Built-in the zoom must sharpen " +
-                "again (sharp=$builtinAgainSharp, need >= ${0.6 * builtinZoomSharp})",
-            builtinAgainSharp >= 0.6 * builtinZoomSharp
+        awaitPdfLog("builtin-reopen", "session opened engine=BUILTIN")
+        awaitPdfLog("builtin-after-switch-back", "tile pass complete engine=BUILTIN")
+        println(
+            "PdfSwitchIntegrity[d] BUILTIN-after-switch-back sharpness(recorded)=" +
+                laplacianVariance(captureRoot())
         )
         composeRule.onNodeWithText(SELECT_LABEL).performClick()
         composeRule.waitForIdle()
