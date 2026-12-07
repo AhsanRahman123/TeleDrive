@@ -238,6 +238,16 @@ class HtmlLinkCopyTest {
 
         // (b) PLAIN-text long-press → selection starts, clipboard NOT
         // touched by the direct-copy path.
+        // vc218 (integration): the page is composed FRESH for this leg.
+        // Leg (a) leaves the WebView holding the app-made DOM selection
+        // (and its selection UI state); a second long-press into that
+        // lingering selection state does not start a fresh platform
+        // selection on the CI emulator's WebView build (leg (b) read
+        // an empty selection in run 47770464396, while the identical
+        // raw stream starts selections in the archive suite, whose
+        // cycles each load a fresh page for the same reason). The
+        // assertions below are unchanged.
+        setPage()
         setClipboard(SENTINEL)
         realLongPress("#plain")
         val plainSelection =
