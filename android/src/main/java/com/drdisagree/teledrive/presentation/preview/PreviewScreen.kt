@@ -1324,25 +1324,17 @@ private fun PreviewPage(
         // persistence as the PlainText branch below; HtmlPreview applies
         // the scale as the WebView's textZoom. Pinch zoom stays off.
         is PreviewContent.Html -> Box(modifier = Modifier.fillMaxSize()) {
-            // vc218 (item E): the same ViewerSideArrows band the text
-            // routes inset by (TextArrowInsetPolicy, vc214) — Pranto's
-            // vc217 video shows the ‹ › arrows overlapping HTML text at
-            // the screen edges, because this route handed the WebView
-            // the full width. The inset is a layout modifier on the
-            // HtmlPreview call in THIS file only: HtmlPreview itself
-            // (frozen) is untouched, the page simply renders in the
-            // narrower viewport and pinch/textZoom reflow inside it
-            // exactly as they do in the text routes' narrower column.
-            // Permanent (not chrome-following), like the text routes,
-            // so showing/hiding the arrows never reflows the page.
-            HtmlPreview(
-                html = content.text,
-                truncated = content.truncated,
-                textScale = textScale,
-                modifier = Modifier.padding(
-                    horizontal = TextArrowInsetPolicy.textInsetDp().dp
-                )
-            )
+            // vc219 (item B): NO side-arrow inset on this route — the
+            // vc218 item-E inset is REMOVED at Pranto's order ("make it
+            // like before"). His vc218 phone test showed the narrowed
+            // WebView viewport breaking real pages: link text clipped
+            // mid-word at the right edge at 136% zoom, a bookmarks page
+            // squeezed into the left ~60% with a mid-screen scrollbar,
+            // and his exam-HTML cards crushed with body text clipped at
+            // the left edge. The WebView gets the full width again,
+            // exactly the vc217 geometry (call shape as in 9722f07e);
+            // the ‹ › arrows overlay the page edges as they did then.
+            HtmlPreview(html = content.text, truncated = content.truncated, textScale = textScale)
             TextZoomButtons(
                 scale = textScale,
                 onZoomIn = { textScale = textZoomIn(textScale) },
@@ -1673,19 +1665,16 @@ internal fun ArchiveEntryPreviewOverlay(
             // on HTML entries, and stepping stays on the header /
             // side-arrow onPageSelected path composed below.
             key(directHtmlEntry.entryIndex) {
-                // vc218 (item E): the same side-arrow band inset as the
-                // standalone HTML route above — the overlay's ‹ ›
-                // arrows overlap HTML text here too. This is a layout
-                // modifier on the call only: the vc212 composition
-                // shape (direct in this Box, keyed by entry, no pager)
-                // is unchanged, and HtmlPreview itself is untouched.
+                // vc219 (item B): NO side-arrow inset here either —
+                // the vc218 item-E inset is removed at Pranto's order
+                // (see the standalone route above for the field
+                // evidence). The vc212 composition shape (direct in
+                // this Box, keyed by entry, no pager) is unchanged and
+                // the call is back to its exact vc217 shape.
                 HtmlPreview(
                     html = directHtmlEntry.text,
                     truncated = directHtmlEntry.truncated,
-                    textScale = overlayTextScale,
-                    modifier = Modifier.padding(
-                        horizontal = TextArrowInsetPolicy.textInsetDp().dp
-                    )
+                    textScale = overlayTextScale
                 )
             }
         } else {
