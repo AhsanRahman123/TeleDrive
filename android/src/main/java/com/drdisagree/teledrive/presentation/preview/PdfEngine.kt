@@ -79,6 +79,17 @@ internal interface PdfPageOps {
     /** The page's text segments for the selection overlay, in
      * page-fraction space, reading order (see PdfPageText.kt). */
     fun textSegments(): List<PdfTextSegment>
+
+    /**
+     * vc221: the page's text as per-CHARACTER cells for the
+     * geometry-true selection layer (see PdfSelectionModel.kt).
+     * PDFium reads FPDFText's own char boxes — the printed glyph
+     * positions. The Built-in path (API 35+; empty below it, like
+     * [textSegments]) subdivides its chunk bounds uniformly. A
+     * failed extraction yields empty — selection simply has
+     * nothing to show — and is logged like the other feeds.
+     */
+    fun textCells(): List<PdfCharCell>
 }
 
 /**
@@ -167,6 +178,13 @@ private class BuiltinPageOps(private val page: PdfRenderer.Page) : PdfPageOps {
     override fun links(): List<PdfLink> = linksOf(page)
 
     override fun textSegments(): List<PdfTextSegment> = textSegmentsOf(page)
+
+    // vc221: the platform exposes no char boxes — subdivide the
+    // same chunks textSegments() returns (already page fractions),
+    // so the selection layer's hit-test, highlight and handles all
+    // read one self-consistent geometry (see pdfCellsFromChunks).
+    override fun textCells(): List<PdfCharCell> =
+        pdfCellsFromChunks(textSegmentsOf(page))
 }
 
 /**
@@ -364,6 +382,39 @@ private class PdfiumPageOps(private val page: PdfiumPage) : PdfPageOps {
                     )?.let { raw += it }
                 }
                 pdfGroupSegmentsIntoLines(raw)
+            }
+        } catch (t: Throwable) {
+            PdfViewerLog.textExtractionFailed(PdfEngine.PDFIUM, t)
+            emptyList()
+        }
+    }
+
+    // vc221: per-char cells from FPDFText's own char boxes — the
+    // printed glyph positions the geometry-true selection layer
+    // hit-tests against (report 140). Same failure contract as
+    // textSegments(): empty + logged, never a render failure.
+    override fun textCells(): List<PdfCharCell> {
+        val pageWidth = width.toFloat()
+        val pageHeight = height.toFloat()
+        if (pageWidth <= 0f || pageHeight <= 0f) return emptyList()
+        return try {
+            page.openTextPage().use { textPage ->
+                val charCount = textPage.textPageCountChars()
+                if (charCount <= 0) return@use emptyList()
+                val cells = ArrayList<PdfCharCell>(charCount)
+                for (index in 0 until charCount) {
+                    val box: RectF = textPage.textPageGetCharBox(index) ?: continue
+                    pdfiumCharBoxToCell(
+                        char = textPage.textPageGetUnicode(index),
+                        left = box.left,
+                        bottom = minOf(box.top, box.bottom),
+                        right = box.right,
+                        top = maxOf(box.top, box.bottom),
+                        pageWidth = pageWidth,
+                        pageHeight = pageHeight
+                    )?.let { cells += it }
+                }
+                cells
             }
         } catch (t: Throwable) {
             PdfViewerLog.textExtractionFailed(PdfEngine.PDFIUM, t)
