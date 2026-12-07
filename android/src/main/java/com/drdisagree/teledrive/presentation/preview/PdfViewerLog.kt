@@ -97,6 +97,34 @@ internal object PdfViewerLog {
         )
     }
 
+    /** The tile run loop abandoned a page's run at its token gate
+     * (the page's live state was missing, or its token no longer
+     * matched the pass plan's) — every tile of that run goes
+     * unpublished, so this line is the fingerprint of a pass that
+     * executed but produced nothing. */
+    fun tileGateBreak(
+        engine: PdfEngine,
+        pageIndex: Int,
+        reason: String,
+        liveGeneration: Int,
+        planGeneration: Int
+    ) {
+        SafeLog.w(
+            TAG,
+            "tile gate break engine=$engine page=$pageIndex reason=$reason " +
+                "liveGen=$liveGeneration planGen=$planGeneration"
+        )
+    }
+
+    /** The sync-fill flush recycled tiles unpublished (page state
+     * gone, or every tile stale against the live token). */
+    fun tileFlushRejected(engine: PdfEngine, pageIndex: Int, count: Int, reason: String) {
+        SafeLog.w(
+            TAG,
+            "tile flush rejected engine=$engine page=$pageIndex count=$count reason=$reason"
+        )
+    }
+
     /** The drained cache clear of a closing session was skipped
      * because a successor session already owns the caches (see the
      * open effect in PdfPreview) — recorded so a field log can

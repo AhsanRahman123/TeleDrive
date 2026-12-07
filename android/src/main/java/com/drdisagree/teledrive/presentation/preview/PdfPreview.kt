@@ -979,11 +979,20 @@ fun PdfPreview(
                     for ((pageIndex, items) in burst.groupBy { it.pageIndex }) {
                         val current = tileStatesRef.value[pageIndex]
                         if (current == null || session.closed) {
+                            PdfViewerLog.tileFlushRejected(
+                                session.engine, pageIndex, items.size,
+                                if (current == null) "no-state" else "session-closed"
+                            )
                             items.forEach { it.tile.bitmap.recycle() }
                             continue
                         }
                         val (valid, stale) = items.partition {
                             pdfTileResultIsCurrent(it.token, current.token)
+                        }
+                        if (stale.isNotEmpty()) {
+                            PdfViewerLog.tileFlushRejected(
+                                session.engine, pageIndex, stale.size, "stale-token"
+                            )
                         }
                         stale.forEach { it.tile.bitmap.recycle() }
                         if (valid.isEmpty()) continue
@@ -1061,8 +1070,23 @@ fun PdfPreview(
                                                 // page's live token.
                                                 val live =
                                                     tileStatesRef.value[item.pageIndex]
-                                                        ?: break
-                                                if (live.token != plan.token) break
+                                                if (live == null) {
+                                                    PdfViewerLog.tileGateBreak(
+                                                        session.engine, item.pageIndex,
+                                                        "no-live-state", -1,
+                                                        plan.token.generation
+                                                    )
+                                                    break
+                                                }
+                                                if (live.token != plan.token) {
+                                                    PdfViewerLog.tileGateBreak(
+                                                        session.engine, item.pageIndex,
+                                                        "token-mismatch",
+                                                        live.token.generation,
+                                                        plan.token.generation
+                                                    )
+                                                    break
+                                                }
                                                 val tile = renderTileForTarget(
                                                     page, plan.region,
                                                     plan.targetWidth, plan.targetHeight,
