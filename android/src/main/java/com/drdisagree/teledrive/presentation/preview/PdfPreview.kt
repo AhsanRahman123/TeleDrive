@@ -21,19 +21,12 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color as UiColor
 import androidx.compose.ui.unit.sp
@@ -61,7 +54,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
@@ -80,11 +75,6 @@ import com.drdisagree.teledrive.presentation.components.LoadingState
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.preview_page_number
 import com.drdisagree.teledrive.resources.preview_pdf_open_failed
-import com.drdisagree.teledrive.resources.preview_pdf_done_selecting
-import com.drdisagree.teledrive.resources.preview_pdf_engine
-import com.drdisagree.teledrive.resources.preview_pdf_engine_builtin
-import com.drdisagree.teledrive.resources.preview_pdf_engine_pdfium
-import com.drdisagree.teledrive.resources.preview_pdf_select_text
 import com.drdisagree.teledrive.resources.preview_pdf_no_text_builtin_engine
 import com.drdisagree.teledrive.resources.preview_pdf_no_text_on_page
 import kotlinx.coroutines.CancellationException
@@ -99,6 +89,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.drdisagree.teledrive.domain.model.PdfEngine
 import com.drdisagree.teledrive.domain.model.UserPreferences
@@ -298,7 +289,8 @@ import kotlin.math.floor
  * viewer now renders through the PdfEngine.kt abstraction —
  * the framework PdfRenderer path (BUILT-IN, the default, every
  * scheduling/publication rule above unchanged) or the bundled
- * PDFium engine (PDFIUM), chosen in the viewer and persisted.
+ * PDFium engine (PDFIUM), chosen in Settings and persisted
+ * (vc220: the choice moved out of the viewer into Settings).
  * renderBasePage/renderTileForTarget are shared over PdfPageOps,
  * so budgets, ledgers and tile math stay single-sourced; the
  * PDFium path additionally feeds the selection overlay from
@@ -346,6 +338,10 @@ import kotlin.math.floor
 fun PdfPreview(
     path: String,
     modifier: Modifier = Modifier,
+    // vc220: retained for host call-site compatibility — the
+    // Engine/Select row it positioned was removed (the engine choice
+    // moved to Settings; selection is automatic), so nothing in the
+    // viewer reads it any more.
     // vc218 ITEM B: the height of the HOST's top chrome (below the
     // status bar) that the Engine/Select row must clear. Every real
     // host overlays an OPAQUE top bar over this full-bleed viewer
@@ -375,13 +371,24 @@ fun PdfPreview(
     // in gesture-free quiet (the vc201 pinchActive gate, widened to
     // every gesture because pan/scroll is now this handler's too).
     var gestureActive by remember(path) { mutableStateOf(false) }
-    // vc212: text-selection mode for the PDF selection overlay (see
-    // PdfPageText.kt). Off by default — with it off the viewer is
-    // byte-for-byte the pre-vc212 gesture/render surface. On, the
-    // pan/zoom/tap handlers below are NOT installed (the overlay's
-    // selection gestures own the page) and each rendered page that
-    // carries text segments shows its selectable overlay.
-    var textSelectionMode by remember(path) { mutableStateOf(false) }
+    // vc220: text selection is AUTOMATIC — no mode, no button. Each
+    // rendered page that carries text segments always shows its
+    // selectable overlay, and the transform handler below YIELDS a
+    // gesture that becomes a long-press to the overlay (see the
+    // gesture-yield in the transform handler). This state is the
+    // no-text pill's trigger instead: a long-press on a page WITHOUT
+    // extractable text records (pageIndex, timestamp) here, and
+    // that page alone shows the explanatory pill briefly.
+    var noTextNote by remember(path) { mutableStateOf<Pair<Int, Long>?>(null) }
+    // vc220: the no-text pill auto-dismisses ~2.5 s after the
+    // long-press that summoned it (and the remember(path) above
+    // clears it on a path change).
+    LaunchedEffect(noTextNote) {
+        if (noTextNote != null) {
+            delay(2_500)
+            noTextNote = null
+        }
+    }
     var viewport by remember(path) { mutableStateOf(IntSize.Zero) }
     val sessionState = remember(path) { mutableStateOf<PdfDocSession?>(null) }
     // vc213: the persisted engine choice (LocalPreviewScreen pattern:
@@ -1211,7 +1218,7 @@ fun PdfPreview(
         modifier = Modifier
             .fillMaxSize()
             .then(
-                if (textSelectionMode) Modifier else Modifier.pointerInput(path) {
+                Modifier.pointerInput(path) {
                     detectTapGestures(
                     onDoubleTap = { tapOffset ->
                         flingJob?.cancel()
@@ -1276,17 +1283,36 @@ fun PdfPreview(
             // vc188 Note 11: a pointer-count transition event is
             // spent by nobody (see pdfViewportStep).
             .then(
-                if (textSelectionMode) Modifier else Modifier.pointerInput(path) {
+                Modifier.pointerInput(path) {
                     awaitEachGesture {
                     // vc200 Item 4: Initial pass, kept — a spent event
                     // is consumed before any other Main-pass consumer
                     // can move content under the transform.
-                    awaitFirstDown(
+                    val firstDown = awaitFirstDown(
                         requireUnconsumed = false,
                         PointerEventPass.Initial
                     )
                     flingJob?.cancel()
                     gestureActive = true
+                    // vc220 gesture-yield: a gesture that stays
+                    // within touch slop until the long-press timeout
+                    // becomes SELECTION-OWNED — from then on this
+                    // handler consumes nothing and applies no
+                    // transform steps for the rest of the gesture
+                    // (draining until all pointers are up), so the
+                    // selection overlay's own long-press detector
+                    // (Main pass, on the child) receives the down and
+                    // the drag unconsumed. Stationary presses before
+                    // the timeout are never consumed either: a
+                    // no-movement event spends no drag in
+                    // pdfViewportStep (spendsDrag=false), and the
+                    // consume below is gated on spendsDrag. A pinch
+                    // (pointer-count change) cancels the yield, like
+                    // the holdback discard on transitions below.
+                    val downTimeMillis = firstDown.uptimeMillis
+                    val downPosition = firstDown.position
+                    var withinSlop = true
+                    var selectionOwned = false
                     var prevPressedCount = 0
                     // vc201: steps are applied through the one-event
                     // holdback (PdfStepHoldback) — a step lands when
@@ -1303,7 +1329,35 @@ fun PdfPreview(
                             if (pressed.size != prevPressedCount) {
                                 holdback.discard()
                                 velocityTracker.resetTracking()
+                                // vc220: a pointer-count change (a
+                                // pinch starting or ending) cancels
+                                // any selection yield.
+                                selectionOwned = false
+                            } else if (selectionOwned) {
+                                // vc220: selection-owned gesture —
+                                // drain only: consume nothing, apply
+                                // no transform step.
                             } else {
+                                // vc220: yield check BEFORE this
+                                // event's own movement updates the
+                                // slop state — a press that was within
+                                // slop at the timeout is selection,
+                                // even if the first post-timeout event
+                                // is the selection drag itself.
+                                if (pressed.size == 1 &&
+                                    withinSlop &&
+                                    pressed.first().uptimeMillis - downTimeMillis >=
+                                        viewConfiguration.longPressTimeoutMillis
+                                ) {
+                                    selectionOwned = true
+                                    holdback.discard()
+                                } else if (pressed.size == 1 &&
+                                    (pressed.first().position - downPosition)
+                                        .getDistance() > viewConfiguration.touchSlop
+                                ) {
+                                    withinSlop = false
+                                }
+                                if (!selectionOwned) {
                                 val rawCentroid = event.calculateCentroid(useCurrent = true)
                                 val centroid = if (rawCentroid.isSpecified) {
                                     rawCentroid
@@ -1338,6 +1392,7 @@ fun PdfPreview(
                                 if (step.spendsDrag && pressed.any { !it.isConsumed }) {
                                     event.changes.forEach { it.consume() }
                                 }
+                                }
                             }
                             prevPressedCount = pressed.size
                             event = awaitPointerEvent(PointerEventPass.Initial)
@@ -1351,7 +1406,7 @@ fun PdfPreview(
                     // with the content-bounds clamp applied per frame
                     // so the fling dies AT the edge, never past it.
                     val velocity = velocityTracker.calculateVelocity()
-                    if (prevPressedCount == 1 &&
+                    if (!selectionOwned && prevPressedCount == 1 &&
                         (abs(velocity.x) > PDF_FLING_MIN_VELOCITY ||
                             abs(velocity.y) > PDF_FLING_MIN_VELOCITY)
                     ) {
@@ -1412,7 +1467,10 @@ fun PdfPreview(
                 knownSize = pageSizes?.getOrNull(pageIndex),
                 pageIndex = pageIndex,
                 tileState = tileStates[pageIndex],
-                textSelectionEnabled = textSelectionMode,
+                noTextNoteVisible = noTextNote?.first == pageIndex,
+                onNoTextLongPress = {
+                    noTextNote = pageIndex to System.currentTimeMillis()
+                },
                 onJumpToPage = { target ->
                     val lay = currentLayout.value
                     if (lay != null && target in lay.tops.indices) {
@@ -1451,97 +1509,6 @@ fun PdfPreview(
         }
     }
     }
-    // vc212: the selection-mode toggle, on the root Box (outside the
-    // gesture Box, so it stays tappable in both modes). Shown once a
-    // document is open; on pages/devices with no extractable text the
-    // mode simply shows no overlay (honest ceiling, PdfPageText.kt).
-    if (layout != null) {
-        // vc213: the engine control sits beside the selection toggle
-        // in the same TopEnd row. It shows the CURRENT engine; the
-        // menu writes the choice through SettingsRepository.update,
-        // and the session effect's pdfEngine key performs the
-        // drained close + reopen (page position survives — see the
-        // sessionState note above).
-        var engineMenuOpen by remember(path) { mutableStateOf(false) }
-        // vc218 ITEM B: the row lives BELOW the host's opaque top
-        // bar — status-bar inset + the host's chrome height
-        // ([chromeTopPadding]) + 8.dp — on an opaque surface pill,
-        // so it is visible and tappable over the page's top edge in
-        // the pager, local and in-archive hosts alike. Before vc218
-        // it was pinned to the root Box's TopEnd at 8.dp, which in
-        // every full-bleed host is the band the host's opaque bar
-        // (vc214) covers: the row composed and the bare-composable
-        // tests passed, but on the phone it was nowhere visible.
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(24.dp),
-            shadowElevation = 3.dp,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(top = chromeTopPadding + 8.dp, end = 8.dp)
-        ) {
-        Row {
-            Box {
-                TextButton(onClick = { engineMenuOpen = true }) {
-                    Text(
-                        text = stringResource(
-                            Res.string.preview_pdf_engine,
-                            stringResource(
-                                if (pdfEngine == PdfEngine.PDFIUM) {
-                                    Res.string.preview_pdf_engine_pdfium
-                                } else {
-                                    Res.string.preview_pdf_engine_builtin
-                                }
-                            )
-                        )
-                    )
-                }
-                DropdownMenu(
-                    expanded = engineMenuOpen,
-                    onDismissRequest = { engineMenuOpen = false }
-                ) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(stringResource(Res.string.preview_pdf_engine_builtin))
-                        },
-                        onClick = {
-                            engineMenuOpen = false
-                            scope.launch {
-                                settingsRepository.update {
-                                    it.copy(pdfEngine = PdfEngine.BUILTIN)
-                                }
-                            }
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = {
-                            Text(stringResource(Res.string.preview_pdf_engine_pdfium))
-                        },
-                        onClick = {
-                            engineMenuOpen = false
-                            scope.launch {
-                                settingsRepository.update {
-                                    it.copy(pdfEngine = PdfEngine.PDFIUM)
-                                }
-                            }
-                        }
-                    )
-                }
-            }
-            TextButton(
-                onClick = { textSelectionMode = !textSelectionMode }
-            ) {
-                Text(
-                    text = stringResource(
-                        if (textSelectionMode) Res.string.preview_pdf_done_selecting
-                        else Res.string.preview_pdf_select_text
-                    )
-                )
-            }
-        }
-        }
-    }
     }
 }
 
@@ -1555,7 +1522,8 @@ private fun PdfPage(
     knownSize: IntSize?,
     pageIndex: Int,
     tileState: PdfPageTileState<PdfTileBitmap>?,
-    textSelectionEnabled: Boolean,
+    noTextNoteVisible: Boolean,
+    onNoTextLongPress: () -> Unit,
     onJumpToPage: (Int) -> Unit,
     pageModifier: Modifier
 ) {
@@ -1663,7 +1631,41 @@ private fun PdfPage(
     // loading state (pdfPageShowsLoading) instead of white — the
     // open/switch flash and the in-scroll blank episodes were this
     // rect sitting empty until the base render landed.
-    BoxWithConstraints(modifier = pageModifier) {
+    // vc220: on a page WITHOUT extractable text, an observe-only
+    // Initial-pass long-press detector on the page root summons the
+    // no-text pill (onNoTextLongPress). It consumes NOTHING, ever —
+    // the vc217 TXT-link lesson: an Initial-pass consumer here would
+    // starve the page's own link taps and the outer transform. The
+    // detector is composed only in the no-text branch; on text pages
+    // the selection overlay owns long-presses and this never fires.
+    val pageHasText = page != null && pdfPageHasText(page.textSegments)
+    val rootModifier = if (page != null && !pageHasText) {
+        pageModifier.pointerInput(pageIndex) {
+            awaitEachGesture {
+                val down = awaitFirstDown(
+                    requireUnconsumed = false,
+                    PointerEventPass.Initial
+                )
+                if (pdfAwaitLongPress(
+                        down,
+                        viewConfiguration.longPressTimeoutMillis,
+                        viewConfiguration.touchSlop
+                    )
+                ) {
+                    onNoTextLongPress()
+                    // Drain the rest of the gesture, still
+                    // consuming nothing.
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.none { it.pressed }) break
+                    }
+                }
+            }
+        }
+    } else {
+        pageModifier
+    }
+    BoxWithConstraints(modifier = rootModifier) {
         // vc206: the base render, once landed, is ALWAYS drawn (it
         // carries the page's content description and is the
         // fallback everywhere the tile region does not cover).
@@ -1750,10 +1752,14 @@ private fun PdfPage(
         // The text is transparent — the rendered bitmap underneath is
         // what the user reads; the overlay only carries selection.
         // Font size is approximated from the segment's bounds height,
-        // so handle positions track the printed line. Only composed
-        // in selection mode, and only when the page actually carries
-        // text (API 35+ extraction; empty below it — no fake layer).
-        if (textSelectionEnabled && page != null && pdfPageHasText(page.textSegments)) {
+        // so handle positions track the printed line. Composed
+        // whenever the page actually carries text (extraction is
+        // engine-dependent; empty where the engine exposes no text —
+        // no fake layer).
+        // vc220: the overlay is composed WHENEVER the page has
+        // extractable text — selection is automatic, there is no
+        // mode to enter.
+        if (page != null && pdfPageHasText(page.textSegments)) {
             val density = LocalDensity.current
             // vc212 CI fix: hoist the page size into plain locals before
             // the nested Box — inside that BoxScope lambda the
@@ -1789,16 +1795,20 @@ private fun PdfPage(
                 }
             }
         }
-        // vc219: selection mode on a page with NO segments used to
-        // show literally nothing — indistinguishable from a broken
-        // feature (Pranto's vc218 verdict: "select text is also a
-        // useless feature. None of them works."). The page now says
-        // why, in selection mode only: a page whose document has no
-        // text layer (a scanned book) says so plainly, and under
-        // the Built-in engine below API 35 — where the framework
-        // exposes no text at all — the pill names the working
-        // alternative (PDFium reads text at every API level).
-        if (textSelectionEnabled && page != null && !pdfPageHasText(page.textSegments)) {
+        // vc219: a page with NO segments used to show literally
+        // nothing in selection mode — indistinguishable from a
+        // broken feature (Pranto's vc218 verdict: "select text is
+        // also a useless feature. None of them works."). vc220: the
+        // pill is long-press-triggered (see the detector on the page
+        // root): a page whose document has no text layer (a scanned
+        // book) says so plainly, and under the Built-in engine below
+        // API 35 — where the framework exposes no text at all — the
+        // pill names the working alternative (PDFium, in Settings,
+        // reads text at every API level).
+        // vc220: the pill shows only when this page's long-press
+        // detector fired (noTextNoteVisible) — never merely because
+        // the page has no text.
+        if (noTextNoteVisible && page != null && !pdfPageHasText(page.textSegments)) {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 shape = RoundedCornerShape(16.dp),
@@ -1823,6 +1833,34 @@ private fun PdfPage(
                 )
             }
         }
+    }
+}
+
+/**
+ * vc220 — observe-only long-press watch for the no-text pill: waits
+ * on the Initial pass for [down] to survive [timeoutMillis] without
+ * lifting and without moving beyond [touchSlop]. Consumes nothing.
+ * Returns true when the press qualifies as a long-press (including
+ * the perfectly-still case, where no further event arrives and the
+ * wait itself times out while the pointer is still down).
+ */
+internal suspend fun AwaitPointerEventScope.pdfAwaitLongPress(
+    down: PointerInputChange,
+    timeoutMillis: Long,
+    touchSlop: Float
+): Boolean {
+    var lastUptime = down.uptimeMillis
+    while (true) {
+        val remaining = timeoutMillis - (lastUptime - down.uptimeMillis)
+        if (remaining <= 0L) return true
+        val event = withTimeoutOrNull(remaining) {
+            awaitPointerEvent(PointerEventPass.Initial)
+        } ?: return true
+        val change = event.changes.firstOrNull { it.id == down.id } ?: continue
+        lastUptime = change.uptimeMillis
+        if (!change.pressed) return false
+        if ((change.position - down.position).getDistance() > touchSlop) return false
+        if (change.uptimeMillis - down.uptimeMillis >= timeoutMillis) return true
     }
 }
 

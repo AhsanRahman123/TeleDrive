@@ -601,7 +601,7 @@
     <string name="preview_pdf_select_text">Select text</string>
     <string name="preview_pdf_done_selecting">Done</string>
     <string name="preview_pdf_no_text_on_page">No selectable text on this page</string>
-    <string name="preview_pdf_no_text_builtin_engine">The Built-in engine can\'t read text on this Android version — switch to PDFium (new) to select text</string>
+    <string name="preview_pdf_no_text_builtin_engine">The Built-in engine can\'t read text on this Android version — switch to PDFium in Settings to select text</string>
     <string name="preview_playback_speed">Playback speed</string>
     <string name="preview_preparing">Preparing %1$s</string>
     <string name="preview_entry_loading">Loading…</string>
@@ -1162,6 +1162,7 @@
     <string name="snackbar_view_downloads">View downloads</string>
     <string name="snackbar_view_transfers">View</string>
     <string name="nav_offline">Offline</string>
+    <string name="settings_pdf_engine">PDF engine</string>
     <string name="settings_preview_background">Image and video background</string>
     <string name="settings_preview_background_theme">Match app theme (default)</string>
     <string name="settings_preview_background_black">Black</string>

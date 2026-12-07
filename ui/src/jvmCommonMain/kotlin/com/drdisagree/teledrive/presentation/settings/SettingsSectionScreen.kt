@@ -131,6 +131,9 @@ import com.drdisagree.teledrive.resources.settings_auto_lock
 import com.drdisagree.teledrive.resources.settings_automatic_backup
 import com.drdisagree.teledrive.resources.settings_back_new_media_instantly
 import com.drdisagree.teledrive.resources.settings_background_playback
+import com.drdisagree.teledrive.resources.settings_pdf_engine
+import com.drdisagree.teledrive.resources.preview_pdf_engine_builtin
+import com.drdisagree.teledrive.resources.preview_pdf_engine_pdfium
 import com.drdisagree.teledrive.resources.settings_preview_background
 import com.drdisagree.teledrive.resources.settings_preview_background_theme
 import com.drdisagree.teledrive.resources.settings_preview_background_black
@@ -234,6 +237,7 @@ import com.drdisagree.teledrive.core.telegram.TelegramConnectionState
 import com.drdisagree.teledrive.domain.model.AppTheme
 import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
+import com.drdisagree.teledrive.domain.model.PdfEngine
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
 import com.drdisagree.teledrive.domain.model.LayoutDensity
 import com.drdisagree.teledrive.domain.model.ViewMode
@@ -1420,6 +1424,23 @@ private fun AppearanceSection(state: SettingsUiState, viewModel: SettingsViewMod
 private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel) {
     val prefs = state.preferences
     val isAndroid = LocalPlatformCapabilities.current.supportsTouchSelectionActionBar
+    var showPdfEngineDialog by remember { mutableStateOf(false) }
+    val pdfEngineOptions = listOf(
+        PdfEngine.BUILTIN to stringResource(Res.string.preview_pdf_engine_builtin),
+        PdfEngine.PDFIUM to stringResource(Res.string.preview_pdf_engine_pdfium)
+    )
+    if (showPdfEngineDialog) {
+        ChoiceDialog(
+            title = stringResource(Res.string.settings_pdf_engine),
+            options = pdfEngineOptions,
+            selected = prefs.pdfEngine,
+            onSelect = { engine ->
+                showPdfEngineDialog = false
+                viewModel.update { it.copy(pdfEngine = engine) }
+            },
+            onDismiss = { showPdfEngineDialog = false }
+        )
+    }
     var showPreviewBackgroundDialog by remember { mutableStateOf(false) }
     val previewBackgroundOptions = listOf(
         PreviewBackgroundMode.THEME to stringResource(Res.string.settings_preview_background_theme),
@@ -1509,6 +1530,16 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
         )
     }
     SettingsGroup {
+        add(visible = isAndroid) {
+            SettingsClickRow(
+                title = stringResource(Res.string.settings_pdf_engine),
+                subtitle = when (prefs.pdfEngine) {
+                    PdfEngine.BUILTIN -> stringResource(Res.string.preview_pdf_engine_builtin)
+                    PdfEngine.PDFIUM -> stringResource(Res.string.preview_pdf_engine_pdfium)
+                },
+                onClick = { showPdfEngineDialog = true }
+            )
+        }
         add(visible = isAndroid) {
             SettingsClickRow(
                 title = stringResource(Res.string.settings_preview_background),
