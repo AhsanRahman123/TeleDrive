@@ -4,7 +4,6 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -114,7 +113,10 @@ class ArchiveAltPlayerRouteTest {
         }
         // The alt shell is composed (the queue affordance exists in
         // every alternate style; the stock player has no such tag).
-        composeRule.waitUntilExactlyOneExists(hasTestTag(ALT_QUEUE_BUTTON_TAG), 30_000)
+        composeRule.waitUntil(timeoutMillis = 30_000) {
+            composeRule.onAllNodesWithTag(ALT_QUEUE_BUTTON_TAG)
+                .fetchSemanticsNodes().size == 1
+        }
         // The overlay's stock header stands down while the alt player
         // owns the screen: its Download action is not composed.
         composeRule.onAllNodesWithContentDescription("Download").assertCountEquals(0)
