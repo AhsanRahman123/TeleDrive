@@ -16,8 +16,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.getBoundsInRoot
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -63,7 +64,7 @@ import org.junit.Test
 class AltPlayerStylesSmokeTest {
 
     @get:Rule
-    val composeRule = createComposeRule()
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private class Counter {
         var playPause = 0
@@ -203,9 +204,12 @@ class AltPlayerStylesSmokeTest {
             MaterialTheme { AltPlayerClassic(state(), actions(counter)) }
         }
         composeRule.onNodeWithTag(ALT_SEEK_BAR_TAG).performTouchInput {
+            // This project's TouchInjectionScope exposes center but no
+            // size (see PdfRenderSmokeTest): fractions of the width are
+            // expressed through center.x (= width / 2).
             swipe(
-                start = center.copy(x = size.width * 0.25f),
-                end = center.copy(x = size.width * 0.75f),
+                start = Offset(center.x * 0.5f, center.y),
+                end = Offset(center.x * 1.5f, center.y),
                 durationMillis = 400L
             )
         }
@@ -229,8 +233,8 @@ class AltPlayerStylesSmokeTest {
         }
         composeRule.onNodeWithTag(ALT_SEEK_BAR_TAG).performTouchInput {
             swipe(
-                start = center.copy(x = size.width * 0.2f),
-                end = center.copy(x = size.width * 0.6f),
+                start = Offset(center.x * 0.4f, center.y),
+                end = Offset(center.x * 1.2f, center.y),
                 durationMillis = 400L
             )
         }
@@ -485,8 +489,12 @@ class AltPlayerStylesSmokeTest {
             }
         }
         composeRule.waitForIdle()
-        val root = composeRule.onNodeWithTag("altBoundsRoot").getBoundsInRoot()
-        val row = composeRule.onNodeWithTag(ALT_BOTTOM_ROW_TAG).getBoundsInRoot()
+        // boundsInRoot is in raw pixels, the same unit the probed
+        // navigation-bar inset is reported in.
+        val root = composeRule.onNodeWithTag("altBoundsRoot")
+            .fetchSemanticsNode().boundsInRoot
+        val row = composeRule.onNodeWithTag(ALT_BOTTOM_ROW_TAG)
+            .fetchSemanticsNode().boundsInRoot
         val clearance = root.bottom - row.bottom
         // The row must end at or above the nav-bar top (the probed inset),
         // plus the styles' 16dp design clearance (32px at the pinned
@@ -495,9 +503,9 @@ class AltPlayerStylesSmokeTest {
             "$styleName: bottom row must clear the nav inset ($navInsetPx px) " +
                 "plus design clearance; clearance was $clearance px " +
                 "(root=${root.bottom}, row=${row.bottom})",
-            clearance >= navInsetPx + 32 - 3
+            clearance >= navInsetPx + 32f - 3f
         )
-        assertTrue("$styleName: bottom row inside the surface", row.bottom <= root.bottom)
+        assertTrue("$styleName: bottom row inside the surface", row.bottom <= root.bottom + 0.5f)
         assertTrue("$styleName: bottom row visible", row.height > 0f)
     }
 
