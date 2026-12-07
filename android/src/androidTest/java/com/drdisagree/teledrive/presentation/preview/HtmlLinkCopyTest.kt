@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -83,23 +84,36 @@ class HtmlLinkCopyTest {
 
     private var insetHost by mutableStateOf(false)
 
+    /** Bumping this disposes and recreates the WebView (fresh page,
+     *  no leftover selection state) inside the single setContent the
+     *  compose rule allows per activity. */
+    private var pageKey by mutableStateOf(0)
+
     private fun setPage() {
         composeRule.setContent {
             MaterialTheme {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    if (insetHost) {
-                        HtmlPreview(
-                            html = PAGE,
-                            modifier = Modifier.padding(
-                                horizontal = TextArrowInsetPolicy.textInsetDp().dp
+                    key(pageKey) {
+                        if (insetHost) {
+                            HtmlPreview(
+                                html = PAGE,
+                                modifier = Modifier.padding(
+                                    horizontal = TextArrowInsetPolicy.textInsetDp().dp
+                                )
                             )
-                        )
-                    } else {
-                        HtmlPreview(html = PAGE)
+                        } else {
+                            HtmlPreview(html = PAGE)
+                        }
                     }
                 }
             }
         }
+        composeRule.waitForIdle()
+        awaitTitle(PAGE_TITLE)
+    }
+
+    private fun reloadPage() {
+        pageKey++
         composeRule.waitForIdle()
         awaitTitle(PAGE_TITLE)
     }
@@ -238,16 +252,17 @@ class HtmlLinkCopyTest {
 
         // (b) PLAIN-text long-press → selection starts, clipboard NOT
         // touched by the direct-copy path.
-        // vc218 (integration): the page is composed FRESH for this leg.
-        // Leg (a) leaves the WebView holding the app-made DOM selection
-        // (and its selection UI state); a second long-press into that
-        // lingering selection state does not start a fresh platform
-        // selection on the CI emulator's WebView build (leg (b) read
-        // an empty selection in run 47770464396, while the identical
-        // raw stream starts selections in the archive suite, whose
-        // cycles each load a fresh page for the same reason). The
-        // assertions below are unchanged.
-        setPage()
+        // vc218 (integration): the page is recreated FRESH for this
+        // leg (keyed reload — the compose rule allows only one
+        // setContent per activity). Leg (a) leaves the WebView
+        // holding the app-made DOM selection (and its selection UI
+        // state); a second long-press into that lingering selection
+        // state does not start a fresh platform selection on the CI
+        // emulator's WebView build (leg (b) read an empty selection
+        // in run 47770464396, while the identical raw stream starts
+        // selections in the archive suite, whose cycles each load a
+        // fresh page for the same reason). Assertions unchanged.
+        reloadPage()
         setClipboard(SENTINEL)
         realLongPress("#plain")
         val plainSelection =
