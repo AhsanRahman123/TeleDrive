@@ -264,6 +264,14 @@ class HtmlLinkCopyTest {
         // fresh page for the same reason). Assertions unchanged.
         reloadPage()
         setClipboard(SENTINEL)
+        // A plain tap first: on this emulator build the FIRST touch
+        // on a fresh WebView is consumed by window-focus gain and a
+        // long-press delivered as that first touch never starts
+        // Blink's selection (the archive suite's cycles always touch
+        // the page before long-pressing, which is why the identical
+        // stream selects there). A tap on plain text fires nothing —
+        // leg (c) pins that taps never copy.
+        realTap("#plain")
         realLongPress("#plain")
         val plainSelection =
             eval("window.getSelection() ? window.getSelection().toString() : ''")
