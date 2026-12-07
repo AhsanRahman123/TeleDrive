@@ -53,6 +53,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.drdisagree.teledrive.core.files.TextArrowInsetPolicy
 
 /**
  * vc216 M3 Expressive view — Limusic's M3 Expressive re-implemented
@@ -76,6 +77,9 @@ import androidx.compose.ui.unit.dp
  * - D22/D23: the cover is one fixed square in its region (no shape
  *   changes with pager state, no corner artefacts), and the cover lyric
  *   slot holds empty instead of a placeholder glyph.
+ * - vc219 (vc218 Note 1): the seek row (bar + time labels) is inset to
+ *   the text routes' settled 52dp-per-side clearance so it never runs
+ *   under the viewer's vertically-centred ‹ › side arrows.
  */
 @Composable
 internal fun AltPlayerExpressive(
@@ -217,28 +221,51 @@ internal fun AltPlayerExpressive(
             }
             Spacer(Modifier.height(8.dp))
 
-            WavySeekBar(
-                positionMs = state.positionMs,
-                durationMs = state.durationMs,
-                bufferedMs = state.bufferedMs,
-                isPlaying = state.isPlaying,
-                activeColor = state.accent,
-                inactiveColor = scheme.secondaryContainer,
-                onSeekTo = { actions.onSeekTo(it) },
-                onScrubPosition = { scrubMs = it }
-            )
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    formatAltTime(scrubMs ?: state.positionMs),
-                    style = MaterialTheme.typography.bodySmall, color = secondaryColor
+            // vc219 (vc218 Note 1): the seek row — bar + both time
+            // labels — is inset clear of the ViewerSideArrows band at
+            // both ends. The arrows are 40dp circles 8dp off each edge,
+            // vertically centred (a 48dp band per side, TextArrowInset-
+            // Policy); this fold lands the seek row at mid-screen, right
+            // where the chevrons float, so the column's 24dp padding
+            // left the bar running underneath them and the labels half-
+            // covered. Classic/Immersive never collide: their seek rows
+            // sit in the bottom cluster, far below the centred chevrons
+            // (only cover art meets the arrows there). The row therefore
+            // takes the text routes' settled total inset — 52dp from
+            // each screen edge — as an extra (52 − 24)dp on top of the
+            // column padding, mirroring that working geometry; nothing
+            // else in the fold moves.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal =
+                            (TextArrowInsetPolicy.textInsetDp() - 24).dp
+                    )
+            ) {
+                WavySeekBar(
+                    positionMs = state.positionMs,
+                    durationMs = state.durationMs,
+                    bufferedMs = state.bufferedMs,
+                    isPlaying = state.isPlaying,
+                    activeColor = state.accent,
+                    inactiveColor = scheme.secondaryContainer,
+                    onSeekTo = { actions.onSeekTo(it) },
+                    onScrubPosition = { scrubMs = it }
                 )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    // D8: an unloaded duration is a placeholder, never a
-                    // real-looking 0:00 total.
-                    if (state.durationMs > 0L) formatAltTime(state.durationMs) else "--:--",
-                    style = MaterialTheme.typography.bodySmall, color = secondaryColor
-                )
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        formatAltTime(scrubMs ?: state.positionMs),
+                        style = MaterialTheme.typography.bodySmall, color = secondaryColor
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        // D8: an unloaded duration is a placeholder, never a
+                        // real-looking 0:00 total.
+                        if (state.durationMs > 0L) formatAltTime(state.durationMs) else "--:--",
+                        style = MaterialTheme.typography.bodySmall, color = secondaryColor
+                    )
+                }
             }
             Spacer(Modifier.height(12.dp))
 
