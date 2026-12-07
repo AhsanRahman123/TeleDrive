@@ -256,7 +256,11 @@ fun LocalPreviewScreen(
                     session = playerSession
                 )
 
-                is PreviewContent.Pdf -> PdfPreview(path = current.path)
+                // vc218 ITEM B: this stage already sits below the
+                // header (statusBars inset + 64.dp top padding above,
+                // which also consumes the status inset), so the PDF
+                // viewer's Engine row needs no extra chrome clearance.
+                is PreviewContent.Pdf -> PdfPreview(path = current.path, chromeTopPadding = 0.dp)
 
                 // vc208: the local HTML view gets the same zoom pill as
                 // every other route, stepping the same persisted

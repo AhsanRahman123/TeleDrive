@@ -24,8 +24,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
@@ -335,7 +341,23 @@ import kotlin.math.floor
  * gesture/zoom/restore/link code are unchanged.
  */
 @Composable
-fun PdfPreview(path: String, modifier: Modifier = Modifier) {
+fun PdfPreview(
+    path: String,
+    modifier: Modifier = Modifier,
+    // vc218 ITEM B: the height of the HOST's top chrome (below the
+    // status bar) that the Engine/Select row must clear. Every real
+    // host overlays an OPAQUE top bar over this full-bleed viewer
+    // (vc214): PreviewScreen's TopAppBar and the in-archive header
+    // both draw over the viewer's top edge, so a row pinned to the
+    // viewer's own TopEnd at 8.dp sat UNDER that bar — composed,
+    // but invisible and unreachable (the vc217 field defect; the
+    // bare-composable tests never saw it because they compose no
+    // host bar). The row now sits below the status-bar inset plus
+    // this padding, on an opaque pill, in every host. Hosts whose
+    // content area already starts below their bar (LocalPreviewScreen
+    // pads its stage by statusBars + 64.dp) pass 0.dp.
+    chromeTopPadding: androidx.compose.ui.unit.Dp = PreviewTopBarHeight
+) {
     val scope = rememberCoroutineScope()
     // vc202: ONE scale + ONE content-space offset for the whole
     // document (see the file header). Plain snapshot state, read
@@ -1303,11 +1325,25 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
         // drained close + reopen (page position survives — see the
         // sessionState note above).
         var engineMenuOpen by remember(path) { mutableStateOf(false) }
-        Row(
+        // vc218 ITEM B: the row lives BELOW the host's opaque top
+        // bar — status-bar inset + the host's chrome height
+        // ([chromeTopPadding]) + 8.dp — on an opaque surface pill,
+        // so it is visible and tappable over the page's top edge in
+        // the pager, local and in-archive hosts alike. Before vc218
+        // it was pinned to the root Box's TopEnd at 8.dp, which in
+        // every full-bleed host is the band the host's opaque bar
+        // (vc214) covers: the row composed and the bare-composable
+        // tests passed, but on the phone it was nowhere visible.
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(24.dp),
+            shadowElevation = 3.dp,
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(8.dp)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = chromeTopPadding + 8.dp, end = 8.dp)
         ) {
+        Row {
             Box {
                 TextButton(onClick = { engineMenuOpen = true }) {
                     Text(
@@ -1365,6 +1401,7 @@ fun PdfPreview(path: String, modifier: Modifier = Modifier) {
                     )
                 )
             }
+        }
         }
     }
     }
