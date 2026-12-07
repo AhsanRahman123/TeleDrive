@@ -1290,7 +1290,13 @@ private fun PreviewPage(
             }
         }
 
-        is PreviewContent.Pdf -> PdfPreview(path = content.path)
+        // vc218 ITEM B: the pager is full-bleed under this screen's
+        // opaque TopAppBar (PreviewTopBarHeight below the status
+        // bar) — the PDF viewer's Engine row clears exactly that.
+        is PreviewContent.Pdf -> PdfPreview(
+            path = content.path,
+            chromeTopPadding = PreviewTopBarHeight
+        )
         // vc208: HTML gets the SAME zoom buttons as TXT (Pranto's ask) —
         // same pill, same bottom-end placement, same textScale state and
         // persistence as the PlainText branch below; HtmlPreview applies
@@ -1695,7 +1701,14 @@ private fun ArchiveEntryPreviewOverlay(
                         )
                     }
 
-                    is ArchiveEntryPreview.Pdf -> PdfPreview(path = preview.path)
+                    // vc218 ITEM B: the in-archive header band is
+                    // 56.dp below the status bar (48.dp back button +
+                    // 2 x 4.dp vertical padding) and opaque (vc214) —
+                    // the PDF viewer's Engine row clears exactly that.
+                    is ArchiveEntryPreview.Pdf -> PdfPreview(
+                        path = preview.path,
+                        chromeTopPadding = 56.dp
+                    )
 
                     // In-archive video (vc181 B11): the audio branch with
                     // isAudio = false — the same existing player, fed the
