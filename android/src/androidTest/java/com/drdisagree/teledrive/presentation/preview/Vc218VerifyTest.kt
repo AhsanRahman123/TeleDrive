@@ -25,6 +25,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasClickAction
@@ -139,9 +141,17 @@ class Vc218VerifyTest {
             ProvideAppTextToolbar {
                 MaterialTheme {
                     Box(modifier = Modifier.fillMaxSize()) {
+                        // previewTextContentPadding() shape (private in
+                        // PreviewScreen): systemBars + top-bar height +
+                        // space — the text sits BELOW the status bar and
+                        // header, never under them. (Run 4 of this test
+                        // omitted it; the text rendered under the status
+                        // bar and the long-press never reached it:
+                        // hasCopy=false AND hasSelectAll=false.)
                         Column(
                             modifier = Modifier.fillMaxSize()
                                 .verticalScroll(rememberScrollState())
+                                .padding(top = 96.dp, start = 24.dp, end = 24.dp)
                         ) {
                             SelectionContainer {
                                 Column {
@@ -164,6 +174,7 @@ class Vc218VerifyTest {
         clearClipboard()
         val bounds = composeRule.onNodeWithText("Plain document body", substring = true)
             .fetchSemanticsNode().boundsInWindow
+        Log.i(TAG, "check1: text bounds=$bounds longPressAt=${bounds.center}")
         // The FIRST long-press of this fresh activity.
         realLongPress(bounds.center.x, bounds.center.y)
 
