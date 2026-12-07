@@ -1,9 +1,6 @@
 package com.drdisagree.teledrive.presentation.preview
 
 import android.os.Build
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -13,34 +10,38 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,22 +53,36 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 
 /**
  * vc216 Immersive view — Limusic's Immersive (APPLE_MUSIC) re-implemented
- * clean-room: always dark, no containers, the edge-to-edge cover melting
- * into its own frosted backdrop, bare white glyphs, the thumbless thin
- * slider that swells under the finger, a volume row (OUR player's volume —
- * Limusic drives the device volume; the difference is stated in the round
- * report), and the bottom dock swapping Main/Lyrics/Queue bodies. On the
- * Lyrics view the bottom cluster auto-hides when untouched, as Limusic's
- * does (Pranto's revised rule for these views). The centre dock capsule
- * carries Timer | Speed where Limusic carries Output | Listen Together —
- * Listen Together is a hosted service and does not transfer; the output
- * caption is omitted (no output-routing sheet exists in our player).
+ * clean-room. vc218 ITEM A pass:
+ * - D2: the content column is laid out inside the real system-bar insets
+ *   plus a 16dp bottom clearance — the dock no longer sits in the nav
+ *   bar. The backdrop stays full-bleed, as an immersive surface should.
+ * - The bottom cluster NEVER auto-hides (his standing ruling) and the
+ *   seek + transport are present in EVERY view, Lyrics and Queue
+ *   included — a working pause is always on screen.
+ * - D17: timer and speed exist exactly once — the dock capsule (with a
+ *   divider between its two halves). The duplicate glyphs beside the
+ *   title are removed. Timer opens the sleep-timer sheet (remaining time
+ *   shows in the capsule while armed); speed opens the chooser sheet
+ *   (D5/D6 — no tap-stepping).
+ * - D21: prev/next are skip glyphs (⏮/⏭), not fast-forward/rewind; the
+ *   unexplained centre label under the seek bar (album one track, title
+ *   the next) is removed — elapsed left, remaining right, benchmark form.
+ * - D7: the remaining readout is only printed when a duration exists;
+ *   before that it reads 0:00 — never the −0:00 artefact, and the seek
+ *   bar shows no fake progress.
+ * - D26: shuffle, repeat and background playback join the main view as a
+ *   bare-glyph utility row (they were missing entirely); volume stays.
+ * - D11: the queue is a view inside the player with a real header
+ *   (AltQueueBody), not a headerless full-screen overlay.
+ * - D22: the lyric strip holds empty when no line is current.
  */
 @Composable
 internal fun AltPlayerImmersive(
@@ -76,13 +91,14 @@ internal fun AltPlayerImmersive(
     modifier: Modifier = Modifier
 ) {
     var view by remember { mutableStateOf(AltView.Player) }
-    var poke by remember { mutableIntStateOf(0) }
-    val controlsVisible = rememberAltControlsVisible(view, poke)
-    val touch = { poke++ }
+    var showTimerSheet by remember { mutableStateOf(false) }
+    var showSpeedSheet by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
     val white = Color.White
     val whiteSecondary = Color.White.copy(alpha = 0.7f)
     val darkTokens = playerTokens(PlayerTheme.DARK, true)
     val darkActions = actions.copy(playerTheme = PlayerTheme.DARK, tokens = darkTokens)
+    val sleepRemaining = rememberSleepRemainingText(state.sleepDeadlineMs)
 
     Box(modifier = modifier.fillMaxSize().background(Color.Black)) {
         // Frosted cover backdrop under a seed-tinted gradient.
@@ -106,7 +122,12 @@ internal fun AltPlayerImmersive(
             )
         )
 
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .padding(bottom = 16.dp)
+        ) {
             // Grabber.
             Box(
                 modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
@@ -179,20 +200,21 @@ internal fun AltPlayerImmersive(
                         state = state,
                         actions = darkActions,
                         contentColor = white,
-                        secondaryColor = whiteSecondary
+                        secondaryColor = whiteSecondary,
+                        sideInset = 32.dp
                     )
 
                     AltView.Queue -> Column(modifier = Modifier.fillMaxSize()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                                .padding(horizontal = 52.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             ImmersivePill(
                                 label = "Shuffle",
                                 active = state.shuffle,
-                                onClick = { actions.onToggleShuffle(); touch() }
+                                onClick = { actions.onToggleShuffle() }
                             )
                             ImmersivePill(
                                 label = if (state.repeatOne) "Repeat one" else "Repeat",
@@ -206,7 +228,6 @@ internal fun AltPlayerImmersive(
                                         }
                                         else -> actions.onToggleRepeatAll()
                                     }
-                                    touch()
                                 }
                             )
                         }
@@ -215,245 +236,306 @@ internal fun AltPlayerImmersive(
                             actions = actions,
                             contentColor = white,
                             secondaryColor = whiteSecondary,
-                            onPicked = { view = AltView.Player; touch() }
+                            onPicked = { view = AltView.Player },
+                            sideInset = 32.dp
                         )
                     }
                 }
             }
 
-            // Bottom cluster — auto-hides on the Lyrics view when untouched
-            // (Limusic's rule), always present on Main/Queue.
-            AnimatedVisibility(
-                visible = controlsVisible,
-                enter = fadeIn(),
-                exit = fadeOut()
+            // Bottom cluster — always on screen (never-auto-hide ruling);
+            // seek + transport are shared by all three views.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .padding(bottom = 36.dp)
-                ) {
-                    if (view == AltView.Player) {
-                        // Title row: bare glyphs on the right (timer, speed).
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = state.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = white,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.basicMarquee()
-                                )
-                                if (state.artist.isNotBlank()) {
-                                    Text(
-                                        text = state.artist,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = whiteSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            Box(
-                                modifier = Modifier.size(40.dp)
-                                    .clickable { actions.onCycleSleepTimer(); touch() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    Icons.Filled.Timer, null,
-                                    tint = if (state.sleepDeadlineMs > 0L) white else whiteSecondary,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                            Box(
-                                modifier = Modifier.size(40.dp)
-                                    .clickable { actions.onCycleSpeed(); touch() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = altSpeedLabel(state.speed),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = white
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        // Lyric strip.
-                        Box(modifier = Modifier.fillMaxWidth().height(36.dp)) {
+                if (view == AltView.Player) {
+                    // Title row — text only; timer/speed live in the dock
+                    // and nowhere else (D17).
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = state.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = white,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.basicMarquee()
+                        )
+                        if (state.artist.isNotBlank()) {
                             Text(
-                                text = currentLyricLine(state) ?: "♪",
+                                text = state.artist,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = white,
-                                maxLines = 2,
+                                color = whiteSecondary,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Spacer(Modifier.height(2.dp))
-                        ThinSeekBar(
-                            fraction = if (state.durationMs > 0L) {
-                                state.positionMs.toFloat() / state.durationMs
-                            } else {
-                                0f
-                            },
-                            onSeekFraction = { f ->
-                                if (state.durationMs > 0L) {
-                                    actions.onSeekTo((f * state.durationMs).toLong())
-                                }
-                                touch()
-                            },
-                            activeColor = Color.White,
-                            inactiveColor = Color.White.copy(alpha = 0.3f)
-                        )
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                formatAltTime(state.positionMs),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = whiteSecondary
-                            )
-                            Spacer(Modifier.weight(1f))
-                            if (state.album.isNotBlank()) {
-                                Text(
-                                    state.album,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.45f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(Modifier.weight(1f))
-                            }
-                            Text(
-                                "-" + formatAltTime(
-                                    (state.durationMs - state.positionMs).coerceAtLeast(0L)
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = whiteSecondary
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        // Transport: bare white glyphs.
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(58.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier.size(56.dp)
-                                    .alpha(if (state.hasPrevious) 1f else 0.4f)
-                                    .clickable(enabled = state.hasPrevious) {
-                                        actions.onPrevious(); touch()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Filled.FastRewind, null, tint = white, modifier = Modifier.size(46.dp))
-                            }
-                            Box(
-                                modifier = Modifier.size(76.dp)
-                                    .clickable { actions.onPlayPause(); touch() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                    null, tint = white, modifier = Modifier.size(66.dp)
-                                )
-                            }
-                            Box(
-                                modifier = Modifier.size(56.dp)
-                                    .alpha(if (state.hasNext) 1f else 0.4f)
-                                    .clickable(enabled = state.hasNext) {
-                                        actions.onNext(); touch()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Filled.FastForward, null, tint = white, modifier = Modifier.size(46.dp))
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        // Volume row (player volume).
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.VolumeDown, null,
-                                tint = whiteSecondary, modifier = Modifier.size(18.dp)
-                            )
-                            ThinSeekBar(
-                                fraction = state.volume,
-                                onSeekFraction = { actions.onSetVolume(it) },
-                                activeColor = Color.White,
-                                inactiveColor = Color.White.copy(alpha = 0.3f),
-                                modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
-                            )
-                            Icon(
-                                Icons.AutoMirrored.Filled.VolumeUp, null,
-                                tint = whiteSecondary, modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Spacer(Modifier.height(14.dp))
                     }
-
-                    // Dock: Lyrics circle · Timer|Speed capsule · Queue circle.
+                    Spacer(Modifier.height(14.dp))
+                    // Lyric strip (empty, never a glyph, when no line is
+                    // current — D22).
+                    Box(modifier = Modifier.fillMaxWidth().height(36.dp)) {
+                        Text(
+                            text = currentLyricLine(state) ?: "",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = white,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                }
+                val shownPositionMs = if (scrubFraction != null && state.durationMs > 0L) {
+                    (scrubFraction!! * state.durationMs).toLong()
+                } else {
+                    state.positionMs
+                }
+                ThinSeekBar(
+                    fraction = if (state.durationMs > 0L) {
+                        state.positionMs.toFloat() / state.durationMs
+                    } else {
+                        0f
+                    },
+                    onSeekFraction = { f ->
+                        if (state.durationMs > 0L) {
+                            actions.onSeekTo((f * state.durationMs).toLong())
+                        }
+                    },
+                    activeColor = Color.White,
+                    inactiveColor = Color.White.copy(alpha = 0.3f),
+                    modifier = Modifier.testTag(ALT_SEEK_BAR_TAG),
+                    onScrubFraction = { scrubFraction = it }
+                )
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        formatAltTime(shownPositionMs),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = whiteSecondary
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        // D7: remaining only exists once a duration does.
+                        if (state.durationMs > 0L) {
+                            "-" + formatAltTime(
+                                (state.durationMs - shownPositionMs).coerceAtLeast(0L)
+                            )
+                        } else {
+                            "0:00"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = whiteSecondary
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                ImmersiveTransport(state = state, actions = actions)
+                if (view == AltView.Player) {
+                    Spacer(Modifier.height(8.dp))
+                    // Volume row (player volume).
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        ImmersiveDockCircle(
-                            active = view == AltView.Lyrics,
+                        Icon(
+                            Icons.AutoMirrored.Filled.VolumeDown, null,
+                            tint = whiteSecondary, modifier = Modifier.size(18.dp)
+                        )
+                        ThinSeekBar(
+                            fraction = state.volume,
+                            onSeekFraction = { actions.onSetVolume(it) },
+                            activeColor = Color.White,
+                            inactiveColor = Color.White.copy(alpha = 0.3f),
+                            modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
+                        )
+                        Icon(
+                            Icons.AutoMirrored.Filled.VolumeUp, null,
+                            tint = whiteSecondary, modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    // Utility row (D26): shuffle · repeat · background
+                    // playback — present in this style at last.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ImmersiveGlyphButton(
+                            active = state.shuffle,
+                            onClick = { actions.onToggleShuffle() }
+                        ) {
+                            Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(22.dp))
+                        }
+                        ImmersiveGlyphButton(
+                            active = state.repeatAll || state.repeatOne,
                             onClick = {
-                                view = if (view == AltView.Lyrics) AltView.Player else AltView.Lyrics
-                                touch()
+                                when {
+                                    state.repeatOne -> actions.onToggleRepeatOne()
+                                    state.repeatAll -> {
+                                        actions.onToggleRepeatAll()
+                                        actions.onToggleRepeatOne()
+                                    }
+                                    else -> actions.onToggleRepeatAll()
+                                }
                             }
                         ) {
-                            Icon(Icons.Filled.Lyrics, null, modifier = Modifier.size(20.dp))
+                            Icon(
+                                if (state.repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                                null, modifier = Modifier.size(22.dp)
+                            )
                         }
-                        Spacer(Modifier.weight(1f))
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color.White.copy(alpha = 0.12f))
+                        ImmersiveGlyphButton(
+                            active = state.backgroundPlayback,
+                            onClick = { actions.onToggleBackgroundPlayback() }
                         ) {
-                            Box(
-                                modifier = Modifier.width(64.dp).height(40.dp)
-                                    .clickable { actions.onCycleSleepTimer(); touch() },
-                                contentAlignment = Alignment.Center
-                            ) {
+                            Icon(Icons.Filled.PlayCircle, null, modifier = Modifier.size(22.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                }
+
+                // Dock: Lyrics circle · Timer|Speed capsule · Queue circle.
+                Row(
+                    modifier = Modifier.fillMaxWidth().testTag(ALT_BOTTOM_ROW_TAG),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ImmersiveDockCircle(
+                        active = view == AltView.Lyrics,
+                        onClick = {
+                            view = if (view == AltView.Lyrics) AltView.Player else AltView.Lyrics
+                        },
+                        modifier = Modifier.testTag(ALT_LYRICS_BUTTON_TAG)
+                    ) {
+                        Icon(Icons.Filled.Lyrics, null, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f)),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(64.dp).height(40.dp)
+                                .testTag(ALT_TIMER_BUTTON_TAG)
+                                .clickable { showTimerSheet = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (sleepRemaining != null) {
+                                Text(
+                                    text = sleepRemaining,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = white
+                                )
+                            } else {
                                 Icon(
                                     Icons.Filled.Timer, null,
                                     tint = if (state.sleepDeadlineMs > 0L) white else whiteSecondary,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
-                            Box(
-                                modifier = Modifier.width(64.dp).height(40.dp)
-                                    .clickable { actions.onCycleSpeed(); touch() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = altSpeedLabel(state.speed),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = white
-                                )
-                            }
                         }
-                        Spacer(Modifier.weight(1f))
-                        ImmersiveDockCircle(
-                            active = view == AltView.Queue,
-                            onClick = {
-                                view = if (view == AltView.Queue) AltView.Player else AltView.Queue
-                                touch()
-                            }
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp).height(24.dp)
+                                .background(Color.White.copy(alpha = 0.25f))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(64.dp).height(40.dp)
+                                .testTag(ALT_SPEED_BUTTON_TAG)
+                                .clickable { showSpeedSheet = true },
+                            contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Filled.QueueMusic, null, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = altSpeedLabel(state.speed),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = white
+                            )
                         }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    ImmersiveDockCircle(
+                        active = view == AltView.Queue,
+                        onClick = {
+                            view = if (view == AltView.Queue) AltView.Player else AltView.Queue
+                        },
+                        modifier = Modifier.testTag(ALT_QUEUE_BUTTON_TAG)
+                    ) {
+                        Icon(Icons.Filled.QueueMusic, null, modifier = Modifier.size(20.dp))
                     }
                 }
             }
         }
+
+        if (showTimerSheet) {
+            AltSleepTimerSheet(state, actions) { showTimerSheet = false }
+        }
+        if (showSpeedSheet) {
+            AltSpeedSheet(state, actions) { showSpeedSheet = false }
+        }
+    }
+}
+
+/** Immersive transport: bare white SKIP glyphs (D21 — never the
+ * fast-forward/rewind pair). */
+@Composable
+private fun ImmersiveTransport(
+    state: AltPlayerState,
+    actions: AltPlayerActions
+) {
+    val white = Color.White
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(58.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier.size(56.dp)
+                .alpha(if (state.hasPrevious) 1f else 0.45f)
+                .clickable(enabled = state.hasPrevious) { actions.onPrevious() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Filled.SkipPrevious, null, tint = white, modifier = Modifier.size(46.dp))
+        }
+        Box(
+            modifier = Modifier.size(76.dp)
+                .clickable { actions.onPlayPause() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                null, tint = white, modifier = Modifier.size(66.dp)
+            )
+        }
+        Box(
+            modifier = Modifier.size(56.dp)
+                .alpha(if (state.hasNext) 1f else 0.45f)
+                .clickable(enabled = state.hasNext) { actions.onNext() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Filled.SkipNext, null, tint = white, modifier = Modifier.size(46.dp))
+        }
+    }
+}
+
+@Composable
+internal fun ImmersiveGlyphButton(
+    active: Boolean,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides
+                if (active) Color.White else Color.White.copy(alpha = 0.45f)
+        ) { content() }
     }
 }
 
@@ -486,10 +568,11 @@ internal fun ImmersivePill(
 internal fun ImmersiveDockCircle(
     active: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(40.dp)
             .clip(CircleShape)
             .background(

@@ -586,6 +586,7 @@ fun PreviewScreen(
                     archiveSortDirection = archiveSort.second,
                     onArchiveSortChange = viewModel::setArchiveSort,
                     onRegisterArchiveBackStep = { handler -> archiveBackHandler = handler },
+                    onBack = stepBack,
                     lyricsState = lyricsState,
                     onLoadLyrics = viewModel::loadLyrics,
                     lyricsVisible = showLyrics,
@@ -622,8 +623,13 @@ fun PreviewScreen(
                 onNext = { stepViewerPage(1) }
             )
 
+            // vc218 ITEM A (D19): on alternate-style AUDIO pages the alt
+            // player renders its own header, so the stock file-preview
+            // TopAppBar is suppressed for those pages ONLY (the pure
+            // altPlayerOwnsChrome gate — stock audio and every other
+            // content type keep this bar byte-for-byte).
             AnimatedVisibility(
-                visible = chromeShown,
+                visible = chromeShown && !altPlayerOwnsChrome(settledContent, playerStyle),
                 enter = slideInVertically { height -> -height } + fadeIn(),
                 exit = slideOutVertically { height -> -height } + fadeOut(),
                 modifier = Modifier.align(Alignment.TopCenter)
@@ -1094,6 +1100,8 @@ private fun PreviewPage(
     archiveSortDirection: SortDirection,
     onArchiveSortChange: (FileSortField, SortDirection) -> Unit,
     onRegisterArchiveBackStep: ((() -> Boolean)?) -> Unit = {},
+    /** vc218: back affordance for the alternate player's own header. */
+    onBack: () -> Unit = {},
     /** Note 37: embedded-lyrics state + loader for this page's audio file. */
     lyricsState: LyricsState? = null,
     onLoadLyrics: (DriveFile) -> Unit = {},
@@ -1235,6 +1243,8 @@ private fun PreviewPage(
                     onSelectQueueItem = onSelectQueueItem,
                     onPlaybackFinished = onPlaybackFinished,
                     allowBackgroundPlayback = allowBackgroundPlayback,
+                    onBackgroundPlaybackChange = onBackgroundPlaybackChange,
+                    onBack = onBack,
                     playerTheme = playerTheme,
                     playerPillEnabled = playerPillEnabled,
                     session = playerSession,

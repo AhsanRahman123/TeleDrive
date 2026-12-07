@@ -7,6 +7,24 @@ package com.drdisagree.teledrive.presentation.preview
  */
 
 /**
+ * vc218 ITEM A (D19) — whether the alternate (Limusic-style) audio player
+ * owns the chrome of a settled Files-pager page: true only when the page
+ * is AUDIO and an alternate player style is selected. On those pages the
+ * style renders its own coherent header, so PreviewScreen suppresses its
+ * stock file-preview TopAppBar. Every other page — stock audio included,
+ * and every other content type under any style — returns false and keeps
+ * the stock header exactly as before. Pure, so the scoping is unit-pinned.
+ */
+fun altPlayerOwnsChrome(content: PreviewContent?, playerStyle: String): Boolean {
+    if (!PlayerStyle.isAlternate(playerStyle)) return false
+    return when (content) {
+        is PreviewContent.LocalMedia -> content.isAudio
+        is PreviewContent.StreamedMedia -> content.isAudio
+        else -> false
+    }
+}
+
+/**
  * A3 — the standing tap-to-toggle rule: one tap hides the player controls,
  * the next tap shows them again, on every player surface and route. Every
  * surface keeps its visibility in a real state and routes its tap through
