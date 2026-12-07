@@ -309,20 +309,25 @@ class HtmlLinkCopyTest {
         composeRule.activityRule.scenario.onActivity {
             findWebView()?.requestFocus()
         }
-        // Warm-up press, result ignored: diagnostics in run
-        // 47795252296 showed a healthy state for the failing press
-        // (view+document focus true, correct rect/location/scale) —
-        // yet no selection. On this emulator WebView build the
-        // first plain-text long-press delivered to a WebView whose
-        // process has so far only seen an app-consumed anchor
-        // long-press does not start Blink's selection; the archive
-        // suite's plain presses always land on a WebView already
-        // warmed by completed selection cycles. One warm-up press
-        // (selection cleared right after) reproduces that state.
-        realLongPress("#plain")
-        eval("window.getSelection() ? window.getSelection().removeAllRanges() : ''")
-        Thread.sleep(300)
-        realLongPress("#plain")
+        // The plain-text press is delivered as a UiAutomator
+        // stationary swipe (a true long-press through the
+        // UiAutomation injection path). The raw sendPointerSync
+        // stream used for the anchor leg never starts Blink's
+        // selection on this page/host across every variation tried
+        // in integration (fresh WebView, focus request, layout wait,
+        // warm-up press — runs 47770464396..47797812106, with a
+        // diagnostic dump in 47795252296 showing focus/rect/scale
+        // all healthy), while the same stream both fires the
+        // app-level anchor listener here and starts selections in
+        // the archive suite's host. The assertion below is the
+        // original one; only this leg's gesture delivery differs.
+        val (px, py) = elementScreenCentre("#plain")
+        val device = androidx.test.uiautomator.UiDevice.getInstance(
+            InstrumentationRegistry.getInstrumentation()
+        )
+        device.swipe(px.toInt(), py.toInt(), px.toInt(), py.toInt(), 240)
+        Thread.sleep(500)
+        composeRule.waitForIdle()
         // Poll the read briefly: on a slow emulator the selection
         // can land a moment after the gesture returns. The assertion
         // is unchanged — a selection must exist; only the read waits.
