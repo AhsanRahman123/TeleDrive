@@ -25,6 +25,71 @@ fun altPlayerOwnsChrome(content: PreviewContent?, playerStyle: String): Boolean 
 }
 
 /**
+ * vc219 — whether a settled in-zip AUDIO entry renders the alternate
+ * (Limusic-style) player: the archive twin of [altPlayerOwnsChrome].
+ * True only for [ArchiveEntryPreview.Audio] under an alternate style;
+ * every other entry type, and audio under the stock style, returns
+ * false and keeps the stock in-zip player exactly as before. Pure, so
+ * the scoping is unit-pinned — this one function decides BOTH the
+ * overlay's player branch and its header suppression, so the two can
+ * never disagree (the vc218 rule: the style renders its own coherent
+ * header, the host's stock header stands down).
+ */
+fun archiveEntryUsesAltPlayer(preview: ArchiveEntryPreview, playerStyle: String): Boolean =
+    preview is ArchiveEntryPreview.Audio && PlayerStyle.isAlternate(playerStyle)
+
+/**
+ * vc219 — the in-zip alt player's Previous step over the overlay
+ * sequence: one entry back, wrapping to the last entry only under
+ * repeat-all — the Files pager's onPreviousFile rule (PreviewScreen)
+ * restated over pager indices for the overlay's callbacks. Null = the
+ * press is a no-op (first entry, no repeat).
+ */
+fun archivePlayerPreviousTarget(position: Int, pageCount: Int, repeatAll: Boolean): Int? =
+    when {
+        pageCount <= 0 -> null
+        position > 0 -> position - 1
+        repeatAll -> pageCount - 1
+        else -> null
+    }
+
+/**
+ * vc219 — the in-zip alt player's Next / advance-on-finish step: one
+ * entry forward, wrapping to the first entry only under repeat-all —
+ * the Files pager's onNextFile rule restated over pager indices.
+ * Null = playback ends at the last entry.
+ */
+fun archivePlayerNextTarget(position: Int, pageCount: Int, repeatAll: Boolean): Int? =
+    when {
+        pageCount <= 0 -> null
+        position < pageCount - 1 -> position + 1
+        repeatAll -> 0
+        else -> null
+    }
+
+/**
+ * vc219 — the in-zip alt player's shuffle step: [candidate] is a draw
+ * from [0, pageCount - 1); draws at or after the current position
+ * shift up by one so the current entry is never its own successor —
+ * the Files pager's exact mapping. Null when there is nothing to
+ * shuffle to (zero or one entries).
+ */
+fun archivePlayerShuffleTarget(position: Int, pageCount: Int, candidate: Int): Int? {
+    if (pageCount <= 1) return null
+    return if (candidate >= position) candidate + 1 else candidate
+}
+
+/**
+ * vc219 — the in-zip alt player's queue labels: the pager's entry
+ * names, in pager order. [listingNames] is the archive's full listing
+ * (one name per listing index); [pagerIndices] is the overlay's pager
+ * sequence over that listing. An out-of-range index (a listing that
+ * changed under the open overlay) drops out instead of throwing.
+ */
+fun archiveQueueItems(listingNames: List<String>, pagerIndices: List<Int>): List<String> =
+    pagerIndices.mapNotNull { listingNames.getOrNull(it) }
+
+/**
  * A3 — the standing tap-to-toggle rule: one tap hides the player controls,
  * the next tap shows them again, on every player surface and route. Every
  * surface keeps its visibility in a real state and routes its tap through

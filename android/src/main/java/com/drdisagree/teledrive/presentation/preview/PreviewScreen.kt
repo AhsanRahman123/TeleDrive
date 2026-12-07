@@ -943,6 +943,18 @@ fun PreviewScreen(
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = viewModel::fetchLyricsFromSource,
                     lyricsRomanizationLanguages = lyricsRomanizationLanguages,
+                    // vc219: the player style reaches the overlay, with
+                    // the pager's entry names (the archive listing read
+                    // at the pager's own indices) as the alt player's
+                    // queue labels.
+                    playerStyle = playerStyle,
+                    queueItems = archiveQueueItems(
+                        listingNames = state.archivePreviewFileId
+                            ?.let { fileId -> state.archiveListings[fileId] }
+                            ?.map { it.name }
+                            ?: emptyList(),
+                        pagerIndices = state.archivePreviewEntries
+                    ),
                     lyricsState = lyricsState,
                     // vc189 Note 37 glue (S17): the in-zip `.lrc` companion
                     // leg. The playing entry's identity — archive file from
@@ -1512,7 +1524,7 @@ private fun PreviewPage(
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun ArchiveEntryPreviewOverlay(
+internal fun ArchiveEntryPreviewOverlay(
     preview: ArchiveEntryPreview,
     pagerCount: Int,
     pagerPosition: Int,
@@ -1537,6 +1549,12 @@ private fun ArchiveEntryPreviewOverlay(
     onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     dataSourceFactory: TelegramDataSourceFactory,
     onDismiss: () -> Unit,
+    /** vc219: the Settings player style and the pager's queue labels —
+     * a settled AUDIO entry renders the same alternate (Limusic-style)
+     * player the Files and local routes render when a style is picked
+     * (archiveEntryUsesAltPlayer decides; stock stays the default). */
+    playerStyle: String = PlayerStyle.STOCK,
+    queueItems: List<String> = emptyList(),
     /** vc200 Item 8: the same background-playback preference the main
      * viewer passes — the in-zip player previously got the default
      * (false) regardless of the Settings toggle. */
@@ -1708,6 +1726,78 @@ private fun ArchiveEntryPreviewOverlay(
                         LaunchedEffect(preview.entryIndex, preview.path) {
                             onLoadArchiveLyrics(preview)
                         }
+                        // vc219: the Player-style branch reaches the
+                        // in-zip route too — a settled audio entry
+                        // renders the chosen alternate player, wired to
+                        // the overlay pager's own sequence exactly the
+                        // way the Files route wires its pager (linear
+                        // step, shuffle draw, repeat-all wrap, the
+                        // pager's names as the queue), through the same
+                        // onPageSelected path the header steppers and
+                        // side arrows already use. The stock call below
+                        // is unchanged and remains the default.
+                        if (archiveEntryUsesAltPlayer(preview, playerStyle)) {
+                            val stepToNextEntry: () -> Unit = {
+                                val target = when {
+                                    overlaySession.shuffle && pagerCount > 1 ->
+                                        archivePlayerShuffleTarget(
+                                            pagerPosition,
+                                            pagerCount,
+                                            Random.nextInt(pagerCount - 1)
+                                        )
+                                    else -> archivePlayerNextTarget(
+                                        pagerPosition,
+                                        pagerCount,
+                                        overlaySession.repeatAll
+                                    )
+                                }
+                                if (target != null) onPageSelected(target)
+                            }
+                            AltAudioPlayer(
+                                style = playerStyle,
+                                content = PreviewContent.LocalMedia(
+                                    preview.path,
+                                    isAudio = true
+                                ),
+                                title = preview.name,
+                                fileId = "archive-entry-${preview.name}",
+                                dataSourceFactory = dataSourceFactory,
+                                isActivePage = true,
+                                onPreviousFile = {
+                                    archivePlayerPreviousTarget(
+                                        pagerPosition,
+                                        pagerCount,
+                                        overlaySession.repeatAll
+                                    )?.let(onPageSelected)
+                                },
+                                onNextFile = stepToNextEntry,
+                                hasPreviousFile = pagerPosition > 0 ||
+                                    overlaySession.repeatAll,
+                                hasNextFile = pagerPosition < pagerCount - 1 ||
+                                    (overlaySession.shuffle && pagerCount > 1) ||
+                                    overlaySession.repeatAll,
+                                queueItems = queueItems,
+                                currentQueueIndex = pagerPosition,
+                                onSelectQueueItem = { index ->
+                                    if (index in 0 until pagerCount) {
+                                        onPageSelected(index)
+                                    }
+                                },
+                                onPlaybackFinished = stepToNextEntry,
+                                allowBackgroundPlayback = allowBackgroundPlayback,
+                                onBackgroundPlaybackChange = onBackgroundPlaybackChange,
+                                onBack = onDismiss,
+                                playerTheme = playerTheme,
+                                playerPillEnabled = playerPillEnabled,
+                                session = overlaySession,
+                                lyricsState = lyricsState,
+                                lyricsVisible = lyricsVisible,
+                                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                                lyricsSourceOptions = lyricsSourceOptions,
+                                onLyricsSourcePick = onLyricsSourcePick,
+                                lyricsRomanizationLanguages = lyricsRomanizationLanguages
+                            )
+                        } else {
                         MediaPlayer(
                             content = PreviewContent.LocalMedia(preview.path, isAudio = true),
                             title = preview.name,
@@ -1736,6 +1826,7 @@ private fun ArchiveEntryPreviewOverlay(
                             onLyricsSourcePick = onLyricsSourcePick,
                             lyricsRomanizationLanguages = lyricsRomanizationLanguages
                         )
+                        }
                     }
 
                     // vc218 ITEM B: the in-archive header band is
@@ -2003,8 +2094,14 @@ private fun ArchiveEntryPreviewOverlay(
         // chromeShown — media entries follow overlayControlsVisible, other
         // entries always keep the header (archiveOverlayHeaderVisible). The
         // align modifier moves to the wrapper, mirroring the normal route.
+        // vc219: on an alternate-style AUDIO entry the alt player renders
+        // its own header (back included, wired to onDismiss), so this
+        // stock header stands down — the same altPlayerOwnsChrome rule
+        // the Files route applies to its TopAppBar, decided by the same
+        // archiveEntryUsesAltPlayer call that picks the player branch.
         AnimatedVisibility(
-            visible = archiveOverlayHeaderVisible(preview, overlayControlsVisible),
+            visible = archiveOverlayHeaderVisible(preview, overlayControlsVisible) &&
+                !archiveEntryUsesAltPlayer(preview, playerStyle),
             enter = slideInVertically { height -> -height } + fadeIn(),
             exit = slideOutVertically { height -> -height } + fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
