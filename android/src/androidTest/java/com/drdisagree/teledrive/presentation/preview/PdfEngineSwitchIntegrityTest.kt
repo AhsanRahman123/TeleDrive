@@ -475,8 +475,11 @@ class PdfEngineSwitchIntegrityTest {
         composeRule.onAllNodesWithText("SMOKE", substring = true)
             .assertCountEquals(0)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            composeRule.onNodeWithText("Built-in engine", substring = true)
-                .assertExists()
+            assertTrue(
+                "[d] the Built-in no-text pill must be shown in selection mode",
+                composeRule.onAllNodesWithText("Built-in engine", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            )
         }
         composeRule.onNodeWithText(DONE_LABEL).performClick()
         composeRule.waitForIdle()
@@ -536,8 +539,11 @@ class PdfEngineSwitchIntegrityTest {
         composeRule.onAllNodesWithText("SMOKE", substring = true)
             .assertCountEquals(0)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            composeRule.onNodeWithText("Built-in engine", substring = true)
-                .assertExists()
+            assertTrue(
+                "[d] the Built-in no-text pill must be shown in selection mode",
+                composeRule.onAllNodesWithText("Built-in engine", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            )
         }
         composeRule.onNodeWithText(DONE_LABEL).performClick()
         composeRule.waitForIdle()
