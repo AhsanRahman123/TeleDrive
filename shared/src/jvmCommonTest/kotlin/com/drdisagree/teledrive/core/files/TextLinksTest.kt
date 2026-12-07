@@ -93,6 +93,24 @@ class TextLinksTest {
         assertEquals(40, TextArrowInsetPolicy.ARROW_CIRCLE_DP)
         assertEquals(8, TextArrowInsetPolicy.ARROW_EDGE_GAP_DP)
         assertEquals(48, TextArrowInsetPolicy.ARROW_BAND_DP)
-        assertEquals(48, TextArrowInsetPolicy.textInsetDp())
+    }
+
+    @Test
+    fun textInsetIsBandPlusSmallBreathingMarginOnly() {
+        // vc218: textInsetDp() is the TOTAL per-side inset from the
+        // screen edge — the arrow band plus a small breathing margin,
+        // NOT the band plus a full space.lg (16dp): vc214's call site
+        // added space.lg on top of the old 48 and produced the 64dp
+        // "banana" column Pranto rejected in vc217.
+        assertEquals(4, TextArrowInsetPolicy.BREATHING_MARGIN_DP)
+        assertEquals(52, TextArrowInsetPolicy.textInsetDp())
+        assertEquals(
+            TextArrowInsetPolicy.ARROW_BAND_DP + TextArrowInsetPolicy.BREATHING_MARGIN_DP,
+            TextArrowInsetPolicy.textInsetDp()
+        )
+        // Clears the arrow band (text never runs under a circle)…
+        assertTrue(TextArrowInsetPolicy.textInsetDp() > TextArrowInsetPolicy.ARROW_BAND_DP)
+        // …by less than a full space.lg, so the column stays wide.
+        assertTrue(TextArrowInsetPolicy.textInsetDp() < TextArrowInsetPolicy.ARROW_BAND_DP + 16)
     }
 }

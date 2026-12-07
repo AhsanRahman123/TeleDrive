@@ -126,6 +126,20 @@ object TextToolbarPolicy {
  * the arrows never reflows the text, and text can never run beneath
  * an arrow. The arrows themselves (size, hitbox, show/hide) are
  * untouched.
+ *
+ * vc218 (width correction): vc214 applied the band as EXTRA padding on
+ * top of the pre-existing space.lg — `space.lg + textInsetDp()` =
+ * 16 + 48 = 64dp per side. That double-counted: the band is already
+ * measured FROM the screen edge (it includes the circle's own 8dp
+ * edge gap), so a full 16dp on top of it was never needed to clear
+ * the arrow — it only narrowed the column (Pranto's vc217 verdict:
+ * he likes the centred column, but at 64dp a side it was a thin
+ * "banana" with walls of empty space). [textInsetDp] is now the
+ * TOTAL per-side inset from the screen edge: the arrow band plus a
+ * small breathing margin ([BREATHING_MARGIN_DP] = space.xs, the 4dp
+ * grid base) — 52dp per side. The column stays centred and symmetric,
+ * text still never enters the arrow band or touches the screen edge,
+ * and it is 24dp wider in total than the vc214 column.
  */
 object TextArrowInsetPolicy {
     /** Arrow circle diameter (ViewerSideArrows, unchanged). */
@@ -137,6 +151,19 @@ object TextArrowInsetPolicy {
     /** Total band at each edge that text must never enter. */
     const val ARROW_BAND_DP = ARROW_CIRCLE_DP + ARROW_EDGE_GAP_DP
 
-    /** The text viewport's horizontal inset per side, in dp. */
-    fun textInsetDp(): Int = ARROW_BAND_DP
+    /**
+     * vc218: breathing margin between the arrow circle's inner edge
+     * and the text column (space.xs, the spacing grid's 4dp base).
+     * Small on purpose — the column should be as wide as clearing
+     * the arrows allows, not padded out by a full space.lg again.
+     */
+    const val BREATHING_MARGIN_DP = 4
+
+    /**
+     * The text viewport's TOTAL horizontal inset per side, in dp,
+     * measured from the screen edge: arrow band + breathing margin.
+     * Callers must use this as the whole side inset, NOT add it on
+     * top of another horizontal padding (that was the vc214 banana).
+     */
+    fun textInsetDp(): Int = ARROW_BAND_DP + BREATHING_MARGIN_DP
 }

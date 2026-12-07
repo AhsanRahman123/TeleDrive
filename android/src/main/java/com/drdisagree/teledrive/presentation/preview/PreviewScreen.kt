@@ -2110,20 +2110,27 @@ private fun previewContentPadding(): PaddingValues =
         .add(horizontal = space.lg, top = PreviewTopBarHeight + space.sm, bottom = space.lg)
 
 /**
- * vc214 (item 5): the TEXT routes' padding — [previewContentPadding]
- * plus the ViewerSideArrows band ([TextArrowInsetPolicy], 48dp) on
- * each side, so text lines never run beneath the ‹ › arrows (Pranto's
- * 110%-zoom screenshots showed the circles covering line starts/ends).
- * The inset is permanent for text routes — it does not follow chrome
- * visibility, so showing/hiding the arrows never reflows the text.
- * The arrows themselves are untouched (size, hitbox, show/hide).
+ * vc214 (item 5): the TEXT routes' padding — the ViewerSideArrows
+ * band ([TextArrowInsetPolicy], 48dp) on each side, so text lines
+ * never run beneath the ‹ › arrows (Pranto's 110%-zoom screenshots
+ * showed the circles covering line starts/ends). The inset is
+ * permanent for text routes — it does not follow chrome visibility,
+ * so showing/hiding the arrows never reflows the text. The arrows
+ * themselves are untouched (size, hitbox, show/hide).
+ *
+ * vc218: the horizontal value is [TextArrowInsetPolicy.textInsetDp]
+ * ALONE (52dp = 48dp band + 4dp breathing margin). vc214 added it on
+ * top of space.lg (64dp per side), which double-counted the band —
+ * it is already measured from the screen edge — and left a thin
+ * centred "banana" column (Pranto's vc217 verdict: centred is good,
+ * the width was not). Do NOT re-add space.lg here.
  */
 @Composable
 private fun previewTextContentPadding(): PaddingValues =
     WindowInsets.systemBars
         .asPaddingValues()
         .add(
-            horizontal = space.lg + TextArrowInsetPolicy.textInsetDp().dp,
+            horizontal = TextArrowInsetPolicy.textInsetDp().dp,
             top = PreviewTopBarHeight + space.sm,
             bottom = space.lg
         )

@@ -125,6 +125,17 @@ class TextSelectionRouteTest {
         assertTrue(previewScreen.contains("contentPadding = previewContentPadding()"))
     }
 
+    // ---- vc218: the text inset is the policy total alone, no space.lg on top ----
+
+    @Test
+    fun `vc218 text padding uses the arrow inset alone without the old space lg addition`() {
+        // vc214's banana: `space.lg + TextArrowInsetPolicy.textInsetDp()`
+        // = 64dp per side. vc218: textInsetDp() (52dp = 48 band + 4
+        // breathing) IS the whole horizontal inset.
+        assertTrue(previewScreen.contains("horizontal = TextArrowInsetPolicy.textInsetDp().dp"))
+        assertFalse(previewScreen.contains("space.lg + TextArrowInsetPolicy"))
+    }
+
     @Test
     fun `large text wraps each chunk in its own SelectionContainer`() {
         assertTrue(largeTextPreview.contains("SelectionContainer"))
