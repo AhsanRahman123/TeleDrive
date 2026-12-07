@@ -93,6 +93,15 @@ internal interface PdfDocSession {
     val pageCount: Int
     val closed: Boolean
 
+    /**
+     * vc219: the engine this session ACTUALLY renders through.
+     * The viewer's engine pill shows the persisted PREFERENCE; this
+     * is the session-side truth the render paths, the base-page
+     * cache key and the viewer log all read, so a label can never
+     * claim an engine the open document is not using.
+     */
+    val engine: PdfEngine
+
     /** Open page [index], run [block] with its ops, close the page. */
     fun <T> withPage(index: Int, block: (PdfPageOps) -> T): T
 
@@ -100,7 +109,10 @@ internal interface PdfDocSession {
 }
 
 /** Open [path] with the chosen [engine]. Throws on any open failure —
- * the caller (PdfPreview's open effect) maps that to its error state. */
+ * the caller (PdfPreview's open effect) maps that to its error state.
+ * vc219: the open is LOGGED with its outcome (PdfViewerLog) — before
+ * this the viewer logged nothing at all, so a field report could
+ * never prove which engine a session really opened through. */
 internal fun openPdfSession(
     path: String,
     engine: PdfEngine,
@@ -111,7 +123,7 @@ internal fun openPdfSession(
         ParcelFileDescriptor.MODE_READ_ONLY
     )
     return try {
-        when (engine) {
+        val session = when (engine) {
             PdfEngine.BUILTIN -> PdfRendererSession(
                 PdfRenderer(descriptor), descriptor, renderMutex
             )
@@ -119,8 +131,11 @@ internal fun openPdfSession(
                 PdfiumCore().newDocument(descriptor), descriptor, renderMutex
             )
         }
+        PdfViewerLog.sessionOpened(engine, session.pageCount)
+        session
     } catch (t: Throwable) {
         runCatching { descriptor.close() }
+        PdfViewerLog.sessionOpenFailed(engine, t)
         throw t
     }
 }
@@ -184,6 +199,7 @@ internal class PdfRendererSession(
     private val descriptor: ParcelFileDescriptor,
     private val renderMutex: Mutex
 ) : PdfDocSession {
+    override val engine: PdfEngine = PdfEngine.BUILTIN
     @Volatile
     override var closed: Boolean = false
         private set
@@ -276,7 +292,11 @@ private class PdfiumPageOps(private val page: PdfiumPage) : PdfPageOps {
         val pageWidth = width.toFloat()
         val pageHeight = height.toFloat()
         if (pageWidth <= 0f || pageHeight <= 0f) return emptyList()
-        return runCatching {
+        // vc219: a failed extraction still yields no links (the
+        // render must not fail over it), but the failure is LOGGED
+        // instead of swallowed — "no links" and "extraction died"
+        // are different field facts.
+        return try {
             page.getPageLinks().mapNotNull { link ->
                 // Link bounds arrive in page space (points,
                 // bottom-left origin), same space as FPDFText
@@ -303,14 +323,21 @@ private class PdfiumPageOps(private val page: PdfiumPage) : PdfPageOps {
                     targetPage = link.destPageIdx
                 )
             }
-        }.getOrDefault(emptyList())
+        } catch (t: Throwable) {
+            PdfViewerLog.linksExtractionFailed(PdfEngine.PDFIUM, t)
+            emptyList()
+        }
     }
 
     override fun textSegments(): List<PdfTextSegment> {
         val pageWidth = width.toFloat()
         val pageHeight = height.toFloat()
         if (pageWidth <= 0f || pageHeight <= 0f) return emptyList()
-        return runCatching {
+        // vc219: same rule as links() — a dead extraction returns
+        // empty (selection simply has nothing to show) but is
+        // LOGGED, so "this page has no text layer" and "FPDFText
+        // threw on this device" stop looking identical in the field.
+        return try {
             page.openTextPage().use { textPage ->
                 val charCount = textPage.textPageCountChars()
                 if (charCount <= 0) return@use emptyList()
@@ -338,7 +365,10 @@ private class PdfiumPageOps(private val page: PdfiumPage) : PdfPageOps {
                 }
                 pdfGroupSegmentsIntoLines(raw)
             }
-        }.getOrDefault(emptyList())
+        } catch (t: Throwable) {
+            PdfViewerLog.textExtractionFailed(PdfEngine.PDFIUM, t)
+            emptyList()
+        }
     }
 }
 
@@ -356,6 +386,7 @@ private class PdfiumSession(
     private val descriptor: ParcelFileDescriptor,
     private val renderMutex: Mutex
 ) : PdfDocSession {
+    override val engine: PdfEngine = PdfEngine.PDFIUM
     @Volatile
     override var closed: Boolean = false
         private set

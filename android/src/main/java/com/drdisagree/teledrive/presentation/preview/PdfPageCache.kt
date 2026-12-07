@@ -17,7 +17,22 @@ package com.drdisagree.teledrive.presentation.preview
 internal data class PdfPageKey(
     val pageIndex: Int,
     val bucketTenths: Int,
-    val regionKey: Int = -1
+    val regionKey: Int = -1,
+    /**
+     * vc219: the ordinal of the [com.drdisagree.teledrive.domain.model.PdfEngine]
+     * that PRODUCED the cached render (-1 = unspecified, host pins
+     * only). Before this, the base-render lookup ignored the engine
+     * entirely: after an engine switch, PdfPage's produceState
+     * re-ran for the new session, found the OLD engine's bitmap
+     * under the same (page, bucket) key, served it as the new
+     * engine's page and never re-rendered — the pill said PDFium
+     * while the pixels (and the API-31-empty text segments) were
+     * still the built-in engine's. With the engine in the key, a
+     * switch is a clean miss and the page re-renders through the
+     * session actually open; the stale entry is reclaimed by the
+     * drained clear / normal eviction.
+     */
+    val engineKey: Int = -1
 )
 
 /**
