@@ -321,6 +321,31 @@ class HtmlLinkCopyTest {
             if (plainSelection.isNotBlank()) break
             Thread.sleep(150)
         }
+        // TEMP DIAGNOSTIC (vc218 integration, to be removed): dump the
+        // state that decides whether the platform selection can start.
+        run {
+            val wv = findWebView()
+            val loc = IntArray(2)
+            var focus = false
+            var scaleF = -1f
+            composeRule.activityRule.scenario.onActivity {
+                wv?.getLocationOnScreen(loc)
+                focus = wv?.hasFocus() ?: false
+                @Suppress("DEPRECATION")
+                scaleF = wv?.scale ?: -1f
+            }
+            val rect = eval(
+                "(()=>{const r=document.querySelector('#plain')" +
+                    ".getBoundingClientRect(); return r.left+','+r.top+','+r.width+','+r.height})()"
+            )
+            val docFocus = eval("''+document.hasFocus()")
+            val active = eval("document.activeElement ? document.activeElement.tagName : 'none'")
+            android.util.Log.e(
+                "VC218DIAG",
+                "loc=${loc.contentToString()} scale=$scaleF viewFocus=$focus " +
+                    "docFocus=$docFocus active=$active rect=$rect sel='$plainSelection'"
+            )
+        }
         assertTrue(
             "plain-text long-press must still start a selection, got '$plainSelection'",
             plainSelection.isNotBlank()
