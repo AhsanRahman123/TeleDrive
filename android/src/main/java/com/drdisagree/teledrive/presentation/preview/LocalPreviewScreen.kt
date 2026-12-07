@@ -185,6 +185,13 @@ fun LocalPreviewScreen(
                         dataSourceFactory = dataSourceFactory,
                         isActivePage = true,
                         allowBackgroundPlayback = localPrefs.backgroundPlayback,
+                        onBackgroundPlaybackChange = { enabled ->
+                            localScope.launch {
+                                settingsRepository.update {
+                                    it.copy(backgroundPlayback = enabled)
+                                }
+                            }
+                        },
                         playerTheme = localPrefs.playerTheme,
                         playerPillEnabled = localPrefs.playerPillEnabled,
                         lyricsVisible = localPrefs.showLyrics,

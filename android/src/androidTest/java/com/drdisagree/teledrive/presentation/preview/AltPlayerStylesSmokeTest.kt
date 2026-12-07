@@ -1,13 +1,41 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import com.drdisagree.teledrive.core.media.LyricLine
+import com.drdisagree.teledrive.core.media.LyricWord
 import com.drdisagree.teledrive.core.media.LyricsContent
 import com.drdisagree.teledrive.domain.model.PlayerTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -16,25 +44,61 @@ import org.junit.Test
  * player views. They are pure renderers over AltPlayerState/Actions (the
  * Limusic L2 shape), so they compose without a player; transport taps are
  * asserted through the actions counters.
+ *
+ * vc218 ITEM A: interaction-level proof for the defect pass —
+ * - D1: a horizontal drag on the seek bar commits ONE seek on release at
+ *   the dragged fraction (the bar consumes the gesture; in the real pager
+ *   host that consumption is what keeps the page from sliding).
+ * - D5: the timer button opens a sheet with the stock presets, a custom
+ *   entry and, while armed, the remaining time + a turn-off row.
+ * - D6: the speed control opens a chooser over the stock values and
+ *   applies the picked value; M3 shows the current value as text.
+ * - D2/D3: at a pinned 720×1600 surface every style's bottom row ends
+ *   clear of the navigation-bar inset (probed live) plus the design
+ *   clearance.
+ * - D7/D8: with no duration loaded, no style prints a negative or fake
+ *   total ("-0:00" never exists; Classic/M3 show the "--:--" placeholder).
+ * - D16: the lyrics views render vc215's word-by-word sweep when the
+ *   content carries word timings (accent spans advance with position).
  */
 class AltPlayerStylesSmokeTest {
 
     @get:Rule
-    val composeRule = createComposeRule()
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private class Counter {
         var playPause = 0
         var next = 0
         var previous = 0
+        var seeks = mutableListOf<Long>()
+        var speeds = mutableListOf<Float>()
+        var timerMinutes = mutableListOf<Int>()
+        var timerClears = 0
         var queuePicks = mutableListOf<Int>()
+        var backgroundToggles = 0
     }
 
-    private fun state(): AltPlayerState = AltPlayerState(
+    private fun state(
+        positionMs: Long = 30_000L,
+        durationMs: Long = 180_000L,
+        speed: Float = 1f,
+        sleepDeadlineMs: Long = 0L,
+        lyricsState: LyricsState? = LyricsState.Found(
+            LyricsContent(
+                lines = listOf(
+                    LyricLine(0L, "first line"),
+                    LyricLine(10_000L, "second line")
+                ),
+                synced = true
+            )
+        ),
+        lyricsPositionMs: Long = 30_000L
+    ): AltPlayerState = AltPlayerState(
         isPlaying = true,
         ended = false,
         buffering = false,
-        positionMs = 30_000L,
-        durationMs = 180_000L,
+        positionMs = positionMs,
+        durationMs = durationMs,
         bufferedMs = 60_000L,
         title = "Test Song",
         artist = "Test Artist",
@@ -45,23 +109,16 @@ class AltPlayerStylesSmokeTest {
         shuffle = false,
         repeatAll = false,
         repeatOne = false,
-        speed = 1f,
+        speed = speed,
         volume = 0.8f,
-        sleepDeadlineMs = 0L,
+        sleepDeadlineMs = sleepDeadlineMs,
+        backgroundPlayback = false,
         queueItems = listOf("Test Song.mp3", "Second Song.mp3"),
         currentQueueIndex = 0,
         hasPrevious = true,
         hasNext = true,
-        lyricsState = LyricsState.Found(
-            LyricsContent(
-                lines = listOf(
-                    LyricLine(0L, "first line"),
-                    LyricLine(10_000L, "second line")
-                ),
-                synced = true
-            )
-        ),
-        lyricsPositionMs = 30_000L,
+        lyricsState = lyricsState,
+        lyricsPositionMs = lyricsPositionMs,
         lyricsSyncOffsetMs = 0L,
         lyricsVisibleEnabled = true
     )
@@ -71,14 +128,17 @@ class AltPlayerStylesSmokeTest {
         onPlayPause = { counter.playPause++ },
         onNext = { counter.next++ },
         onPrevious = { counter.previous++ },
-        onSeekTo = { },
+        onSeekTo = { counter.seeks += it },
         onSeekBy = { },
         onToggleShuffle = { },
         onToggleRepeatAll = { },
         onToggleRepeatOne = { },
-        onCycleSpeed = { },
+        onSetSpeed = { counter.speeds += it },
         onSetVolume = { },
-        onCycleSleepTimer = { },
+        onSetSleepTimerMinutes = { counter.timerMinutes += it },
+        onClearSleepTimer = { counter.timerClears++ },
+        onToggleBackgroundPlayback = { counter.backgroundToggles++ },
+        onBack = { },
         onSelectQueueItem = { counter.queuePicks += it },
         onLyricsSourcePick = { },
         lyricsSourceOptions = listOf("LRCLIB"),
@@ -127,10 +187,349 @@ class AltPlayerStylesSmokeTest {
         composeRule.setContent {
             MaterialTheme { AltPlayerClassic(state(), actions(counter)) }
         }
-        // Open the queue view via the queue square: it is the last square in
-        // the utility row; assert the queue body lists the second song
-        // after switching is covered by composition of AltQueueBody itself:
-        composeRule.onAllNodesWithText("Test Song").assertCountEquals(2)
-        org.junit.Assert.assertTrue(counter.queuePicks.isEmpty())
+        composeRule.onNodeWithTag(ALT_QUEUE_BUTTON_TAG).performClick()
+        // The queue view carries its own header and the second song; a tap
+        // on it is a tap-to-jump through the pager callback (D11/D25).
+        composeRule.onNodeWithText("Queue").assertIsDisplayed()
+        composeRule.onNodeWithText("Second Song.mp3").performClick()
+        assertEquals(listOf(1), counter.queuePicks)
+    }
+
+    // ---- vc218 D1: seek drags commit once, on release ----
+
+    @Test
+    fun classicSeekDragCommitsOnceOnRelease() {
+        val counter = Counter()
+        composeRule.setContent {
+            MaterialTheme { AltPlayerClassic(state(), actions(counter)) }
+        }
+        composeRule.onNodeWithTag(ALT_SEEK_BAR_TAG).performTouchInput {
+            // This project's TouchInjectionScope exposes center but no
+            // size (see PdfRenderSmokeTest): fractions of the width are
+            // expressed through center.x (= width / 2).
+            swipe(
+                start = Offset(center.x * 0.5f, center.y),
+                end = Offset(center.x * 1.5f, center.y),
+                durationMillis = 400L
+            )
+        }
+        composeRule.waitForIdle()
+        assertEquals(
+            "one seek, committed on release at the dragged fraction",
+            1, counter.seeks.size
+        )
+        val committed = counter.seeks.single()
+        assertTrue(
+            "seek lands at ~75% of 180 s (was $committed)",
+            committed in 130_000L..140_000L
+        )
+    }
+
+    @Test
+    fun immersiveSeekDragCommitsOnceOnRelease() {
+        val counter = Counter()
+        composeRule.setContent {
+            MaterialTheme { AltPlayerImmersive(state(), actions(counter)) }
+        }
+        composeRule.onNodeWithTag(ALT_SEEK_BAR_TAG).performTouchInput {
+            swipe(
+                start = Offset(center.x * 0.4f, center.y),
+                end = Offset(center.x * 1.2f, center.y),
+                durationMillis = 400L
+            )
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, counter.seeks.size)
+        val committed = counter.seeks.single()
+        assertTrue(
+            "seek lands at ~60% of 180 s (was $committed)",
+            committed in 103_000L..113_000L
+        )
+    }
+
+    // ---- vc218 D6: speed is a chooser, never tap-stepping ----
+
+    @Test
+    fun classicSpeedChooserAppliesPickedValue() {
+        val counter = Counter()
+        composeRule.setContent {
+            MaterialTheme { AltPlayerClassic(state(), actions(counter)) }
+        }
+        composeRule.onNodeWithTag(ALT_SPEED_BUTTON_TAG).performClick()
+        composeRule.onNodeWithText("0.8×").assertIsDisplayed()
+        composeRule.onNodeWithText("0.8×").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(0.8f), counter.speeds)
+    }
+
+    @Test
+    fun expressiveSpeedSlotShowsValueAndOpensChooser() {
+        val counter = Counter()
+        composeRule.setContent {
+            MaterialTheme { AltPlayerExpressive(state(speed = 1.25f), actions(counter)) }
+        }
+        // D6: M3 shows the current speed as text (no unlabelled gauge).
+        composeRule.onNodeWithText("1.25×").assertIsDisplayed()
+        composeRule.onNodeWithTag(ALT_SPEED_BUTTON_TAG).performClick()
+        composeRule.onNodeWithText("0.9×").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(0.9f), counter.speeds)
+    }
+
+    @Test
+    fun immersiveSpeedChooserAppliesPickedValue() {
+        val counter = Counter()
+        composeRule.setContent {
+            MaterialTheme { AltPlayerImmersive(state(), actions(counter)) }
+        }
+        composeRule.onNodeWithTag(ALT_SPEED_BUTTON_TAG).performClick()
+        composeRule.onNodeWithText("0.8×").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(0.8f), counter.speeds)
+    }
+
+    // ---- vc218 D5: the sleep timer is a real sheet ----
+
+    @Test
+    fun classicTimerSheetOffersPresetsAndCustom() {
+        val counter = Counter()
+        composeRule.setContent {
+            MaterialTheme { AltPlayerClassic(state(), actions(counter)) }
+        }
+        composeRule.onNodeWithTag(ALT_TIMER_BUTTON_TAG).performClick()
+        composeRule.onNodeWithText("15 minutes").assertIsDisplayed()
+        composeRule.onNodeWithText("120 minutes").assertIsDisplayed()
+        composeRule.onNodeWithText("30 minutes").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(30), counter.timerMinutes)
+    }
+
+    @Test
+    fun classicTimerSheetShowsRemainingAndCancels() {
+        val counter = Counter()
+        val deadline = System.currentTimeMillis() + 30L * 60_000L
+        composeRule.setContent {
+            MaterialTheme {
+                AltPlayerClassic(state(sleepDeadlineMs = deadline), actions(counter))
+            }
+        }
+        composeRule.onNodeWithTag(ALT_TIMER_BUTTON_TAG).performClick()
+        composeRule.onNodeWithText("Time remaining:", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Turn off timer").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, counter.timerClears)
+    }
+
+    @Test
+    fun immersiveTimerAndSpeedExistExactlyOnce() {
+        val counter = Counter()
+        composeRule.setContent {
+            MaterialTheme { AltPlayerImmersive(state(), actions(counter)) }
+        }
+        // D17: one timer control, one speed control — the dock capsule's.
+        composeRule.onAllNodesWithTag(ALT_TIMER_BUTTON_TAG).assertCountEquals(1)
+        composeRule.onAllNodesWithTag(ALT_SPEED_BUTTON_TAG).assertCountEquals(1)
+    }
+
+    // ---- vc218 D7/D8: honest readouts before the duration loads ----
+
+    @Test
+    fun immersiveNeverPrintsMinusZeroRemaining() {
+        val counter = Counter()
+        composeRule.setContent {
+            MaterialTheme {
+                AltPlayerImmersive(
+                    state(positionMs = 59_000L, durationMs = 0L),
+                    actions(counter)
+                )
+            }
+        }
+        composeRule.onNodeWithText("-0:00").assertDoesNotExist()
+        composeRule.onNodeWithText("0:59").assertIsDisplayed()
+        composeRule.onNodeWithText("0:00").assertIsDisplayed()
+    }
+
+    @Test
+    fun classicShowsPlaceholderTotalUntilDurationLoads() {
+        val counter = Counter()
+        composeRule.setContent {
+            MaterialTheme {
+                AltPlayerClassic(
+                    state(positionMs = 8_000L, durationMs = 0L),
+                    actions(counter)
+                )
+            }
+        }
+        composeRule.onNodeWithText("--:--").assertIsDisplayed()
+    }
+
+    @Test
+    fun expressiveShowsPlaceholderTotalUntilDurationLoads() {
+        val counter = Counter()
+        composeRule.setContent {
+            MaterialTheme {
+                AltPlayerExpressive(
+                    state(positionMs = 8_000L, durationMs = 0L),
+                    actions(counter)
+                )
+            }
+        }
+        composeRule.onNodeWithText("--:--").assertIsDisplayed()
+    }
+
+    // ---- vc218 D16: word-by-word sweep in the lyrics views ----
+
+    private fun wordContent(): LyricsContent = LyricsContent(
+        lines = listOf(
+            LyricLine(
+                0L, "Alpha beta gamma delta",
+                words = listOf(
+                    LyricWord(0L, 1000L, "Alpha "),
+                    LyricWord(1000L, 2000L, "beta "),
+                    LyricWord(2000L, 3000L, "gamma "),
+                    LyricWord(3000L, 4000L, "delta")
+                )
+            ),
+            LyricLine(10_000L, "second line")
+        ),
+        synced = true
+    )
+
+    /** Accent-coloured span count in the composed active line — only the
+     * shared LyricsLines sweep rendering carries spans. */
+    private fun sungWordCount(accent: Color): Int {
+        val all = composeRule.onAllNodesWithText("Alpha", substring = true)
+        val size = all.fetchSemanticsNodes().size
+        for (i in 0 until size) {
+            val texts = all[i].fetchSemanticsNode().config[SemanticsProperties.Text]
+            val annotated = texts.firstOrNull {
+                it.text.contains("Alpha") && it.spanStyles.isNotEmpty()
+            } ?: continue
+            return annotated.spanStyles.count { span -> span.item.color == accent }
+        }
+        return -1
+    }
+
+    @Test
+    fun wordSweepAdvancesInClassicLyricsView() {
+        val counter = Counter()
+        var accent = Color.Unspecified
+        var current by mutableStateOf(
+            state(
+                positionMs = 500L,
+                lyricsState = LyricsState.Found(wordContent()),
+                lyricsPositionMs = 500L
+            )
+        )
+        composeRule.setContent {
+            MaterialTheme {
+                accent = playerTokens(PlayerTheme.DARK, true).accent
+                AltPlayerClassic(current, actions(counter))
+            }
+        }
+        composeRule.onNodeWithTag(ALT_LYRICS_BUTTON_TAG).performClick()
+        composeRule.waitForIdle()
+        assertEquals("at 500 ms exactly one word is sung", 1, sungWordCount(accent))
+        current = state(
+            positionMs = 2_500L,
+            lyricsState = LyricsState.Found(wordContent()),
+            lyricsPositionMs = 2_500L
+        )
+        composeRule.waitForIdle()
+        assertEquals("at 2500 ms three words are sung", 3, sungWordCount(accent))
+    }
+
+    @Test
+    fun wordSweepAdvancesInImmersiveLyricsView() {
+        val counter = Counter()
+        var accent = Color.Unspecified
+        var current by mutableStateOf(
+            state(
+                positionMs = 500L,
+                lyricsState = LyricsState.Found(wordContent()),
+                lyricsPositionMs = 500L
+            )
+        )
+        composeRule.setContent {
+            MaterialTheme {
+                accent = playerTokens(PlayerTheme.DARK, true).accent
+                AltPlayerImmersive(current, actions(counter))
+            }
+        }
+        composeRule.onNodeWithTag(ALT_LYRICS_BUTTON_TAG).performClick()
+        composeRule.waitForIdle()
+        assertEquals("at 500 ms exactly one word is sung", 1, sungWordCount(accent))
+        current = state(
+            positionMs = 2_500L,
+            lyricsState = LyricsState.Found(wordContent()),
+            lyricsPositionMs = 2_500L
+        )
+        composeRule.waitForIdle()
+        assertEquals("at 2500 ms three words are sung", 3, sungWordCount(accent))
+    }
+
+    // ---- vc218 D2/D3: bottom rows clear the nav-bar inset at 720×1600 ----
+
+    private fun assertBottomRowClearsNavInset(styleName: String, content: @androidx.compose.runtime.Composable () -> Unit) {
+        composeRule.activityRule.scenario.onActivity { activity ->
+            WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+        }
+        var navInsetPx = 0
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(2f)) {
+                val density = LocalDensity.current
+                navInsetPx = WindowInsets.navigationBars.getBottom(density)
+                Box(
+                    Modifier
+                        .requiredSize(360.dp, 800.dp)
+                        .testTag("altBoundsRoot")
+                ) {
+                    MaterialTheme { content() }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        // boundsInRoot is in raw pixels, the same unit the probed
+        // navigation-bar inset is reported in.
+        val root = composeRule.onNodeWithTag("altBoundsRoot")
+            .fetchSemanticsNode().boundsInRoot
+        val row = composeRule.onNodeWithTag(ALT_BOTTOM_ROW_TAG)
+            .fetchSemanticsNode().boundsInRoot
+        val clearance = root.bottom - row.bottom
+        // The row must end at or above the nav-bar top (the probed inset),
+        // plus the styles' 16dp design clearance (32px at the pinned
+        // density), with a small tolerance for rounding.
+        assertTrue(
+            "$styleName: bottom row must clear the nav inset ($navInsetPx px) " +
+                "plus design clearance; clearance was $clearance px " +
+                "(root=${root.bottom}, row=${row.bottom})",
+            clearance >= navInsetPx + 32f - 3f
+        )
+        assertTrue("$styleName: bottom row inside the surface", row.bottom <= root.bottom + 0.5f)
+        assertTrue("$styleName: bottom row visible", row.height > 0f)
+    }
+
+    @Test
+    fun classicBottomRowClearsNavInsetAt720x1600() {
+        val counter = Counter()
+        assertBottomRowClearsNavInset("classic") {
+            AltPlayerClassic(state(), actions(counter))
+        }
+    }
+
+    @Test
+    fun expressiveBottomRowClearsNavInsetAt720x1600() {
+        val counter = Counter()
+        assertBottomRowClearsNavInset("expressive") {
+            AltPlayerExpressive(state(), actions(counter))
+        }
+    }
+
+    @Test
+    fun immersiveBottomRowClearsNavInsetAt720x1600() {
+        val counter = Counter()
+        assertBottomRowClearsNavInset("immersive") {
+            AltPlayerImmersive(state(), actions(counter))
+        }
     }
 }

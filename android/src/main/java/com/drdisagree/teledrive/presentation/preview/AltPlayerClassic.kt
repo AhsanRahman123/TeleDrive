@@ -1,11 +1,6 @@
 package com.drdisagree.teledrive.presentation.preview
 
 import android.os.Build
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -16,17 +11,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -38,11 +38,11 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,20 +55,30 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /**
  * vc216 Classic view — Limusic's Classic (NowPlayingContentLimusic)
- * re-implemented clean-room on our core: square cover on its own frosted
- * blur, the cover lyric line under the artwork (faithful per Pranto's
- * 2026-12-07 revised rule for these views; word sweep arrives with vc215's
- * word timings — until then the line renders whole, as a line-synced line),
- * wavy seek bar, three filled capsule transport pills in the cover's
- * colour, and the outlined-square utility row. Player/Lyrics/Queue swap in
- * place above the fixed controls; on Lyrics/Queue the transport cluster
- * fades after 4 s without a touch, exactly as Limusic does (revised rule).
- * Excluded as YouTube-bound: comments, add-to-playlist, Song|Video switch.
+ * re-implemented clean-room on our core. vc218 ITEM A pass:
+ * - D2: the whole content column is laid out inside the real system-bar
+ *   insets (windowInsetsPadding) plus a 16dp bottom clearance, matching
+ *   the Limusic benchmark on his phone (bottom row ends ~36px clear of
+ *   the nav bar). The cover sits at the benchmark's own margins (100px =
+ *   50dp at his density) inside the 24dp page margin, which also keeps it
+ *   clear of the viewer's edge arrows (D9/D23).
+ * - The 4 s transport fade is GONE (his standing never-auto-hide ruling):
+ *   seek, transport and the utility row stay on screen in every view.
+ * - D5/D6: the Timer square opens the real sleep-timer sheet (and shows
+ *   the remaining time while armed); the speed circle opens the speed
+ *   chooser sheet. Neither steps or cycles anything.
+ * - D19: this view's own header (collapse chevron · Now Playing · more)
+ *   is the only header on alt-audio pages — PreviewScreen suppresses its
+ *   stock TopAppBar for these pages only. The more sheet carries volume
+ *   and background playback (D26).
+ * - D22: the cover lyric slot holds EMPTY when there is no current line —
+ *   no placeholder glyph is drawn as content.
  */
 @Composable
 internal fun AltPlayerClassic(
@@ -77,12 +87,14 @@ internal fun AltPlayerClassic(
     modifier: Modifier = Modifier
 ) {
     var view by remember { mutableStateOf(AltView.Player) }
-    var poke by remember { mutableIntStateOf(0) }
-    val controlsVisible = rememberAltControlsVisible(view, poke)
-    val touch = { poke++ }
+    var showTimerSheet by remember { mutableStateOf(false) }
+    var showSpeedSheet by remember { mutableStateOf(false) }
+    var showMoreSheet by remember { mutableStateOf(false) }
+    var scrubMs by remember { mutableStateOf<Long?>(null) }
     val scheme = MaterialTheme.colorScheme
     val contentColor = scheme.onSurface
     val secondaryColor = scheme.onSurfaceVariant
+    val sleepRemaining = rememberSleepRemainingText(state.sleepDeadlineMs)
 
     Box(modifier = modifier.fillMaxSize()) {
         // Frosted cover backdrop (gradient stands in pre-Android 12).
@@ -110,27 +122,40 @@ internal fun AltPlayerClassic(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.systemBars)
                 .padding(horizontal = 24.dp)
-                .padding(top = 8.dp, bottom = 12.dp)
+                .padding(top = 8.dp, bottom = 16.dp)
         ) {
-            // Header: "Now Playing" + the queue position line.
-            Column(
+            // The style's own header (benchmark: collapse chevron ·
+            // centred Now Playing · one action on the right).
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Now Playing",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = secondaryColor
-                )
-                Text(
-                    text = state.title,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = contentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.basicMarquee()
-                )
+                IconButton(onClick = { actions.onBack() }) {
+                    Icon(Icons.Filled.ExpandMore, null, tint = contentColor)
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Now Playing",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = secondaryColor
+                    )
+                    Text(
+                        text = state.title,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.basicMarquee()
+                    )
+                }
+                IconButton(onClick = { showMoreSheet = true }) {
+                    Icon(Icons.Filled.MoreVert, null, tint = contentColor)
+                }
             }
             Spacer(Modifier.height(12.dp))
 
@@ -138,7 +163,9 @@ internal fun AltPlayerClassic(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (view) {
                     AltView.Player -> Box(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 26.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         if (state.artwork != null) {
@@ -182,14 +209,15 @@ internal fun AltPlayerClassic(
                         actions = actions,
                         contentColor = contentColor,
                         secondaryColor = secondaryColor,
-                        onPicked = { view = AltView.Player; touch() }
+                        onPicked = { view = AltView.Player }
                     )
                 }
             }
 
             if (view == AltView.Player) {
                 // The cover lyric line: a fixed two-line slot so the title
-                // never moves (Limusic's CoverLyricLine).
+                // never moves (Limusic's CoverLyricLine). Empty — never a
+                // placeholder glyph — when no line is current (D22).
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -197,7 +225,7 @@ internal fun AltPlayerClassic(
                         .padding(top = 10.dp)
                 ) {
                     Text(
-                        text = currentLyricLine(state) ?: "♪",
+                        text = currentLyricLine(state) ?: "",
                         style = MaterialTheme.typography.labelMedium,
                         color = secondaryColor,
                         maxLines = 2,
@@ -225,159 +253,181 @@ internal fun AltPlayerClassic(
                 }
             }
 
-            // Fixed control cluster — fades on Lyrics/Queue after 4 s idle
-            // (Limusic's rule for these views), never on the Player view.
-            AnimatedVisibility(
-                visible = controlsVisible,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                Column {
-                    WavySeekBar(
-                        positionMs = state.positionMs,
-                        durationMs = state.durationMs,
-                        bufferedMs = state.bufferedMs,
-                        isPlaying = state.isPlaying,
-                        activeColor = state.accent,
-                        inactiveColor = scheme.secondaryContainer,
-                        onSeekTo = { actions.onSeekTo(it); touch() }
+            // Fixed control cluster — always on screen, in every view
+            // (never-auto-hide ruling).
+            Column {
+                WavySeekBar(
+                    positionMs = state.positionMs,
+                    durationMs = state.durationMs,
+                    bufferedMs = state.bufferedMs,
+                    isPlaying = state.isPlaying,
+                    activeColor = state.accent,
+                    inactiveColor = scheme.secondaryContainer,
+                    onSeekTo = { actions.onSeekTo(it) },
+                    onScrubPosition = { scrubMs = it }
+                )
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = formatAltTime(scrubMs ?: state.positionMs),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = secondaryColor
                     )
-                    Row(modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.weight(1f))
+                    if (state.buffering) {
                         Text(
-                            text = formatAltTime(state.positionMs),
+                            text = "Loading…",
                             style = MaterialTheme.typography.bodySmall,
-                            color = secondaryColor
+                            color = state.accent
                         )
                         Spacer(Modifier.weight(1f))
-                        if (state.buffering) {
-                            Text(
-                                text = "Loading…",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = state.accent
-                            )
-                            Spacer(Modifier.weight(1f))
-                        }
-                        Text(
-                            text = formatAltTime(state.durationMs),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = secondaryColor
+                    }
+                    Text(
+                        // D7/D8: an unloaded duration reads as a
+                        // placeholder, never as a real 0:00 total.
+                        text = if (state.durationMs > 0L) {
+                            formatAltTime(state.durationMs)
+                        } else {
+                            "--:--"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = secondaryColor
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                // Transport: three filled pills in the cover's colour —
+                // equal weight, as the benchmark's are (D20).
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AltPill(
+                        enabled = state.hasPrevious,
+                        width = 80,
+                        height = 64,
+                        color = state.accent,
+                        onClick = { actions.onPrevious() }
+                    ) {
+                        Icon(Icons.Filled.SkipPrevious, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                    }
+                    AltPill(
+                        enabled = true,
+                        width = 120,
+                        height = 80,
+                        color = state.accent,
+                        onClick = { actions.onPlayPause() }
+                    ) {
+                        Icon(
+                            if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            null, tint = Color.White, modifier = Modifier.size(42.dp)
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    // Transport: three filled pills in the cover's colour.
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically
+                    AltPill(
+                        enabled = state.hasNext,
+                        width = 80,
+                        height = 64,
+                        color = state.accent,
+                        onClick = { actions.onNext() }
                     ) {
-                        AltPill(
-                            enabled = state.hasPrevious,
-                            width = 80,
-                            height = 64,
-                            color = state.accent,
-                            onClick = { actions.onPrevious(); touch() }
-                        ) {
-                            Icon(Icons.Filled.SkipPrevious, null, tint = Color.White, modifier = Modifier.size(32.dp))
-                        }
-                        AltPill(
-                            enabled = true,
-                            width = 120,
-                            height = 80,
-                            color = state.accent,
-                            onClick = { actions.onPlayPause(); touch() }
-                        ) {
-                            Icon(
-                                if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                null, tint = Color.White, modifier = Modifier.size(42.dp)
-                            )
-                        }
-                        AltPill(
-                            enabled = state.hasNext,
-                            width = 80,
-                            height = 64,
-                            color = state.accent,
-                            onClick = { actions.onNext(); touch() }
-                        ) {
-                            Icon(Icons.Filled.SkipNext, null, tint = Color.White, modifier = Modifier.size(32.dp))
-                        }
+                        Icon(Icons.Filled.SkipNext, null, tint = Color.White, modifier = Modifier.size(32.dp))
                     }
-                    Spacer(Modifier.height(20.dp))
-                    // Utility squares + the filled speed circle.
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
+                }
+                Spacer(Modifier.height(20.dp))
+                // Utility squares + the filled speed circle (benchmark's
+                // six-slot bottom row).
+                Row(
+                    modifier = Modifier.fillMaxWidth().testTag(ALT_BOTTOM_ROW_TAG),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AltSquare(
+                        active = state.sleepDeadlineMs > 0L,
+                        onClick = { showTimerSheet = true },
+                        modifier = Modifier.testTag(ALT_TIMER_BUTTON_TAG)
                     ) {
-                        AltSquare(
-                            active = state.sleepDeadlineMs > 0L,
-                            onClick = { actions.onCycleSleepTimer(); touch() }
-                        ) {
+                        if (sleepRemaining != null) {
+                            Text(
+                                text = sleepRemaining,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scheme.primary
+                            )
+                        } else {
                             Icon(Icons.Filled.Timer, null, modifier = Modifier.size(22.dp))
                         }
-                        Spacer(Modifier.width(10.dp))
-                        AltSquare(
-                            active = state.repeatAll || state.repeatOne,
-                            onClick = {
-                                when {
-                                    state.repeatOne -> actions.onToggleRepeatOne()
-                                    state.repeatAll -> {
-                                        actions.onToggleRepeatAll()
-                                        actions.onToggleRepeatOne()
-                                    }
-                                    else -> actions.onToggleRepeatAll()
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    AltSquare(
+                        active = state.repeatAll || state.repeatOne,
+                        onClick = {
+                            when {
+                                state.repeatOne -> actions.onToggleRepeatOne()
+                                state.repeatAll -> {
+                                    actions.onToggleRepeatAll()
+                                    actions.onToggleRepeatOne()
                                 }
-                                touch()
+                                else -> actions.onToggleRepeatAll()
                             }
-                        ) {
-                            Icon(
-                                if (state.repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                                null, modifier = Modifier.size(22.dp)
-                            )
                         }
-                        Spacer(Modifier.width(10.dp))
-                        AltSquare(
-                            active = view == AltView.Lyrics,
-                            onClick = {
-                                view = if (view == AltView.Lyrics) AltView.Player else AltView.Lyrics
-                                touch()
-                            }
-                        ) {
-                            Icon(Icons.Filled.Lyrics, null, modifier = Modifier.size(22.dp))
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        AltSquare(
-                            active = state.shuffle,
-                            onClick = { actions.onToggleShuffle(); touch() }
-                        ) {
-                            Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(22.dp))
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        AltSquare(
-                            active = view == AltView.Queue,
-                            onClick = {
-                                view = if (view == AltView.Queue) AltView.Player else AltView.Queue
-                                touch()
-                            }
-                        ) {
-                            Icon(Icons.Filled.QueueMusic, null, modifier = Modifier.size(22.dp))
-                        }
-                        Spacer(Modifier.weight(1f))
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(CircleShape)
-                                .background(state.accent)
-                                .clickable { actions.onCycleSpeed(); touch() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = altSpeedLabel(state.speed),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color.White
-                            )
-                        }
+                    ) {
+                        Icon(
+                            if (state.repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                            null, modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    AltSquare(
+                        active = view == AltView.Lyrics,
+                        onClick = {
+                            view = if (view == AltView.Lyrics) AltView.Player else AltView.Lyrics
+                        },
+                        modifier = Modifier.testTag(ALT_LYRICS_BUTTON_TAG)
+                    ) {
+                        Icon(Icons.Filled.Lyrics, null, modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    AltSquare(
+                        active = state.shuffle,
+                        onClick = { actions.onToggleShuffle() }
+                    ) {
+                        Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    AltSquare(
+                        active = view == AltView.Queue,
+                        onClick = {
+                            view = if (view == AltView.Queue) AltView.Player else AltView.Queue
+                        },
+                        modifier = Modifier.testTag(ALT_QUEUE_BUTTON_TAG)
+                    ) {
+                        Icon(Icons.Filled.QueueMusic, null, modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .size(46.dp)
+                            .clip(CircleShape)
+                            .background(state.accent)
+                            .testTag(ALT_SPEED_BUTTON_TAG)
+                            .clickable { showSpeedSheet = true },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = altSpeedLabel(state.speed),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White
+                        )
                     }
                 }
             }
+        }
+
+        if (showTimerSheet) {
+            AltSleepTimerSheet(state, actions) { showTimerSheet = false }
+        }
+        if (showSpeedSheet) {
+            AltSpeedSheet(state, actions) { showSpeedSheet = false }
+        }
+        if (showMoreSheet) {
+            AltMoreSheet(state, actions) { showMoreSheet = false }
         }
     }
 }
@@ -396,7 +446,7 @@ internal fun AltPill(
         modifier = modifier
             .width(width.dp)
             .height(height.dp)
-            .alpha(if (enabled) 1f else 0.4f)
+            .alpha(if (enabled) 1f else 0.45f)
             .clip(CircleShape)
             .background(color)
             .clickable(enabled = enabled) { onClick() },
@@ -408,11 +458,12 @@ internal fun AltPill(
 internal fun AltSquare(
     active: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(44.dp)
             .clip(RoundedCornerShape(12.dp))
             .border(

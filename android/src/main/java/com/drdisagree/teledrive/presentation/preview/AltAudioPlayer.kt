@@ -43,10 +43,11 @@ import org.koin.compose.koinInject
  * player's files are not touched; this composable is only composed when the
  * user picks an alternate style in Settings.
  *
- * Pranto's revised rule for these views ONLY (2026-12-07 02:28): Limusic's
- * 4 s transport fade on Queue/Lyrics views and the cover lyric line are
- * implemented faithfully here; his never-auto-hide / no-main-screen-lyrics
- * rulings continue to govern the stock player untouched.
+ * Pranto's revised rule for these views ONLY (2026-12-07 02:28): the cover
+ * lyric line is implemented faithfully here. vc218: his standing
+ * never-auto-hide ruling wins over Limusic's 4 s transport fade — the
+ * fade is REMOVED from these views; every view keeps a working transport
+ * on screen at all times.
  */
 internal data class AltPlayerState(
     val isPlaying: Boolean,
@@ -67,6 +68,9 @@ internal data class AltPlayerState(
     val speed: Float,
     val volume: Float,
     val sleepDeadlineMs: Long,
+    /** vc218 D26: the persisted background-playback setting, shown and
+     * flipped by every style's own menu (the stock chips row's toggle). */
+    val backgroundPlayback: Boolean,
     val queueItems: List<String>,
     val currentQueueIndex: Int,
     val hasPrevious: Boolean,
@@ -86,9 +90,16 @@ internal data class AltPlayerActions(
     val onToggleShuffle: () -> Unit,
     val onToggleRepeatAll: () -> Unit,
     val onToggleRepeatOne: () -> Unit,
-    val onCycleSpeed: () -> Unit,
+    /** vc218 D6: set an exact speed (the chooser's pick), never tap-step. */
+    val onSetSpeed: (Float) -> Unit,
     val onSetVolume: (Float) -> Unit,
-    val onCycleSleepTimer: () -> Unit,
+    /** vc218 D5: arm the sleep timer for [Int] minutes / cancel it — the
+     * shared PlayerSession deadline engine does the rest. */
+    val onSetSleepTimerMinutes: (Int) -> Unit,
+    val onClearSleepTimer: () -> Unit,
+    val onToggleBackgroundPlayback: () -> Unit,
+    /** vc218 D19: the style's own header collapse/back affordance. */
+    val onBack: () -> Unit,
     val onSelectQueueItem: (Int) -> Unit,
     val onLyricsSourcePick: (String) -> Unit,
     val lyricsSourceOptions: List<String>,
@@ -117,6 +128,8 @@ internal fun AltAudioPlayer(
     onSelectQueueItem: (Int) -> Unit = {},
     onPlaybackFinished: () -> Unit = {},
     allowBackgroundPlayback: Boolean = false,
+    onBackgroundPlaybackChange: (Boolean) -> Unit = {},
+    onBack: () -> Unit = {},
     playerTheme: PlayerTheme = PlayerTheme.DARK,
     playerPillEnabled: Boolean = true,
     session: PlayerSession = remember { PlayerSession() },
@@ -247,6 +260,15 @@ internal fun AltAudioPlayer(
         mutableStateOf(player?.repeatMode == Player.REPEAT_MODE_ONE)
     }
     var metadata by remember(player) { mutableStateOf(player?.mediaMetadata) }
+    // vc218 D14: the play/pause GLYPH state — the raw isPlaying flag drops
+    // transiently while a seek buffers, which made the centre button flash
+    // ▶ mid-gesture while the track was playing. The glyph (and the seek
+    // wave, D29) follow this stabilised value: it only changes while the
+    // player is NOT buffering, so it always reports the settled play state.
+    var glyphPlaying by remember(player) { mutableStateOf(player?.isPlaying == true) }
+    LaunchedEffect(playing, buffering) {
+        if (!buffering) glyphPlaying = playing
+    }
 
     DisposableEffect(player) {
         if (player == null) return@DisposableEffect onDispose { }
@@ -323,20 +345,49 @@ internal fun AltAudioPlayer(
         }
     }
     val artwork = remember(artworkBitmap) { artworkBitmap?.asImageBitmap() }
-    val accent = remember(artworkBitmap) { extractAccentColor(artworkBitmap) }
+    // vc218 D18: per-track dynamic colour — the cover palette when artwork
+    // exists; for art-less tracks a stable colour derived from the track's
+    // own title (the defined no-art fallback), so Classic and Immersive
+    // recolour per track exactly as M3 does instead of wearing one fixed
+    // lavender/purple gradient for every song.
+    val accent = remember(artworkBitmap, title) {
+        if (artworkBitmap != null) {
+            extractAccentColor(artworkBitmap)
+        } else {
+            fallbackAccentFor(title)
+        }
+    }
     val accentDark = remember(accent) { darken(accent, 0.45f) }
+
+    // vc218 D24: one consistent metadata read for every style — when the
+    // tags carry no artist and the title is a raw "Artist - Title" file
+    // name, split it (the Immersive Shameless case); an album that merely
+    // repeats the title is dropped (the M3 duplicated sub-line).
+    val rawTitle = metadata?.title?.toString()?.takeIf { it.isNotBlank() } ?: title
+    val rawArtist = metadata?.artist?.toString().orEmpty()
+    val displayTitle: String
+    val displayArtist: String
+    if (rawArtist.isBlank() && rawTitle.contains(" - ")) {
+        displayArtist = rawTitle.substringBefore(" - ").trim()
+        displayTitle = rawTitle.substringAfter(" - ").trim().ifBlank { rawTitle }
+    } else {
+        displayTitle = rawTitle
+        displayArtist = rawArtist
+    }
+    val displayAlbum = metadata?.albumTitle?.toString().orEmpty()
+        .takeIf { it.isNotBlank() && it != displayTitle }.orEmpty()
 
     val tokens = playerTokens(playerTheme, playerPillEnabled)
     val state = AltPlayerState(
-        isPlaying = playing,
+        isPlaying = glyphPlaying,
         ended = ended,
         buffering = buffering,
         positionMs = positionMs,
         durationMs = durationMs,
         bufferedMs = bufferedMs,
-        title = metadata?.title?.toString()?.takeIf { it.isNotBlank() } ?: title,
-        artist = metadata?.artist?.toString().orEmpty(),
-        album = metadata?.albumTitle?.toString().orEmpty(),
+        title = displayTitle,
+        artist = displayArtist,
+        album = displayAlbum,
         artwork = artwork,
         accent = accent,
         accentDark = accentDark,
@@ -346,6 +397,7 @@ internal fun AltAudioPlayer(
         speed = session.speed,
         volume = volume,
         sleepDeadlineMs = sleepDeadline,
+        backgroundPlayback = allowBackgroundPlayback,
         queueItems = queueItems,
         currentQueueIndex = currentQueueIndex,
         hasPrevious = hasPreviousFile,
@@ -370,10 +422,20 @@ internal fun AltAudioPlayer(
         },
         onNext = onNextFile,
         onPrevious = onPreviousFile,
-        onSeekTo = { player?.seekTo(it.coerceIn(0L, durationMs.coerceAtLeast(0L))) },
+        onSeekTo = { target ->
+            // vc218 D7/D15: while the duration is not loaded yet a seek has
+            // no honest target — the old clamp squeezed every seek to 0
+            // and reset the position. Ignore the seek until the duration
+            // exists; the views show the placeholder readout meanwhile.
+            if (durationMs > 0L) {
+                player?.seekTo(target.coerceIn(0L, durationMs))
+            }
+        },
         onSeekBy = { delta ->
-            player?.let {
-                it.seekTo((it.currentPosition + delta).coerceIn(0L, durationMs.coerceAtLeast(0L)))
+            if (durationMs > 0L) {
+                player?.let {
+                    it.seekTo((it.currentPosition + delta).coerceIn(0L, durationMs))
+                }
             }
         },
         onToggleShuffle = { session.shuffle = !session.shuffle },
@@ -385,25 +447,24 @@ internal fun AltAudioPlayer(
                 repeatOne = next
             }
         },
-        onCycleSpeed = {
+        onSetSpeed = { value ->
             player?.let {
-                val committer = SpeedCommitter(
-                    writeSession = { value -> session.speed = value },
-                    writePlayer = { value -> it.setPlaybackSpeed(value) }
-                )
-                val speeds = PLAYER_SPEEDS
-                val next = speeds.firstOrNull { s -> s > session.speed + 0.001f } ?: speeds.first()
-                committer.commit(next)
+                SpeedCommitter(
+                    writeSession = { v -> session.speed = v },
+                    writePlayer = { v -> it.setPlaybackSpeed(v) }
+                ).commit(value)
             }
         },
         onSetVolume = { value -> player?.volume = value.coerceIn(0f, 1f) },
-        onCycleSleepTimer = {
-            session.sleepTimerDeadlineMillis = if (sleepDeadline > 0L) {
-                0L
-            } else {
-                sleepTimerDeadlineFor(System.currentTimeMillis(), SLEEP_TIMER_PRESET_MINUTES.first())
-            }
+        onSetSleepTimerMinutes = { minutes ->
+            session.sleepTimerDeadlineMillis =
+                sleepTimerDeadlineFor(System.currentTimeMillis(), minutes)
         },
+        onClearSleepTimer = { session.sleepTimerDeadlineMillis = 0L },
+        onToggleBackgroundPlayback = {
+            onBackgroundPlaybackChange(!allowBackgroundPlayback)
+        },
+        onBack = onBack,
         onSelectQueueItem = onSelectQueueItem,
         onLyricsSourcePick = onLyricsSourcePick,
         lyricsSourceOptions = lyricsSourceOptions,
@@ -452,6 +513,21 @@ internal fun extractAccentColor(bitmap: android.graphics.Bitmap?): Color {
         best = Color(rSum / count, gSum / count, bSum / count)
     }
     return best
+}
+
+/** vc218 D18: the defined no-artwork fallback for the per-track accent —
+ * a stable, muted colour derived from the track title's hash, so two
+ * different art-less tracks never share one fixed gradient, and the same
+ * track always gets the same colour. */
+internal fun fallbackAccentFor(title: String): Color {
+    val hue = ((title.hashCode().toLong() and 0xFFFFFFFFL) % 360L).toFloat()
+    val hsv = floatArrayOf(hue, 0.45f, 0.55f)
+    val argb = android.graphics.Color.HSVToColor(hsv)
+    return Color(
+        red = android.graphics.Color.red(argb),
+        green = android.graphics.Color.green(argb),
+        blue = android.graphics.Color.blue(argb)
+    )
 }
 
 internal fun darken(color: Color, factor: Float): Color = Color(

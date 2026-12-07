@@ -161,6 +161,33 @@ class ViewerSideArrowsTest {
         )
     }
 
+    // ---- vc218 ITEM A (D19): the alt player owns its pages' chrome ----
+
+    @Test
+    fun `alt player owns chrome only on alternate-style audio pages`() {
+        val audioLocal = PreviewContent.LocalMedia(path = "/tmp/a.mp3", isAudio = true)
+        val audioStreamed = PreviewContent.StreamedMedia(remoteFileId = "1", isAudio = true)
+        val videoLocal = PreviewContent.LocalMedia(path = "/tmp/a.mp4", isAudio = false)
+        val videoStreamed = PreviewContent.StreamedMedia(remoteFileId = "2", isAudio = false)
+
+        for (style in listOf(PlayerStyle.CLASSIC, PlayerStyle.M3_EXPRESSIVE, PlayerStyle.IMMERSIVE)) {
+            assertTrue(altPlayerOwnsChrome(audioLocal, style))
+            assertTrue(altPlayerOwnsChrome(audioStreamed, style))
+            // A video page under an alternate style is NOT the alt audio
+            // player — its stock header stays.
+            assertFalse(altPlayerOwnsChrome(videoLocal, style))
+            assertFalse(altPlayerOwnsChrome(videoStreamed, style))
+            assertFalse(altPlayerOwnsChrome(PreviewContent.Loading, style))
+            assertFalse(altPlayerOwnsChrome(PreviewContent.Image(model = "cover.jpg"), style))
+            assertFalse(altPlayerOwnsChrome(PreviewContent.Pdf(path = "/tmp/a.pdf"), style))
+        }
+        // The stock style never hands its chrome over, on any page.
+        for (content in listOf(audioLocal, audioStreamed, videoLocal, PreviewContent.Loading)) {
+            assertFalse(altPlayerOwnsChrome(content, PlayerStyle.STOCK))
+        }
+        assertFalse(altPlayerOwnsChrome(null, PlayerStyle.CLASSIC))
+    }
+
     // ---- vc209 ITEM 3: ONE pair on archive entry pages ----
 
     @Test

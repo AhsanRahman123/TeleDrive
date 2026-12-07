@@ -10,16 +10,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lyrics
@@ -33,7 +35,6 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -49,21 +50,32 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.drdisagree.teledrive.domain.model.PlayerTheme
 
 /**
  * vc216 M3 Expressive view — Limusic's M3 Expressive re-implemented
- * clean-room: plain surface page, 28dp artwork card, the cover lyric line
- * in the fold (faithful per Pranto's revised rule for these views), wavy
- * seek bar, the connected transport group whose play pill's corners morph
- * 22dp (playing) ↔ 34dp (paused), the six-slot connected button group, and
- * below-the-fold cards (Lyrics in a 300dp box, Queue) with a sticky
- * collapsed toolbar once the seek bar scrolls away. Limusic's heart is a
- * catalogue "like" — our files have no like, so its circle carries the
- * sleep timer instead (never a fake like). Artist/Description cards are
- * YouTube-bound and excluded.
+ * clean-room. vc218 ITEM A pass:
+ * - D4/D3: the player is NO LONGER one scrolling column. Header, cover,
+ *   info, seek, transport and the button group are a fixed fold that can
+ *   never scroll away; the Lyrics/Queue cards live in a bounded region
+ *   below the fold (one at a time), and the whole page is laid out inside
+ *   the real system-bar insets — nothing renders under or through the
+ *   nav bar, and a working pause is on screen at all times. The sticky
+ *   collapsed toolbar is gone: the real controls never leave.
+ * - D17/D5/D6: ONE timer control (the button-group slot; the duplicate
+ *   circle beside the title is removed) opening the sleep-timer sheet —
+ *   while armed the slot shows the remaining time. The speed slot shows
+ *   the current value as text and opens the speed chooser sheet.
+ * - D13: the title marquee gets the full row width (no control drawn
+ *   over it) and stays on one line.
+ * - D20: prev/next carry the same accent fill as the play pill.
+ * - D19/D26: the header's square button is a real more button opening
+ *   the style's own sheet (volume, background playback).
+ * - D22/D23: the cover is one fixed square in its region (no shape
+ *   changes with pager state, no corner artefacts), and the cover lyric
+ *   slot holds empty instead of a placeholder glyph.
  */
 @Composable
 internal fun AltPlayerExpressive(
@@ -74,9 +86,12 @@ internal fun AltPlayerExpressive(
     val scheme = MaterialTheme.colorScheme
     val contentColor = scheme.onSurface
     val secondaryColor = scheme.onSurfaceVariant
-    val scrollState = rememberScrollState()
-    var showLyricsCard by remember { mutableStateOf(true) }
-    var showQueueCard by remember { mutableStateOf(false) }
+    var card by remember { mutableStateOf(AltView.Lyrics) }
+    var showTimerSheet by remember { mutableStateOf(false) }
+    var showSpeedSheet by remember { mutableStateOf(false) }
+    var showMoreSheet by remember { mutableStateOf(false) }
+    var scrubMs by remember { mutableStateOf<Long?>(null) }
+    val sleepRemaining = rememberSleepRemainingText(state.sleepDeadlineMs)
     val playCorner by animateDpAsState(
         if (state.isPlaying) 22.dp else 34.dp, label = "altPlayCorner"
     )
@@ -85,18 +100,19 @@ internal fun AltPlayerExpressive(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(horizontal = 20.dp)
-                .padding(top = 8.dp, bottom = 24.dp)
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .padding(horizontal = 24.dp)
+                .padding(top = 8.dp, bottom = 16.dp)
         ) {
-            // Header: circle dismiss · NOW PLAYING · square more (speed).
+            // Header: circle dismiss · NOW PLAYING · square more.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier.size(44.dp).clip(CircleShape)
-                        .background(scheme.surfaceContainerHigh),
+                        .background(scheme.surfaceContainerHigh)
+                        .clickable { actions.onBack() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Filled.ExpandMore, null, tint = contentColor)
@@ -122,46 +138,52 @@ internal fun AltPlayerExpressive(
                 Box(
                     modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
                         .background(scheme.surfaceContainerHigh)
-                        .clickable { actions.onCycleSpeed() },
+                        .clickable { showMoreSheet = true },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Filled.MoreVert, null, tint = contentColor)
                 }
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(16.dp))
 
-            // Artwork card.
+            // Artwork card: one fixed square inside its flexible region.
             Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(scheme.surfaceContainer),
+                modifier = Modifier.fillMaxWidth().weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                if (state.artwork != null) {
-                    Image(
-                        bitmap = state.artwork,
-                        contentDescription = state.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        Icons.Filled.MusicNote, null,
-                        tint = secondaryColor, modifier = Modifier.size(72.dp)
-                    )
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(scheme.surfaceContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (state.artwork != null) {
+                        Image(
+                            bitmap = state.artwork,
+                            contentDescription = state.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            Icons.Filled.MusicNote, null,
+                            tint = secondaryColor, modifier = Modifier.size(72.dp)
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))
 
-            // Cover lyric line slot, centred in the fold.
+            // Cover lyric line slot, centred in the fold (empty, never a
+            // placeholder glyph, when no line is current — D22).
             Box(
                 modifier = Modifier.fillMaxWidth().height(40.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = currentLyricLine(state) ?: "♪",
+                    text = currentLyricLine(state) ?: "",
                     style = MaterialTheme.typography.labelMedium,
                     color = secondaryColor,
                     maxLines = 2,
@@ -170,44 +192,27 @@ internal fun AltPlayerExpressive(
             }
             Spacer(Modifier.height(4.dp))
 
-            // Info row + timer circle (Limusic's heart slot, honestly re-purposed).
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+            // Info row — full width for the title marquee (D13); the
+            // duplicate timer circle that sat on the text is gone (D17).
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = state.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.basicMarquee()
+                )
+                val sub = listOf(state.artist, state.album)
+                    .filter { it.isNotBlank() }.joinToString(" • ")
+                if (sub.isNotBlank()) {
                     Text(
-                        text = state.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = contentColor,
+                        text = sub,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = secondaryColor,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.basicMarquee()
+                        overflow = TextOverflow.Ellipsis
                     )
-                    val sub = listOf(state.artist, state.album)
-                        .filter { it.isNotBlank() }.joinToString(" • ")
-                    if (sub.isNotBlank()) {
-                        Text(
-                            text = sub,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = secondaryColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (state.sleepDeadlineMs > 0L) scheme.primaryContainer
-                            else scheme.surfaceContainerHigh
-                        )
-                        .clickable { actions.onCycleSleepTimer() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Filled.Timer, null, tint = contentColor, modifier = Modifier.size(22.dp))
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -219,29 +224,39 @@ internal fun AltPlayerExpressive(
                 isPlaying = state.isPlaying,
                 activeColor = state.accent,
                 inactiveColor = scheme.secondaryContainer,
-                onSeekTo = { actions.onSeekTo(it) }
+                onSeekTo = { actions.onSeekTo(it) },
+                onScrubPosition = { scrubMs = it }
             )
             Row(modifier = Modifier.fillMaxWidth()) {
-                Text(formatAltTime(state.positionMs), style = MaterialTheme.typography.bodySmall, color = secondaryColor)
+                Text(
+                    formatAltTime(scrubMs ?: state.positionMs),
+                    style = MaterialTheme.typography.bodySmall, color = secondaryColor
+                )
                 Spacer(Modifier.weight(1f))
-                Text(formatAltTime(state.durationMs), style = MaterialTheme.typography.bodySmall, color = secondaryColor)
+                Text(
+                    // D8: an unloaded duration is a placeholder, never a
+                    // real-looking 0:00 total.
+                    if (state.durationMs > 0L) formatAltTime(state.durationMs) else "--:--",
+                    style = MaterialTheme.typography.bodySmall, color = secondaryColor
+                )
             }
             Spacer(Modifier.height(12.dp))
 
-            // Connected transport group.
+            // Connected transport group — all three segments carry the
+            // cover accent, equal weight (D20).
             Row(
                 modifier = Modifier.fillMaxWidth().height(68.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Box(
                     modifier = Modifier.weight(0.55f).fillMaxSize()
-                        .alpha(if (state.hasPrevious) 1f else 0.4f)
+                        .alpha(if (state.hasPrevious) 1f else 0.45f)
                         .clip(RoundedCornerShape(34.dp))
-                        .background(scheme.secondaryContainer)
+                        .background(state.accent)
                         .clickable(enabled = state.hasPrevious) { actions.onPrevious() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.SkipPrevious, null, tint = contentColor, modifier = Modifier.size(32.dp))
+                    Icon(Icons.Filled.SkipPrevious, null, tint = Color.White, modifier = Modifier.size(32.dp))
                 }
                 Box(
                     modifier = Modifier.weight(1.2f).fillMaxSize()
@@ -257,185 +272,170 @@ internal fun AltPlayerExpressive(
                 }
                 Box(
                     modifier = Modifier.weight(0.55f).fillMaxSize()
-                        .alpha(if (state.hasNext) 1f else 0.4f)
+                        .alpha(if (state.hasNext) 1f else 0.45f)
                         .clip(RoundedCornerShape(34.dp))
-                        .background(scheme.secondaryContainer)
+                        .background(state.accent)
                         .clickable(enabled = state.hasNext) { actions.onNext() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.SkipNext, null, tint = contentColor, modifier = Modifier.size(32.dp))
+                    Icon(Icons.Filled.SkipNext, null, tint = Color.White, modifier = Modifier.size(32.dp))
                 }
             }
             Spacer(Modifier.height(12.dp))
 
-            // Connected button group: six slots.
+            // Connected button group: six slots. (When no card is open this
+            // is the page's bottom row and carries the bounds-test tag;
+            // with a card open the card region carries it instead.)
             Row(
-                modifier = Modifier.fillMaxWidth().height(48.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .then(
+                        if (card == AltView.Player) {
+                            Modifier.testTag(ALT_BOTTOM_ROW_TAG)
+                        } else {
+                            Modifier
+                        }
+                    ),
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 ExpressiveSlot(
-                    icon = Icons.Filled.Timer,
                     active = state.sleepDeadlineMs > 0L,
                     first = true, last = false,
-                    modifier = Modifier.weight(1f)
-                ) { actions.onCycleSleepTimer() }
+                    modifier = Modifier.weight(1f).testTag(ALT_TIMER_BUTTON_TAG),
+                    onClick = { showTimerSheet = true }
+                ) {
+                    if (sleepRemaining != null) {
+                        Text(
+                            text = sleepRemaining,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = scheme.primary
+                        )
+                    } else {
+                        Icon(Icons.Filled.Timer, null, tint = contentColor, modifier = Modifier.size(20.dp))
+                    }
+                }
                 ExpressiveSlot(
-                    icon = Icons.Filled.Speed,
                     active = false, first = false, last = false,
-                    modifier = Modifier.weight(1f)
-                ) { actions.onCycleSpeed() }
+                    modifier = Modifier.weight(1f).testTag(ALT_SPEED_BUTTON_TAG),
+                    onClick = { showSpeedSheet = true }
+                ) {
+                    // D6: the current speed is always visible in M3.
+                    Text(
+                        text = altSpeedLabel(state.speed),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = contentColor
+                    )
+                }
                 ExpressiveSlot(
-                    icon = Icons.Filled.Shuffle,
                     active = state.shuffle, first = false, last = false,
-                    modifier = Modifier.weight(1f)
-                ) { actions.onToggleShuffle() }
+                    modifier = Modifier.weight(1f),
+                    onClick = { actions.onToggleShuffle() }
+                ) {
+                    Icon(Icons.Filled.Shuffle, null, tint = contentColor, modifier = Modifier.size(20.dp))
+                }
                 ExpressiveSlot(
-                    icon = if (state.repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
                     active = state.repeatAll || state.repeatOne,
                     first = false, last = false,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    when {
-                        state.repeatOne -> actions.onToggleRepeatOne()
-                        state.repeatAll -> {
-                            actions.onToggleRepeatAll()
-                            actions.onToggleRepeatOne()
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        when {
+                            state.repeatOne -> actions.onToggleRepeatOne()
+                            state.repeatAll -> {
+                                actions.onToggleRepeatAll()
+                                actions.onToggleRepeatOne()
+                            }
+                            else -> actions.onToggleRepeatAll()
                         }
-                        else -> actions.onToggleRepeatAll()
                     }
+                ) {
+                    Icon(
+                        if (state.repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                        null, tint = contentColor, modifier = Modifier.size(20.dp)
+                    )
                 }
                 ExpressiveSlot(
-                    icon = Icons.Filled.Lyrics,
-                    active = showLyricsCard, first = false, last = false,
-                    modifier = Modifier.weight(1f)
-                ) { showLyricsCard = !showLyricsCard }
+                    active = card == AltView.Lyrics, first = false, last = false,
+                    modifier = Modifier.weight(1f).testTag(ALT_LYRICS_BUTTON_TAG),
+                    onClick = { card = if (card == AltView.Lyrics) AltView.Player else AltView.Lyrics }
+                ) {
+                    Icon(Icons.Filled.Lyrics, null, tint = contentColor, modifier = Modifier.size(20.dp))
+                }
                 ExpressiveSlot(
-                    icon = Icons.Filled.QueueMusic,
-                    active = showQueueCard, first = false, last = true,
-                    modifier = Modifier.weight(1f)
-                ) { showQueueCard = !showQueueCard }
+                    active = card == AltView.Queue, first = false, last = true,
+                    modifier = Modifier.weight(1f).testTag(ALT_QUEUE_BUTTON_TAG),
+                    onClick = { card = if (card == AltView.Queue) AltView.Player else AltView.Queue }
+                ) {
+                    Icon(Icons.Filled.QueueMusic, null, tint = contentColor, modifier = Modifier.size(20.dp))
+                }
             }
-            Spacer(Modifier.height(16.dp))
 
-            if (showLyricsCard) {
+            // Bounded card region below the fold — the fold above never
+            // moves, whatever card is open (D4).
+            if (card != AltView.Player) {
+                Spacer(Modifier.height(16.dp))
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f)
+                        .testTag(ALT_BOTTOM_ROW_TAG)
                         .clip(RoundedCornerShape(20.dp))
                         .background(scheme.surfaceContainer)
                         .padding(15.dp)
                 ) {
-                    Text(
-                        text = "Lyrics",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = contentColor
-                    )
-                    Box(modifier = Modifier.fillMaxWidth().height(300.dp)) {
-                        AltLyricsBody(
-                            state = state,
-                            actions = actions,
-                            contentColor = contentColor,
-                            secondaryColor = secondaryColor
+                    if (card == AltView.Queue) {
+                        Text(
+                            text = "Queue",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = contentColor,
+                            modifier = Modifier.padding(bottom = 6.dp)
                         )
                     }
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-            if (showQueueCard) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(scheme.surfaceContainer)
-                        .padding(15.dp)
-                ) {
-                    Text(
-                        text = "Queue",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = contentColor
-                    )
-                    Box(modifier = Modifier.fillMaxWidth().height(300.dp)) {
-                        AltQueueBody(
-                            state = state,
-                            actions = actions,
-                            contentColor = contentColor,
-                            secondaryColor = secondaryColor,
-                            onPicked = { }
-                        )
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        when (card) {
+                            AltView.Lyrics -> AltLyricsBody(
+                                state = state,
+                                actions = actions,
+                                contentColor = contentColor,
+                                secondaryColor = secondaryColor
+                            )
+
+                            AltView.Queue -> AltQueueBody(
+                                state = state,
+                                actions = actions,
+                                contentColor = contentColor,
+                                secondaryColor = secondaryColor,
+                                onPicked = { },
+                                showHeader = false
+                            )
+
+                            AltView.Player -> Unit
+                        }
                     }
                 }
             }
         }
 
-        // Sticky collapsed toolbar once the fold has scrolled away.
-        if (scrollState.value > 420) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(scheme.surfaceContainerHigh)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = state.title,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = contentColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (state.artist.isNotBlank()) {
-                            Text(
-                                text = state.artist,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = secondaryColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Box(
-                        modifier = Modifier.size(48.dp).clip(CircleShape)
-                            .clickable { actions.onPlayPause() },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            null, tint = contentColor, modifier = Modifier.size(28.dp)
-                        )
-                    }
-                }
-                val frac = if (state.durationMs > 0L) {
-                    (state.positionMs.toFloat() / state.durationMs).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-                Box(
-                    modifier = Modifier.fillMaxWidth().height(1.dp)
-                        .background(scheme.surfaceVariant)
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth(frac).height(1.dp)
-                            .background(state.accent)
-                    )
-                }
-            }
+        if (showTimerSheet) {
+            AltSleepTimerSheet(state, actions) { showTimerSheet = false }
+        }
+        if (showSpeedSheet) {
+            AltSpeedSheet(state, actions) { showSpeedSheet = false }
+        }
+        if (showMoreSheet) {
+            AltMoreSheet(state, actions) { showMoreSheet = false }
         }
     }
 }
 
 @Composable
 internal fun ExpressiveSlot(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
     active: Boolean,
     first: Boolean,
     last: Boolean,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    content: @Composable () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(
@@ -451,12 +451,5 @@ internal fun ExpressiveSlot(
             .background(if (active) scheme.primaryContainer else scheme.surfaceContainerHigh)
             .clickable { onClick() },
         contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = scheme.onSurface,
-            modifier = Modifier.size(20.dp)
-        )
-    }
+    ) { content() }
 }
