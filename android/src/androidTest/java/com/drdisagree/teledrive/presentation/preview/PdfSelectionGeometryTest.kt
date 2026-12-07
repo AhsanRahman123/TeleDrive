@@ -204,8 +204,9 @@ class PdfSelectionGeometryTest {
         val nodes = composeRule.onAllNodesWithContentDescription("pdf-selection")
             .fetchSemanticsNodes()
         if (nodes.isEmpty()) return null
-        val texts = nodes.first().config.getOrElse(SemanticsProperties.Text) { null }
-        return texts?.joinToString("") { it.text }
+        val texts = nodes.first().config
+            .getOrElse(SemanticsProperties.Text) { emptyList() }
+        return texts.joinToString("") { it.text }
     }
 
     private fun waitForSelection(expected: String, timeoutMs: Long = 20_000) {
