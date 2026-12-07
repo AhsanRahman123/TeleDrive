@@ -461,7 +461,33 @@ fun PdfPreview(
     var tileStates by remember(path) {
         mutableStateOf<Map<Int, PdfPageTileState<PdfTileBitmap>>>(emptyMap())
     }
-    val tileStatesRef = rememberUpdatedState(tileStates)
+    // vc219 ROOT-CAUSE FIX 2 (report 135): the orchestrator's
+    // AUTHORITATIVE tile-state store — a plain map, NOT snapshot
+    // state. Before this, every orchestrator read went through
+    // `rememberUpdatedState(tileStates)`, whose value updates only
+    // when a recomposition applies, and every write built the new
+    // map FROM that same lagging ref. The prep loop therefore
+    // wrote each page's begun state over the previous page's
+    // (each write started from the stale map), and the execution
+    // loop's token gate read a map that did not contain the states
+    // the prep loop had just begun — every run broke at its first
+    // tile with "no live state" and the pass published nothing
+    // (CI evidence, run 47856405776: gate breaks on all pages,
+    // tiles=0/4, 0/2, 0/2, no failure, no refusal). On a real
+    // device the frame clock usually masked the lag; under any
+    // UI-thread starvation — a loaded low-end phone, a test
+    // harness's controlled clock — it is deterministic. The
+    // orchestrator is the single writer, so it now keeps its own
+    // store: prep writes, gate reads, publish writes and the
+    // drained clear all hit THIS map synchronously, and the
+    // snapshot [tileStates] is a one-way MIRROR for composition,
+    // republished in full on every mutation (syncTileStates).
+    val tileStateStore = remember(path) {
+        mutableMapOf<Int, PdfPageTileState<PdfTileBitmap>>()
+    }
+    val syncTileStates: () -> Unit = {
+        tileStates = tileStateStore.toMap()
+    }
     // Ledger reservations per page, owned by the orchestrator (the
     // single writer of tileStates): page -> reserved bytes of its
     // current target. Released exactly once when the page's state is
@@ -473,15 +499,16 @@ fun PdfPreview(
     // GC reclaims them once the compositor lets go.
     val dropTileState: (Int) -> Unit = { pageIndex ->
         tileReservations.remove(pageIndex)?.let { tileLedger.release(it) }
-        if (tileStatesRef.value.containsKey(pageIndex)) {
-            tileStates = tileStates - pageIndex
+        if (tileStateStore.remove(pageIndex) != null) {
+            syncTileStates()
         }
     }
     val releaseAllTileStates: () -> Unit = {
         tileReservations.values.forEach { tileLedger.release(it) }
         tileReservations.clear()
-        if (tileStatesRef.value.isNotEmpty()) {
-            tileStates = emptyMap()
+        if (tileStateStore.isNotEmpty()) {
+            tileStateStore.clear()
+            syncTileStates()
         }
     }
     // vc189 Note 11: the last settled zoom the detector published;
@@ -761,7 +788,7 @@ fun PdfPreview(
                 // Cancellation/eviction first: pages beyond the
                 // window + hysteresis lose their state and their
                 // reservation before any new work is admitted.
-                pdfPagesToCancel(tileStatesRef.value.keys, windowPages)
+                pdfPagesToCancel(tileStateStore.keys.toSet(), windowPages)
                     .forEach(dropTileState)
                 val order = pdfSettlePriorityOrder(visiblePages, windowPages)
                 val displayedPages = pdfVisiblePageIndices(
@@ -797,7 +824,7 @@ fun PdfPreview(
                         target.first, target.second, PDF_VIEWPORT_TILE_MAX_DIM_PX
                     )
                     if (grid.isEmpty()) continue
-                    val existing = tileStatesRef.value[pageIndex]
+                    val existing = tileStateStore[pageIndex]
                     val token = if (existing != null &&
                         existing.token.bucketTenths == bucket &&
                         existing.token.regionKey == pdfViewportTileRegionKey(region)
@@ -824,7 +851,7 @@ fun PdfPreview(
                     var admitted = delta <= 0L || tileLedger.tryAcquire(delta)
                     if (!admitted) {
                         val droppable = pdfTileKeysDroppableForAdmission(
-                            heldKeys = tileStatesRef.value.keys,
+                            heldKeys = tileStateStore.keys.toSet(),
                             settledKeys = visiblePages.toSet() + pageIndex,
                             displayedKeys = displayedPages
                         )
@@ -885,7 +912,8 @@ fun PdfPreview(
                         boundsOf = { it.bounds }
                     )
                     if (begun !== existing) {
-                        tileStates = tileStatesRef.value + (pageIndex to begun)
+                        tileStateStore[pageIndex] = begun
+                        syncTileStates()
                     }
                     // vc209: render centre-out from the visible
                     // rect (the region itself for overscan pages),
@@ -933,7 +961,7 @@ fun PdfPreview(
                 }
                 val pendingSyncFill = mutableListOf<PdfPendingTile>()
                 fun publishRenderedTile(pending: PdfPendingTile) {
-                    val current = tileStatesRef.value[pending.pageIndex]
+                    val current = tileStateStore[pending.pageIndex]
                     if (current != null &&
                         !session.closed &&
                         pdfTileResultIsCurrent(pending.token, current.token)
@@ -942,8 +970,8 @@ fun PdfPreview(
                             current, pending.tileIndex, pending.tile, pending.token
                         )
                         if (next !== current) {
-                            tileStates = tileStatesRef.value +
-                                (pending.pageIndex to next)
+                            tileStateStore[pending.pageIndex] = next
+                            syncTileStates()
                             if (next.isComplete) {
                                 PdfViewerLog.tilePassCompleted(
                                     session.engine, pending.pageIndex,
@@ -977,7 +1005,7 @@ fun PdfPreview(
                     // the burst are recycled unpublished, exactly
                     // as publishRenderedTile treated them.
                     for ((pageIndex, items) in burst.groupBy { it.pageIndex }) {
-                        val current = tileStatesRef.value[pageIndex]
+                        val current = tileStateStore[pageIndex]
                         if (current == null || session.closed) {
                             PdfViewerLog.tileFlushRejected(
                                 session.engine, pageIndex, items.size,
@@ -1017,8 +1045,8 @@ fun PdfPreview(
                             fresh.first().token
                         )
                         if (next !== current) {
-                            tileStates = tileStatesRef.value +
-                                (pageIndex to next)
+                            tileStateStore[pageIndex] = next
+                            syncTileStates()
                             // vc219: the zoom-sharpness proof line —
                             // a completed pass is what turns a zoomed
                             // page sharp; logging it makes a dead tile
@@ -1069,7 +1097,7 @@ fun PdfPreview(
                                                 // token must still be the
                                                 // page's live token.
                                                 val live =
-                                                    tileStatesRef.value[item.pageIndex]
+                                                    tileStateStore[item.pageIndex]
                                                 if (live == null) {
                                                     PdfViewerLog.tileGateBreak(
                                                         session.engine, item.pageIndex,
@@ -1129,7 +1157,7 @@ fun PdfPreview(
                     flushSyncFill()
                     if (syncFill) {
                         for ((pageIndex, plan) in pagePlans) {
-                            val state = tileStatesRef.value[pageIndex]
+                            val state = tileStateStore[pageIndex]
                             PdfViewerLog.tilePassEnd(
                                 session.engine, pageIndex,
                                 complete = state?.isComplete == true,
