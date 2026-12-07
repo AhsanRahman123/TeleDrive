@@ -116,6 +116,21 @@ class HtmlLinkCopyTest {
         pageKey++
         composeRule.waitForIdle()
         awaitTitle(PAGE_TITLE)
+        // document.title is readable before the body has laid out;
+        // wait until #plain has a real rect so the long-press
+        // coordinates are computed against the final layout.
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline) {
+            val height = runCatching {
+                eval(
+                    "(()=>{const r=document.querySelector('#plain')" +
+                        ".getBoundingClientRect(); return ''+r.height})()"
+                ).toDouble()
+            }.getOrNull() ?: 0.0
+            if (height > 0.0) return
+            Thread.sleep(100)
+        }
+        error("page never laid out #plain")
     }
 
     private fun findWebView(): WebView? {
@@ -276,8 +291,17 @@ class HtmlLinkCopyTest {
             findWebView()?.requestFocus()
         }
         realLongPress("#plain")
-        val plainSelection =
-            eval("window.getSelection() ? window.getSelection().toString() : ''")
+        // Poll the read briefly: on a slow emulator the selection
+        // can land a moment after the gesture returns. The assertion
+        // is unchanged — a selection must exist; only the read waits.
+        var plainSelection = ""
+        val readDeadline = System.currentTimeMillis() + 3_000
+        while (System.currentTimeMillis() < readDeadline) {
+            plainSelection =
+                eval("window.getSelection() ? window.getSelection().toString() : ''")
+            if (plainSelection.isNotBlank()) break
+            Thread.sleep(150)
+        }
         assertTrue(
             "plain-text long-press must still start a selection, got '$plainSelection'",
             plainSelection.isNotBlank()
