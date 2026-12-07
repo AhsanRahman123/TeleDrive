@@ -170,13 +170,15 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
     }
 
-    /** The page's CURRENT on-screen rect (root px). Measured on
-     * the selection layer's root node: the base Image's semantics
-     * bounds do NOT track the page graphicsLayer under zoom in
-     * this Compose version (proven in CI run 47906834995 attempt
-     * 4: the Image stayed 1080 wide at 2.5x while the highlight
-     * moved by exactly the true zoom-about-tap transform), so the
-     * Image is only the scale-1 fallback. */
+    /** The page's on-screen rect (root px) AT SCALE 1 — the only
+     * state where a container node's semantics bounds are a valid
+     * ruler: under zoom the page container nodes (base Image,
+     * selection-layer root) keep reporting their layout size
+     * (CI-proven, runs 47906834995 / 47924950992: 1080 wide at
+     * 2.5x) while the leaf highlight/handle nodes track the true
+     * transform. Used only for 100% legs and press points before
+     * any zoom; the zoom/scroll legs assert transform consistency
+     * between the tracked leaf nodes instead. */
     private fun pageRect(): androidx.compose.ui.geometry.Rect {
         val layer = composeRule.onAllNodesWithContentDescription("pdf-page-layer")
             .fetchSemanticsNodes()
@@ -298,6 +300,66 @@ class PdfSelectionGeometryTest {
         )
     }
 
+    /** Union of the live highlight boxes (root px). Highlight and
+     * handle nodes are leaves inside the page transform and their
+     * bounds track it — unlike the page container nodes, whose
+     * semantics bounds stay at layout size under zoom (CI-proven,
+     * run 47924950992). The zoom/scroll legs therefore assert
+     * transform CONSISTENCY between these tracked nodes instead of
+     * absolute positions. */
+    private fun highlightUnion(): androidx.compose.ui.geometry.Rect {
+        val highlights = composeRule.onAllNodesWithContentDescription("pdf-highlight")
+            .fetchSemanticsNodes()
+        assertTrue("a highlight must be composed", highlights.isNotEmpty())
+        return highlights.map { it.boundsInRoot }.reduce { a, b ->
+            androidx.compose.ui.geometry.Rect(
+                minOf(a.left, b.left), minOf(a.top, b.top),
+                maxOf(a.right, b.right), maxOf(a.bottom, b.bottom)
+            )
+        }
+    }
+
+    /** Handles glued to the highlight's ends: each handle's
+     * top-centre sits on the highlight's bottom corner. */
+    private fun assertHandlesOnHighlight(
+        h: androidx.compose.ui.geometry.Rect,
+        tolX: Float,
+        tolY: Float
+    ) {
+        val start = composeRule.onNodeWithContentDescription("pdf-handle-start")
+            .fetchSemanticsNode().boundsInRoot
+        val end = composeRule.onNodeWithContentDescription("pdf-handle-end")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "start handle x ${start.center.x} vs highlight left ${h.left} (tol $tolX)",
+            abs(start.center.x - h.left) <= tolX
+        )
+        assertTrue(
+            "start handle top ${start.top} vs highlight bottom ${h.bottom} (tol $tolY)",
+            abs(start.top - h.bottom) <= tolY
+        )
+        assertTrue(
+            "end handle x ${end.center.x} vs highlight right ${h.right} (tol $tolX)",
+            abs(end.center.x - h.right) <= tolX
+        )
+        assertTrue(
+            "end handle top ${end.top} vs highlight bottom ${h.bottom} (tol $tolY)",
+            abs(end.top - h.bottom) <= tolY
+        )
+    }
+
+    /** Dismiss the live selection with a plain tap on an empty
+     * corner (the viewer's dismiss-on-new-gesture behaviour). Done
+     * before zoom gestures: a tap near a live handle is claimed by
+     * the handle gate by design and would never reach the viewer's
+     * double-tap zoom. */
+    private fun clearSelection() {
+        composeRule.onRoot().performTouchInput {
+            down(Offset(36f, 36f)); up()
+        }
+        composeRule.waitForIdle()
+    }
+
     // ---------------------------------------------------------------
     // Legs
     // ---------------------------------------------------------------
@@ -316,37 +378,70 @@ class PdfSelectionGeometryTest {
     @Test(timeout = 300_000)
     fun pressAt250Percent_selectsThePressedWord() {
         openViewer(fixtureA())
-        // Double-tap on the word cycles the viewer to 2.5x, anchored
-        // on the tap point.
-        val widthAtOpen = pageRect().width
-        val before = pointFor(180.0, 640.0)
+        longPressAt(pointFor(180.0, 640.0))
+        waitForSelection("SECOND")
+        assertGeometryOnWord(144.0, 216.0, 640.0)
+        val h1 = highlightUnion()
+        val c = h1.center
+        println("PdfSelectionGeometry[250%] at 100%: highlight=$h1")
+        clearSelection()
+        // Double-tap ON the word: the viewer zooms to 2.5x anchored
+        // on the tap point, so the word's centre does not move.
         composeRule.onRoot().performTouchInput {
-            down(before); up()
+            down(c); up()
             advanceEventTime(50)
-            down(before); up()
+            down(c); up()
         }
         composeRule.waitForIdle()
         Thread.sleep(600) // zoom animation (250ms) + settle
         composeRule.waitForIdle()
-        assertTrue(
-            "page ruler must track the zoom (was $widthAtOpen, now ${pageRect().width})",
-            pageRect().width > 1.8f * widthAtOpen
-        )
-        longPressAt(pointFor(180.0, 640.0))
+        // Press the same screen point: at 2.5x it is still the
+        // word's centre — the pressed word must be the selected one.
+        longPressAt(c)
         waitForSelection("SECOND")
-        assertGeometryOnWord(144.0, 216.0, 640.0)
-        println("PdfSelectionGeometry[250%] pressed word selected, geometry on it")
+        val h2 = highlightUnion()
+        println("PdfSelectionGeometry[250%] zoomed: highlight=$h2")
+        // The zoomed highlight must be the 100% highlight scaled by
+        // the achieved zoom about the tap point, handles glued.
+        val s = h2.width / h1.width
+        assertTrue("achieved zoom $s must be ~2.5x", s in 2.2f..2.8f)
+        val tolX = 0.35f * (h1.width / 6f) * s
+        val tolY = 0.6f * h1.height * s
+        assertTrue(
+            "zoomed left ${h2.left} vs ${c.x + (h1.left - c.x) * s} (tol $tolX)",
+            abs(h2.left - (c.x + (h1.left - c.x) * s)) <= tolX
+        )
+        assertTrue(
+            "zoomed right ${h2.right} vs ${c.x + (h1.right - c.x) * s} (tol $tolX)",
+            abs(h2.right - (c.x + (h1.right - c.x) * s)) <= tolX
+        )
+        assertTrue(
+            "zoomed top ${h2.top} vs ${c.y + (h1.top - c.y) * s} (tol $tolY)",
+            abs(h2.top - (c.y + (h1.top - c.y) * s)) <= tolY
+        )
+        assertTrue(
+            "zoomed bottom ${h2.bottom} vs ${c.y + (h1.bottom - c.y) * s} (tol $tolY)",
+            abs(h2.bottom - (c.y + (h1.bottom - c.y) * s)) <= tolY
+        )
+        assertHandlesOnHighlight(h2, tolX, tolY)
+        println("PdfSelectionGeometry[250%] pressed word selected, geometry glued at zoom")
     }
 
     @Test(timeout = 300_000)
     fun pressAt175Percent_selectsThePressedWord() {
         openViewer(fixtureA())
-        // Pinch around the word: two pointers 80px apart move to
-        // 140px apart = 1.75x, centroid on the word.
-        val centre = pointFor(180.0, 640.0)
+        longPressAt(pointFor(180.0, 640.0))
+        waitForSelection("SECOND")
+        val h1 = highlightUnion()
+        val c = h1.center
+        println("PdfSelectionGeometry[175%] at 100%: highlight=$h1")
+        clearSelection()
+        // Pinch about the word's centre: 80px apart to 140px apart
+        // (nominal 1.75x; touch slop eats some, so the achieved
+        // scale is measured from the highlight itself, in 1.3..2.0).
         composeRule.onRoot().performTouchInput {
-            down(0, centre - Offset(40f, 0f))
-            down(1, centre + Offset(40f, 0f))
+            down(0, c - Offset(40f, 0f))
+            down(1, c + Offset(40f, 0f))
             advanceEventTime(50)
             moveBy(0, Offset(-30f, 0f))
             moveBy(1, Offset(30f, 0f))
@@ -356,10 +451,34 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
         Thread.sleep(400)
         composeRule.waitForIdle()
-        longPressAt(pointFor(180.0, 640.0))
+        // The centroid never moved: the same point is the word's
+        // centre at the new scale too.
+        longPressAt(c)
         waitForSelection("SECOND")
-        assertGeometryOnWord(144.0, 216.0, 640.0)
-        println("PdfSelectionGeometry[175%] pressed word selected, geometry on it")
+        val h2 = highlightUnion()
+        println("PdfSelectionGeometry[175%] zoomed: highlight=$h2")
+        val s = h2.width / h1.width
+        assertTrue("achieved zoom $s must be ~1.75x", s in 1.3f..2.0f)
+        val tolX = 0.35f * (h1.width / 6f) * s
+        val tolY = 0.6f * h1.height * s
+        assertTrue(
+            "zoomed left ${h2.left} vs ${c.x + (h1.left - c.x) * s} (tol $tolX)",
+            abs(h2.left - (c.x + (h1.left - c.x) * s)) <= tolX
+        )
+        assertTrue(
+            "zoomed right ${h2.right} vs ${c.x + (h1.right - c.x) * s} (tol $tolX)",
+            abs(h2.right - (c.x + (h1.right - c.x) * s)) <= tolX
+        )
+        assertTrue(
+            "zoomed top ${h2.top} vs ${c.y + (h1.top - c.y) * s} (tol $tolY)",
+            abs(h2.top - (c.y + (h1.top - c.y) * s)) <= tolY
+        )
+        assertTrue(
+            "zoomed bottom ${h2.bottom} vs ${c.y + (h1.bottom - c.y) * s} (tol $tolY)",
+            abs(h2.bottom - (c.y + (h1.bottom - c.y) * s)) <= tolY
+        )
+        assertHandlesOnHighlight(h2, tolX, tolY)
+        println("PdfSelectionGeometry[175%] pressed word selected, geometry glued at zoom")
     }
 
     @Test(timeout = 300_000)
@@ -404,22 +523,35 @@ class PdfSelectionGeometryTest {
     @Test(timeout = 300_000)
     fun scrollThenPressAt250_selectsThePressedWord() {
         openViewer(fixtureA())
-        // Zoom to 2.5x on "THIRD" (baseline 580), then scroll so
-        // the geometry must be read from the MOVED page, then press.
-        val third = pointFor(198.0, 580.0)
+        // "THIRD" at 100%: x [168, 228], baseline 580.
+        longPressAt(pointFor(198.0, 580.0))
+        waitForSelection("THIRD")
+        assertGeometryOnWord(168.0, 228.0, 580.0)
+        val h1 = highlightUnion()
+        val c = h1.center
+        println("PdfSelectionGeometry[scroll] at 100%: highlight=$h1")
+        clearSelection()
+        // Double-tap zoom (2.5x) anchored on the word's centre.
         composeRule.onRoot().performTouchInput {
-            down(third); up()
+            down(c); up()
             advanceEventTime(50)
-            down(third); up()
+            down(c); up()
         }
         composeRule.waitForIdle()
         Thread.sleep(600)
         composeRule.waitForIdle()
-        // Scroll up by a third of the screen in small steps (a
-        // reader's drag, slow enough not to fling far).
-        val rectBefore = pageRect()
+        longPressAt(c)
+        waitForSelection("THIRD")
+        val h2 = highlightUnion()
+        println("PdfSelectionGeometry[scroll] zoomed: highlight=$h2")
+        val s = h2.width / h1.width
+        assertTrue("achieved zoom $s must be ~2.5x", s in 2.2f..2.8f)
+        clearSelection()
+        // Scroll: a reader's upward drag in small steps (content
+        // follows the finger; slow enough not to fling far).
+        val root = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val start = Offset(root.center.x, root.center.y)
         composeRule.onRoot().performTouchInput {
-            val start = Offset(rectBefore.center.x, rectBefore.center.y)
             down(start)
             for (i in 1..6) {
                 moveTo(start - Offset(0f, i * 40f))
@@ -430,9 +562,46 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
         Thread.sleep(800) // any residual fling decays
         composeRule.waitForIdle()
-        longPressAt(pointFor(198.0, 580.0))
-        waitForSelection("THIRD")
-        assertGeometryOnWord(168.0, 228.0, 580.0)
-        println("PdfSelectionGeometry[scroll] pressed word selected after scroll")
+        // A vertical scroll preserves the word's x and width; only
+        // its y moved with the content, by an amount the test does
+        // not assume. Probe down the word's own column for it —
+        // each probe that lands on another word is cleared and the
+        // search continues upward (the drag moved content up).
+        var found: androidx.compose.ui.geometry.Rect? = null
+        var y = h2.center.y
+        var probes = 0
+        while (found == null && probes < 24) {
+            longPressAt(Offset(h2.center.x, y))
+            composeRule.waitForIdle()
+            if (selectedText() == "THIRD") {
+                found = highlightUnion()
+            } else {
+                if (selectedText() != null) clearSelection()
+                y -= 26f
+                probes++
+            }
+        }
+        assertTrue(
+            "THIRD must be findable on its column after the scroll",
+            found != null
+        )
+        val h3 = found!!
+        println("PdfSelectionGeometry[scroll] after scroll: highlight=$h3 (probes=$probes)")
+        val tolX = 0.35f * (h2.width / 5f) // "THIRD" = 5 chars
+        val tolY = 0.6f * h2.height
+        assertTrue(
+            "scrolled left ${h3.left} vs ${h2.left} (tol $tolX)",
+            abs(h3.left - h2.left) <= tolX
+        )
+        assertTrue(
+            "scrolled right ${h3.right} vs ${h2.right} (tol $tolX)",
+            abs(h3.right - h2.right) <= tolX
+        )
+        assertTrue(
+            "scrolled width ${h3.width} vs ${h2.width} (tol $tolX)",
+            abs(h3.width - h2.width) <= tolX
+        )
+        assertHandlesOnHighlight(h3, tolX, tolY)
+        println("PdfSelectionGeometry[scroll] pressed word selected after scroll, geometry glued")
     }
 }
