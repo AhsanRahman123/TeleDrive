@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -89,31 +90,49 @@ class HtmlLinkCopyTest {
      *  compose rule allows per activity. */
     private var pageKey by mutableStateOf(0)
 
+    /** The WebView is composed only after a state swap, never in the
+     *  activity's first composition — the archive interaction suite's
+     *  host shape (its preview starts as a placeholder entry and the
+     *  HTML entry is published into it). A WebView created in the
+     *  first composition of a fresh activity never starts a platform
+     *  plain-text selection from the synthetic stream on this
+     *  emulator build; composed after a swap, it does (every archive
+     *  cycle). vc218 integration harness shape, assertions unchanged. */
+    private var pageShown by mutableStateOf(false)
+
     private fun setPage() {
         composeRule.setContent {
             MaterialTheme {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    key(pageKey) {
-                        if (insetHost) {
-                            HtmlPreview(
-                                html = PAGE,
-                                modifier = Modifier.padding(
-                                    horizontal = TextArrowInsetPolicy.textInsetDp().dp
+                    if (pageShown) {
+                        key(pageKey) {
+                            if (insetHost) {
+                                HtmlPreview(
+                                    html = PAGE,
+                                    modifier = Modifier.padding(
+                                        horizontal = TextArrowInsetPolicy.textInsetDp().dp
+                                    )
                                 )
-                            )
-                        } else {
-                            HtmlPreview(html = PAGE)
+                            } else {
+                                HtmlPreview(html = PAGE)
+                            }
                         }
+                    } else {
+                        Text("placeholder")
                     }
                 }
             }
         }
+        pageShown = true
         composeRule.waitForIdle()
         awaitTitle(PAGE_TITLE)
     }
 
     private fun reloadPage() {
+        pageShown = false
+        composeRule.waitForIdle()
         pageKey++
+        pageShown = true
         composeRule.waitForIdle()
         awaitTitle(PAGE_TITLE)
         // document.title is readable before the body has laid out;
