@@ -1312,7 +1312,25 @@ private fun PreviewPage(
         // persistence as the PlainText branch below; HtmlPreview applies
         // the scale as the WebView's textZoom. Pinch zoom stays off.
         is PreviewContent.Html -> Box(modifier = Modifier.fillMaxSize()) {
-            HtmlPreview(html = content.text, truncated = content.truncated, textScale = textScale)
+            // vc218 (item E): the same ViewerSideArrows band the text
+            // routes inset by (TextArrowInsetPolicy, vc214) — Pranto's
+            // vc217 video shows the ‹ › arrows overlapping HTML text at
+            // the screen edges, because this route handed the WebView
+            // the full width. The inset is a layout modifier on the
+            // HtmlPreview call in THIS file only: HtmlPreview itself
+            // (frozen) is untouched, the page simply renders in the
+            // narrower viewport and pinch/textZoom reflow inside it
+            // exactly as they do in the text routes' narrower column.
+            // Permanent (not chrome-following), like the text routes,
+            // so showing/hiding the arrows never reflows the page.
+            HtmlPreview(
+                html = content.text,
+                truncated = content.truncated,
+                textScale = textScale,
+                modifier = Modifier.padding(
+                    horizontal = TextArrowInsetPolicy.textInsetDp().dp
+                )
+            )
             TextZoomButtons(
                 scale = textScale,
                 onZoomIn = { textScale = textZoomIn(textScale) },
@@ -1637,10 +1655,19 @@ private fun ArchiveEntryPreviewOverlay(
             // on HTML entries, and stepping stays on the header /
             // side-arrow onPageSelected path composed below.
             key(directHtmlEntry.entryIndex) {
+                // vc218 (item E): the same side-arrow band inset as the
+                // standalone HTML route above — the overlay's ‹ ›
+                // arrows overlap HTML text here too. This is a layout
+                // modifier on the call only: the vc212 composition
+                // shape (direct in this Box, keyed by entry, no pager)
+                // is unchanged, and HtmlPreview itself is untouched.
                 HtmlPreview(
                     html = directHtmlEntry.text,
                     truncated = directHtmlEntry.truncated,
-                    textScale = overlayTextScale
+                    textScale = overlayTextScale,
+                    modifier = Modifier.padding(
+                        horizontal = TextArrowInsetPolicy.textInsetDp().dp
+                    )
                 )
             }
         } else {

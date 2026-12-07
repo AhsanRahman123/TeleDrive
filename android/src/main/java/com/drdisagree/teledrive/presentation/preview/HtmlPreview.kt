@@ -2,12 +2,16 @@ package com.drdisagree.teledrive.presentation.preview
 
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -170,6 +174,22 @@ import java.io.ByteArrayInputStream
  * selects the anchor's text through the DOM selection API; every other
  * long-press returns false unconsumed, and the load/update/teardown
  * logic is byte-identical to vc212.
+ *
+ * vc218 (item D, additive only, inside the same scoped listener): the
+ * vc214 ceiling the vc214 report flagged as phone-owed is CONFIRMED on
+ * vc217 — on Pranto's phone the anchor DOM selection appears but his
+ * WebView build never raises the ActionMode toolbar for it, so there
+ * is still no Copy to press (plain-text selection in the same viewer
+ * raises a working toolbar, so the gap is specific to the
+ * programmatic anchor selection). The anchor branch of the existing
+ * listener therefore ALSO copies the hit test's URL straight to the
+ * clipboard and shows a "Link copied" toast
+ * ([HtmlSelectionPolicy.ANCHOR_LONG_PRESS_COPIES_LINK_URL]) — a copy
+ * path that never depends on the ActionMode. The DOM selection still
+ * runs exactly as in vc214 (builds that do raise the toolbar keep it),
+ * non-anchor presses still return false, taps still route through
+ * vc209 link routing, and the load/update/teardown logic is
+ * byte-identical to vc212.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -319,6 +339,31 @@ fun HtmlPreview(
                                     htmlAnchorSelectionScript(cssX, cssY, hit.extra),
                                     null
                                 )
+                                // vc218 (item D): the direct copy path —
+                                // see the header KDoc. The hit test's
+                                // extra IS the anchor's resolved URL;
+                                // copying it here gives a working Copy
+                                // for links on builds that never raise
+                                // the ActionMode for the programmatic
+                                // selection above. The toast is the
+                                // visible confirmation the toolbar
+                                // would have provided.
+                                if (HtmlSelectionPolicy.ANCHOR_LONG_PRESS_COPIES_LINK_URL) {
+                                    val linkUrl = hit.extra?.trim().orEmpty()
+                                    if (linkUrl.isNotEmpty()) {
+                                        val clipboard = context.getSystemService(
+                                            Context.CLIPBOARD_SERVICE
+                                        ) as? ClipboardManager
+                                        clipboard?.setPrimaryClip(
+                                            ClipData.newPlainText("link", linkUrl)
+                                        )
+                                        Toast.makeText(
+                                            context,
+                                            "Link copied",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
                                 true
                             } else {
                                 HtmlSelectionPolicy.LONG_CLICK_CONSUMES_NON_ANCHOR_PRESSES
