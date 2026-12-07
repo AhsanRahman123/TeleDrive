@@ -306,6 +306,9 @@ jobs:
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfSelectionGeometryTest
             mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/pdf-selection-geometry" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/pdf-selection-geometry/results.xml" || true
             cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*PdfSelectionGeometryTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/pdf-selection-geometry/" || true
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.components.OfflineBadgeTest
+            mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/offline-badge" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/offline-badge/results.xml" || true
+            cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*OfflineBadgeTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/offline-badge/" || true
 
       - name: Upload smoke evidence
         if: always()

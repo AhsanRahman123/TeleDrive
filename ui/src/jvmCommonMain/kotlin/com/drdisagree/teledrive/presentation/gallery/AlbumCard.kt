@@ -194,7 +194,10 @@ private fun AlbumCover(album: MediaAlbum, albumName: String) {
         coverFile != null -> com.drdisagree.teledrive.presentation.components.FileThumbnail(
             file = coverFile,
             modifier = Modifier.fillMaxSize(),
-            contentDescription = albumName
+            contentDescription = albumName,
+            // vc222: an album card is not a file — never badge it with its
+            // cover file's downloaded state.
+            showDownloadedBadge = false
         )
         coverFileId != null -> AlbumCoverImage(coverFileId = coverFileId, albumName = albumName)
         else -> Icon(
