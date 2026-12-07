@@ -29,7 +29,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodes
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.text.font.FontFamily
@@ -430,7 +429,7 @@ class Vc218VerifyTest {
                 ?: continue
             var count = 0
             for (span in annotated.spanStyles) if (span.item.color == accent) count++
-            Log.i(TAG, "check4: spans=${annotated.spanStyles.map { "${it.range.start}-${it.range.end}:${it.item.color}" }} accentCount=$count")
+            Log.i(TAG, "check4: spans=${annotated.spanStyles.map { "${it.start}-${it.end}:${it.item.color}" }} accentCount=$count")
             return count
         }
         Log.i(TAG, "check4: no spanned Alpha node among $size candidates")
@@ -466,13 +465,19 @@ class Vc218VerifyTest {
     private fun verifySweepInStyle(styleName: String, composeStyle: @Composable (AltPlayerState, AltPlayerActions) -> Unit) {
         val content = wordContent()
         var state by mutableStateOf(altState(500L, content))
+        // vc218 D+E slice CI fix (compile only): playerTokens is
+        // @Composable, so the accent is captured inside the
+        // composition instead of being read in plain test code.
+        var accent = Color.Unspecified
         composeRule.setContent {
-            MaterialTheme { composeStyle(state, altActions()) }
+            MaterialTheme {
+                accent = playerTokens(PlayerTheme.DARK, true).accent
+                composeStyle(state, altActions())
+            }
         }
         composeRule.waitForIdle()
         openLyricsView()
         assertTrue("$styleName: lyrics view must open (word-timed line visible)", lyricsLineExists())
-        val accent = playerTokens(PlayerTheme.DARK, true).accent
         val early = sungWordCount(accent)
         saveScreenshot("vc218-check4-$styleName-pos500.png")
         state = altState(2_500L, content)
