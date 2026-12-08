@@ -636,13 +636,53 @@ class PdfHandleEvidenceTest {
         throw AssertionError("unreachable")
     }
 
+    /** After a pinch: give the viewer's render/tile churn a long
+     * settle window (swiftshader renders are slow; every render
+     * replaces the overlay's text model), then, if the word's node
+     * is clipped by a screen edge (pinch pan variance), pan the
+     * content until the node is fully on-screen. Prints the node
+     * bounds at each step — the diagnostic that separates
+     * post-pinch state churn / off-screen instruments from a
+     * structural hit-path break. */
+    private fun settleAndCentre(tag: String) {
+        Thread.sleep(15_000)
+        composeRule.waitForIdle()
+        Thread.sleep(2_000)
+        composeRule.waitForIdle()
+        val root = rootNode().fetchSemanticsNode().boundsInRoot
+        repeat(3) {
+            val found = lineNode("SECOND", Offset(root.center.x, root.center.y))
+            val b = found?.first
+            println("PdfHandleEvidence[$tag] settle/centre pass $it: node=$b root=$root")
+            if (b == null) return
+            val clipped = b.left < 1f || b.right > root.width - 1f ||
+                b.top < 1f || b.bottom > root.height - 1f
+            if (!clipped) return
+            val dx = root.center.x - b.center.x
+            val dy = root.center.y - b.center.y
+            val from = Offset(root.center.x, root.center.y)
+            rootNode().performTouchInput {
+                down(from)
+                val steps = 8
+                for (i in 1..steps) {
+                    moveTo(from + Offset(dx * i / steps, dy * i / steps))
+                    advanceEventTime(40)
+                }
+                up()
+            }
+            composeRule.waitForIdle()
+            Thread.sleep(1_000)
+            composeRule.waitForIdle()
+        }
+    }
+
     // ---------------- the evidence test
 
     @Test(timeout = 600_000)
     fun pdfHandles_matchTxtHandles_atAllZoomsAndAfterScroll() {
         // ---------- PDF, 100%
         openPdf()
-        val h100 = pressSecondPdf("pdf-100")
+        val h100 = pressSecondPdf("pdf-100", order = listOf(2, 0, 1))
         screenshot("pdf-handles-100.png")
         val m100 = measureStage("pdf-100", h100)
         // Platform size sanity: the teardrop popup is a small
@@ -678,6 +718,7 @@ class PdfHandleEvidenceTest {
         val node175 = lineNode("SECOND", hScroll.center)
         val c175 = node175?.first?.center ?: hScroll.center
         pinchAbout(c175, 50f, 90f)
+        settleAndCentre("pdf-175")
         runCatching {
             rootNode().printToLog("VC225TREE175")
         }.onFailure { println("PdfHandleEvidence tree dump failed: ${it.message}") }
@@ -694,7 +735,8 @@ class PdfHandleEvidenceTest {
         val node250 = lineNode("SECOND", h175.center)
         val c250 = node250?.first?.center ?: h175.center
         pinchAbout(c250, 50f, 72f)
-        val h250 = pressSecondPdf("pdf-250")
+        settleAndCentre("pdf-250")
+        val h250 = pressSecondPdf("pdf-250", order = listOf(2, 0, 1))
         val s250 = h250.height / h100.height
         println("PdfHandleEvidence[pdf-250] achieved zoom from highlight heights: $s250")
         assertTrue("[pdf-250] achieved zoom $s250 must be ~2.5x", s250 in 2.05f..3.4f)
