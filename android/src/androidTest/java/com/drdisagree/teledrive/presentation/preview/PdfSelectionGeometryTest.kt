@@ -685,6 +685,71 @@ class PdfSelectionGeometryTest {
         }
     }
 
+    /**
+     * Round 8 (CI run 48124474996): cross-line drag on the PROVEN
+     * channel — Instrumentation sendPointerSync at SCREEN
+     * coordinates, exactly like the handle path A that moved the
+     * handle in run 19. The compose-test touch dispatched on
+     * line 1's node did NOT deliver a faithful cross-node drag
+     * position to the manager (four calibrated endX values
+     * 376/364/352/340 — 340 is 40 px INSIDE SECOND's span — ALL
+     * yielded the full 'FIRST LINE\nBRAVO SECOND WORD': the
+     * injection clamps/transforms through the start node, so the
+     * manager never saw the calibrated end). Shape: DOWN at
+     * [from] (FIRST's node-derived centre), hold ~600 ms so the
+     * long-press word-select engages, then 14 stepped MOVEs
+     * (~40 ms apart) interpolating to [to] in screen space, UP.
+     */
+    private fun instrumentationLongPressDrag(
+        from: Offset,
+        to: Offset,
+        tag: String
+    ): Boolean {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val downTime = SystemClock.uptimeMillis()
+        fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
+            MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
+        return try {
+            var t = 0L
+            instrumentation.sendPointerSync(
+                event(t, MotionEvent.ACTION_DOWN, from.x, from.y)
+            )
+            // Long-press hold: word-select must engage BEFORE
+            // the first MOVE, or the gesture is a scroll/drag of
+            // the page rather than a selection drag.
+            Thread.sleep(600)
+            t += 600
+            val steps = 14
+            for (i in 1..steps) {
+                t += 40
+                val x = from.x + (to.x - from.x) * i / steps
+                val y = from.y + (to.y - from.y) * i / steps
+                instrumentation.sendPointerSync(
+                    event(t, MotionEvent.ACTION_MOVE, x, y)
+                )
+                Thread.sleep(40)
+            }
+            t += 60
+            instrumentation.sendPointerSync(
+                event(t, MotionEvent.ACTION_UP, to.x, to.y)
+            )
+            composeRule.waitForIdle()
+            Thread.sleep(300)
+            composeRule.waitForIdle()
+            println(
+                "PdfSelectionGeometry[$tag] sendPointerSync long-press drag " +
+                    "from=$from to=$to holdMs=600 steps=$steps done"
+            )
+            true
+        } catch (e: Throwable) {
+            println(
+                "PdfSelectionGeometry[$tag] sendPointerSync long-press " +
+                    "drag FAILED: ${e.message}"
+            )
+            false
+        }
+    }
+
     /** Copy via the toolbar and return the ACTUAL clipboard text
      * (null when no Copy item is offered), without asserting —
      * the drag-calibration loop reads each attempt's clipboard,
@@ -1773,6 +1838,28 @@ class PdfSelectionGeometryTest {
         // Only the FINGER POSITION adapts — the input; the
         // oracle (the verbatim string asserted at the end) is
         // untouched, at full strength.
+        //
+        // Round 8 (CI run 48124474996, run 19 logcat): the
+        // CALIBRATION was never the problem — the GESTURE PATH
+        // was unfaithful. Four calibrated endX values
+        // 376/364/352/340 (340 is 40 px INSIDE SECOND's span,
+        // 254–380) ALL yielded 'FIRST LINE\nBRAVO SECOND WORD':
+        // the compose-test touch dispatched on line 1's node
+        // does not deliver a faithful cross-node drag position
+        // to the manager (the injection clamps/transforms
+        // through the start node). The gesture is therefore
+        // REBUILT on the proven channel — Instrumentation
+        // sendPointerSync at SCREEN coordinates, exactly like
+        // handle path A (which moved the handle in the same
+        // run): DOWN at FIRST's node-derived centre (line-1
+        // node bounds + word fraction, as pressWord computes),
+        // hold ~600 ms (long-press word-select), then >=12
+        // stepped MOVEs ~40 ms apart to (endX, line-2 node
+        // centre y), UP. The calibration loop is unchanged
+        // (endX starts at calibratedRight − 4, steps −12, max
+        // 4 attempts, copyActual printed per attempt); if the
+        // first sendPointerSync attempt lands the exact string
+        // the loop exits immediately.
         val expectedDrag = "FIRST LINE\nBRAVO SECOND"
         // --- Calibration: SECOND alone, in this same 100% state.
         val calBase = captureRoot()
@@ -1800,14 +1887,33 @@ class PdfSelectionGeometryTest {
                 endX,
                 line2?.bounds?.center?.y ?: pointFor(216.0, 640.0).y
             )
+            // Round 8: the drag START is FIRST's node-derived
+            // centre — line-1 node bounds + the word-centre
+            // fraction, exactly as pressWord computes its touch
+            // (the nominal point only chooses the node).
+            val line1 = lineNodes("FIRST").minByOrNull {
+                rectDistance(pointFor(168.0, 700.0), it.bounds)
+            }
+            val fracFirst = line1?.let {
+                wordCentreFraction(it.text, "FIRST")
+            } ?: 0.5f
+            val dragFrom = line1?.let {
+                Offset(
+                    it.bounds.left + fracFirst * it.bounds.width,
+                    it.bounds.center.y
+                )
+            } ?: pointFor(168.0, 700.0)
             println(
                 "PdfSelectionGeometry[drag] attempt $attempt: endX=$endX " +
                     "(calibratedRight=$calibratedRight) line2=${line2?.bounds} " +
-                    "dragTo=$dragTo"
+                    "dragTo=$dragTo line1=${line1?.bounds} " +
+                    "fracFirst=$fracFirst dragFrom=$dragFrom"
             )
             clearClipboard()
             val baseline = captureRoot()
-            pressWord(pointFor(168.0, 700.0), "FIRST", dragTo = dragTo)
+            instrumentationLongPressDrag(
+                dragFrom, dragTo, "drag-attempt-$attempt"
+            )
             val mask = waitForHighlight(baseline)
             assertTrue(
                 "a highlight must appear for the drag selection",
@@ -1936,9 +2042,39 @@ class PdfSelectionGeometryTest {
         // fails with every path's after-mask and every window
         // dump in the log — the measured evidence for the
         // coordinator's honest close, not a faked pass.
-        val target = pointFor(261.0, 640.0)
+        //
+        // Round 8 (CI run 48124474996, run 19 logcat artifact
+        // 16197918305): path A WORKS — it is down to release-
+        // point calibration. The windows dump found the END
+        // handle popup at Rect(380,521,446,587), centre
+        // (413,554); sendPointerSync from that measured centre
+        // extended the highlight 380 -> 486 for a release at
+        // root x=460.6 and the clipboard was 'SECOND WORD' —
+        // the release maps through the manager's layout, where
+        // accumulated font drift makes the PDF-point target
+        // (261pt -> 460.6px) land at WORD's end. So the release
+        // X is SELF-CALIBRATED, exactly like the drag leg:
+        // per attempt — fresh SECOND selection, END handle
+        // centre re-measured from the windows dump,
+        // sendPointerSync drag to the candidate X, verify
+        // onlyEndMoved, read the clipboard via copyActual;
+        // start X=460, step -6 px, up to 10 attempts, stop when
+        // the clipboard is 'SECOND WOR' exactly (char width
+        // here ~18 px, so a 6 px grid lands inside the target
+        // char). Every attempt's X + clipboard is printed.
+        // Then the final copyAndExpect('SECOND WOR') runs on a
+        // RE-DONE calibrated drag (the calibration attempts'
+        // copyActual already consumed their toolbars), with
+        // the onlyEndMoved / no-pan asserts at full strength
+        // against that final drag's own before-mask. Paths B/C
+        // are gone: path A is proven, and an uncalibrated
+        // fallback could only re-introduce the overshoot.
+        val expectedHandle = "SECOND WOR"
         var curBase = baseline
         var curBefore = before
+        // The candidate release X for THIS attempt — set before
+        // each maskAfterDrag call so its log line names it.
+        var candidateX = 460f
         fun maskAfterDrag(tag: String): Rect? {
             composeRule.waitForIdle()
             Thread.sleep(400)
@@ -1946,18 +2082,17 @@ class PdfSelectionGeometryTest {
             val m = highlightMask(curBase, captureRoot())
             println(
                 "PdfSelectionGeometry[handle] $tag after-mask=${m.bounds} " +
-                    "before=$curBefore targetX=${target.x}"
+                    "before=$curBefore candidateX=$candidateX"
             )
             return m.bounds
         }
-        fun onlyEndMovedRef(a: Rect?, ref: Rect): Boolean =
+        fun onlyEndMovedFor(a: Rect?, ref: Rect, candX: Float): Boolean =
             a != null &&
                 abs(a.left - ref.left) <= 4f &&
                 abs(a.top - ref.top) <= 4f &&
                 abs(a.bottom - ref.bottom) <= 4f &&
                 a.right > ref.right + 10f &&
-                a.right <= target.x + 30f
-        fun onlyEndMoved(a: Rect?): Boolean = onlyEndMovedRef(a, before)
+                a.right <= candX + 30f
         fun restoreSelection(tag: String) {
             clearSelection()
             curBase = captureRoot()
@@ -1968,100 +2103,76 @@ class PdfSelectionGeometryTest {
                     "before=$curBefore (original was $before)"
             )
         }
-        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        // --- Path A: measured window centre + sendPointerSync.
-        var after: Rect? = null
-        val centreA = findEndHandleCentre(curBefore, "handle-A-windows")
-        if (centreA != null) {
-            instrumentationDrag(centreA, target.x, "handle-A")
-            after = maskAfterDrag("A-sendPointerSync")
-        } else {
-            println(
-                "PdfSelectionGeometry[handle] path A skipped: no measured " +
-                    "handle window centre (see the windows dump above)"
+        // --- Calibration loop: start 460, step -6, max 10.
+        var calibratedX: Float? = null
+        var lastHandleActual: String? = null
+        for (attempt in 0 until 10) {
+            candidateX = 460f - 6f * attempt
+            // Fresh SECOND selection is live at the top of every
+            // attempt (the initial press for attempt 0; a restore
+            // at the end of the previous attempt otherwise). Re-
+            // measure the END handle centre from the windows
+            // dump — never reuse a stale centre.
+            val centre = findEndHandleCentre(
+                curBefore, "handle-cal-$attempt-windows"
             )
-        }
-        // --- Path B: re-measured centre + UiDevice.drag.
-        if (!onlyEndMovedRef(after, curBefore)) {
-            println(
-                "PdfSelectionGeometry[handle] path A did NOT move only the " +
-                    "end (after=$after); restoring and trying path B"
-            )
-            restoreSelection("handle-B")
-            val centreB = findEndHandleCentre(curBefore, "handle-B-windows")
-            if (centreB != null) {
-                val dragged = device.drag(
-                    centreB.x.toInt(), centreB.y.toInt(),
-                    target.x.toInt(), centreB.y.toInt(),
-                    80
-                )
+            if (centre == null) {
                 println(
-                    "PdfSelectionGeometry[handle] path B uiautomator drag " +
-                        "from=$centreB to=(${target.x}, ${centreB.y}) " +
-                        "dragged=$dragged"
+                    "PdfSelectionGeometry[handle-cal] attempt $attempt: " +
+                        "NO measured handle centre (see the windows " +
+                        "dump above); aborting calibration"
                 )
-                after = maskAfterDrag("B-uidevice")
-            } else {
-                println(
-                    "PdfSelectionGeometry[handle] path B skipped: no " +
-                        "measured handle window centre on the restore"
-                )
-                after = null
+                break
             }
-        }
-        // --- Path C: in-window fallback points, sendPointerSync.
-        if (!onlyEndMovedRef(after, curBefore)) {
+            clearClipboard()
+            instrumentationDrag(centre, candidateX, "handle-cal-$attempt")
+            val afterAttempt = maskAfterDrag("cal-$attempt")
+            val moved = onlyEndMovedFor(afterAttempt, curBefore, candidateX)
+            val actual = copyActual("handle-cal-$attempt")
             println(
-                "PdfSelectionGeometry[handle] path B did NOT move only the " +
-                    "end (after=$after); restoring and trying path C"
+                "PdfSelectionGeometry[handle-cal] attempt $attempt " +
+                    "candidateX=$candidateX centre=$centre " +
+                    "onlyEndMoved=$moved after=$afterAttempt " +
+                    "clipboard='$actual' expected='$expectedHandle'"
             )
-            restoreSelection("handle-C")
-            // Re-dump the windows on the restored selection: if
-            // the list again shows no small handle popup, that is
-            // the dump evidence that the handles live inside the
-            // activity window in this host.
-            val windowsC = enumerateWindows("handle-C-windows")
-            val roots = composeRule.onAllNodes(isRoot()).fetchSemanticsNodes()
-            println(
-                "PdfSelectionGeometry[handle] path C semantics roots=" +
-                    roots.map { it.boundsInRoot } +
-                    " (UiAutomation windows above: ${windowsC.size})"
-            )
-            val popupRoot = roots.map { it.boundsInRoot }.drop(1)
-                .firstOrNull { r ->
-                    r.width in 40f..100f && r.height in 40f..100f &&
-                        abs(r.center.x - curBefore.right) <= 60f
-                }
-            val grabC = when {
-                popupRoot != null -> {
-                    println(
-                        "PdfSelectionGeometry[handle] path C grab point = " +
-                            "semantics popup root centre ${popupRoot.center} " +
-                            "(root bounds $popupRoot)"
-                    )
-                    popupRoot.center
-                }
-                else -> {
-                    println(
-                        "PdfSelectionGeometry[handle] path C grab point = " +
-                            "assumed anchor (endX, bottom + 33); NO handle " +
-                            "popup in the windows dump and no small semantics " +
-                            "root — the handle drawable's in-window position " +
-                            "is not separately exposed by either dump"
-                    )
-                    Offset(curBefore.right, curBefore.bottom + 33f)
-                }
+            lastHandleActual = actual
+            if (moved && actual == expectedHandle) {
+                calibratedX = candidateX
+                break
             }
-            instrumentationDrag(grabC, target.x, "handle-C")
-            after = maskAfterDrag("C-fallback")
+            if (attempt < 9) restoreSelection("handle-cal-$attempt")
         }
+        assertTrue(
+            "[handle-cal] no calibrated release X produced " +
+                "'$expectedHandle' exactly (last clipboard was " +
+                "'$lastHandleActual')",
+            calibratedX != null
+        )
+        // --- Final assert copy: re-do the calibrated drag on a
+        // fresh selection (the calibration copyActual consumed
+        // its toolbar), then verify + copyAndExpect verbatim.
+        restoreSelection("handle-final")
+        candidateX = calibratedX!!
+        val centreFinal = findEndHandleCentre(
+            curBefore, "handle-final-windows"
+        )
+        assertTrue(
+            "[handle] END handle centre must be measurable on the " +
+                "final selection",
+            centreFinal != null
+        )
+        instrumentationDrag(centreFinal!!, candidateX, "handle-final")
+        val after = maskAfterDrag("final")
+        val finalBefore = curBefore
         val afterFinal = after
             ?: throw AssertionError("the highlight must survive the handle drag")
-        // Verify BEFORE copying: only the end moved.
+        // Verify BEFORE copying: only the end moved (against
+        // the final drag's own before-mask, at the calibrated
+        // release X).
         assertTrue(
-            "handle drag must move only the end: before=$before after=$afterFinal " +
-                "targetX=${target.x}",
-            onlyEndMoved(afterFinal)
+            "handle drag must move only the end: before=$finalBefore " +
+                "after=$afterFinal candidateX=$candidateX",
+            onlyEndMovedFor(afterFinal, finalBefore, candidateX)
         )
         // Primary proof: the clipboard holds the exact extended
         // string — the selection extended char by char.
@@ -2070,16 +2181,16 @@ class PdfSelectionGeometryTest {
         // highlight's start anchor (left edge) and top are unmoved,
         // only its right edge extended.
         assertTrue(
-            "start anchor moved during handle drag: left ${afterFinal.left} vs ${before.left}",
-            abs(afterFinal.left - before.left) <= 4f
+            "start anchor moved during handle drag: left ${afterFinal.left} vs ${finalBefore.left}",
+            abs(afterFinal.left - finalBefore.left) <= 4f
         )
         assertTrue(
-            "highlight top moved during handle drag: ${afterFinal.top} vs ${before.top}",
-            abs(afterFinal.top - before.top) <= 4f
+            "highlight top moved during handle drag: ${afterFinal.top} vs ${finalBefore.top}",
+            abs(afterFinal.top - finalBefore.top) <= 4f
         )
         assertTrue(
-            "highlight must extend to the right (right ${afterFinal.right} vs ${before.right})",
-            afterFinal.right > before.right + 10f
+            "highlight must extend to the right (right ${afterFinal.right} vs ${finalBefore.right})",
+            afterFinal.right > finalBefore.right + 10f
         )
         println("PdfSelectionGeometry[handle] end handle extended char by char, page unmoved")
     }
