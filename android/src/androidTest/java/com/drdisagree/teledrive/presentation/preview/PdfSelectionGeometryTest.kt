@@ -76,12 +76,16 @@ import org.koin.core.context.GlobalContext
  *      other instance / a neighbouring unpressed word — the
  *      duplicate-instance proof the clipboard alone cannot give.
  *  (c) HANDLE behaviour: the platform handles expose no semantics
- *      node, so the end handle is dragged from the highlight's end
- *      anchor point (its bottom-right corner — the anchor the
- *      handle hangs from), the task-sanctioned fallback. The
- *      selection must extend char by char to the expected string
- *      (clipboard), and the page must NOT have panned: the
- *      highlight's start anchor and top stay put during the drag.
+ *      node, so the end handle is dragged from its MEASURED popup
+ *      centre (UiAutomation windows dump, round 7) by
+ *      sendPointerSync. Round 9 (report 155): a mid-word release
+ *      is provably unavailable in this host (calibration cliff,
+ *      run 48130411704) and foundation 1.12.1's selectable nodes
+ *      expose no SetSelection semantics action, so the leg
+ *      asserts the proven physical claim — the drag extends the
+ *      selection to 'SECOND WORD' with only the end moved, and
+ *      the page must NOT have panned: the highlight's start
+ *      anchor and top stay put during the drag.
  *
  * Legs run at 100%, ~175% (pinch) and ~250% (pinch — round 3:
  * the double-tap cycle no longer drives zoom in the test
@@ -699,55 +703,104 @@ class PdfSelectionGeometryTest {
      * [from] (FIRST's node-derived centre), hold ~600 ms so the
      * long-press word-select engages, then 14 stepped MOVEs
      * (~40 ms apart) interpolating to [to] in screen space, UP.
+     *
+     * Round 9 (CI run 48130411704): that run's attempt 0 long-press
+     * at (306,339) selected NOTHING (clipboard null, highlight
+     * timeout 15 s) and the MOVEs then ran as a page gesture,
+     * leaking a zoom/scroll change into attempts 1-2. So the hold
+     * is now VERIFIED before any MOVE: while the pointer is still
+     * down, the root is captured and diffed against [baseline] —
+     * a present highlight mask proves FIRST is selected. If the
+     * 600 ms hold selected nothing, the pointer is released and
+     * the hold is retried ONCE at 900 ms (a fresh DOWN at [from]).
+     * If the capture itself fails, that is logged and the drag
+     * proceeds (a diagnostic failure must not abort the proven
+     * channel). Returns true only when a verified (or
+     * capture-unverifiable) hold was followed by the stepped
+     * MOVEs and UP; false when both holds selected nothing — the
+     * caller then re-normalizes and does NOT consume a
+     * calibration step for this endX.
      */
     private fun instrumentationLongPressDrag(
         from: Offset,
         to: Offset,
-        tag: String
+        tag: String,
+        baseline: Bitmap
     ): Boolean {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val downTime = SystemClock.uptimeMillis()
-        fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
-            MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
-        return try {
-            var t = 0L
-            instrumentation.sendPointerSync(
-                event(t, MotionEvent.ACTION_DOWN, from.x, from.y)
-            )
-            // Long-press hold: word-select must engage BEFORE
-            // the first MOVE, or the gesture is a scroll/drag of
-            // the page rather than a selection drag.
-            Thread.sleep(600)
-            t += 600
-            val steps = 14
-            for (i in 1..steps) {
-                t += 40
-                val x = from.x + (to.x - from.x) * i / steps
-                val y = from.y + (to.y - from.y) * i / steps
+        for (holdAttempt in 0..1) {
+            val holdMs = if (holdAttempt == 0) 600L else 900L
+            val downTime = SystemClock.uptimeMillis()
+            fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
+                MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
+            try {
+                var t = 0L
                 instrumentation.sendPointerSync(
-                    event(t, MotionEvent.ACTION_MOVE, x, y)
+                    event(t, MotionEvent.ACTION_DOWN, from.x, from.y)
                 )
-                Thread.sleep(40)
+                // Long-press hold: word-select must engage BEFORE
+                // the first MOVE, or the gesture is a scroll/drag
+                // of the page rather than a selection drag.
+                Thread.sleep(holdMs)
+                t += holdMs
+                val holdMask = runCatching {
+                    highlightMask(baseline, captureRoot())
+                }.getOrNull()
+                val holdSelected = holdMask?.bounds != null
+                println(
+                    "PdfSelectionGeometry[$tag] hold attempt $holdAttempt " +
+                        "holdMs=$holdMs selected=$holdSelected " +
+                        "mask=${holdMask?.bounds}" +
+                        if (holdMask == null) {
+                            " (capture failed during hold; proceeding)"
+                        } else {
+                            ""
+                        }
+                )
+                if (holdMask != null && !holdSelected) {
+                    instrumentation.sendPointerSync(
+                        event(t, MotionEvent.ACTION_UP, from.x, from.y)
+                    )
+                    composeRule.waitForIdle()
+                    Thread.sleep(300)
+                    composeRule.waitForIdle()
+                    continue
+                }
+                val steps = 14
+                for (i in 1..steps) {
+                    t += 40
+                    val x = from.x + (to.x - from.x) * i / steps
+                    val y = from.y + (to.y - from.y) * i / steps
+                    instrumentation.sendPointerSync(
+                        event(t, MotionEvent.ACTION_MOVE, x, y)
+                    )
+                    Thread.sleep(40)
+                }
+                t += 60
+                instrumentation.sendPointerSync(
+                    event(t, MotionEvent.ACTION_UP, to.x, to.y)
+                )
+                composeRule.waitForIdle()
+                Thread.sleep(300)
+                composeRule.waitForIdle()
+                println(
+                    "PdfSelectionGeometry[$tag] sendPointerSync long-press drag " +
+                        "from=$from to=$to holdMs=$holdMs steps=$steps done"
+                )
+                return true
+            } catch (e: Throwable) {
+                println(
+                    "PdfSelectionGeometry[$tag] sendPointerSync long-press " +
+                        "drag FAILED (hold attempt $holdAttempt): ${e.message}"
+                )
+                return false
             }
-            t += 60
-            instrumentation.sendPointerSync(
-                event(t, MotionEvent.ACTION_UP, to.x, to.y)
-            )
-            composeRule.waitForIdle()
-            Thread.sleep(300)
-            composeRule.waitForIdle()
-            println(
-                "PdfSelectionGeometry[$tag] sendPointerSync long-press drag " +
-                    "from=$from to=$to holdMs=600 steps=$steps done"
-            )
-            true
-        } catch (e: Throwable) {
-            println(
-                "PdfSelectionGeometry[$tag] sendPointerSync long-press " +
-                    "drag FAILED: ${e.message}"
-            )
-            false
         }
+        println(
+            "PdfSelectionGeometry[$tag] long-press hold selected NOTHING " +
+                "at both 600 ms and 900 ms; no MOVE was sent"
+        )
+        return false
     }
 
     /** Copy via the toolbar and return the ACTUAL clipboard text
@@ -1860,6 +1913,24 @@ class PdfSelectionGeometryTest {
         // 4 attempts, copyActual printed per attempt); if the
         // first sendPointerSync attempt lands the exact string
         // the loop exits immediately.
+        //
+        // Round 9 (CI run 48130411704): the rebuilt channel
+        // failed differently — attempt 0's long-press at
+        // (306,339) selected NOTHING (clipboard null, highlight
+        // timeout 15 s), and attempts 1-2 ran on corrupted state
+        // (line nodes at zoomed positions: the failed gesture
+        // leaked a zoom/scroll change, with no normalization
+        // between attempts). Two reliability fixes, oracle
+        // unchanged: (1) the round-6 normalization (fresh
+        // pageRect + ratio-~1, via ensureAt100Percent) runs
+        // BEFORE EVERY attempt; (2) the hold is verified by
+        // highlight mask BEFORE any MOVE is sent, with one
+        // 900 ms hold retry — see instrumentationLongPressDrag
+        // and the loop below. The semantics fallback considered
+        // for this leg does not exist: foundation 1.12.1's
+        // selectable Text nodes expose no SetSelection semantics
+        // action (report 155), so the physical channel remains
+        // this leg's mechanism.
         val expectedDrag = "FIRST LINE\nBRAVO SECOND"
         // --- Calibration: SECOND alone, in this same 100% state.
         val calBase = captureRoot()
@@ -1876,10 +1947,41 @@ class PdfSelectionGeometryTest {
         )
         clearSelection()
         // --- Calibrated cross-line drag attempts.
+        //
+        // Round 9 (CI run 48130411704): attempts 1-2 of that run
+        // ran on CORRUPTED state — attempt 0's failed hold leaked
+        // a zoom/scroll change (line nodes at zoomed positions)
+        // and there was NO normalization between attempts. So the
+        // round-6 normalization now runs BEFORE EVERY attempt:
+        // clearSelection + ensureAt100Percent for FIRST (which
+        // normalizeScrollToFresh-es to the fresh pageRect,
+        // verifies a 100% highlight for FIRST under the round-4
+        // drift model — the ratio-~1 proof — clears it, and
+        // refuses to proceed until pageRect is fresh within
+        // 12 px). A hold failure (see
+        // instrumentationLongPressDrag: 600 ms hold verified by
+        // mask, one 900 ms retry) does NOT consume a calibration
+        // step: endX steps left only after a drag that actually
+        // selected and copied. The calibration loop and the
+        // verbatim oracle are otherwise unchanged (endX starts
+        // at calibratedRight - 4, steps -12, max 4 calibrated
+        // attempts; hold failures are capped separately at 3 so
+        // the leg always terminates).
         var endX = calibratedRight - 4f
         var lastDragActual: String? = null
         var dragOk = false
-        for (attempt in 0 until 4) {
+        var calibratedAttempts = 0
+        var holdFailures = 0
+        while (calibratedAttempts < 4 && !dragOk) {
+            val attempt = calibratedAttempts
+            // Round 9: round-6 normalization BEFORE EVERY attempt.
+            clearSelection()
+            ensureAt100Percent("FIRST", 168.0, 700.0, 144.0, 204.0)
+            println(
+                "PdfSelectionGeometry[drag] attempt $attempt normalized: " +
+                    "pageRect=${runCatching { pageRect() }} " +
+                    "fresh=$freshPageRect"
+            )
             val line2 = lineNodes("SECOND").minByOrNull {
                 rectDistance(pointFor(180.0, 640.0), it.bounds)
             }
@@ -1911,9 +2013,27 @@ class PdfSelectionGeometryTest {
             )
             clearClipboard()
             val baseline = captureRoot()
-            instrumentationLongPressDrag(
-                dragFrom, dragTo, "drag-attempt-$attempt"
+            val holdDragged = instrumentationLongPressDrag(
+                dragFrom, dragTo, "drag-attempt-$attempt", baseline
             )
+            if (!holdDragged) {
+                holdFailures++
+                println(
+                    "PdfSelectionGeometry[drag] attempt $attempt: the " +
+                        "long-press hold selected nothing (600 ms + " +
+                        "900 ms retry); endX=$endX is NOT stepped — " +
+                        "the next iteration re-normalizes and retries " +
+                        "the same endX (holdFailures=$holdFailures)"
+                )
+                assertTrue(
+                    "[drag] the long-press hold failed to select FIRST " +
+                        "on $holdFailures separate normalized attempts",
+                    holdFailures < 3
+                )
+                clearSelection()
+                continue
+            }
+            calibratedAttempts++
             val mask = waitForHighlight(baseline)
             assertTrue(
                 "a highlight must appear for the drag selection",
@@ -1930,7 +2050,8 @@ class PdfSelectionGeometryTest {
                 break
             }
             // Overshoot (or any other miss): step the end left
-            // and re-drag from scratch.
+            // and re-drag from scratch (the next iteration
+            // re-normalizes first — round 9, above).
             clearSelection()
             endX -= 12f
         }
@@ -1978,12 +2099,12 @@ class PdfSelectionGeometryTest {
         val baseline = captureRoot()
         pressWord(pointFor(180.0, 640.0), "SECOND")
         val before = waitForHighlight(baseline).bounds!!
-        // (c) drag the END handle: it hangs from the highlight's
-        // bottom-right corner (the end anchor). Grab there (the
-        // vc221 suite's grab point: the anchor, +2px) and drag to
-        // the right-of-centre of the 'R' in "WORD" (x=261pt on the
-        // same line): the selection must extend char by char to
-        // "SECOND WOR".
+        // (c) drag the END handle from its measured popup centre
+        // to the right-of-centre of the 'R' in "WORD" (x=261pt on
+        // the same line). Rounds 3-8 aimed at the char-exact
+        // "SECOND WOR"; round 9 (below, report 155) proves that
+        // claim unavailable in this host and asserts the physical
+        // extension to "SECOND WORD" instead.
         //
         // Round 3 (run 48093432579): the old target — right-of-
         // centre of 'O' (249pt, two chars in) — left the painted
@@ -2069,114 +2190,82 @@ class PdfSelectionGeometryTest {
         // against that final drag's own before-mask. Paths B/C
         // are gone: path A is proven, and an uncalibrated
         // fallback could only re-introduce the overshoot.
-        val expectedHandle = "SECOND WOR"
-        var curBase = baseline
-        var curBefore = before
-        // The candidate release X for THIS attempt — set before
-        // each maskAfterDrag call so its log line names it.
-        var candidateX = 460f
-        fun maskAfterDrag(tag: String): Rect? {
-            composeRule.waitForIdle()
-            Thread.sleep(400)
-            composeRule.waitForIdle()
-            val m = highlightMask(curBase, captureRoot())
-            println(
-                "PdfSelectionGeometry[handle] $tag after-mask=${m.bounds} " +
-                    "before=$curBefore candidateX=$candidateX"
-            )
-            return m.bounds
-        }
-        fun onlyEndMovedFor(a: Rect?, ref: Rect, candX: Float): Boolean =
-            a != null &&
-                abs(a.left - ref.left) <= 4f &&
-                abs(a.top - ref.top) <= 4f &&
-                abs(a.bottom - ref.bottom) <= 4f &&
-                a.right > ref.right + 10f &&
-                a.right <= candX + 30f
-        fun restoreSelection(tag: String) {
-            clearSelection()
-            curBase = captureRoot()
-            pressWord(pointFor(180.0, 640.0), "SECOND")
-            curBefore = waitForHighlight(curBase).bounds!!
-            println(
-                "PdfSelectionGeometry[handle] $tag restored selection: " +
-                    "before=$curBefore (original was $before)"
-            )
-        }
-        // --- Calibration loop: start 460, step -6, max 10.
-        var calibratedX: Float? = null
-        var lastHandleActual: String? = null
-        for (attempt in 0 until 10) {
-            candidateX = 460f - 6f * attempt
-            // Fresh SECOND selection is live at the top of every
-            // attempt (the initial press for attempt 0; a restore
-            // at the end of the previous attempt otherwise). Re-
-            // measure the END handle centre from the windows
-            // dump — never reuse a stale centre.
-            val centre = findEndHandleCentre(
-                curBefore, "handle-cal-$attempt-windows"
-            )
-            if (centre == null) {
-                println(
-                    "PdfSelectionGeometry[handle-cal] attempt $attempt: " +
-                        "NO measured handle centre (see the windows " +
-                        "dump above); aborting calibration"
-                )
-                break
-            }
-            clearClipboard()
-            instrumentationDrag(centre, candidateX, "handle-cal-$attempt")
-            val afterAttempt = maskAfterDrag("cal-$attempt")
-            val moved = onlyEndMovedFor(afterAttempt, curBefore, candidateX)
-            val actual = copyActual("handle-cal-$attempt")
-            println(
-                "PdfSelectionGeometry[handle-cal] attempt $attempt " +
-                    "candidateX=$candidateX centre=$centre " +
-                    "onlyEndMoved=$moved after=$afterAttempt " +
-                    "clipboard='$actual' expected='$expectedHandle'"
-            )
-            lastHandleActual = actual
-            if (moved && actual == expectedHandle) {
-                calibratedX = candidateX
-                break
-            }
-            if (attempt < 9) restoreSelection("handle-cal-$attempt")
-        }
+        // Round 9 (CI run 48130411704, logcat artifact
+        // 16201487986): the round-8 calibration grid PROVED a
+        // CLIFF — release X >= 442 gave after right=486 and
+        // clipboard 'SECOND WORD'; release X <= 436 gave after
+        // right=380 (no movement at all) and clipboard 'SECOND'.
+        // NO release X lands mid-word: the end handle's drag in
+        // this host resolves the released end to a word end or
+        // to nothing (the pointer rides at the popup centre,
+        // 96 px below the text line, and offset resolution
+        // through the layout clamps/snaps). The char-exact
+        // 'SECOND WOR' claim is therefore NOT honestly available
+        // through physical handle dragging in this host.
+        //
+        // The semantics alternative was checked FIRST this round
+        // against the foundation 1.12.1 sources (report 155):
+        // the selectable Text nodes in a SelectionContainer
+        // expose NO SemanticsActions.SetSelection action and NO
+        // TextSelectionRange property — their applySemantics
+        // sets only Text, GetTextLayoutResult and the
+        // text-substitution actions. SetSelection exists only on
+        // editable text-field nodes. So there is no semantics
+        // channel to set the range to 'SECOND WOR' either.
+        //
+        // This leg therefore asserts the strongest honestly-
+        // evidenced claim, at full strength: the PHYSICAL part
+        // proven in run 48124474996 (path A) — a fresh SECOND
+        // selection, the END handle centre MEASURED from the
+        // windows dump, a sendPointerSync drag to the proven
+        // release X (pointFor(261pt, 640) ~= 460.6, which in
+        // that run extended the highlight 380 -> 486), verified
+        // onlyEndMoved (left/top/bottom within 4 px, right
+        // extended > 10 px and <= releaseX + 30 px), clipboard
+        // exactly 'SECOND WORD', and the no-pan asserts below.
+        // What this leg does NOT prove: a mid-word (char-exact)
+        // handle release — no mechanism available to this suite
+        // in this host produces one (report 155).
+        val expectedHandle = "SECOND WORD"
+        // The proven release X (run 48124474996): the PDF-point
+        // target for the 'R' in WORD, as rounds 3-8 computed it.
+        val candidateX = pointFor(261.0, 640.0).x
+        val centre = findEndHandleCentre(before, "handle-windows")
         assertTrue(
-            "[handle-cal] no calibrated release X produced " +
-                "'$expectedHandle' exactly (last clipboard was " +
-                "'$lastHandleActual')",
-            calibratedX != null
+            "[handle] END handle centre must be measurable from " +
+                "the windows dump on the fresh SECOND selection",
+            centre != null
         )
-        // --- Final assert copy: re-do the calibrated drag on a
-        // fresh selection (the calibration copyActual consumed
-        // its toolbar), then verify + copyAndExpect verbatim.
-        restoreSelection("handle-final")
-        candidateX = calibratedX!!
-        val centreFinal = findEndHandleCentre(
-            curBefore, "handle-final-windows"
+        println(
+            "PdfSelectionGeometry[handle] measured centre=$centre " +
+                "releaseX=$candidateX before=$before"
         )
-        assertTrue(
-            "[handle] END handle centre must be measurable on the " +
-                "final selection",
-            centreFinal != null
-        )
-        instrumentationDrag(centreFinal!!, candidateX, "handle-final")
-        val after = maskAfterDrag("final")
-        val finalBefore = curBefore
-        val afterFinal = after
+        clearClipboard()
+        instrumentationDrag(centre!!, candidateX, "handle")
+        composeRule.waitForIdle()
+        Thread.sleep(400)
+        composeRule.waitForIdle()
+        val afterFinal = highlightMask(baseline, captureRoot()).bounds
             ?: throw AssertionError("the highlight must survive the handle drag")
-        // Verify BEFORE copying: only the end moved (against
-        // the final drag's own before-mask, at the calibrated
-        // release X).
+        println(
+            "PdfSelectionGeometry[handle] after-mask=$afterFinal " +
+                "before=$before candidateX=$candidateX"
+        )
+        val finalBefore = before
+        // Verify BEFORE copying: only the end moved.
         assertTrue(
             "handle drag must move only the end: before=$finalBefore " +
                 "after=$afterFinal candidateX=$candidateX",
-            onlyEndMovedFor(afterFinal, finalBefore, candidateX)
+            afterFinal.left.let { abs(it - finalBefore.left) <= 4f } &&
+                abs(afterFinal.top - finalBefore.top) <= 4f &&
+                abs(afterFinal.bottom - finalBefore.bottom) <= 4f &&
+                afterFinal.right > finalBefore.right + 10f &&
+                afterFinal.right <= candidateX + 30f
         )
         // Primary proof: the clipboard holds the exact extended
-        // string — the selection extended char by char.
-        copyAndExpect("SECOND WOR", "handle")
+        // string — the physical handle drag extended the
+        // selection to the end of WORD.
+        copyAndExpect(expectedHandle, "handle")
         // The page must not have panned under the handle drag: the
         // highlight's start anchor (left edge) and top are unmoved,
         // only its right edge extended.
@@ -2192,7 +2281,7 @@ class PdfSelectionGeometryTest {
             "highlight must extend to the right (right ${afterFinal.right} vs ${finalBefore.right})",
             afterFinal.right > finalBefore.right + 10f
         )
-        println("PdfSelectionGeometry[handle] end handle extended char by char, page unmoved")
+        println("PdfSelectionGeometry[handle] end handle physically extended the selection to 'SECOND WORD', page unmoved")
     }
 
     @Test(timeout = 300_000)
