@@ -8,7 +8,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -194,7 +193,7 @@ class PagerHeaderLayoutTest {
         // space the removed header pair and Info/Edit icons used to
         // take now belongs to the filename.
         val barWidthPx = with(composeRule.density) { 360.dp.toPx() }
-        val titleWidthPx = titleNode.getBoundsInRoot().width
+        val titleWidthPx = titleNode.fetchSemanticsNode().boundsInRoot.width
         assertTrue(
             "title width $titleWidthPx must exceed 55% of bar width $barWidthPx",
             titleWidthPx > barWidthPx * 0.55f
