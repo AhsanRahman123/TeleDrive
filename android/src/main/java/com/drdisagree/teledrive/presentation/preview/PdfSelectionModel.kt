@@ -289,6 +289,55 @@ internal class PdfTextModel internal constructor(
         return segments
     }
 
+    /**
+     * vc224 round 3 — the LINE view of the page: one [PdfLineText]
+     * per canonical line, in reading order. [PdfLineText.text] is
+     * the line's exact slice of [pageText] (its cells verbatim —
+     * single internal spaces as extracted, NO synthetic '\n': the
+     * line joins are not part of any line's text), and its rect is
+     * the line's union glyph box ([lineRect]).
+     *
+     * Why the selection layer renders lines, not the word segments
+     * above (CI run 48093432579): the platform SelectionManager's
+     * copy is NOT a plain concatenation of per-node substrings —
+     * `getSelectedText()` appends each selectable's selected range
+     * and inserts a '\n' BETWEEN selectables. With one node per
+     * word segment, a cross-word copy therefore came back dirty
+     * (run evidence: drag 'FIRST  \n\nBRAVO  SECOND ' for the
+     * expected 'FIRST LINE\nBRAVO SECOND'; select-all shattered
+     * into one chunk per word with doubled line breaks), because
+     * every segment boundary injected a newline and each segment's
+     * own trailing space / '\n' rode along verbatim. With one node
+     * per line, a selection's copy is: the start line's substring,
+     * one manager-inserted '\n' per line boundary, the end line's
+     * substring — exactly the page text a TXT-viewer copy returns,
+     * which is the mechanism the user asked for. Joining these
+     * line texts with '\n' reproduces [pageText] exactly (the
+     * host tests pin that, mirroring the manager's join rule).
+     *
+     * [wordSegments] is retained: its host tests stay green and
+     * the segmentation remains available, but the layer no longer
+     * renders it.
+     */
+    fun lines(): List<PdfLineText> {
+        if (cells.isEmpty()) return emptyList()
+        val result = ArrayList<PdfLineText>(lineStarts.size)
+        for (line in lineStarts.indices) {
+            val start = lineStarts[line]
+            val end =
+                if (line + 1 < lineStarts.size) lineStarts[line + 1] else cells.size
+            val text = StringBuilder()
+            for (i in start until end) text.append(cells[i].char)
+            result += PdfLineText(
+                text = text.toString(),
+                rect = lineRect(line),
+                startIndex = start,
+                endIndex = end - 1
+            )
+        }
+        return result
+    }
+
     companion object {
         /** A press farther than this (in median line heights) from
          * every cell means "no text here", not "nearest text". */
@@ -309,6 +358,21 @@ internal class PdfTextModel internal constructor(
  * ([startIndex]..[endIndex], the synthetic '\n' excluded).
  */
 internal data class PdfWordSegment(
+    val text: String,
+    val rect: PdfTextRect,
+    val startIndex: Int,
+    val endIndex: Int
+)
+
+/**
+ * vc224 round 3 — one canonical line of a page, as the native
+ * selection layer renders it: the line's exact [text] (its slice
+ * of [PdfTextModel.pageText], no trailing '\n' — see
+ * [PdfTextModel.lines]), the line's union glyph [rect] in page
+ * fractions, and the canonical cell range it covers
+ * ([startIndex]..[endIndex]).
+ */
+internal data class PdfLineText(
     val text: String,
     val rect: PdfTextRect,
     val startIndex: Int,

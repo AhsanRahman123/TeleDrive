@@ -294,6 +294,84 @@ class PdfSelectionModelTest {
         assertTrue(pdfBuildTextModel(emptyList()).wordSegments().isEmpty())
     }
 
+    // ---------------------------------------------------------------
+    // vc224 round 3: line view for the native selection layer. One
+    // node per line is what makes the platform SelectionManager's
+    // copy clean: it inserts '\n' BETWEEN selectables, so the
+    // line texts must carry NO '\n' of their own, and joining them
+    // with '\n' (the manager's rule) must reproduce pageText.
+    // ---------------------------------------------------------------
+
+    @Test
+    fun linesReconstructPageTextWithTheManagerJoin() {
+        val model = modelOf(
+            lineCells("the quick brown", top = 0.10f),
+            lineCells("jumps over", top = 0.20f),
+            lineCells("lazy", top = 0.30f)
+        )
+        val lines = model.lines()
+        assertEquals(
+            listOf("the quick brown", "jumps over", "lazy"),
+            lines.map { it.text }
+        )
+        // The manager's copy rule applied to full-line ranges.
+        assertEquals(model.pageText, lines.joinToString("\n") { it.text })
+        // No line text carries a join of its own.
+        assertTrue(lines.none { it.text.contains('\n') })
+    }
+
+    @Test
+    fun lineRectsAreTheUnionOfTheLineCells() {
+        val model = modelOf(
+            lineCells("the quick", top = 0.10f),
+            lineCells("next", top = 0.20f)
+        )
+        val lines = model.lines()
+        assertEquals(2, lines.size)
+        // Line 1: cells 0..8 -> x [0.10, 0.19], y [0.10, 0.12].
+        assertEquals(0.10f, lines[0].rect.left, 1e-6f)
+        assertEquals(0.19f, lines[0].rect.right, 1e-6f)
+        assertEquals(0.10f, lines[0].rect.top, 1e-6f)
+        assertEquals(0.12f, lines[0].rect.bottom, 1e-6f)
+        assertEquals(0, lines[0].startIndex)
+        assertEquals(8, lines[0].endIndex)
+        // Line 2: cells 9..12 -> x [0.10, 0.14], y [0.20, 0.22].
+        assertEquals(0.10f, lines[1].rect.left, 1e-6f)
+        assertEquals(0.14f, lines[1].rect.right, 1e-6f)
+        assertEquals(9, lines[1].startIndex)
+        assertEquals(12, lines[1].endIndex)
+        // Lines partition the cells: contiguous, gapless.
+        var expect = 0
+        for (line in lines) {
+            assertEquals(expect, line.startIndex)
+            expect = line.endIndex + 1
+        }
+        assertEquals(model.cells.size, expect)
+    }
+
+    @Test
+    fun linesKeepWhitespaceVerbatim() {
+        val model = modelOf(
+            lineCells("  indented  ", top = 0.10f),
+            lineCells("   ", top = 0.20f),
+            lineCells("below", top = 0.30f)
+        )
+        val lines = model.lines()
+        // Leading/trailing spaces and a whitespace-only line are
+        // exact slices of the page text — nothing trimmed, nothing
+        // added — so a copy spanning them stays faithful.
+        assertEquals(
+            listOf("  indented  ", "   ", "below"),
+            lines.map { it.text }
+        )
+        assertEquals(model.pageText, lines.joinToString("\n") { it.text })
+    }
+
+    @Test
+    fun linesOfEmptyModelAreEmpty() {
+        assertTrue(pdfBuildTextModel(emptyList()).lines().isEmpty())
+    }
+
     @Test
     fun emptyModelIsInert() {
         val model = pdfBuildTextModel(emptyList())
