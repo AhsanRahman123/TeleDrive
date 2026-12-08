@@ -46,6 +46,8 @@ import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
 import com.drdisagree.teledrive.domain.model.FolderCopyResult
+import com.drdisagree.teledrive.domain.model.folderDownloadState
+import com.drdisagree.teledrive.data.local.dao.FolderDownloadCounts
 import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.LinkMetadata
 import com.drdisagree.teledrive.domain.model.MediaAlbum
@@ -223,6 +225,15 @@ class FileRepositoryImpl(
                 .map { list -> list.map { it.toDomain() } }
         }
 
+
+    /** vc224: attach recursive download state from the single counts flow. */
+    private fun List<DriveFolder>.withDownloadCounts(
+        counts: List<FolderDownloadCounts>
+    ): List<DriveFolder> {
+        val byId = counts.associate { it.folderId to folderDownloadState(it.totalFiles, it.localFiles) }
+        return map { it.copy(downloadState = byId[it.id] ?: com.drdisagree.teledrive.domain.model.FolderDownloadState.NONE) }
+    }
+
     override fun observeFolders(
         parentId: String?,
         showHidden: Boolean,
@@ -233,10 +244,12 @@ class FileRepositoryImpl(
         activeChannel.observe().flatMapLatest { chatId ->
             combine(
                 folderDao.observeChildrenWithCountsScoped(parentId, chatId, showHidden, showArchived),
-                folderDao.observeFolderTotalSizes(chatId)
-            ) { list, sizes ->
+                folderDao.observeFolderTotalSizes(chatId),
+                folderDao.observeFolderDownloadCounts(chatId)
+            ) { list, sizes, counts ->
                 val totals = sizes.associate { it.folderId to it.totalBytes }
                 list.map { it.toDomain().copy(totalSizeBytes = totals[it.folder.id] ?: 0L) }
+                    .withDownloadCounts(counts)
             }
                 .distinctUntilChanged()
                 .map { list -> list.sortedBy(sortField, sortDirection) }
@@ -273,10 +286,12 @@ class FileRepositoryImpl(
                     showArchived = showArchived,
                     limit = FOLDER_SEARCH_LIMIT
                 ),
-                folderDao.observeFolderTotalSizes(chatId)
-            ) { list, sizes ->
+                folderDao.observeFolderTotalSizes(chatId),
+                folderDao.observeFolderDownloadCounts(chatId)
+            ) { list, sizes, counts ->
                 val totals = sizes.associate { it.folderId to it.totalBytes }
                 list.map { it.toDomain().copy(totalSizeBytes = totals[it.folder.id] ?: 0L) }
+                    .withDownloadCounts(counts)
             }
         }
 
@@ -297,14 +312,16 @@ class FileRepositoryImpl(
 
     override fun observeFavoriteFolders(): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
-            folderDao.observeFavorites(chatId)
-                .distinctUntilChanged()
-                .map { list -> list.map { it.toDomain() } }
+            combine(folderDao.observeFavorites(chatId), folderDao.observeFolderDownloadCounts(chatId)) { list, counts ->
+                list.map { it.toDomain() }.withDownloadCounts(counts)
+            }.distinctUntilChanged()
         }
 
     override fun observeAvailableOfflineFolders(): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
-            folderDao.observeAvailableOffline(chatId).map { list -> list.map { it.toDomain() } }
+            combine(folderDao.observeAvailableOffline(chatId), folderDao.observeFolderDownloadCounts(chatId)) { list, counts ->
+                list.map { it.toDomain() }.withDownloadCounts(counts)
+            }
         }
 
     override fun observeAvailableOfflineMissingIds(): Flow<List<String>> =
@@ -314,12 +331,16 @@ class FileRepositoryImpl(
 
     override fun observeArchivedFolders(): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
-            folderDao.observeArchived(chatId).map { list -> list.map { it.toDomain() } }
+            combine(folderDao.observeArchived(chatId), folderDao.observeFolderDownloadCounts(chatId)) { list, counts ->
+                list.map { it.toDomain() }.withDownloadCounts(counts)
+            }
         }
 
     override fun observeHiddenFolders(): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
-            folderDao.observeHidden(chatId).map { list -> list.map { it.toDomain() } }
+            combine(folderDao.observeHidden(chatId), folderDao.observeFolderDownloadCounts(chatId)) { list, counts ->
+                list.map { it.toDomain() }.withDownloadCounts(counts)
+            }
         }
 
     override suspend fun folderNamesIn(parentId: String?): List<String> =
