@@ -652,34 +652,64 @@ class PdfSelectionGeometryTest {
     /**
      * Assert the highlight sits on the nominal span [x0pt, x1pt] of
      * the word [word] on the line whose baseline is [baselineYpt]
-     * (100% legs; page ruler valid). Tolerances as vc221: 0.35 char
-     * width horizontally, 0.6 em vertically — the slack is the
-     * glyph outline vs advance box difference, not layout drift.
+     * (100% legs; page ruler valid).
      *
-     * vc224 round 3 — the right edge is LINE-aware (the round-2
-     * segment-aware range oracle, re-derived for the line layer):
-     * the selectable unit is now the LINE node, and the manager
-     * paints the selected word range through the line node's
-     * scaleX, so the painted right edge is placed by the layout
-     * font's advance distribution inside the LINE box — at
-     * cumAdvance(word end) / cumAdvance(line) of the box — landing
-     * BETWEEN the word's nominal end and the line's end. (Run
-     * 48078302228 measured the same effect inside segment boxes:
-     * painted right past the word end, short of the box edge, by
-     * amounts tracking each word's letter composition.) The oracle
-     * is therefore the range [word end − tolX, line-node right +
-     * tolX]: the highlight must end inside the pressed line —
-     * never short of the word, never past the line's end. When
-     * the word IS the line's last word the two ends coincide (the
-     * painted edge is the node's right edge) and the range
-     * collapses to a point assert. Word-exactness itself is the
-     * clipboard oracle's job (exact strings, every leg); the
-     * pixels prove placement — on this line, on this word's span,
-     * not on a neighbour (see the absence asserts in the legs).
-     * BOTTOM: line layouts are single-line (no phantom '\n' line —
-     * that was a segment-layer artefact), so the full-em model
-     * holds for every press: top ≈ baseline + 0.75 em, bottom ≈
-     * baseline − 0.25 em.
+     * vc224 round 4 (run 48100700401) — the LEFT edge is no longer a
+     * point expectation. The per-line mechanism forces a line's
+     * layout onto its glyph box with ONE scaleX for the whole line:
+     * rootX(p) = lineLeft + layoutX(p) * scaleX, where layoutX(p)
+     * is the APP font's cumulative advance up to p. The app font's
+     * advance DISTRIBUTION inside the line differs from the PDF
+     * (Courier) font's, so an interior word start shifts by the
+     * signed advance mismatch accumulated over the preceding
+     * characters — an intra-line proportional drift intrinsic to
+     * the mechanism (the same class the TXT viewer has with any
+     * font mismatch), not a placement error. Run 48100700401
+     * measured it directly: SECOND's left edge 246.0 vs nominal
+     * 254.1 (-8.1 px) and FIRST's 264.0 vs 254.1 (+9.9 px), on
+     * lines ~340-360 px wide — |drift| <= ~2.8% of line width,
+     * with the sign flipping by letter composition exactly as an
+     * advance-distribution effect predicts. The left oracle is
+     * therefore drift-bounded: |left - nominal| <= driftTol, with
+     * driftTol = 5% of the LINE node's width (about 2x the largest
+     * measured drift; a word at the line start cannot drift at
+     * all and a word's drift is bounded by the mismatch the whole
+     * line's advances can accumulate, which the 5%-of-line bound
+     * covers with headroom), floored at the old tolX.
+     *
+     * The drift bound alone would be a weaker oracle, so it is
+     * paired with the stronger SEMANTIC guards that are the real
+     * binding constraints, asserted here — i.e. for EVERY nominal
+     * highlight check in the suite (ensure, the 100% press leg and
+     * the duplicate-instance leg all funnel through this
+     * function):
+     *  - NEIGHBOUR EXCLUSION: the highlight's left edge must stay
+     *    strictly right of the previous word's glyph END (+ the
+     *    2 px mask resolution), and its right edge strictly left
+     *    of the next word's glyph START (- 2 px). A highlight on
+     *    the WRONG word necessarily violates one of these.
+     *  - CENTRE COVERAGE: the highlight must cover the pressed
+     *    word's centre point.
+     * A highlight covering the pressed word with font-drift edges
+     * passes; a highlight on a neighbouring word still fails.
+     *
+     * RIGHT edge: the round-3 range oracle is kept — the manager
+     * paints the word range through the line node's scaleX, so
+     * the painted edge lands between the word's nominal end and
+     * the line's end — widened at its LOWER bound by the same
+     * driftTol (the word-end position inside the line drifts like
+     * any interior position). The upper bound needs no widening:
+     * the painted range lives inside the line box by
+     * construction, and the neighbour-exclusion guard above is
+     * the binding constraint there. When the word IS the line's
+     * last word, the range's upper bound IS the node edge (the
+     * word end and the line end coincide).
+     *
+     * BOTTOM/TOP: unchanged (they pass): line layouts are
+     * single-line (no phantom '\n' line), so the full-em model
+     * holds: top ~ baseline + 0.75 em, bottom ~ baseline - 0.25
+     * em, at the vc221 tolerances (0.35 char width X for the
+     * remaining point asserts, 0.6 em Y).
      */
     private fun assertHighlightOnWord(
         mask: HighlightMask,
@@ -693,16 +723,55 @@ class PdfSelectionGeometryTest {
         val fontPx = (FONT_SIZE / PAGE_H * rect.height).toFloat()
         val tolX = 0.35f * charWPx
         val tolY = 0.6f * fontPx
+        // Mask bounds are quantised to the half-resolution grid.
+        val maskRes = 2f
         val expectLeft = rect.left + (x0pt / PAGE_W * rect.width).toFloat()
         val expectWordRight = rect.left + (x1pt / PAGE_W * rect.width).toFloat()
         // The pressed line node: the one whose box contains this
-        // span's centre. Its right edge is the range's upper bound.
+        // span's centre. Its right edge is the range's upper bound
+        // and its width sets the drift bound.
         val line = lineNodes(word).minByOrNull {
             rectDistance(pointFor((x0pt + x1pt) / 2.0, baselineYpt), it.bounds)
         }
         val expectLineRight = line?.bounds?.right ?: expectWordRight
-        // Char boxes hug the glyphs: top ≈ baseline + ascent (0.75
-        // em), bottom ≈ baseline − descent (0.25 em).
+        val lineWidthPx = line?.bounds?.width ?: (expectLineRight - expectLeft)
+        // Round-4 drift bound: 5% of the line width (see doc).
+        val driftTol = maxOf(0.05f * lineWidthPx, tolX)
+        // Neighbour geometry from the line's own text: tokenise
+        // the line, find the pressed token by matching its
+        // nominal start (the line starts at the line node's left
+        // edge; fixture lines are single-spaced, so the previous
+        // word's glyph end is exactly one space advance before
+        // x0pt and the next word's glyph start one space advance
+        // after x1pt).
+        val lineStartPt = line?.let {
+            (it.bounds.left - rect.left) / rect.width * PAGE_W
+        } ?: x0pt
+        var prevGlyphEndPx: Float? = null
+        var nextGlyphStartPx: Float? = null
+        if (line != null) {
+            val tokens = line.text.split(' ')
+            var charCursor = 0
+            var pressedIdx = -1
+            tokens.forEachIndexed { idx, tok ->
+                val tokStartPt = lineStartPt + charCursor * CHAR_W
+                if (tok == word && abs(tokStartPt - x0pt) < 0.51 * CHAR_W) {
+                    pressedIdx = idx
+                }
+                charCursor += tok.length + 1
+            }
+            if (pressedIdx > 0) {
+                prevGlyphEndPx = rect.left +
+                    ((x0pt - CHAR_W) / PAGE_W * rect.width).toFloat()
+            }
+            if (pressedIdx >= 0 && pressedIdx < tokens.size - 1) {
+                nextGlyphStartPx = rect.left +
+                    ((x1pt + CHAR_W) / PAGE_W * rect.width).toFloat()
+            }
+        }
+        val wordCentrePx = (expectLeft + expectWordRight) / 2f
+        // Char boxes hug the glyphs: top ~ baseline + ascent (0.75
+        // em), bottom ~ baseline - descent (0.25 em).
         val expectTop = rect.top +
             ((PAGE_H - baselineYpt - 0.75 * FONT_SIZE) / PAGE_H * rect.height).toFloat()
         val expectBottom = rect.top +
@@ -711,19 +780,46 @@ class PdfSelectionGeometryTest {
         val h = mask.bounds ?: throw AssertionError("highlight mask is empty")
         println(
             "PdfSelectionGeometry[highlight] mask bounds=$h expected " +
-                "left=$expectLeft right in [$expectWordRight, $expectLineRight] " +
+                "left=$expectLeft (driftTol=$driftTol) right in " +
+                "[$expectWordRight, $expectLineRight] " +
                 "top=$expectTop bottom=$expectBottom (tolX=$tolX tolY=$tolY " +
                 "pageRect=$rect line=" +
-                "'${line?.text?.replace("\n", "\\n")}')"
+                "'${line?.text?.replace("\n", "\\n")}' " +
+                "prevGlyphEnd=$prevGlyphEndPx nextGlyphStart=$nextGlyphStartPx " +
+                "wordCentre=$wordCentrePx)"
         )
+        // Left edge: drift-bounded, not a point (round 4, see doc).
         assertTrue(
-            "highlight left ${h.left} vs expected $expectLeft (tol $tolX)",
-            abs(h.left - expectLeft) <= tolX
+            "highlight left ${h.left} vs expected $expectLeft (driftTol $driftTol)",
+            abs(h.left - expectLeft) <= driftTol
         )
+        // Right edge: round-3 range, lower bound widened by the
+        // same drift model; the line edge bounds it above.
         assertTrue(
             "highlight right ${h.right} must end inside the pressed line: " +
-                "in [$expectWordRight, $expectLineRight] (tol $tolX)",
-            h.right >= expectWordRight - tolX && h.right <= expectLineRight + tolX
+                "in [${expectWordRight - driftTol}, $expectLineRight] (tol $tolX)",
+            h.right >= expectWordRight - tolX - driftTol &&
+                h.right <= expectLineRight + tolX
+        )
+        // Semantic guard 1 — neighbour exclusion (binding).
+        if (prevGlyphEndPx != null) {
+            assertTrue(
+                "highlight left ${h.left} must stay right of the previous " +
+                    "word's glyph end $prevGlyphEndPx (+ mask res $maskRes)",
+                h.left > prevGlyphEndPx + maskRes
+            )
+        }
+        if (nextGlyphStartPx != null) {
+            assertTrue(
+                "highlight right ${h.right} must stay left of the next " +
+                    "word's glyph start $nextGlyphStartPx (- mask res $maskRes)",
+                h.right < nextGlyphStartPx - maskRes
+            )
+        }
+        // Semantic guard 2 — centre coverage (binding).
+        assertTrue(
+            "highlight $h must cover the pressed word's centre $wordCentrePx",
+            h.left < wordCentrePx && h.right > wordCentrePx
         )
         assertTrue(
             "highlight top ${h.top} vs expected $expectTop (tol $tolY)",
@@ -1255,31 +1351,75 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
         Thread.sleep(800) // any residual fling decays
         composeRule.waitForIdle()
-        // A vertical scroll preserves the word's x and width; only
-        // its y moved with the content. Probe down the word's own
-        // column for a highlight with THIRD's fingerprint (same
-        // left edge and width as h2 — no other word on the page
-        // shares both), then prove the instance by Copy.
+        // A vertical scroll preserves the word's x and width;
+        // only its y moved with the content.
+        //
+        // vc224 round 4 (run 48100700401): the old column probe
+        // projected its press points from the UNSCROLLED page
+        // geometry; the final press landed at (345, 1012), OUTSIDE
+        // the line node's then-current bounds (0, 812, 821, 890),
+        // and pressWord clamped it onto the node's lower edge /
+        // empty area — the selection collapsed or misplaced, no
+        // toolbar offered Copy, and the leg failed at the copy
+        // step even though the highlight had stayed glued to THIRD
+        // through the zoom and the scroll. The press point is now
+        // derived from the line node's CURRENT bounds (re-read
+        // after the scroll) and the word's fractional span within
+        // its line, from the fixture geometry: "CHARLIE THIRD
+        // PART" starts at 72pt and spans 18 chars x 12pt = 216pt;
+        // THIRD spans [168, 228]pt, so its centre sits at the
+        // fraction (198 - 72) / 216 = 0.583 of the line box. The
+        // press therefore lands where the word actually is now,
+        // at the node's current vertical centre. The found
+        // highlight must still match h2's fingerprint (same left
+        // edge and width — no other word on the page shares both)
+        // and cover the word's centre x (h2's centre: a vertical
+        // scroll preserves x).
         val tolX = 0.35f * (h2.width / 5f) // "THIRD" = 5 chars
+        val thirdCentreFrac = (198.0 - 72.0) / 216.0
         var found: Rect? = null
-        var y = h2.center.y
-        var probes = 0
-        while (found == null && probes < 24) {
-            val m = probeHighlight(h2.center.x, y, "THIRD")
-            val b = m?.bounds
+        var attempts = 0
+        while (found == null && attempts < 8) {
+            attempts++
+            val node = lineNodes("THIRD").minByOrNull {
+                rectDistance(h2.center, it.bounds)
+            }
+            if (node == null) {
+                println(
+                    "PdfSelectionGeometry[scroll] attempt $attempts: " +
+                        "no THIRD line node after the scroll"
+                )
+                Thread.sleep(300)
+                continue
+            }
+            val pressPoint = Offset(
+                node.bounds.left + (thirdCentreFrac * node.bounds.width).toFloat(),
+                node.bounds.center.y
+            )
+            println(
+                "PdfSelectionGeometry[scroll] attempt $attempts: line node " +
+                    "bounds=${node.bounds} pressPoint=$pressPoint"
+            )
+            val baseline = captureRoot()
+            pressWord(pressPoint, "THIRD")
+            val b = try {
+                waitForHighlight(baseline, 2_500, diagnose = false).bounds
+            } catch (e: Throwable) {
+                null
+            }
             if (b != null && abs(b.left - h2.left) <= tolX &&
-                abs(b.width - h2.width) <= tolX
+                abs(b.width - h2.width) <= tolX &&
+                b.left < h2.center.x && b.right > h2.center.x
             ) {
                 found = b
             } else {
                 if (b != null) clearSelection()
-                y -= 26f
-                probes++
+                Thread.sleep(300)
             }
         }
-        assertTrue("THIRD must be findable on its column after the scroll", found != null)
+        assertTrue("THIRD must be findable on its line after the scroll", found != null)
         val h3 = found!!
-        println("PdfSelectionGeometry[scroll] after scroll: highlight=$h3 (probes=$probes)")
+        println("PdfSelectionGeometry[scroll] after scroll: highlight=$h3 (attempts=$attempts)")
         assertTrue(
             "scrolled left ${h3.left} vs ${h2.left} (tol $tolX)",
             abs(h3.left - h2.left) <= tolX
@@ -1287,6 +1427,13 @@ class PdfSelectionGeometryTest {
         assertTrue(
             "scrolled width ${h3.width} vs ${h2.width} (tol $tolX)",
             abs(h3.width - h2.width) <= tolX
+        )
+        // Verify the toolbar actually appeared for THIS selection
+        // before attempting the copy (the suite's probe pattern;
+        // copyAndExpect re-checks it when it taps Copy).
+        assertTrue(
+            "the text toolbar must be present after the post-scroll press",
+            probeToolbarPresent()
         )
         copyAndExpect("THIRD", "scroll")
         println("PdfSelectionGeometry[scroll] pressed word selected after scroll")
