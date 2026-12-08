@@ -689,118 +689,271 @@ class PdfSelectionGeometryTest {
         }
     }
 
+    /** Outcome of one round-10 page-layer drag attempt. The two
+     * failure outcomes do NOT consume a calibration step: the
+     * caller re-normalizes and retries the SAME endX. */
+    private enum class PageDragResult { DRAGGED, NO_SELECTION, CORRUPTED }
+
+    /** A touch channel for the round-10 drag: a semantics node
+     * interaction plus the node's root bounds and layout size, so
+     * root-px points convert into the node's local (layout) space
+     * exactly as pressWord converts for a line node (bounds size
+     * ÷ layout size — exact for this translation + axis-scale
+     * chain; at the drag leg's verified 100% state both scales
+     * are 1 and the conversion is a pure top-left shift). */
+    private class TouchChannel(
+        val name: String,
+        val interaction: SemanticsNodeInteraction,
+        val bounds: Rect,
+        val layoutSize: IntSize
+    ) {
+        fun toLocal(rootPoint: Offset): Offset {
+            val sx = if (layoutSize.width > 0) {
+                bounds.width / layoutSize.width
+            } else {
+                1f
+            }
+            val sy = if (layoutSize.height > 0) {
+                bounds.height / layoutSize.height
+            } else {
+                1f
+            }
+            return Offset(
+                (rootPoint.x - bounds.left) / sx,
+                (rootPoint.y - bounds.top) / sy
+            )
+        }
+    }
+
+    /** The 'pdf-page-layer' seam node as a touch channel — the
+     * Box that wraps the page's SelectionContainer (PdfPreview:
+     * PdfNativeSelectionLayer). It spans BOTH fixture lines, so
+     * a drag dispatched on it is never clamped to line 1's box
+     * (the suspected cause of the compose channel's
+     * unfaithfulness in rounds 5–7, where the touch was
+     * dispatched on line 1's own node), and — unlike a bare
+     * instrumentation hold — the events go through the node's
+     * own input pipeline, like every passing press leg. Null
+     * when the seam node is absent. */
+    private fun pageLayerChannel(): TouchChannel? {
+        val collection =
+            composeRule.onAllNodesWithContentDescription("pdf-page-layer")
+        val nodes = collection.fetchSemanticsNodes()
+        if (nodes.isEmpty()) return null
+        val node = nodes.first()
+        return TouchChannel(
+            "pdf-page-layer", collection.onFirst(),
+            node.boundsInRoot, node.size
+        )
+    }
+
+    /** Fallback channel: the activity root (root px == local px
+     * up to the root's own top-left, handled by [TouchChannel]). */
+    private fun rootTouchChannel(): TouchChannel {
+        val interaction = rootNode()
+        val node = interaction.fetchSemanticsNode()
+        return TouchChannel(
+            "root", interaction, node.boundsInRoot, node.size
+        )
+    }
+
     /**
-     * Round 8 (CI run 48124474996): cross-line drag on the PROVEN
-     * channel — Instrumentation sendPointerSync at SCREEN
-     * coordinates, exactly like the handle path A that moved the
-     * handle in run 19. The compose-test touch dispatched on
-     * line 1's node did NOT deliver a faithful cross-node drag
-     * position to the manager (four calibrated endX values
-     * 376/364/352/340 — 340 is 40 px INSIDE SECOND's span — ALL
-     * yielded the full 'FIRST LINE\nBRAVO SECOND WORD': the
-     * injection clamps/transforms through the start node, so the
-     * manager never saw the calibrated end). Shape: DOWN at
-     * [from] (FIRST's node-derived centre), hold ~600 ms so the
-     * long-press word-select engages, then 14 stepped MOVEs
-     * (~40 ms apart) interpolating to [to] in screen space, UP.
+     * Round 10 (CI run 48136262488): the ONE channel not yet tried
+     * for the cross-line drag — compose-test touch dispatched on
+     * the PAGE-LAYER / container node (see [pageLayerChannel]),
+     * with the activity root as fallback if the seam node's
+     * interaction cannot dispatch.
      *
-     * Round 9 (CI run 48130411704): that run's attempt 0 long-press
-     * at (306,339) selected NOTHING (clipboard null, highlight
-     * timeout 15 s) and the MOVEs then ran as a page gesture,
-     * leaking a zoom/scroll change into attempts 1-2. So the hold
-     * is now VERIFIED before any MOVE: while the pointer is still
-     * down, the root is captured and diffed against [baseline] —
-     * a present highlight mask proves FIRST is selected. If the
-     * 600 ms hold selected nothing, the pointer is released and
-     * the hold is retried ONCE at 900 ms (a fresh DOWN at [from]).
-     * If the capture itself fails, that is logged and the drag
-     * proceeds (a diagnostic failure must not abort the proven
-     * channel). Returns true only when a verified (or
-     * capture-unverifiable) hold was followed by the stepped
-     * MOVEs and UP; false when both holds selected nothing — the
-     * caller then re-normalizes and does NOT consume a
-     * calibration step for this endX.
+     * Why the previous channels are retired for this leg:
+     *  - Rounds 5–7, compose touch on line 1's own node: four
+     *    calibrated endX values (376/364/352/340 — 340 is 40 px
+     *    INSIDE SECOND's span) ALL copied the full
+     *    'FIRST LINE\nBRAVO SECOND WORD' — the injection
+     *    clamps/transforms through the start node, so the
+     *    manager never saw the calibrated end.
+     *  - Rounds 8–9, Instrumentation sendPointerSync at screen
+     *    coordinates: round 8's attempt 0 hold selected nothing
+     *    and its MOVEs ran as a page gesture; round 9 added
+     *    per-attempt normalization + a verified hold, and run
+     *    48136262488 STILL failed on this channel — attempt 0's
+     *    600 ms hold selected nothing, and the 900 ms retry
+     *    reported selected=true with mask Rect(0,324,810,996):
+     *    a SCREEN-SIZED change, not a word highlight — the bare
+     *    DOWN hold at (306,339) triggered some viewer-level
+     *    reaction (transform/chrome), the state was corrupted,
+     *    the toolbar offered no Copy and the clipboard stayed
+     *    null; attempt 1 then failed inside ensureAt100Percent
+     *    (highlight left 278.0 vs expected 254.1, driftTol 18.8)
+     *    because the press after the corrupted gesture landed
+     *    wrong.
+     *
+     * Shape: DOWN at [from] (FIRST's node-derived centre, root
+     * px, converted to channel-local), advanceEventTime(800) —
+     * past the long-press timeout — WITHOUT moving, so the
+     * selectable under the start point claims the long-press
+     * (as it does for pressWord's node-targeted longClicks);
+     * then 12 stepped moves (50 ms apart) to [to] (endX, line-2
+     * centre y), UP. The subsequent moves are tracked by the
+     * SelectionManager at container level.
+     *
+     * HOLD VERIFICATION (the round-9 lesson, strengthened): the
+     * gesture is split across two performTouchInput calls so
+     * the root can be captured WHILE THE POINTER IS STILL DOWN,
+     * after the hold and before any move. The mid-hold mask is
+     * accepted only if it is WORD-SIZED around FIRST's nominal
+     * box [wordBox]: width and height each within 2.5× the
+     * nominal box, and its centre within 1.25 nominal widths /
+     * heights of the word's centre. A screen-sized mask (run
+     * 48136262488's Rect(0,324,810,996) fails every one of
+     * those bounds) means the bare hold corrupted the viewer
+     * state: the pointer is released, NO move is sent, and the
+     * result is CORRUPTED — the caller aborts the attempt
+     * cleanly (clear + renormalize) and does NOT count it as a
+     * calibration step. A null mask is NO_SELECTION, same
+     * handling. If the mid-hold capture itself fails, that is
+     * logged and the drag proceeds (a diagnostic failure must
+     * not abort the channel under test).
      */
-    private fun instrumentationLongPressDrag(
+    private fun pageLayerLongPressDrag(
         from: Offset,
         to: Offset,
         tag: String,
-        baseline: Bitmap
-    ): Boolean {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        for (holdAttempt in 0..1) {
-            val holdMs = if (holdAttempt == 0) 600L else 900L
-            val downTime = SystemClock.uptimeMillis()
-            fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
-                MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
-            try {
-                var t = 0L
-                instrumentation.sendPointerSync(
-                    event(t, MotionEvent.ACTION_DOWN, from.x, from.y)
-                )
-                // Long-press hold: word-select must engage BEFORE
-                // the first MOVE, or the gesture is a scroll/drag
-                // of the page rather than a selection drag.
-                Thread.sleep(holdMs)
-                t += holdMs
-                val holdMask = runCatching {
-                    highlightMask(baseline, captureRoot())
-                }.getOrNull()
-                val holdSelected = holdMask?.bounds != null
+        baseline: Bitmap,
+        wordBox: Rect
+    ): PageDragResult {
+        var channel: TouchChannel = pageLayerChannel() ?: run {
+            println(
+                "PdfSelectionGeometry[$tag] no pdf-page-layer node; " +
+                    "falling back to the activity root channel"
+            )
+            rootTouchChannel()
+        }
+        var startLocal = channel.toLocal(from)
+        var endLocal = channel.toLocal(to)
+        println(
+            "PdfSelectionGeometry[$tag] channel=${channel.name} " +
+                "bounds=${channel.bounds} layout=${channel.layoutSize} " +
+                "from(root)=$from startLocal=$startLocal " +
+                "to(root)=$to endLocal=$endLocal wordBox=$wordBox"
+        )
+        // Stage 1: DOWN + hold past the long-press timeout,
+        // WITHOUT moving; the pointer stays down across the
+        // performTouchInput call so the hold can be verified
+        // before any move is sent.
+        try {
+            channel.interaction.performTouchInput {
+                down(startLocal)
+                advanceEventTime(800)
+            }
+        } catch (e: Throwable) {
+            if (channel.name != "pdf-page-layer") {
                 println(
-                    "PdfSelectionGeometry[$tag] hold attempt $holdAttempt " +
-                        "holdMs=$holdMs selected=$holdSelected " +
-                        "mask=${holdMask?.bounds}" +
-                        if (holdMask == null) {
-                            " (capture failed during hold; proceeding)"
-                        } else {
-                            ""
-                        }
+                    "PdfSelectionGeometry[$tag] root-channel DOWN " +
+                        "FAILED: ${e.message}"
                 )
-                if (holdMask != null && !holdSelected) {
-                    instrumentation.sendPointerSync(
-                        event(t, MotionEvent.ACTION_UP, from.x, from.y)
-                    )
-                    composeRule.waitForIdle()
-                    Thread.sleep(300)
-                    composeRule.waitForIdle()
-                    continue
+                return PageDragResult.NO_SELECTION
+            }
+            println(
+                "PdfSelectionGeometry[$tag] pdf-page-layer DOWN " +
+                    "FAILED (${e.message}); falling back to the " +
+                    "activity root channel"
+            )
+            runCatching {
+                channel.interaction.performTouchInput { up() }
+            }
+            channel = rootTouchChannel()
+            startLocal = channel.toLocal(from)
+            endLocal = channel.toLocal(to)
+            try {
+                channel.interaction.performTouchInput {
+                    down(startLocal)
+                    advanceEventTime(800)
                 }
-                val steps = 14
-                for (i in 1..steps) {
-                    t += 40
-                    val x = from.x + (to.x - from.x) * i / steps
-                    val y = from.y + (to.y - from.y) * i / steps
-                    instrumentation.sendPointerSync(
-                        event(t, MotionEvent.ACTION_MOVE, x, y)
-                    )
-                    Thread.sleep(40)
-                }
-                t += 60
-                instrumentation.sendPointerSync(
-                    event(t, MotionEvent.ACTION_UP, to.x, to.y)
+            } catch (e2: Throwable) {
+                println(
+                    "PdfSelectionGeometry[$tag] root-channel DOWN " +
+                        "FAILED: ${e2.message}"
                 )
+                return PageDragResult.NO_SELECTION
+            }
+        }
+        composeRule.waitForIdle()
+        // Mid-hold verification: capture while the pointer is
+        // still down and diff against the pre-gesture baseline.
+        val holdMask = runCatching {
+            highlightMask(baseline, captureRoot())
+        }.getOrNull()
+        if (holdMask != null) {
+            val b = holdMask.bounds
+            val wordSized = b != null &&
+                b.width <= 2.5f * wordBox.width &&
+                b.height <= 2.5f * wordBox.height &&
+                abs(b.center.x - wordBox.center.x) <=
+                1.25f * wordBox.width &&
+                abs(b.center.y - wordBox.center.y) <=
+                1.25f * wordBox.height
+            println(
+                "PdfSelectionGeometry[$tag] mid-hold mask=$b " +
+                    "wordBox=$wordBox wordSized=$wordSized"
+            )
+            if (b == null || !wordSized) {
+                // No selection, or a screen-sized/corrupted
+                // change: release the pointer, send NO move, and
+                // let the caller abort this attempt cleanly
+                // without consuming a calibration step.
+                runCatching {
+                    channel.interaction.performTouchInput { up() }
+                }
                 composeRule.waitForIdle()
                 Thread.sleep(300)
                 composeRule.waitForIdle()
-                println(
-                    "PdfSelectionGeometry[$tag] sendPointerSync long-press drag " +
-                        "from=$from to=$to holdMs=$holdMs steps=$steps done"
-                )
-                return true
-            } catch (e: Throwable) {
-                println(
-                    "PdfSelectionGeometry[$tag] sendPointerSync long-press " +
-                        "drag FAILED (hold attempt $holdAttempt): ${e.message}"
-                )
-                return false
+                return if (b == null) {
+                    PageDragResult.NO_SELECTION
+                } else {
+                    PageDragResult.CORRUPTED
+                }
             }
+        } else {
+            println(
+                "PdfSelectionGeometry[$tag] mid-hold capture FAILED; " +
+                    "proceeding with the drag unverified"
+            )
         }
+        // Stage 2: stepped moves to the calibrated end, then UP.
+        try {
+            channel.interaction.performTouchInput {
+                val steps = 12
+                for (i in 1..steps) {
+                    moveTo(
+                        Offset(
+                            startLocal.x +
+                                (endLocal.x - startLocal.x) * i / steps,
+                            startLocal.y +
+                                (endLocal.y - startLocal.y) * i / steps
+                        )
+                    )
+                    advanceEventTime(50)
+                }
+                advanceEventTime(100)
+                up()
+            }
+        } catch (e: Throwable) {
+            println(
+                "PdfSelectionGeometry[$tag] move/up FAILED: ${e.message}"
+            )
+            runCatching {
+                channel.interaction.performTouchInput { up() }
+            }
+            return PageDragResult.NO_SELECTION
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(300)
+        composeRule.waitForIdle()
         println(
-            "PdfSelectionGeometry[$tag] long-press hold selected NOTHING " +
-                "at both 600 ms and 900 ms; no MOVE was sent"
+            "PdfSelectionGeometry[$tag] page-layer long-press drag " +
+                "from=$from to=$to channel=${channel.name} done"
         )
-        return false
+        return PageDragResult.DRAGGED
     }
 
     /** Copy via the toolbar and return the ACTUAL clipboard text
@@ -1925,12 +2078,35 @@ class PdfSelectionGeometryTest {
         // pageRect + ratio-~1, via ensureAt100Percent) runs
         // BEFORE EVERY attempt; (2) the hold is verified by
         // highlight mask BEFORE any MOVE is sent, with one
-        // 900 ms hold retry — see instrumentationLongPressDrag
-        // and the loop below. The semantics fallback considered
+        // 900 ms hold retry. The semantics fallback considered
         // for this leg does not exist: foundation 1.12.1's
         // selectable Text nodes expose no SetSelection semantics
-        // action (report 155), so the physical channel remains
-        // this leg's mechanism.
+        // action (report 155).
+        //
+        // Round 10 (CI run 48136262488): geometry was 7/8 — the
+        // handle leg PASSED at its documented strength — and the
+        // drag leg failed on the sendPointerSync channel AGAIN:
+        // attempt 0's 600 ms hold selected nothing; the 900 ms
+        // retry reported selected=true but with mask
+        // Rect(0,324,810,996), a SCREEN-SIZED change, not a word
+        // highlight — the bare DOWN hold at (306,339) triggered
+        // some viewer-level reaction (transform/chrome), the
+        // state was corrupted, the toolbar offered no Copy and
+        // the clipboard stayed null; attempt 1 then failed
+        // inside ensureAt100Percent (highlight left 278.0 vs
+        // expected 254.1, driftTol 18.8) because the press after
+        // the corrupted gesture landed wrong. So this round
+        // moves the drag to the ONE channel not yet tried:
+        // compose-test touch on the PAGE-LAYER / container node
+        // (pageLayerLongPressDrag — it spans BOTH lines, so no
+        // line-1 bounds clamping, and the dispatch goes through
+        // the node's own input pipeline like all the passing
+        // press legs), with a WORD-SIZED mid-hold verification:
+        // a screen-sized after-down mask aborts the attempt
+        // cleanly (clear + renormalize) and does NOT count as a
+        // calibration step. The calibration loop (endX from
+        // calibratedRight − 4, −12 steps, max 4), copyActual per
+        // attempt and the verbatim oracle are unchanged.
         val expectedDrag = "FIRST LINE\nBRAVO SECOND"
         // --- Calibration: SECOND alone, in this same 100% state.
         val calBase = captureRoot()
@@ -1952,31 +2128,75 @@ class PdfSelectionGeometryTest {
         // ran on CORRUPTED state — attempt 0's failed hold leaked
         // a zoom/scroll change (line nodes at zoomed positions)
         // and there was NO normalization between attempts. So the
-        // round-6 normalization now runs BEFORE EVERY attempt:
+        // round-6 normalization runs BEFORE EVERY attempt:
         // clearSelection + ensureAt100Percent for FIRST (which
         // normalizeScrollToFresh-es to the fresh pageRect,
         // verifies a 100% highlight for FIRST under the round-4
         // drift model — the ratio-~1 proof — clears it, and
         // refuses to proceed until pageRect is fresh within
-        // 12 px). A hold failure (see
-        // instrumentationLongPressDrag: 600 ms hold verified by
-        // mask, one 900 ms retry) does NOT consume a calibration
-        // step: endX steps left only after a drag that actually
-        // selected and copied. The calibration loop and the
-        // verbatim oracle are otherwise unchanged (endX starts
-        // at calibratedRight - 4, steps -12, max 4 calibrated
-        // attempts; hold failures are capped separately at 3 so
-        // the leg always terminates).
+        // 12 px).
+        //
+        // Round 10: a NO_SELECTION or CORRUPTED outcome from
+        // pageLayerLongPressDrag (the hold selected nothing, or
+        // the mid-hold mask was screen-sized rather than
+        // word-sized) does NOT consume a calibration step: endX
+        // steps left only after a drag that actually selected
+        // and copied. Each failure kind is capped separately at
+        // 3 so the leg always terminates. And if
+        // ensureAt100Percent fails TWICE CONSECUTIVELY inside
+        // this leg (run 48136262488's attempt-1 shape: the press
+        // after a corrupted gesture lands wrong), the fixture is
+        // fully REOPENED (openViewer) before retrying — the
+        // round-6 machinery, escalated. The calibration loop
+        // and the verbatim oracle are otherwise unchanged (endX
+        // starts at calibratedRight - 4, steps -12, max 4
+        // calibrated attempts).
         var endX = calibratedRight - 4f
         var lastDragActual: String? = null
         var dragOk = false
         var calibratedAttempts = 0
         var holdFailures = 0
+        var corruptedFailures = 0
+        var ensureFailStreak = 0
+        var totalEnsureFailures = 0
         while (calibratedAttempts < 4 && !dragOk) {
             val attempt = calibratedAttempts
-            // Round 9: round-6 normalization BEFORE EVERY attempt.
+            // Round 9/10: round-6 normalization BEFORE EVERY
+            // attempt, with the round-10 reopen escalation.
             clearSelection()
-            ensureAt100Percent("FIRST", 168.0, 700.0, 144.0, 204.0)
+            var normalized = false
+            while (!normalized) {
+                try {
+                    ensureAt100Percent("FIRST", 168.0, 700.0, 144.0, 204.0)
+                    ensureFailStreak = 0
+                    normalized = true
+                } catch (e: Throwable) {
+                    totalEnsureFailures++
+                    ensureFailStreak++
+                    println(
+                        "PdfSelectionGeometry[drag] ensure inside the " +
+                            "drag leg FAILED (consecutive=$ensureFailStreak " +
+                            "total=$totalEnsureFailures): ${e.message}"
+                    )
+                    if (totalEnsureFailures >= 4) {
+                        throw AssertionError(
+                            "[drag] ensureAt100Percent failed " +
+                                "$totalEnsureFailures times inside the drag " +
+                                "leg (last: ${e.message})"
+                        )
+                    }
+                    if (ensureFailStreak >= 2) {
+                        println(
+                            "PdfSelectionGeometry[drag] ensure failed " +
+                                "twice consecutively; fully REOPENING " +
+                                "the fixture before retrying"
+                        )
+                        openViewer(fixtureA())
+                        ensureFailStreak = 0
+                    }
+                    clearSelection()
+                }
+            }
             println(
                 "PdfSelectionGeometry[drag] attempt $attempt normalized: " +
                     "pageRect=${runCatching { pageRect() }} " +
@@ -2013,22 +2233,51 @@ class PdfSelectionGeometryTest {
             )
             clearClipboard()
             val baseline = captureRoot()
-            val holdDragged = instrumentationLongPressDrag(
-                dragFrom, dragTo, "drag-attempt-$attempt", baseline
+            // FIRST's nominal glyph box in root px (fixture
+            // geometry: x [144, 204]pt, baseline 700, char box
+            // top = baseline + 0.75 em, bottom = baseline −
+            // 0.25 em — the assertHighlightOnWord model) — the
+            // mid-hold mask must be word-sized around THIS box.
+            val rectNow = pageRect()
+            val wordBox = Rect(
+                rectNow.left + (144.0 / PAGE_W * rectNow.width).toFloat(),
+                rectNow.top +
+                    ((PAGE_H - 700.0 - 0.75 * FONT_SIZE) / PAGE_H *
+                        rectNow.height).toFloat(),
+                rectNow.left + (204.0 / PAGE_W * rectNow.width).toFloat(),
+                rectNow.top +
+                    ((PAGE_H - 700.0 + 0.25 * FONT_SIZE) / PAGE_H *
+                        rectNow.height).toFloat()
             )
-            if (!holdDragged) {
-                holdFailures++
+            val dragResult = pageLayerLongPressDrag(
+                dragFrom, dragTo, "drag-attempt-$attempt", baseline, wordBox
+            )
+            if (dragResult != PageDragResult.DRAGGED) {
+                if (dragResult == PageDragResult.CORRUPTED) {
+                    corruptedFailures++
+                } else {
+                    holdFailures++
+                }
                 println(
-                    "PdfSelectionGeometry[drag] attempt $attempt: the " +
-                        "long-press hold selected nothing (600 ms + " +
-                        "900 ms retry); endX=$endX is NOT stepped — " +
-                        "the next iteration re-normalizes and retries " +
-                        "the same endX (holdFailures=$holdFailures)"
+                    "PdfSelectionGeometry[drag] attempt $attempt: " +
+                        "page-layer drag aborted with $dragResult; " +
+                        "endX=$endX is NOT stepped — the attempt is " +
+                        "aborted cleanly (clear + renormalize) and " +
+                        "does not count as a calibration step " +
+                        "(holdFailures=$holdFailures " +
+                        "corruptedFailures=$corruptedFailures)"
                 )
                 assertTrue(
-                    "[drag] the long-press hold failed to select FIRST " +
-                        "on $holdFailures separate normalized attempts",
+                    "[drag] the page-layer long-press hold failed to " +
+                        "select FIRST on $holdFailures separate " +
+                        "normalized attempts",
                     holdFailures < 3
+                )
+                assertTrue(
+                    "[drag] the page-layer hold corrupted the viewer " +
+                        "state (screen-sized mid-hold mask) on " +
+                        "$corruptedFailures separate normalized attempts",
+                    corruptedFailures < 3
                 )
                 clearSelection()
                 continue
@@ -2039,6 +2288,32 @@ class PdfSelectionGeometryTest {
                 "a highlight must appear for the drag selection",
                 mask.bounds != null
             )
+            // Round 10: a SCREEN-SIZED final mask is the same
+            // corruption signature as run 48136262488's mid-hold
+            // mask (810x672 on a 1080-wide root) — the faithful
+            // drag's union spans at most two partial lines
+            // (~0.35 of the page width, ~3 line heights). Abort
+            // cleanly without consuming the calibration step.
+            val fb = mask.bounds!!
+            if (fb.width > 0.7f * rectNow.width || fb.height > 180f) {
+                corruptedFailures++
+                println(
+                    "PdfSelectionGeometry[drag] attempt $attempt: " +
+                        "final mask $fb is SCREEN-SIZED (pageRect=" +
+                        "$rectNow); aborting cleanly without " +
+                        "consuming the calibration step " +
+                        "(corruptedFailures=$corruptedFailures)"
+                )
+                assertTrue(
+                    "[drag] the page-layer drag produced a " +
+                        "screen-sized mask on $corruptedFailures " +
+                        "separate normalized attempts",
+                    corruptedFailures < 3
+                )
+                clearSelection()
+                calibratedAttempts--
+                continue
+            }
             val actual = copyActual("drag-attempt-$attempt")
             println(
                 "PdfSelectionGeometry[drag] attempt $attempt clipboard=" +
