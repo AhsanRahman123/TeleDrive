@@ -448,6 +448,39 @@ class PdfHandleEvidenceTest {
                 .takeScreenshot(file)
         }.getOrDefault(false)
         println("PdfHandleEvidence[screenshot] $name ok=$ok path=${file.absolutePath}")
+        // Also export into the public Pictures collection: the
+        // app-private cache is unreachable after the run
+        // (connectedDebugAndroidTest uninstalls the app, and
+        // Android/data is FUSE-redacted for adb pull / run-as on
+        // API 31 — runs 48165691525..48178520099 retrieved nothing).
+        // Public media survives the uninstall and pulls plainly.
+        if (ok) {
+            runCatching {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(
+                        android.provider.MediaStore.Images.Media.RELATIVE_PATH,
+                        "Pictures/vc225-evidence"
+                    )
+                    put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(
+                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    values
+                )!!
+                resolver.openOutputStream(uri)!!.use { out ->
+                    file.inputStream().use { it.copyTo(out) }
+                }
+                values.clear()
+                values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                println("PdfHandleEvidence[screenshot] $name exported to MediaStore: $uri")
+            }.onFailure {
+                println("PdfHandleEvidence[screenshot] $name MediaStore export FAILED: ${it.message}")
+            }
+        }
     }
 
     private fun setEngine(engine: PdfEngine) {

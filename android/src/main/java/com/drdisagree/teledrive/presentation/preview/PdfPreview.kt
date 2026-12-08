@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Color as UiColor
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -1959,7 +1960,18 @@ private fun PdfPageSelectionOverlay(
     Box(
         modifier = Modifier
             .offset(x = xDp, y = yDp)
-            .size(width = widthDp, height = heightDp)
+            // requiredSize, NOT size: the parent container's max
+            // constraints are the viewport, and a plain size() is
+            // coerced down to them — at any zoom above 100% the
+            // overlay (and with it the SelectionContainer) came out
+            // viewport-clamped instead of page-sized (run
+            // 48178520099's tree dump: overlay layout 1080x2211 at
+            // 175% instead of 1890x2445), and no press channel —
+            // node, root, or raw — could select at zoom, while
+            // 100%/scroll (no clamping) selected perfectly. The
+            // overlay must be exactly the scaled page size, outside
+            // the parent's constraint clamp.
+            .requiredSize(width = widthDp, height = heightDp)
     ) {
         PdfNativeSelectionLayer(
             cells = cells,
