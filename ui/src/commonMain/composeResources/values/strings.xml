@@ -19,7 +19,7 @@
     <string name="picker_filter_audio">Audio</string>
     <string name="picker_filter_documents">Documents</string>
     <string name="picker_filter_archives">Archives</string>
-    <string name="picker_filter_apks">APKs</string>
+    <string name="picker_filter_apk_files">APKs</string>
     <string name="picker_filter_other">Other</string>
     <string name="picker_selected_count">%1$d selected</string>
     <string name="picker_choose_files">Upload selected</string>

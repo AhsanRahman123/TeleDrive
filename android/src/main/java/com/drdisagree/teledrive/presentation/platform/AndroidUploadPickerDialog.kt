@@ -1284,7 +1284,7 @@ private fun filterLabel(filter: UploadPickerFilter): String = stringResource(
         UploadPickerFilter.AUDIO -> Res.string.picker_filter_audio
         UploadPickerFilter.DOCUMENTS -> Res.string.picker_filter_documents
         UploadPickerFilter.ARCHIVES -> Res.string.picker_filter_archives
-        UploadPickerFilter.APKS -> Res.string.picker_filter_apks
+        UploadPickerFilter.APKS -> Res.string.picker_filter_apk_files
         UploadPickerFilter.OTHER -> Res.string.picker_filter_other
     }
 )
