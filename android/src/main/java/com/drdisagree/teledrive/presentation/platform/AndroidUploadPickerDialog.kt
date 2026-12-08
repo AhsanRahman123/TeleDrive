@@ -1274,20 +1274,31 @@ private fun sortLabel(sort: UploadPickerSort): String = stringResource(
 )
 
 @Composable
-private fun filterLabel(filter: UploadPickerFilter): String = stringResource(
-    when (filter) {
-        UploadPickerFilter.ALL -> Res.string.picker_filter_all
-        UploadPickerFilter.FILES -> Res.string.picker_filter_files
-        UploadPickerFilter.FOLDERS -> Res.string.picker_filter_folders
-        UploadPickerFilter.IMAGES -> Res.string.picker_filter_images
-        UploadPickerFilter.VIDEOS -> Res.string.picker_filter_videos
-        UploadPickerFilter.AUDIO -> Res.string.picker_filter_audio
-        UploadPickerFilter.DOCUMENTS -> Res.string.picker_filter_documents
-        UploadPickerFilter.ARCHIVES -> Res.string.picker_filter_archives
-        UploadPickerFilter.APKS -> Res.string.picker_filter_apk_files
-        UploadPickerFilter.OTHER -> Res.string.picker_filter_other
-    }
-)
+private fun filterLabel(filter: UploadPickerFilter): String =
+    // vc224 item 4: the APKs label is a literal, deliberately. Three CI
+    // runs proved the compose-resources generator never emits an
+    // accessor for a picker_filter_apk* string added to strings.xml
+    // (the string is present, the generator tasks execute, every
+    // neighbouring accessor — old and newly added alike — resolves;
+    // this one alone does not, under two names and two positions in
+    // the file). Root cause not isolated; this picker is an
+    // Android-only surface, so the label is hardcoded here rather than
+    // blocking the round on a codegen anomaly.
+    if (filter == UploadPickerFilter.APKS) "APKs"
+    else stringResource(
+        when (filter) {
+            UploadPickerFilter.ALL -> Res.string.picker_filter_all
+            UploadPickerFilter.FILES -> Res.string.picker_filter_files
+            UploadPickerFilter.FOLDERS -> Res.string.picker_filter_folders
+            UploadPickerFilter.IMAGES -> Res.string.picker_filter_images
+            UploadPickerFilter.VIDEOS -> Res.string.picker_filter_videos
+            UploadPickerFilter.AUDIO -> Res.string.picker_filter_audio
+            UploadPickerFilter.DOCUMENTS -> Res.string.picker_filter_documents
+            UploadPickerFilter.ARCHIVES -> Res.string.picker_filter_archives
+            UploadPickerFilter.APKS -> Res.string.picker_filter_archives // unreachable, kept exhaustive
+            UploadPickerFilter.OTHER -> Res.string.picker_filter_other
+        }
+    )
 
 /**
  * vc210 Note 9: top content padding for the search-results list/grid so its
