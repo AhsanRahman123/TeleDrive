@@ -637,7 +637,7 @@ class PdfHandleEvidenceTest {
 
         // ---------- PDF, ~175%
         runCatching {
-            composeRule.onRoot().printToLog("VC225TREE175")
+            rootNode().printToLog("VC225TREE175")
         }.onFailure { println("PdfHandleEvidence tree dump failed: ${it.message}") }
         val node175 = lineNode("SECOND", hScroll.center)
         val c175 = node175?.first?.center ?: hScroll.center
