@@ -309,6 +309,15 @@ jobs:
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.components.OfflineBadgeTest
             mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/offline-badge" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/offline-badge/results.xml" || true
             cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*OfflineBadgeTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/offline-badge/" || true
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.components.FolderBadgeTest
+            mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/folder-badge" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/folder-badge/results.xml" || true
+            cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*FolderBadgeTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/folder-badge/" || true
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.data.local.FolderDownloadCountsInstrumentedTest
+            mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/folder-counts" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/folder-counts/results.xml" || true
+            cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*FolderDownloadCountsInstrumentedTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/folder-counts/" || true
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PagerHeaderLayoutTest
+            mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/pager-header" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/pager-header/results.xml" || true
+            cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*PagerHeaderLayoutTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/pager-header/" || true
 
       - name: Upload smoke evidence
         if: always()
