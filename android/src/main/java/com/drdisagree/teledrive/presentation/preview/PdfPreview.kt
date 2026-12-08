@@ -351,12 +351,22 @@ import kotlin.math.floor
  * Select all; Select all covers the page the selection lives on,
  * as vc221's did). Foundation's Selectable is internal, so the
  * page's canonical per-char model (PdfSelectionModel, unchanged)
- * is segmented into one transparent Text per word
- * (PdfTextModel.wordSegments — word + trailing whitespace + line
- * joins, so a cross-word copy reproduces the page text exactly),
- * and each Text's layout is forced onto its printed glyph box by
- * a measure-then-scale graphicsLayer: the manager's geometry,
+ * is split into one transparent Text per LINE
+ * (PdfTextModel.lines — the line's exact page-text slice), and
+ * each Text's layout is forced onto its line's printed glyph box
+ * by a measure-then-scale graphicsLayer: the manager's geometry,
  * which flows through LayoutCoordinates, IS the printed geometry.
+ * Round 3 (CI run 48093432579): the first cut rendered one Text
+ * per WORD segment (PdfTextModel.wordSegments), and its copy was
+ * dirty — the manager's getSelectedText() appends each
+ * selectable's selected range and inserts a '\n' BETWEEN
+ * selectables, so every word boundary injected a newline and each
+ * segment's trailing space / '\n' rode along verbatim (drag copy
+ * 'FIRST  \n\nBRAVO  SECOND ' for 'FIRST LINE\nBRAVO SECOND').
+ * Per line — the vc220 layer's shape, whose behaviour was
+ * phone-verified — a copy is the start line's substring, one
+ * manager '\n' per line boundary, the end line's substring:
+ * exactly the page text, as in the TXT viewer.
  * Deleted with the old layer: its pointerInput hit-testing, its
  * in-layer handles, its toolbar pill, the PdfSelectionUi report
  * and the clear/select-all epochs, and the transform handler's
@@ -1810,11 +1820,13 @@ private fun PdfPage(
         // vc224: the native selection layer — REPLACES the vc221
         // custom layer (own hit-testing, own handles drawn inside
         // the zoom-scaled page, own toolbar pill). One transparent
-        // Material3 Text per word segment (PdfTextModel.wordSegments)
-        // inside a SelectionContainer, each node's layout forced
-        // onto its printed glyph box, so the platform
-        // SelectionManager owns handles, hit-testing, dragging and
-        // the text toolbar exactly as it does in the TXT viewer.
+        // Material3 Text per LINE (PdfTextModel.lines — round 3:
+        // per-word-segment nodes made the manager's copy dirty,
+        // see PdfNativeSelectionLayer) inside a SelectionContainer,
+        // each node's layout forced onto its line's printed glyph
+        // box, so the platform SelectionManager owns handles,
+        // hit-testing, dragging and the text toolbar exactly as it
+        // does in the TXT viewer.
         // Composed whenever the page carries cells (PDFium at every
         // API level; Built-in on API 35+ — empty where the engine
         // exposes no text, so no fake layer, and the no-text pill
@@ -1889,15 +1901,26 @@ private fun PdfPage(
  * foundation's Selectable interface is internal, so the only way
  * in is real Text layouts. Hence this shape:
  *
- *  - [PdfTextModel.wordSegments] splits the page's canonical
- *    per-char model into one segment per word (word + trailing
- *    whitespace + the line join on a line's last segment), so the
- *    manager's copy — a plain concatenation of per-node substrings
- *    — reproduces the page text exactly.
- *  - Each segment is ONE Material3 [Text] whose glyphs are drawn
+ *  - [PdfTextModel.lines] splits the page's canonical per-char
+ *    model into one node per LINE, its text the line's exact
+ *    page-text slice. Round 3 (CI run 48093432579) replaced the
+ *    first cut's per-word-segment nodes: the manager's copy is
+ *    NOT a plain concatenation — getSelectedText() appends each
+ *    selectable's selected range and inserts a '\n' BETWEEN
+ *    selectables — so with a node per word every word boundary
+ *    injected a newline and each segment's trailing space / '\n'
+ *    rode along verbatim (drag copy came back
+ *    'FIRST  \n\nBRAVO  SECOND ' for 'FIRST LINE\nBRAVO SECOND';
+ *    select-all shattered one chunk per word). Per line, a copy
+ *    is the start line's substring + one manager '\n' per line
+ *    boundary + the end line's substring: exactly the page text,
+ *    the TXT viewer's behaviour. This is also the vc220 layer's
+ *    shape (one node per line), whose selection behaviour was
+ *    phone-verified in vc220.
+ *  - Each line is ONE Material3 [Text] whose glyphs are drawn
  *    TRANSPARENT (the rendered page bitmap underneath shows the
  *    real printed glyphs) and whose layout is FORCED onto the
- *    segment's printed glyph box: the text is measured at a font
+ *    line's printed glyph box: the text is measured at a font
  *    size derived from the glyph height with the very style it is
  *    rendered in, then a graphicsLayer scales the node from the
  *    measured size onto the box (transformOrigin 0,0). Every
@@ -1925,7 +1948,7 @@ private fun PdfNativeSelectionLayer(
 ) {
     val model = remember(cells) { pdfBuildTextModel(cells) }
     if (model.isEmpty) return
-    val segments = remember(model) { model.wordSegments() }
+    val lines = remember(model) { model.lines() }
     val selectionColors = TextSelectionColors(
         handleColor = MaterialTheme.colorScheme.primary,
         backgroundColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
@@ -1939,9 +1962,9 @@ private fun PdfNativeSelectionLayer(
         ) {
             SelectionContainer(modifier = Modifier.fillMaxSize()) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    segments.forEach { segment ->
-                        PdfNativeWordText(
-                            segment = segment,
+                    lines.forEach { line ->
+                        PdfNativeLineText(
+                            line = line,
                             pageWidth = pageWidth,
                             pageHeight = pageHeight
                         )
@@ -1953,31 +1976,34 @@ private fun PdfNativeSelectionLayer(
 }
 
 /**
- * vc224 — one word segment of [PdfNativeSelectionLayer]: a
- * transparent Text node positioned at the segment's glyph box and
- * scaled so its layout coincides with that box. The font size
- * comes from the glyph height; the measure step uses the SAME
- * style the node renders with, so font padding and metric
- * differences between the app font and the printed font are
- * absorbed by the scale factors instead of shifting the geometry.
- * softWrap is off: the layout must stay the single measured line
- * (plus the segment's own trailing '\n' where it carries one),
- * never a wrapped re-flow.
+ * vc224 — one line of [PdfNativeSelectionLayer]: a transparent
+ * Text node positioned at the line's glyph box and scaled so its
+ * layout coincides with that box. The font size comes from the
+ * glyph height; the measure step uses the SAME style the node
+ * renders with, so font padding and metric differences between
+ * the app font and the printed font are absorbed by the scale
+ * factors instead of shifting the geometry. softWrap is off: the
+ * layout must stay the single measured line, never a wrapped
+ * re-flow. (Round 3: the line text carries no trailing '\n', so
+ * unlike the retired per-segment nodes there is no phantom
+ * second line in this layout — the measured size is the one
+ * line's size, and the manager's word boundaries, drag and copy
+ * operate on the real line string, exactly as in the TXT viewer.)
  */
 @Composable
-private fun PdfNativeWordText(
-    segment: PdfWordSegment,
+private fun PdfNativeLineText(
+    line: PdfLineText,
     pageWidth: Dp,
     pageHeight: Dp
 ) {
     val density = LocalDensity.current
-    val boxWidth = pageWidth * (segment.rect.right - segment.rect.left)
-    val boxHeight = pageHeight * (segment.rect.bottom - segment.rect.top)
+    val boxWidth = pageWidth * (line.rect.right - line.rect.left)
+    val boxHeight = pageHeight * (line.rect.bottom - line.rect.top)
     val fontSize = with(density) { boxHeight.toSp() }
     val style = remember(fontSize) { TextStyle(fontSize = fontSize) }
     val measurer = rememberTextMeasurer()
-    val measured = remember(segment.text, style) {
-        measurer.measure(segment.text, style)
+    val measured = remember(line.text, style) {
+        measurer.measure(line.text, style)
     }
     val boxWidthPx = with(density) { boxWidth.toPx() }
     val boxHeightPx = with(density) { boxHeight.toPx() }
@@ -1992,14 +2018,14 @@ private fun PdfNativeWordText(
         1f
     }
     Text(
-        text = segment.text,
+        text = line.text,
         color = UiColor.Transparent,
         style = style,
         softWrap = false,
         modifier = Modifier
             .offset(
-                x = pageWidth * segment.rect.left,
-                y = pageHeight * segment.rect.top
+                x = pageWidth * line.rect.left,
+                y = pageHeight * line.rect.top
             )
             .graphicsLayer {
                 this.scaleX = scaleX
