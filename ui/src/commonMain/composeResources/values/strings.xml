@@ -120,6 +120,8 @@
     <string name="common_clear_selection">Clear selection</string>
     <string name="common_collapse">Collapse</string>
     <string name="common_confirm_trash_count_title">Move %1$d to trash?</string>
+    <string name="common_copy_link">Copy link</string>
+    <string name="common_link_copied">Link copied</string>
     <string name="common_content_description_favorite">Favorite</string>
     <string name="common_make_available_offline">Make available offline</string>
     <string name="common_organize">Organize</string>

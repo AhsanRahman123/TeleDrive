@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
@@ -110,10 +111,12 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -133,6 +136,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.widget.Toast
 import androidx.media3.common.util.UnstableApi
 import com.drdisagree.teledrive.core.files.MimeTypes
+import com.drdisagree.teledrive.core.telegram.telegramMessageLink
 import com.drdisagree.teledrive.core.files.TextArrowInsetPolicy
 import com.drdisagree.teledrive.core.media.PipController
 import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
@@ -192,7 +196,9 @@ import com.drdisagree.teledrive.resources.common_pause
 import com.drdisagree.teledrive.resources.common_resume
 import com.drdisagree.teledrive.resources.common_select_all
 import com.drdisagree.teledrive.resources.common_collapse
+import com.drdisagree.teledrive.resources.common_copy_link
 import com.drdisagree.teledrive.resources.common_download
+import com.drdisagree.teledrive.resources.common_link_copied
 import com.drdisagree.teledrive.resources.files_copy_here
 import com.drdisagree.teledrive.resources.files_search
 import com.drdisagree.teledrive.resources.files_sort
@@ -889,6 +895,12 @@ internal fun PreviewPagerTopBar(
     onDelete: () -> Unit
 ) {
     var showOverflow by remember { mutableStateOf(false) }
+    // vc224 item 5: Copy link plumbing — the link exists only when the
+    // current file's stored refs convert to a valid t.me/c link.
+    val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
+    val linkCopiedMessage = stringResource(Res.string.common_link_copied)
+    val currentTelegramLink = telegramMessageLink(currentFile.chatId, currentFile.messageId)
     TopAppBar(
         title = {
             Column {
@@ -980,6 +992,28 @@ internal fun PreviewPagerTopBar(
                             onShowInfo()
                         }
                     )
+                    // vc224 item 5: Copy link, right after Info — only
+                    // when the current file has a valid Telegram link.
+                    if (currentTelegramLink != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(Res.string.common_copy_link)) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.Link,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                showOverflow = false
+                                clipboardManager.setText(AnnotatedString(currentTelegramLink))
+                                Toast.makeText(
+                                    context,
+                                    linkCopiedMessage,
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        )
+                    }
                     // vc224 ITEM 3: the text-file Edit action follows
                     // Info in the menu — it was a text-only top-bar
                     // IconButton before; same string resource and same

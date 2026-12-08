@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.SelectAll
@@ -49,8 +50,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -89,7 +93,9 @@ import com.drdisagree.teledrive.resources.common_actions
 import com.drdisagree.teledrive.resources.common_add_favorites
 import com.drdisagree.teledrive.resources.common_back
 import com.drdisagree.teledrive.resources.common_clear
+import com.drdisagree.teledrive.resources.common_copy_link
 import com.drdisagree.teledrive.resources.common_download
+import com.drdisagree.teledrive.resources.common_link_copied
 import com.drdisagree.teledrive.resources.common_make_available_offline
 import com.drdisagree.teledrive.resources.common_move_trash
 import com.drdisagree.teledrive.resources.common_remove_from_offline
@@ -98,6 +104,7 @@ import com.drdisagree.teledrive.resources.common_select_all
 import com.drdisagree.teledrive.resources.search_open_folder
 import com.drdisagree.teledrive.resources.search_section_files
 import com.drdisagree.teledrive.resources.search_section_folders
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
 
@@ -121,6 +128,12 @@ fun SearchScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     CollectSnackbarMessages(viewModel.messages, snackbarHostState)
+
+    // vc224 item 5: Copy link plumbing for the selection bar (the bar is a
+    // child composable without its own snackbar/clipboard access).
+    val clipboardManager = LocalClipboardManager.current
+    val copyLinkScope = rememberCoroutineScope()
+    val linkCopiedMessage = stringResource(Res.string.common_link_copied)
 
     val listState = rememberLazyListState()
     val searchFiltersScrollState = rememberScrollState()
@@ -182,7 +195,13 @@ fun SearchScreen(
                     menuExpanded = showSelectionMenu,
                     onMenuExpandedChange = { showSelectionMenu = it },
                     viewModel = viewModel,
-                    onOpenFolder = onOpenFolder
+                    onOpenFolder = onOpenFolder,
+                    onCopyLink = { link ->
+                        clipboardManager.setText(AnnotatedString(link))
+                        copyLinkScope.launch {
+                            snackbarHostState.showSnackbar(linkCopiedMessage)
+                        }
+                    }
                 )
             } else {
                 TopAppBar(
@@ -449,7 +468,8 @@ private fun SearchSelectionBar(
     menuExpanded: Boolean,
     onMenuExpandedChange: (Boolean) -> Unit,
     viewModel: SearchViewModel,
-    onOpenFolder: (String, String?) -> Unit
+    onOpenFolder: (String, String?) -> Unit,
+    onCopyLink: (String) -> Unit
 ) {
     val selectedFile = state.selectedFiles.singleOrNull()
     val folderId = selectedFile?.folderId
@@ -471,6 +491,16 @@ private fun SearchSelectionBar(
                     label = stringResource(Res.string.common_download),
                     icon = Icons.Filled.Download
                 ) { viewModel.downloadSelected() }
+            )
+        }
+        // vc224 item 5: non-null only for exactly one selected file with
+        // valid remote refs.
+        state.capabilities.soleTelegramLink?.let { link ->
+            add(
+                MenuAction(
+                    label = stringResource(Res.string.common_copy_link),
+                    icon = Icons.Filled.Link
+                ) { onCopyLink(link) }
             )
         }
         add(
