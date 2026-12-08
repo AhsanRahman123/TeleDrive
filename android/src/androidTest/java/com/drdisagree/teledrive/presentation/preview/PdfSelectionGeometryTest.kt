@@ -10,6 +10,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -245,6 +247,147 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
     }
 
+    // ---------------------------------------------------------------
+    // vc224 fix (run 48068560779): the press path. The first CI run
+    // of this suite failed 8/8 inside ensureAt100Percent with the
+    // highlight wait timing out on EVERY attempt — zero changed
+    // pixels in the root capture, i.e. no selection ever engaged.
+    // The capture side is not the suspect: PdfRenderSmokeTest
+    // asserts real pixel content from the same onRoot capture in
+    // the same CI job, the layer demonstrably composes (openViewer's
+    // text-node gate passed), and the light-scheme blend of the
+    // manager's highlight (primary #6750A4 at 35% over the white
+    // page, channel-sum delta ~146) clears the mask threshold by
+    // more than 2x. What was unproven — and new in vc224 — was the
+    // PRESS: a hand-rolled down/hold/up injected on the activity
+    // ROOT at a point computed from nominal fixture geometry. The
+    // repo's one CI-proven native-selection drive is
+    // TextSelectionLinkTest's (report 130: on this CI host a
+    // hand-rolled long-press stream selected nothing, while the
+    // framework longClick on the word's own Text node produced a
+    // real selection + clipboard). So presses now go to the word's
+    // own segment Text node, picked by the proximity of its
+    // boundsInRoot centre (the node's visual glyph box — the
+    // manager's own geometry) to the nominal press point, and are
+    // delivered as longClick() — or the same down/hold/up shape in
+    // the node's local space when the segment carries a trailing
+    // '\n' (its layout then has a phantom second line and the
+    // glyphs sit in the top half of the box, so the press goes to
+    // height/4) or when the press must drag. Viewer gestures
+    // (double-tap, pinch, scroll, handle drag) stay on the root:
+    // they are the vc221-proven drives and they address the viewer,
+    // not a word.
+    // ---------------------------------------------------------------
+
+    private class WordNode(
+        val interaction: SemanticsNodeInteraction,
+        val text: String,
+        val bounds: Rect,
+        val layoutSize: IntSize
+    )
+
+    /** The segment Text nodes whose text is [word] plus at most its
+     * trailing space / '\n' — the layer root also matches a
+     * substring query (it carries the whole page text) and is
+     * filtered out by the length cap. */
+    private fun wordNodes(word: String): List<WordNode> {
+        val collection = composeRule.onAllNodesWithText(word, substring = true)
+        val nodes = collection.fetchSemanticsNodes()
+        return nodes.mapIndexedNotNull { i, node ->
+            // Repo pattern (AltPlayerStylesSmokeTest): config[...]
+            // on a text-matched node — the property is defined by
+            // construction of the query.
+            val texts = node.config[SemanticsProperties.Text].map { it.text }
+            val segment = texts.firstOrNull { t ->
+                t.trimEnd() == word ||
+                    (t.startsWith(word) && t.length <= word.length + 2)
+            } ?: return@mapIndexedNotNull null
+            WordNode(collection[i], segment, node.boundsInRoot, node.size)
+        }
+    }
+
+    /**
+     * Long-press the word [word] whose segment node sits nearest
+     * [point] (root px), optionally dragging to [dragTo] (root px)
+     * in the same gesture. Returns false — after falling back to
+     * the root-space press — when no segment node matches, so a
+     * probe into empty space keeps its old meaning.
+     */
+    private fun pressWord(point: Offset, word: String, dragTo: Offset? = null): Boolean {
+        val candidates = wordNodes(word)
+        println(
+            "PdfSelectionGeometry[press] word='$word' point=$point candidates=" +
+                candidates.map {
+                    "'${it.text.replace("\n", "\\n")}' @ ${it.bounds}"
+                }
+        )
+        val target = candidates.minByOrNull {
+            (it.bounds.center - point).getDistance()
+        }
+        if (target == null) {
+            println("PdfSelectionGeometry[press] no segment node for '$word'; root press")
+            longPressAt(point, dragTo)
+            return false
+        }
+        val b = target.bounds
+        val phantomLine = target.text.endsWith("\n")
+        target.interaction.performTouchInput {
+            // Local (layout) space of the segment node: centre x;
+            // for a '\n' segment the glyph line is the top half of
+            // the layout, so its centre is half the centre y, not
+            // the centre itself. (This ui-test version's
+            // TouchInjectionScope exposes center but no size —
+            // the PdfRenderSmokeTest workaround pattern.)
+            val startLocal = Offset(
+                center.x,
+                if (phantomLine) center.y / 2f else center.y
+            )
+            if (dragTo == null && !phantomLine) {
+                longClick()
+            } else {
+                down(startLocal)
+                advanceEventTime(700)
+                if (dragTo != null) {
+                    // Root -> local for the drag target: the node's
+                    // transform chain is translation + axis scale
+                    // (its own graphicsLayer), so divide out the
+                    // scale implied by bounds vs layout size.
+                    val sx = if (target.layoutSize.width > 0) {
+                        b.width / target.layoutSize.width
+                    } else {
+                        1f
+                    }
+                    val sy = if (target.layoutSize.height > 0) {
+                        b.height / target.layoutSize.height
+                    } else {
+                        1f
+                    }
+                    val endLocal = Offset(
+                        (dragTo.x - b.left) / sx,
+                        (dragTo.y - b.top) / sy
+                    )
+                    moveTo(Offset((startLocal.x + endLocal.x) / 2f, endLocal.y))
+                    advanceEventTime(80)
+                    moveTo(endLocal)
+                    advanceEventTime(100)
+                }
+                up()
+            }
+        }
+        composeRule.waitForIdle()
+        return true
+    }
+
+    /** Diagnostic for the ensure loop: is a selection live enough
+     * that the platform toolbar is on screen? Distinguishes
+     * "selection never engaged" (no toolbar, no pixels) from
+     * "selection engaged but the pixel oracle is blind" (toolbar
+     * present, no pixels) in the CI log. */
+    private fun probeToolbarPresent(): Boolean {
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        return device.wait(Until.hasObject(By.text("Copy")), 1_500)
+    }
+
     /** The activity's semantics root. The native selection layer
      * draws its handles in popup windows, and each popup is its own
      * root — so onRoot() is ambiguous whenever a selection is live
@@ -348,7 +491,15 @@ class PdfSelectionGeometryTest {
             val d = abs(Color.red(pa) - Color.red(pb)) +
                 abs(Color.green(pa) - Color.green(pb)) +
                 abs(Color.blue(pa) - Color.blue(pb))
-            return d > 60
+            // vc224 fix: threshold 30, not 60. The highlight the
+            // manager draws is primary at 35% over the white page:
+            // channel-sum delta ~146 in the light scheme but only
+            // ~41 in the dark scheme (primary #D0BCFF) — a 60
+            // threshold is blind to the dark-scheme blend. 30 sits
+            // below both blends, and a static page diffs at ~0 (the
+            // same render in both captures), so the 2-of-4 majority
+            // filter below still keeps noise from moving bounds.
+            return d > 30
         }
         val cells = BooleanArray(cellW * cellH)
         var minX = Int.MAX_VALUE
@@ -402,7 +553,11 @@ class PdfSelectionGeometryTest {
 
     /** Capture until a highlight appears (or time out), returning
      * its mask against [baseline]. */
-    private fun waitForHighlight(baseline: Bitmap, timeoutMs: Long = 15_000): HighlightMask {
+    private fun waitForHighlight(
+        baseline: Bitmap,
+        timeoutMs: Long = 15_000,
+        diagnose: Boolean = true
+    ): HighlightMask {
         val deadline = System.currentTimeMillis() + timeoutMs
         var mask = highlightMask(baseline, captureRoot())
         while (mask.bounds == null && System.currentTimeMillis() < deadline) {
@@ -410,7 +565,20 @@ class PdfSelectionGeometryTest {
             composeRule.waitForIdle()
             mask = highlightMask(baseline, captureRoot())
         }
-        if (mask.bounds == null) fail("no selection highlight appeared within ${timeoutMs}ms")
+        if (mask.bounds == null) {
+            val changedCells = mask.cells.count { it }
+            println(
+                "PdfSelectionGeometry[highlight] TIMEOUT after ${timeoutMs}ms: " +
+                    "mask bounds=null changedCells=$changedCells " +
+                    "baseline=${baseline.width}x${baseline.height} " +
+                    "pageRect=${runCatching { pageRect() }} " +
+                    "toolbar(Copy) present=${if (diagnose) probeToolbarPresent() else "n/a"}"
+            )
+            fail(
+                "no selection highlight appeared within ${timeoutMs}ms " +
+                    "(changedCells=$changedCells, mask bounds=null)"
+            )
+        }
         return mask
     }
 
@@ -441,6 +609,11 @@ class PdfSelectionGeometryTest {
         val expectBottom = rect.top +
             ((PAGE_H - baselineYpt + 0.25 * FONT_SIZE) / PAGE_H * rect.height).toFloat()
         val h = mask.bounds ?: throw AssertionError("highlight mask is empty")
+        println(
+            "PdfSelectionGeometry[highlight] mask bounds=$h expected " +
+                "left=$expectLeft right=$expectRight top=$expectTop " +
+                "bottom=$expectBottom (tolX=$tolX tolY=$tolY pageRect=$rect)"
+        )
         assertTrue(
             "highlight left ${h.left} vs expected $expectLeft (tol $tolX)",
             abs(h.left - expectLeft) <= tolX
@@ -479,15 +652,23 @@ class PdfSelectionGeometryTest {
         x0pt: Double,
         x1pt: Double
     ) {
-        repeat(4) {
+        var lastFailure: Throwable? = null
+        repeat(4) { attempt ->
             try {
                 val baseline = captureRoot()
-                longPressAt(pointFor(pressXpt, baselineYpt))
+                pressWord(pointFor(pressXpt, baselineYpt), word)
                 val mask = waitForHighlight(baseline, 4_000)
                 assertHighlightOnWord(mask, x0pt, x1pt, baselineYpt)
                 clearSelection()
                 return
             } catch (e: Throwable) {
+                lastFailure = e
+                println(
+                    "PdfSelectionGeometry[ensure] attempt $attempt for '$word' " +
+                        "failed: ${e.message}; toolbar(Copy) present=" +
+                        "${probeToolbarPresent()}; pageRect=" +
+                        "${runCatching { pageRect() }}"
+                )
                 clearSelection()
                 val p = pointFor(pressXpt, baselineYpt)
                 rootNode().performTouchInput {
@@ -500,7 +681,10 @@ class PdfSelectionGeometryTest {
                 composeRule.waitForIdle()
             }
         }
-        fail("could not bring the viewer to a verified 100% state for '$word'")
+        fail(
+            "could not bring the viewer to a verified 100% state for '$word': " +
+                "last failure: ${lastFailure?.message}"
+        )
     }
 
     /**
@@ -568,11 +752,24 @@ class PdfSelectionGeometryTest {
     /** Probe-press for a word around (cx, cy) at the current zoom:
      * press, and if a highlight appears return its mask. A probe
      * that selects the wrong thing is cleared by the caller. */
-    private fun probeHighlight(cx: Float, cy: Float): HighlightMask? {
+    private fun probeHighlight(cx: Float, cy: Float, word: String? = null): HighlightMask? {
         val baseline = captureRoot()
-        longPressAt(Offset(cx, cy))
+        // When the word is known, press its segment node if one sits
+        // near the probe point (the same proven drive as the 100%
+        // legs); otherwise — and for probes into possibly-empty
+        // space — the root-space press keeps its meaning.
+        val nearNode = word?.let { w ->
+            wordNodes(w).minByOrNull {
+                (it.bounds.center - Offset(cx, cy)).getDistance()
+            }?.takeIf { (it.bounds.center - Offset(cx, cy)).getDistance() <= 320f }
+        }
+        if (word != null && nearNode != null) {
+            pressWord(Offset(cx, cy), word)
+        } else {
+            longPressAt(Offset(cx, cy))
+        }
         return try {
-            waitForHighlight(baseline, 2_500)
+            waitForHighlight(baseline, 2_500, diagnose = false)
         } catch (e: Throwable) {
             null
         }
@@ -587,9 +784,9 @@ class PdfSelectionGeometryTest {
      * probes are cleared before the next try. Returns the accepted
      * highlight's bounds with the selection left LIVE on it.
      */
-    private fun probeWord(h1: Rect, cx: Float, cy: Float): Rect? {
+    private fun probeWord(h1: Rect, cx: Float, cy: Float, word: String): Rect? {
         for (dy in listOf(0f, 130f, -130f, 260f, -260f)) {
-            val b = probeHighlight(cx, cy + dy)?.bounds
+            val b = probeHighlight(cx, cy + dy, word)?.bounds
             if (b != null) {
                 val s = b.height / h1.height
                 val expectedWidth = h1.width * s
@@ -612,7 +809,7 @@ class PdfSelectionGeometryTest {
         // "SECOND": x [144, 216] on the baseline-640 line; press its
         // centre char (x=180pt, on the baseline).
         val baseline = captureRoot()
-        longPressAt(pointFor(180.0, 640.0))
+        pressWord(pointFor(180.0, 640.0), "SECOND")
         val mask = waitForHighlight(baseline)
         // (b) the highlight sits on the pressed word, and NOT on
         // its neighbour "BRAVO" (centre x=108pt, same line).
@@ -628,7 +825,7 @@ class PdfSelectionGeometryTest {
         openViewer(fixtureA())
         ensureAt100Percent("SECOND", 180.0, 640.0, 144.0, 216.0)
         val base1 = captureRoot()
-        longPressAt(pointFor(180.0, 640.0))
+        pressWord(pointFor(180.0, 640.0), "SECOND")
         val h1 = waitForHighlight(base1).bounds!!
         val c = h1.center
         println("PdfSelectionGeometry[250%] at 100%: highlight=$h1")
@@ -646,7 +843,7 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
         // The word's centre is the anchor, so it stays at c; probe
         // there first — the pressed word must be the selected one.
-        val h2 = probeWord(h1, c.x, c.y)
+        val h2 = probeWord(h1, c.x, c.y, "SECOND")
             ?: throw AssertionError("SECOND must be selectable at 2.5x around $c")
         println("PdfSelectionGeometry[250%] zoomed: highlight=$h2")
         val s = h2.height / h1.height
@@ -660,7 +857,7 @@ class PdfSelectionGeometryTest {
         openViewer(fixtureA())
         ensureAt100Percent("SECOND", 180.0, 640.0, 144.0, 216.0)
         val base1 = captureRoot()
-        longPressAt(pointFor(180.0, 640.0))
+        pressWord(pointFor(180.0, 640.0), "SECOND")
         val h1 = waitForHighlight(base1).bounds!!
         val c = h1.center
         println("PdfSelectionGeometry[175%] at 100%: highlight=$h1")
@@ -683,7 +880,7 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
         Thread.sleep(400)
         composeRule.waitForIdle()
-        val h2 = probeWord(h1, c.x, c.y)
+        val h2 = probeWord(h1, c.x, c.y, "SECOND")
             ?: throw AssertionError("SECOND must be selectable after the pinch around $c")
         println("PdfSelectionGeometry[175%] zoomed: highlight=$h2")
         val s = h2.height / h1.height
@@ -699,7 +896,7 @@ class PdfSelectionGeometryTest {
         // The SECOND "ECHO": x [120, 168], baseline 620; press its
         // centre (x=144pt).
         val baseline = captureRoot()
-        longPressAt(pointFor(144.0, 620.0))
+        pressWord(pointFor(144.0, 620.0), "ECHO")
         val mask = waitForHighlight(baseline)
         // (b) bounds prove the instance: they must sit on the
         // second ECHO's span, not the first's [72, 120] or the
@@ -723,7 +920,7 @@ class PdfSelectionGeometryTest {
         // 640): the selection must run from FIRST through SECOND,
         // and Copy must return the exact string, line join and all.
         val baseline = captureRoot()
-        longPressAt(pointFor(168.0, 700.0), dragTo = pointFor(180.0, 640.0))
+        pressWord(pointFor(168.0, 700.0), "FIRST", dragTo = pointFor(180.0, 640.0))
         val mask = waitForHighlight(baseline)
         assertTrue("a highlight must appear for the drag selection", mask.bounds != null)
         copyAndExpect("FIRST LINE\nBRAVO SECOND", "drag")
@@ -735,7 +932,7 @@ class PdfSelectionGeometryTest {
         openViewer(fixtureA())
         ensureAt100Percent("SECOND", 180.0, 640.0, 144.0, 216.0)
         val baseline = captureRoot()
-        longPressAt(pointFor(180.0, 640.0))
+        pressWord(pointFor(180.0, 640.0), "SECOND")
         waitForHighlight(baseline)
         assertTrue(
             "the text toolbar must offer Select all",
@@ -755,7 +952,7 @@ class PdfSelectionGeometryTest {
         openViewer(fixtureA())
         ensureAt100Percent("SECOND", 180.0, 640.0, 144.0, 216.0)
         val baseline = captureRoot()
-        longPressAt(pointFor(180.0, 640.0))
+        pressWord(pointFor(180.0, 640.0), "SECOND")
         val before = waitForHighlight(baseline).bounds!!
         // (c) drag the END handle: it hangs from the highlight's
         // bottom-right corner (the end anchor). Grab there (the
@@ -805,7 +1002,7 @@ class PdfSelectionGeometryTest {
         ensureAt100Percent("THIRD", 198.0, 580.0, 168.0, 228.0)
         // "THIRD" at 100%: x [168, 228], baseline 580.
         val base1 = captureRoot()
-        longPressAt(pointFor(198.0, 580.0))
+        pressWord(pointFor(198.0, 580.0), "THIRD")
         val h1 = waitForHighlight(base1).bounds!!
         val c = h1.center
         println("PdfSelectionGeometry[scroll] at 100%: highlight=$h1")
@@ -819,7 +1016,7 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
         Thread.sleep(600)
         composeRule.waitForIdle()
-        val h2 = probeWord(h1, c.x, c.y)
+        val h2 = probeWord(h1, c.x, c.y, "THIRD")
             ?: throw AssertionError("THIRD must be selectable at 2.5x around $c")
         println("PdfSelectionGeometry[scroll] zoomed: highlight=$h2")
         val s = h2.height / h1.height
@@ -850,7 +1047,7 @@ class PdfSelectionGeometryTest {
         var y = h2.center.y
         var probes = 0
         while (found == null && probes < 24) {
-            val m = probeHighlight(h2.center.x, y)
+            val m = probeHighlight(h2.center.x, y, "THIRD")
             val b = m?.bounds
             if (b != null && abs(b.left - h2.left) <= tolX &&
                 abs(b.width - h2.width) <= tolX
