@@ -153,11 +153,11 @@ private enum class UploadPickerSort {
     NAME, SIZE, MODIFIED, TYPE
 }
 
-private enum class UploadPickerFilter {
-    ALL, FILES, FOLDERS, IMAGES, VIDEOS, AUDIO, DOCUMENTS, ARCHIVES, OTHER
+internal enum class UploadPickerFilter {
+    ALL, FILES, FOLDERS, IMAGES, VIDEOS, AUDIO, DOCUMENTS, ARCHIVES, APKS, OTHER
 }
 
-private data class UploadPickerEntry(
+internal data class UploadPickerEntry(
     val file: File,
     val isDirectory: Boolean,
     val size: Long,
@@ -1211,7 +1211,7 @@ private fun canBrowseAllFiles(context: Context): Boolean =
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-private fun matchesUploadPickerFilter(
+internal fun matchesUploadPickerFilter(
     entry: UploadPickerEntry,
     filter: UploadPickerFilter
 ): Boolean {
@@ -1225,12 +1225,23 @@ private fun matchesUploadPickerFilter(
         UploadPickerFilter.AUDIO -> extension in setOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "aiff")
         UploadPickerFilter.DOCUMENTS -> extension in setOf("pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf", "odt", "csv", "epub")
         UploadPickerFilter.ARCHIVES -> extension in setOf("zip", "7z", "rar", "tar", "gz", "bz2", "xz", "iso")
+        // vc224 item 4: APKs get their own filter. The classification is
+        // the app's own (MimeTypes.isApk): a local file whose name ends
+        // in .apk. An .apk is a zip by container, but ARCHIVES above is
+        // an extension list that has never included it — the APK does
+        // not move into Archives; it stays in ALL and FILES as before.
+        UploadPickerFilter.APKS -> extension == "apk"
         UploadPickerFilter.OTHER -> !entry.isDirectory && extension !in setOf(
             "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "tif", "tiff", "avif", "svg",
             "mp4", "mkv", "mov", "avi", "webm", "m4v", "3gp", "mpeg", "mpg", "ts", "m2ts",
             "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "aiff",
             "pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "rtf", "odt", "csv", "epub",
-            "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "iso"
+            "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "iso",
+            // vc224 item 4: "apk" joins the named sets, so OTHER — the
+            // complement of every named type set — excludes it, exactly
+            // as it excludes every other named type. Deliberate, and
+            // pinned by UploadPickerFilterTest.
+            "apk"
         )
     }
 }
@@ -1273,6 +1284,7 @@ private fun filterLabel(filter: UploadPickerFilter): String = stringResource(
         UploadPickerFilter.AUDIO -> Res.string.picker_filter_audio
         UploadPickerFilter.DOCUMENTS -> Res.string.picker_filter_documents
         UploadPickerFilter.ARCHIVES -> Res.string.picker_filter_archives
+        UploadPickerFilter.APKS -> Res.string.picker_filter_apks
         UploadPickerFilter.OTHER -> Res.string.picker_filter_other
     }
 )
