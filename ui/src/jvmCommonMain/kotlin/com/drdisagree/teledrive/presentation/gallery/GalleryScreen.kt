@@ -2,6 +2,8 @@ package com.drdisagree.teledrive.presentation.gallery
 
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import com.drdisagree.teledrive.core.publish.PublishInteractionGate
 import com.drdisagree.teledrive.presentation.components.DesktopHorizontalScrollbar
 import kotlinx.coroutines.delay
@@ -14,6 +16,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarOutline
@@ -140,6 +143,8 @@ import com.drdisagree.teledrive.resources.common_back
 import com.drdisagree.teledrive.resources.common_clear_selection
 import com.drdisagree.teledrive.resources.common_create
 import com.drdisagree.teledrive.resources.common_confirm_trash_count_title
+import com.drdisagree.teledrive.resources.common_copy_link
+import com.drdisagree.teledrive.resources.common_link_copied
 import com.drdisagree.teledrive.resources.common_deselect_all
 import com.drdisagree.teledrive.resources.common_download
 import com.drdisagree.teledrive.resources.common_free_space
@@ -534,6 +539,10 @@ fun GalleryScreen(
         if (!selectionMode) showSelectionOverflow = false
     }
     val snackbarHostState = remember { SnackbarHostState() }
+    // vc224 item 5: Copy link plumbing (see SelectionCapabilities).
+    val clipboardManager = LocalClipboardManager.current
+    val copyLinkScope = rememberCoroutineScope()
+    val linkCopiedMessage = stringResource(Res.string.common_link_copied)
     val renameTarget by viewModel.renameTarget.collectAsStateWithLifecycle()
     val fileSharer = LocalFileSharer.current
     val shareChooserTitle = stringResource(Res.string.preview_share_chooser_title)
@@ -912,6 +921,21 @@ fun GalleryScreen(
                                         icon = Icons.Filled.Share
                                     ) { viewModel.shareSelected() }
                                 )
+                                // vc224 item 5: non-null only for exactly one
+                                // selected file with valid remote refs.
+                                state.capabilities.soleTelegramLink?.let { link ->
+                                    add(
+                                        MenuAction(
+                                            label = stringResource(Res.string.common_copy_link),
+                                            icon = Icons.Filled.Link
+                                        ) {
+                                            clipboardManager.setText(AnnotatedString(link))
+                                            copyLinkScope.launch {
+                                                snackbarHostState.showSnackbar(linkCopiedMessage)
+                                            }
+                                        }
+                                    )
+                                }
                                 add(
                                     MenuAction(
                                         label = stringResource(Res.string.files_copy),

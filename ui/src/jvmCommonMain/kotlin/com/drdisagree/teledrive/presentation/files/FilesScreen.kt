@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Search
@@ -101,6 +102,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -209,6 +212,8 @@ import com.drdisagree.teledrive.resources.common_back
 import com.drdisagree.teledrive.resources.common_cancel
 import com.drdisagree.teledrive.resources.common_clear_selection
 import com.drdisagree.teledrive.resources.common_confirm_trash_count_title
+import com.drdisagree.teledrive.resources.common_copy_link
+import com.drdisagree.teledrive.resources.common_link_copied
 import com.drdisagree.teledrive.resources.info_sync_remove_confirm_message
 import com.drdisagree.teledrive.resources.info_sync_remove_confirm_title
 import com.drdisagree.teledrive.resources.info_sync_remove_file
@@ -346,6 +351,11 @@ fun FilesScreen(
     var showEmptyItems by remember { mutableStateOf(false) }
     var selectingAllFromShortcut by remember { mutableStateOf(false) }
     var deleteAfterSelectAll by remember { mutableStateOf(false) }
+    // vc224 item 5: Copy link plumbing — the capabilities gate decides
+    // whether the action exists; these only perform it.
+    val clipboardManager = LocalClipboardManager.current
+    val selectionScope = rememberCoroutineScope()
+    val linkCopiedMessage = stringResource(Res.string.common_link_copied)
     val selectionActions = buildList {
         val editableNote = state.capabilities.canEditNote &&
             selectedCount == 1 &&
@@ -367,6 +377,22 @@ fun FilesScreen(
                     label = stringResource(Res.string.common_download),
                     icon = Icons.Filled.Download
                 ) { viewModel.downloadSelected() }
+            )
+        }
+        // vc224 item 5: soleTelegramLink is non-null only for exactly one
+        // selected file with valid remote refs (computed from files only),
+        // so a folder-only selection can never show this.
+        state.capabilities.soleTelegramLink?.let { link ->
+            add(
+                MenuAction(
+                    label = stringResource(Res.string.common_copy_link),
+                    icon = Icons.Filled.Link
+                ) {
+                    clipboardManager.setText(AnnotatedString(link))
+                    selectionScope.launch {
+                        snackbarHostState.showSnackbar(linkCopiedMessage)
+                    }
+                }
             )
         }
         if (selectedItemCount > 0) {
