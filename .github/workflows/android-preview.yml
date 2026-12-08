@@ -280,46 +280,47 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: |
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfRenderSmokeTest
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfiumEngineReproTest
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfEngineRowHostTest
+            overall=0
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfRenderSmokeTest || overall=1
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfiumEngineReproTest || overall=1
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfEngineRowHostTest || overall=1
             mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/pdf-engine-row" && adb pull /sdcard/Android/data/com.drdisagree.teledrive.preview2/files/pdf-engine-row "$GITHUB_WORKSPACE/smoke-evidence/pdf-engine-row/" || true
             cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/pdf-engine-row/results.xml" || true
             cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*PdfEngineRowHostTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/pdf-engine-row/" || true
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.AudioPlayerLayoutSmokeTest
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlPreviewRealFileArrivalTest,com.drdisagree.teledrive.presentation.preview.HtmlPreviewTeardownTest
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlPreviewArchiveInteractionTest
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlPreviewArchiveLargeHtmlTest
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.TextSelectionLinkTest
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlLinkCopyTest
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.LyricsRomanizerInstrumentedTest
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.AltPlayerStylesSmokeTest
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.Vc218VerifyTest
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.ArchiveAltPlayerRouteTest
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlLayoutAndLinkIdentityTest
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfEngineSwitchIntegrityTest
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.AudioPlayerLayoutSmokeTest || overall=1
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlPreviewRealFileArrivalTest,com.drdisagree.teledrive.presentation.preview.HtmlPreviewTeardownTest || overall=1
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlPreviewArchiveInteractionTest || overall=1
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlPreviewArchiveLargeHtmlTest || overall=1
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.TextSelectionLinkTest || overall=1
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlLinkCopyTest || overall=1
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.LyricsRomanizerInstrumentedTest || overall=1
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.AltPlayerStylesSmokeTest || overall=1
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.Vc218VerifyTest || overall=1
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.ArchiveAltPlayerRouteTest || overall=1
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.HtmlLayoutAndLinkIdentityTest || overall=1
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfEngineSwitchIntegrityTest || overall=1
             mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/pdf-switch-integrity" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/pdf-switch-integrity/results.xml" || true
             cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*PdfEngineSwitchIntegrityTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/pdf-switch-integrity/" || true
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfAutoSelectionTest
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfAutoSelectionTest || overall=1
             mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/pdf-auto-selection" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/pdf-auto-selection/results.xml" || true
             cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*PdfAutoSelectionTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/pdf-auto-selection/" || true
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfSelectionGeometryTest
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfSelectionGeometryTest || overall=1
             mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/pdf-selection-geometry" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/pdf-selection-geometry/results.xml" || true
             cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*PdfSelectionGeometryTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/pdf-selection-geometry/" || true
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.components.OfflineBadgeTest
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.components.OfflineBadgeTest || overall=1
             mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/offline-badge" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/offline-badge/results.xml" || true
             cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*OfflineBadgeTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/offline-badge/" || true
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.components.FolderBadgeTest
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.components.FolderBadgeTest || overall=1
             mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/folder-badge" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/folder-badge/results.xml" || true
             cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*FolderBadgeTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/folder-badge/" || true
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.data.local.FolderDownloadCountsInstrumentedTest
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.data.local.FolderDownloadCountsInstrumentedTest || overall=1
             mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/folder-counts" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/folder-counts/results.xml" || true
             cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*FolderDownloadCountsInstrumentedTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/folder-counts/" || true
-            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PagerHeaderLayoutTest
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PagerHeaderLayoutTest || overall=1
             mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/pager-header" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/pager-header/results.xml" || true
             cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*PagerHeaderLayoutTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/pager-header/" || true
-
-      - name: Upload smoke evidence
+            exit $overall
+- name: Upload smoke evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
