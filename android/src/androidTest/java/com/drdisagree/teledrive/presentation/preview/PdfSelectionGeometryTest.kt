@@ -14,7 +14,9 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.onAllRoots
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -229,7 +231,7 @@ class PdfSelectionGeometryTest {
     }
 
     private fun longPressAt(point: Offset, dragTo: Offset? = null) {
-        composeRule.onRoot().performTouchInput {
+        rootNode().performTouchInput {
             down(point)
             advanceEventTime(700)
             if (dragTo != null) {
@@ -243,12 +245,21 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
     }
 
+    /** The activity's semantics root. The native selection layer
+     * draws its handles in popup windows, and each popup is its own
+     * root — so onRoot() is ambiguous whenever a selection is live
+     * (three roots: activity + two handle popups). The activity root
+     * is the first root; every gesture/capture in this suite funnels
+     * through here. */
+    private fun rootNode(): SemanticsNodeInteraction =
+        composeRule.onAllRoots().onFirst()
+
     /** Dismiss the live selection with a plain tap on an empty
      * corner (the SelectionContainer dismisses on an outside tap
      * natively). Done before zoom gestures so the double-tap starts
      * from a clean state. */
     private fun clearSelection() {
-        composeRule.onRoot().performTouchInput {
+        rootNode().performTouchInput {
             down(Offset(36f, 36f)); up()
         }
         composeRule.waitForIdle()
@@ -318,7 +329,7 @@ class PdfSelectionGeometryTest {
     // ---------------------------------------------------------------
 
     private fun captureRoot(): Bitmap =
-        composeRule.onRoot().captureToImage().asAndroidBitmap()
+        rootNode().captureToImage().asAndroidBitmap()
 
     private class HighlightMask(val bounds: Rect?, val cells: BooleanArray, val cellW: Int, val cellH: Int)
 
@@ -479,7 +490,7 @@ class PdfSelectionGeometryTest {
             } catch (e: Throwable) {
                 clearSelection()
                 val p = pointFor(pressXpt, baselineYpt)
-                composeRule.onRoot().performTouchInput {
+                rootNode().performTouchInput {
                     down(p); up()
                     advanceEventTime(50)
                     down(p); up()
@@ -515,7 +526,7 @@ class PdfSelectionGeometryTest {
     ) {
         val s = h2.height / h1.height
         assertTrue("achieved zoom $s must be in [$sMin, $sMax]", s in sMin..sMax)
-        val root = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val root = rootNode().fetchSemanticsNode().boundsInRoot
         fun anchor(edge1: Float, edge2: Float) = (edge2 - s * edge1) / (1f - s)
         val anchorsX = mutableListOf<Float>()
         val anchorsY = mutableListOf<Float>()
@@ -625,7 +636,7 @@ class PdfSelectionGeometryTest {
         // Double-tap ON the word: the viewer zooms to 2.5x anchored
         // on the tap point (the cycle is 1 -> 2.5 -> 6 -> 1, and
         // the prelude verified the 1x start).
-        composeRule.onRoot().performTouchInput {
+        rootNode().performTouchInput {
             down(c); up()
             advanceEventTime(50)
             down(c); up()
@@ -658,7 +669,7 @@ class PdfSelectionGeometryTest {
         // to 180px apart in small steps (nominal 1.8x; touch slop
         // eats some, so the achieved scale is measured from the
         // highlight itself).
-        composeRule.onRoot().performTouchInput {
+        rootNode().performTouchInput {
             down(0, c - Offset(50f, 0f))
             down(1, c + Offset(50f, 0f))
             advanceEventTime(40)
@@ -754,7 +765,7 @@ class PdfSelectionGeometryTest {
         // "SECOND WO".
         val grab = Offset(before.right, before.bottom + 2f)
         val target = pointFor(249.0, 640.0)
-        composeRule.onRoot().performTouchInput {
+        rootNode().performTouchInput {
             down(grab)
             advanceEventTime(60)
             moveTo(Offset((grab.x + target.x) / 2f, target.y))
@@ -800,7 +811,7 @@ class PdfSelectionGeometryTest {
         println("PdfSelectionGeometry[scroll] at 100%: highlight=$h1")
         clearSelection()
         // Double-tap zoom (2.5x) anchored on the word's centre.
-        composeRule.onRoot().performTouchInput {
+        rootNode().performTouchInput {
             down(c); up()
             advanceEventTime(50)
             down(c); up()
@@ -816,9 +827,9 @@ class PdfSelectionGeometryTest {
         clearSelection()
         // Scroll: a reader's upward drag in small steps (content
         // follows the finger; slow enough not to fling far).
-        val root = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val root = rootNode().fetchSemanticsNode().boundsInRoot
         val start = Offset(root.center.x, root.center.y)
-        composeRule.onRoot().performTouchInput {
+        rootNode().performTouchInput {
             down(start)
             for (i in 1..6) {
                 moveTo(start - Offset(0f, i * 40f))
