@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.FlipCameraAndroid
 import androidx.compose.material.icons.filled.Rotate90DegreesCcw
@@ -46,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import coil3.request.ImageRequest
 import com.drdisagree.teledrive.presentation.components.EmptyState
 import com.drdisagree.teledrive.resources.Res
+import com.drdisagree.teledrive.resources.common_download
 import com.drdisagree.teledrive.resources.preview_image_undecodable
 import com.drdisagree.teledrive.resources.preview_mirror_horizontally
 import com.drdisagree.teledrive.resources.preview_mirror_vertically
@@ -111,7 +113,14 @@ fun ZoomableImage(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     controlsVisible: Boolean = true,
-    onTap: () -> Unit = {}
+    onTap: () -> Unit = {},
+    // vc225 ITEM 2: the viewer's Download action, moved out of the
+    // pager top bar into this bottom control bar (it rides the same
+    // controlsVisible state, so tap-to-hide hides it with the rest
+    // of the set). Null where the host has no download action (the
+    // local-file route) — no button is invented there.
+    onDownload: (() -> Unit)? = null,
+    downloadEnabled: Boolean = true
 ) {
     var undecodable by remember(model) { mutableStateOf(false) }
     if (undecodable) {
@@ -262,6 +271,17 @@ fun ZoomableImage(
                             MaterialTheme.colorScheme.onSurface
                         }
                     )
+                }
+                // vc225 ITEM 2: Download, last in the bottom set —
+                // the same action the pager header used to carry
+                // (the host's onDownload, unchanged path).
+                if (onDownload != null) {
+                    IconButton(onClick = onDownload, enabled = downloadEnabled) {
+                        Icon(
+                            imageVector = Icons.Filled.Download,
+                            contentDescription = stringResource(Res.string.common_download)
+                        )
+                    }
                 }
             }
         }

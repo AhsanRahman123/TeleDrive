@@ -962,7 +962,17 @@ internal fun PreviewPagerTopBar(
             // local copy already exists: enqueueDownload then queues
             // a fresh download of the remote copy (deduplicated
             // against an unfinished transfer for the same file).
-            if (showsViewerDownloadButton(currentFile.category)) {
+            // vc225 ITEM 2: for IMAGE files this header button is
+            // GONE — the action moved into the image viewer's bottom
+            // control bar (ZoomableImage's zoom/rotate/mirror set,
+            // wired in PreviewPage below, same onDownload path).
+            // VIDEO keeps its header button: a video page has no
+            // such bottom bar (its surface is the media player), and
+            // no bar is invented for it. Header for images is now
+            // back + title/count + 3-dot only.
+            if (showsViewerDownloadButton(currentFile.category) &&
+                currentFile.category == FileCategory.VIDEO
+            ) {
                 IconButton(onClick = onDownload) {
                     Icon(
                         Icons.Filled.Download,
@@ -1314,7 +1324,15 @@ private fun PreviewPage(
                     }
                 ),
             controlsVisible = chromeVisible,
-            onTap = onToggleChrome
+            onTap = onToggleChrome,
+            // vc225 ITEM 2: Download in the bottom control bar —
+            // the same onDownload (viewModel.download →
+            // enqueueDownload) the header button used to fire.
+            onDownload = if (showsViewerDownloadButton(file.category)) {
+                onDownload
+            } else {
+                null
+            }
         )
 
         is PreviewContent.LocalMedia,
@@ -1799,7 +1817,13 @@ internal fun ArchiveEntryPreviewOverlay(
                         onTap = {
                             overlayControlsVisible =
                                 toggledControlsVisible(overlayControlsVisible)
-                        }
+                        },
+                        // vc225 ITEM 2: this host shares the same
+                        // bottom control bar, so its Download moves
+                        // here too (out of the overlay header below),
+                        // keeping the header's !downloadBusy gating.
+                        onDownload = onDownload,
+                        downloadEnabled = !downloadBusy
                     )
 
                     is ArchiveEntryPreview.Audio -> {
@@ -2278,11 +2302,19 @@ internal fun ArchiveEntryPreviewOverlay(
                         )
                     }
                 }
-                IconButton(onClick = onDownload, enabled = !downloadBusy) {
-                    Icon(
-                        Icons.Filled.Download,
-                        contentDescription = stringResource(Res.string.common_download)
-                    )
+                // vc225 ITEM 2: for IMAGE entries the overlay
+                // header's Download icon is removed — the action now
+                // sits in ZoomableImage's bottom control bar (same
+                // onDownload, same !downloadBusy gating). Non-image
+                // entries have no such bar, so their header button
+                // stays exactly as before.
+                if (preview !is ArchiveEntryPreview.Image) {
+                    IconButton(onClick = onDownload, enabled = !downloadBusy) {
+                        Icon(
+                            Icons.Filled.Download,
+                            contentDescription = stringResource(Res.string.common_download)
+                        )
+                    }
                 }
                 IconButton(onClick = onInfo) {
                     Icon(

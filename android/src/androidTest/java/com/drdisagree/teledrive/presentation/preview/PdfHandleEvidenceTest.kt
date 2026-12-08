@@ -1,0 +1,702 @@
+package com.drdisagree.teledrive.presentation.preview
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodes
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.font.FontFamily
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import com.drdisagree.teledrive.domain.model.PdfEngine
+import com.drdisagree.teledrive.domain.repository.SettingsRepository
+import com.drdisagree.teledrive.presentation.ProvideAppTextToolbar
+import java.io.File
+import kotlin.math.abs
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.koin.core.context.GlobalContext
+
+/**
+ * vc225 ITEM 1 — HANDLE EVIDENCE (report 159's hard gate, part (a)
+ * and the TXT half of part (b)).
+ *
+ * The geometry suite proves selection maths; this class proves the
+ * HANDLES themselves, in the real viewer, against the TXT viewer
+ * in the same build and emulator:
+ *
+ *  - With a selection live at 100%, after scrolling, at ~175% and
+ *    at ~250%, the two handle popup windows (enumerated through
+ *    UiAutomation, the geometry suite's round-7 method) are
+ *    MEASURED: window size, and centre offset from the true
+ *    selection end anchors (highlight left/bottom = start anchor,
+ *    right/bottom = end anchor).
+ *  - Assertions: handle size is the platform size at 100% and does
+ *    NOT change with zoom (within 6 px); the centre-to-anchor
+ *    offset does NOT change with zoom or scroll (within 16 px) —
+ *    i.e. the handles stay glued; and a handle centre never sits
+ *    over the viewer's top chrome / outside the page's screen
+ *    span while its anchor is mid-page (the vc224 phone symptom).
+ *  - The SAME measurement runs on the TXT viewer's handles, and
+ *    the PDF numbers must match the TXT numbers (size within 6 px,
+ *    anchor offsets within 20 px).
+ *  - The TXT cross-line drag is run in plain screen coordinates
+ *    and its clipboard printed as TXT_TRUTH: the platform truth
+ *    about drag-release landing in this host, cited by the
+ *    geometry suite's drag assertions.
+ *  - Screenshots of every stage are saved (UiDevice) into the
+ *    app's external cache dir /vc225-evidence — the workflow pulls
+ *    them into the run's evidence artifact.
+ */
+@RunWith(AndroidJUnit4::class)
+class PdfHandleEvidenceTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    private companion object {
+        const val PAGE_W = 612.0
+        const val PAGE_H = 792.0
+        const val FONT_SIZE = 20.0
+    }
+
+    // ---------------- fixture (same generator as the geometry suite)
+
+    private data class Line(val text: String, val x: Double, val baselineY: Double)
+
+    private fun buildPdf(linesInStreamOrder: List<Line>): ByteArray {
+        val content = StringBuilder()
+        for (line in linesInStreamOrder) {
+            val escaped = line.text
+                .replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+            content.append(
+                "BT /F1 $FONT_SIZE Tf 1 0 0 1 ${line.x} ${line.baselineY} " +
+                    "Tm ($escaped) Tj ET\n"
+            )
+        }
+        val objects = listOf(
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $PAGE_W $PAGE_H] " +
+                "/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier " +
+                "/Encoding /WinAnsiEncoding >>",
+            "<< /Length ${content.length} >>\nstream\n$content\nendstream"
+        )
+        val out = StringBuilder("%PDF-1.4\n")
+        val offsets = ArrayList<Int>()
+        objects.forEachIndexed { i, body ->
+            offsets += out.length
+            out.append("${i + 1} 0 obj\n$body\nendobj\n")
+        }
+        val xrefPos = out.length
+        out.append("xref\n0 ${objects.size + 1}\n")
+        out.append("0000000000 65535 f \n")
+        for (offset in offsets) {
+            out.append(String.format("%010d 00000 n \n", offset))
+        }
+        out.append(
+            "trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\n" +
+                "startxref\n$xrefPos\n%%EOF"
+        )
+        return out.toString().toByteArray(Charsets.US_ASCII)
+    }
+
+    private fun fixtureA(): File {
+        val line1 = Line("ALPHA FIRST LINE", 72.0, 700.0)
+        val line2 = Line("BRAVO SECOND WORD", 72.0, 640.0)
+        val line3 = Line("CHARLIE THIRD PART", 72.0, 580.0)
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dst = File(context.cacheDir, "vc225-evidence-a.pdf")
+        dst.writeBytes(buildPdf(listOf(line3, line1, line2)))
+        assertTrue("fixture must be non-empty", dst.length() > 0)
+        return dst
+    }
+
+    // ---------------- driving helpers
+
+    private fun rootNode() = composeRule.onAllNodes(isRoot()).onFirst()
+
+    private fun captureRoot(): Bitmap =
+        rootNode().captureToImage().asAndroidBitmap()
+
+    private fun pageRect(): Rect {
+        val layer = composeRule.onAllNodesWithContentDescription("pdf-page-layer")
+            .fetchSemanticsNodes()
+        assertTrue("pdf-page-layer node must exist", layer.isNotEmpty())
+        return layer.first().boundsInRoot
+    }
+
+    private fun lineNode(word: String, near: Offset): Pair<Rect, IntSize2>? {
+        val collection = composeRule.onAllNodesWithText(word, substring = true)
+        val nodes = collection.fetchSemanticsNodes()
+        var best: Pair<Rect, IntSize2>? = null
+        var bestDist = Float.MAX_VALUE
+        nodes.forEachIndexed { i, node ->
+            val texts = node.config[SemanticsProperties.Text].map { it.text }
+            val line = texts.firstOrNull { t -> !t.contains('\n') && t.contains(word) }
+                ?: return@forEachIndexed
+            val b = node.boundsInRoot
+            val dx = when {
+                near.x < b.left -> b.left - near.x
+                near.x > b.right -> near.x - b.right
+                else -> 0f
+            }
+            val dy = when {
+                near.y < b.top -> b.top - near.y
+                near.y > b.bottom -> near.y - b.bottom
+                else -> 0f
+            }
+            val d = Offset(dx, dy).getDistance()
+            if (d < bestDist) {
+                bestDist = d
+                best = b to IntSize2(node.size.width, node.size.height, i, line)
+            }
+        }
+        return best
+    }
+
+    private data class IntSize2(val w: Int, val h: Int, val index: Int, val text: String)
+
+    /** Node-targeted long-press on [word] (the geometry suite's
+     * proven press): the touch is derived from the line node's own
+     * bounds + the word's char fraction in the line text. */
+    private fun pressWord(word: String, near: Offset): Boolean {
+        val found = lineNode(word, near) ?: return false
+        val (bounds, info) = found
+        val idx = info.text.indexOf(word)
+        if (idx < 0) return false
+        val frac = ((idx + word.length / 2.0) / info.text.length).toFloat()
+        val collection = composeRule.onAllNodesWithText(word, substring = true)
+        collection[info.index].performTouchInput {
+            longClick(
+                Offset(
+                    frac * info.w.toFloat(),
+                    info.h / 2f
+                )
+            )
+        }
+        composeRule.waitForIdle()
+        println(
+            "PdfHandleEvidence[press] word='$word' line='${info.text}' " +
+                "bounds=$bounds frac=$frac"
+        )
+        return true
+    }
+
+    private fun highlightBounds(baseline: Bitmap, timeoutMs: Long = 12_000): Rect? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var bounds = maskBounds(baseline, captureRoot())
+        while (bounds == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(250)
+            composeRule.waitForIdle()
+            bounds = maskBounds(baseline, captureRoot())
+        }
+        return bounds
+    }
+
+    /** Half-resolution diff mask bounds (geometry suite's model,
+     * threshold 30). */
+    private fun maskBounds(before: Bitmap, after: Bitmap): Rect? {
+        val w = minOf(before.width, after.width)
+        val h = minOf(before.height, after.height)
+        val a = IntArray(w * h)
+        val b = IntArray(w * h)
+        before.getPixels(a, 0, w, 0, 0, w, h)
+        after.getPixels(b, 0, w, 0, 0, w, h)
+        var left = Int.MAX_VALUE
+        var top = Int.MAX_VALUE
+        var right = Int.MIN_VALUE
+        var bottom = Int.MIN_VALUE
+        var y = 0
+        while (y + 1 < h) {
+            var x = 0
+            while (x + 1 < w) {
+                var changed = 0
+                for (dy in 0..1) {
+                    for (dx in 0..1) {
+                        val pa = a[(y + dy) * w + (x + dx)]
+                        val pb = b[(y + dy) * w + (x + dx)]
+                        val d = abs(Color.red(pa) - Color.red(pb)) +
+                            abs(Color.green(pa) - Color.green(pb)) +
+                            abs(Color.blue(pa) - Color.blue(pb))
+                        if (d > 30) changed++
+                    }
+                }
+                if (changed >= 2) {
+                    if (x < left) left = x
+                    if (y < top) top = y
+                    if (x + 2 > right) right = x + 2
+                    if (y + 2 > bottom) bottom = y + 2
+                }
+                x += 2
+            }
+            y += 2
+        }
+        if (right == Int.MIN_VALUE) return null
+        return Rect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+    }
+
+    private fun clearSelection() {
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val root = rootNode().fetchSemanticsNode().boundsInRoot
+        rootNode().performTouchInput {
+            down(Offset(48f, root.height - 48f)); up()
+        }
+        composeRule.waitForIdle()
+        device.wait(Until.gone(By.text("Copy")), 1_500)
+        Thread.sleep(200)
+        composeRule.waitForIdle()
+    }
+
+    private fun pinchAbout(centre: Offset, halfFrom: Float, halfTo: Float, steps: Int = 5) {
+        val step = (halfTo - halfFrom) / steps
+        rootNode().performTouchInput {
+            down(0, centre - Offset(halfFrom, 0f))
+            down(1, centre + Offset(halfFrom, 0f))
+            advanceEventTime(40)
+            for (i in 1..steps) {
+                moveBy(0, Offset(-step, 0f))
+                moveBy(1, Offset(step, 0f))
+                advanceEventTime(30)
+            }
+            up(0); up(1)
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(500)
+        composeRule.waitForIdle()
+    }
+
+    // ---------------- handle measurement
+
+    private class HandleMeasure(
+        val tag: String,
+        val startSize: android.graphics.Rect,
+        val endSize: android.graphics.Rect,
+        val startDelta: Offset,
+        val endDelta: Offset,
+        val highlight: Rect
+    ) {
+        override fun toString(): String =
+            "tag=$tag startHandle=${startSize.width()}x${startSize.height()} " +
+                "endHandle=${endSize.width()}x${endSize.height()} " +
+                "startDelta=$startDelta endDelta=$endDelta highlight=$highlight"
+    }
+
+    private fun smallPopups(tag: String): List<android.graphics.Rect> {
+        val ua = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val out = mutableListOf<android.graphics.Rect>()
+        runCatching {
+            (ua.windows ?: emptyList()).forEach { w ->
+                val b = android.graphics.Rect()
+                w.getBoundsInScreen(b)
+                println(
+                    "PdfHandleEvidence[$tag] window id=${runCatching { w.id }.getOrDefault(-1)} " +
+                        "type=${runCatching { w.type }.getOrDefault(-1)} bounds=$b " +
+                        "(${b.width()}x${b.height()})"
+                )
+                if (b.width() in 30..140 && b.height() in 30..140) out += b
+            }
+        }.onFailure {
+            println("PdfHandleEvidence[$tag] windows enumeration FAILED: ${it.message}")
+        }
+        return out
+    }
+
+    /** Measure both handles against the highlight anchors. */
+    private fun measureHandles(tag: String, highlight: Rect): HandleMeasure {
+        val popups = smallPopups(tag)
+        assertTrue(
+            "[$tag] two handle popup windows must be measurable (found ${popups.size})",
+            popups.size >= 2
+        )
+        val startAnchor = Offset(highlight.left, highlight.bottom)
+        val endAnchor = Offset(highlight.right, highlight.bottom)
+        fun centre(r: android.graphics.Rect) =
+            Offset(r.exactCenterX(), r.exactCenterY())
+        val start = popups.minByOrNull {
+            (centre(it) - startAnchor).getDistance()
+        }!!
+        val end = popups.minByOrNull {
+            (centre(it) - endAnchor).getDistance()
+        }!!
+        assertTrue("[$tag] start and end handles must be distinct windows", start !== end)
+        val m = HandleMeasure(
+            tag = tag,
+            startSize = start,
+            endSize = end,
+            startDelta = centre(start) - startAnchor,
+            endDelta = centre(end) - endAnchor,
+            highlight = highlight
+        )
+        println("PdfHandleEvidence[measure] $m")
+        return m
+    }
+
+    private fun assertGlued(base: HandleMeasure, m: HandleMeasure) {
+        // Size: platform-constant across zoom/scroll (±6 px).
+        assertTrue(
+            "[${m.tag}] start handle size ${m.startSize.width()}x${m.startSize.height()} " +
+                "must match the 100% size ${base.startSize.width()}x${base.startSize.height()} (±6px)",
+            abs(m.startSize.width() - base.startSize.width()) <= 6 &&
+                abs(m.startSize.height() - base.startSize.height()) <= 6
+        )
+        assertTrue(
+            "[${m.tag}] end handle size ${m.endSize.width()}x${m.endSize.height()} " +
+                "must match the 100% size ${base.endSize.width()}x${base.endSize.height()} (±6px)",
+            abs(m.endSize.width() - base.endSize.width()) <= 6 &&
+                abs(m.endSize.height() - base.endSize.height()) <= 6
+        )
+        // Anchor offset: glued — the centre's offset from the true
+        // selection end must not move with zoom/scroll (±16 px).
+        assertTrue(
+            "[${m.tag}] start handle anchor offset ${m.startDelta} drifted from " +
+                "the 100% offset ${base.startDelta} (>16px) — handle detached",
+            abs(m.startDelta.x - base.startDelta.x) <= 16f &&
+                abs(m.startDelta.y - base.startDelta.y) <= 16f
+        )
+        assertTrue(
+            "[${m.tag}] end handle anchor offset ${m.endDelta} drifted from " +
+                "the 100% offset ${base.endDelta} (>16px) — handle detached",
+            abs(m.endDelta.x - base.endDelta.x) <= 16f &&
+                abs(m.endDelta.y - base.endDelta.y) <= 16f
+        )
+        // Never floating over the top chrome while the anchor is
+        // mid-page: the centre must stay within 140 px of its anchor.
+        assertTrue(
+            "[${m.tag}] start handle centre must stay within 140px of its anchor",
+            m.startDelta.getDistance() <= 140f
+        )
+        assertTrue(
+            "[${m.tag}] end handle centre must stay within 140px of its anchor",
+            m.endDelta.getDistance() <= 140f
+        )
+    }
+
+    private fun screenshot(name: String) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = File(context.externalCacheDir, "vc225-evidence")
+        dir.mkdirs()
+        val file = File(dir, name)
+        val ok = runCatching {
+            UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+                .takeScreenshot(file)
+        }.getOrDefault(false)
+        println("PdfHandleEvidence[screenshot] $name ok=$ok path=${file.absolutePath}")
+    }
+
+    private fun setEngine(engine: PdfEngine) {
+        val repo = GlobalContext.get().get<SettingsRepository>()
+        runBlocking {
+            repo.update { it.copy(pdfEngine = engine) }
+            withTimeout(15_000) { repo.preferences.first { it.pdfEngine == engine } }
+        }
+    }
+
+    private fun openPdf() {
+        setEngine(PdfEngine.PDFIUM)
+        val fixture = fixtureA()
+        composeRule.setContent {
+            ProvideAppTextToolbar {
+                MaterialTheme {
+                    PdfPreview(path = fixture.absolutePath)
+                }
+            }
+        }
+        try {
+            composeRule.waitUntil(timeoutMillis = 60_000) {
+                composeRule.onAllNodesWithText("ALPHA", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (e: Throwable) {
+            fail("PDF text layer never composed: ${e.message}")
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(1_500)
+        composeRule.waitForIdle()
+    }
+
+    private fun pressSecondPdf(tag: String): Rect {
+        val rect = pageRect()
+        val near = Offset(
+            rect.left + (180.0 / PAGE_W * rect.width).toFloat(),
+            rect.top + ((PAGE_H - 640.0) / PAGE_H * rect.height).toFloat()
+        )
+        val baseline = captureRoot()
+        assertTrue("[$tag] SECOND line node must be pressable", pressWord("SECOND", near))
+        val hl = highlightBounds(baseline)
+        assertTrue("[$tag] a highlight must appear for SECOND", hl != null)
+        println("PdfHandleEvidence[$tag] highlight=$hl pageRect=${runCatching { pageRect() }}")
+        return hl!!
+    }
+
+    // ---------------- the evidence test
+
+    @Test(timeout = 600_000)
+    fun pdfHandles_matchTxtHandles_atAllZoomsAndAfterScroll() {
+        // ---------- PDF, 100%
+        openPdf()
+        val h100 = pressSecondPdf("pdf-100")
+        val m100 = measureHandles("pdf-100", h100)
+        screenshot("pdf-handles-100.png")
+        // Platform size sanity: the teardrop popup is a small
+        // constant-size window (66x66 on this host in vc224).
+        assertTrue(
+            "[pdf-100] handle size ${m100.endSize.width()}x${m100.endSize.height()} " +
+                "must be the platform teardrop size (40..110px)",
+            m100.endSize.width() in 40..110 && m100.endSize.height() in 40..110
+        )
+        clearSelection()
+
+        // ---------- PDF, after scroll (still 100%)
+        val root = rootNode().fetchSemanticsNode().boundsInRoot
+        val sc = Offset(root.center.x, root.center.y)
+        rootNode().performTouchInput {
+            down(sc)
+            for (i in 1..6) {
+                moveTo(sc - Offset(0f, i * 33f))
+                advanceEventTime(40)
+            }
+            up()
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(800)
+        composeRule.waitForIdle()
+        val hScroll = pressSecondPdf("pdf-scroll")
+        val mScroll = measureHandles("pdf-scroll", hScroll)
+        screenshot("pdf-handles-scroll.png")
+        assertGlued(m100, mScroll)
+        clearSelection()
+
+        // ---------- PDF, ~175%
+        val node175 = lineNode("SECOND", hScroll.center)
+        val c175 = node175?.first?.center ?: hScroll.center
+        pinchAbout(c175, 50f, 90f)
+        val h175 = pressSecondPdf("pdf-175")
+        val s175 = h175.height / h100.height
+        println("PdfHandleEvidence[pdf-175] achieved zoom from highlight heights: $s175")
+        assertTrue("[pdf-175] achieved zoom $s175 must be ~1.75x", s175 in 1.35f..2.2f)
+        val m175 = measureHandles("pdf-175", h175)
+        screenshot("pdf-handles-175.png")
+        assertGlued(m100, m175)
+        clearSelection()
+
+        // ---------- PDF, ~250%
+        val node250 = lineNode("SECOND", h175.center)
+        val c250 = node250?.first?.center ?: h175.center
+        pinchAbout(c250, 50f, 72f)
+        val h250 = pressSecondPdf("pdf-250")
+        val s250 = h250.height / h100.height
+        println("PdfHandleEvidence[pdf-250] achieved zoom from highlight heights: $s250")
+        assertTrue("[pdf-250] achieved zoom $s250 must be ~2.5x", s250 in 2.05f..3.4f)
+        val m250 = measureHandles("pdf-250", h250)
+        screenshot("pdf-handles-250.png")
+        assertGlued(m100, m250)
+        clearSelection()
+
+        // ---------- TXT viewer, same build/emulator
+        val txt = measureTxtHandles()
+        screenshot("txt-handles-100.png")
+        println(
+            "PdfHandleEvidence[compare] PDF-100 end size=" +
+                "${m100.endSize.width()}x${m100.endSize.height()} endDelta=${m100.endDelta}; " +
+                "TXT end size=${txt.endSize.width()}x${txt.endSize.height()} " +
+                "endDelta=${txt.endDelta}; PDF startDelta=${m100.startDelta} " +
+                "TXT startDelta=${txt.startDelta}"
+        )
+        assertTrue(
+            "PDF handle size must match the TXT viewer's (PDF " +
+                "${m100.endSize.width()}x${m100.endSize.height()} vs TXT " +
+                "${txt.endSize.width()}x${txt.endSize.height()}, ±6px)",
+            abs(m100.endSize.width() - txt.endSize.width()) <= 6 &&
+                abs(m100.endSize.height() - txt.endSize.height()) <= 6
+        )
+        assertTrue(
+            "PDF end-handle anchor offset ${m100.endDelta} must match the TXT " +
+                "viewer's ${txt.endDelta} (±20px)",
+            abs(m100.endDelta.x - txt.endDelta.x) <= 20f &&
+                abs(m100.endDelta.y - txt.endDelta.y) <= 20f
+        )
+        assertTrue(
+            "PDF start-handle anchor offset ${m100.startDelta} must match the TXT " +
+                "viewer's ${txt.startDelta} (±20px)",
+            abs(m100.startDelta.x - txt.startDelta.x) <= 20f &&
+                abs(m100.startDelta.y - txt.startDelta.y) <= 20f
+        )
+        println("PdfHandleEvidence DONE: PDF handles match TXT at 100/scroll/175/250")
+    }
+
+    /** The TXT reference: the app's own small-text selection shape
+     * (SelectionContainer over plain Text lines, monospace) — the
+     * same mechanism PreviewScreen's TXT route uses. */
+    private fun measureTxtHandles(): HandleMeasure {
+        composeRule.setContent {
+            ProvideAppTextToolbar {
+                MaterialTheme {
+                    SelectionContainer {
+                        Column {
+                            Text(
+                                "ALPHA FIRST LINE",
+                                style = MaterialTheme.typography.bodyLarge
+                                    .copy(fontFamily = FontFamily.Monospace)
+                            )
+                            Text(
+                                "BRAVO SECOND WORD",
+                                style = MaterialTheme.typography.bodyLarge
+                                    .copy(fontFamily = FontFamily.Monospace)
+                            )
+                            Text(
+                                "CHARLIE THIRD PART",
+                                style = MaterialTheme.typography.bodyLarge
+                                    .copy(fontFamily = FontFamily.Monospace)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val baseline = captureRoot()
+        val near = Offset(300f, 200f)
+        assertTrue("[txt] SECOND must be pressable", pressWord("SECOND", near))
+        val hl = highlightBounds(baseline)
+        assertTrue("[txt] a highlight must appear for SECOND", hl != null)
+        val m = measureHandles("txt-100", hl!!)
+        println("PdfHandleEvidence[txt] highlight=$hl measure=$m")
+        return m
+    }
+
+    /**
+     * The TXT cross-line drag in plain screen coordinates — the
+     * platform-truth leg for drag-release landing. Long-press FIRST
+     * on line 1, drag in the same gesture to a point INSIDE the
+     * final 'D' of SECOND on line 2 (char fraction from the line
+     * node's own bounds), release, Copy, and PRINT the clipboard.
+     * The clipboard must be one of the two honest outcomes — the
+     * exact mid-word landing 'FIRST LINE\nBRAVO SECOND' or the
+     * word-end landing 'FIRST LINE\nBRAVO SECOND WORD' — and which
+     * one it is is the TXT_TRUTH this round cites. (No third
+     * outcome is acceptable: anything else is a broken drag.)
+     */
+    @Test(timeout = 300_000)
+    fun txtCrossLineDrag_platformTruth() {
+        composeRule.setContent {
+            ProvideAppTextToolbar {
+                MaterialTheme {
+                    SelectionContainer {
+                        Column {
+                            Text(
+                                "ALPHA FIRST LINE",
+                                style = MaterialTheme.typography.bodyLarge
+                                    .copy(fontFamily = FontFamily.Monospace)
+                            )
+                            Text(
+                                "BRAVO SECOND WORD",
+                                style = MaterialTheme.typography.bodyLarge
+                                    .copy(fontFamily = FontFamily.Monospace)
+                            )
+                            Text(
+                                "CHARLIE THIRD PART",
+                                style = MaterialTheme.typography.bodyLarge
+                                    .copy(fontFamily = FontFamily.Monospace)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        clearClipboard()
+        val line1 = lineNode("FIRST", Offset(200f, 100f))
+        val line2 = lineNode("SECOND", Offset(200f, 200f))
+        assertTrue("[txt-drag] both line nodes must exist", line1 != null && line2 != null)
+        val b1 = line1!!.first
+        val b2 = line2!!.first
+        // FIRST centre: "ALPHA FIRST LINE" — FIRST starts at char 6,
+        // centre char 8.5 of 16. SECOND's 'D': "BRAVO SECOND WORD" —
+        // SECOND spans chars 6..11, 'D' centre = char 11.5 of 17.
+        val from = Offset(b1.left + (8.5f / 16f) * b1.width, b1.center.y)
+        val to = Offset(b2.left + (11.5f / 17f) * b2.width, b2.center.y)
+        println("PdfHandleEvidence[txt-drag] from=$from to=$to line1=$b1 line2=$b2")
+        rootNode().performTouchInput {
+            down(from)
+            advanceEventTime(800)
+            val steps = 12
+            for (i in 1..steps) {
+                moveTo(
+                    Offset(
+                        from.x + (to.x - from.x) * i / steps,
+                        from.y + (to.y - from.y) * i / steps
+                    )
+                )
+                advanceEventTime(50)
+            }
+            advanceEventTime(100)
+            up()
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(300)
+        composeRule.waitForIdle()
+        screenshot("txt-drag-result.png")
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val copy = device.wait(Until.findObject(By.text("Copy")), 8_000)
+        assertTrue("[txt-drag] the toolbar must offer Copy after the drag", copy != null)
+        copy!!.click()
+        Thread.sleep(500)
+        val actual = clipboardText()
+        println("PdfHandleEvidence TXT_TRUTH clipboard='$actual'")
+        assertTrue(
+            "[txt-drag] clipboard must be an honest drag outcome " +
+                "('FIRST LINE\\nBRAVO SECOND' or 'FIRST LINE\\nBRAVO SECOND WORD'), " +
+                "was '$actual'",
+            actual == "FIRST LINE\nBRAVO SECOND" ||
+                actual == "FIRST LINE\nBRAVO SECOND WORD"
+        )
+    }
+
+    private fun clearClipboard() {
+        composeRule.activityRule.scenario.onActivity { activity ->
+            val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE)
+                as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("", ""))
+        }
+    }
+
+    private fun clipboardText(): String {
+        var text = ""
+        composeRule.activityRule.scenario.onActivity { activity ->
+            val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE)
+                as android.content.ClipboardManager
+            text = clipboard.primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(activity)?.toString() ?: ""
+        }
+        return text
+    }
+}

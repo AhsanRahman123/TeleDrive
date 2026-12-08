@@ -814,20 +814,24 @@ class PdfSelectionGeometryTest {
      * logged and the drag proceeds (a diagnostic failure must
      * not abort the channel under test).
      */
-    private fun pageLayerLongPressDrag(
+    private fun screenSpaceLongPressDrag(
         from: Offset,
         to: Offset,
         tag: String,
         baseline: Bitmap,
         wordBox: Rect
     ): PageDragResult {
-        var channel: TouchChannel = pageLayerChannel() ?: run {
-            println(
-                "PdfSelectionGeometry[$tag] no pdf-page-layer node; " +
-                    "falling back to the activity root channel"
-            )
-            rootTouchChannel()
-        }
+        // vc225: the drag is driven on the ACTIVITY ROOT in plain
+        // screen coordinates. This is the new reason this channel
+        // can work where vc224's six mechanisms could not: the
+        // selectables now live in UNSCALED screen space (the
+        // selection layer was moved out of the page's zoom
+        // graphicsLayer — report 159), so compose-test touch
+        // injection on the root maps 1:1 to the manager's layout
+        // coordinates, exactly as it does in the TXT viewer. No
+        // node-local conversion, no start-node clamping, no
+        // transform between the injected point and the manager.
+        var channel: TouchChannel = rootTouchChannel()
         var startLocal = channel.toLocal(from)
         var endLocal = channel.toLocal(to)
         println(
@@ -2098,7 +2102,7 @@ class PdfSelectionGeometryTest {
         // the corrupted gesture landed wrong. So this round
         // moves the drag to the ONE channel not yet tried:
         // compose-test touch on the PAGE-LAYER / container node
-        // (pageLayerLongPressDrag — it spans BOTH lines, so no
+        // (screenSpaceLongPressDrag — it spans BOTH lines, so no
         // line-1 bounds clamping, and the dispatch goes through
         // the node's own input pipeline like all the passing
         // press legs), with a WORD-SIZED mid-hold verification:
@@ -2137,7 +2141,7 @@ class PdfSelectionGeometryTest {
         // 12 px).
         //
         // Round 10: a NO_SELECTION or CORRUPTED outcome from
-        // pageLayerLongPressDrag (the hold selected nothing, or
+        // screenSpaceLongPressDrag (the hold selected nothing, or
         // the mid-hold mask was screen-sized rather than
         // word-sized) does NOT consume a calibration step: endX
         // steps left only after a drag that actually selected
@@ -2249,7 +2253,7 @@ class PdfSelectionGeometryTest {
                     ((PAGE_H - 700.0 + 0.25 * FONT_SIZE) / PAGE_H *
                         rectNow.height).toFloat()
             )
-            val dragResult = pageLayerLongPressDrag(
+            val dragResult = screenSpaceLongPressDrag(
                 dragFrom, dragTo, "drag-attempt-$attempt", baseline, wordBox
             )
             if (dragResult != PageDragResult.DRAGGED) {

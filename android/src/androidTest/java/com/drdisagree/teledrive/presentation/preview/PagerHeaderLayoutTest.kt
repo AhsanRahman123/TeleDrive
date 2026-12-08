@@ -29,6 +29,11 @@ import org.junit.Test
  * back | filename + "folder · position/count" with the full remaining
  * width | Download | 3-dot overflow).
  *
+ * vc225 ITEM 2 amendment: for IMAGE files the header Download is gone
+ * (moved to the image bottom control bar); VIDEO files keep the
+ * header Download because the video player has no such bottom bar
+ * and no bar may be invented for it.
+ *
  * The bar under test is [PreviewPagerTopBar], the pure extraction of
  * PreviewScreen's TopAppBar (same composition and callbacks, composed
  * here directly so the header can be asserted in isolation — on the
@@ -140,9 +145,12 @@ class PagerHeaderLayoutTest {
         // content description while the menu is closed.
         composeRule.onAllNodesWithContentDescription("File info")
             .assertCountEquals(0)
-        // The approved bar still shows Download (image file) and the
-        // 3-dot menu button.
-        composeRule.onNodeWithContentDescription("Download").assertExists()
+        // vc225 ITEM 2: the image header no longer shows Download at
+        // all — it moved into the image viewer's bottom control bar
+        // (pinned by ViewerDownloadPlacementTest). The bar is back +
+        // title/count + 3-dot only.
+        composeRule.onAllNodesWithContentDescription("Download")
+            .assertCountEquals(0)
         composeRule.onNodeWithContentDescription("More actions").assertExists()
         // (2b) Open the overflow: "File info" is the first menu item,
         // and tapping it fires the info callback exactly once.
@@ -166,6 +174,29 @@ class PagerHeaderLayoutTest {
         composeRule.onNodeWithText("File info").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf("file-1"), infoCalls.toList())
+    }
+
+    @Test(timeout = 120_000)
+    fun header_videoFile_keepsHeaderDownload() {
+        // vc225 ITEM 2 exception: video pages have no bottom control
+        // bar of the image kind, so the header Download stays.
+        val infoCalls = Collections.synchronizedList(mutableListOf<String>())
+        val editCalls =
+            Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+        composeRule.setContent {
+            BarHost(
+                file = fixtureFile(
+                    name = "clip.mp4",
+                    mimeType = "video/mp4",
+                    category = FileCategory.VIDEO
+                ),
+                infoCalls = infoCalls,
+                editCalls = editCalls
+            )
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithContentDescription("Download").assertExists()
+        composeRule.onNodeWithContentDescription("More actions").assertExists()
     }
 
     @Test(timeout = 120_000)

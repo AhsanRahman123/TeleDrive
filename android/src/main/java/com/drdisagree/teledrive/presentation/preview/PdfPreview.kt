@@ -437,6 +437,13 @@ fun PdfPreview(
     // (the vc221 PdfSelectionUi report, the clear/select-all epochs
     // and the custom toolbar that consumed them are gone).
     var viewport by remember(path) { mutableStateOf(IntSize.Zero) }
+    // vc225 ITEM 1: each PdfPage reports its landed base render here so
+    // the selection layer can be composed OUTSIDE the page's scaled
+    // graphicsLayer, in unscaled screen space (see
+    // PdfPageSelectionOverlay and report 159's research amendment).
+    var renderedPages by remember(path) {
+        mutableStateOf<Map<Int, RenderedPage>>(emptyMap())
+    }
     val sessionState = remember(path) { mutableStateOf<PdfDocSession?>(null) }
     // vc213: the persisted engine choice (LocalPreviewScreen pattern:
     // koinInject + collectAsStateWithLifecycle). The session's
@@ -635,6 +642,9 @@ fun PdfPreview(
         )
         return
     }
+    // vc225: a new session (open / engine switch / retry) must not
+    // inherit the previous session's selection overlays.
+    LaunchedEffect(sessionState.value) { renderedPages = emptyMap() }
     val session = sessionState.value ?: run {
         LoadingState(modifier = modifier)
         return
@@ -1532,6 +1542,15 @@ fun PdfPreview(
                 displayedKeys = displayedKeys,
                 knownSize = pageSizes?.getOrNull(pageIndex),
                 pageIndex = pageIndex,
+                onRendered = { rp ->
+                    if (rp == null) {
+                        if (renderedPages.containsKey(pageIndex)) {
+                            renderedPages = renderedPages - pageIndex
+                        }
+                    } else if (renderedPages[pageIndex] !== rp) {
+                        renderedPages = renderedPages + (pageIndex to rp)
+                    }
+                },
                 tileState = tileStates[pageIndex],
                 noTextNoteVisible = noTextNote?.first == pageIndex,
                 onNoTextLongPress = {
@@ -1573,6 +1592,27 @@ fun PdfPreview(
                     }
             )
         }
+        // vc225 ITEM 1: the selection overlays, composed AFTER every
+        // page so they sit above all page bitmaps, and — the fix —
+        // OUTSIDE every page's scaled graphicsLayer: each overlay is
+        // a plain layout box in unscaled screen space whose
+        // position/size already carry the live transform (see
+        // PdfPageSelectionOverlay). The SelectionManager therefore
+        // anchors its handles in true screen coordinates, exactly as
+        // in the TXT viewer (report 159, research amendment).
+        for (pageIndex in visible) {
+            val rp = renderedPages[pageIndex] ?: continue
+            if (rp.textCells.isEmpty()) continue
+            PdfPageSelectionOverlay(
+                cells = rp.textCells,
+                pageLeftPx = layout.lefts[pageIndex],
+                pageTopPx = layout.tops[pageIndex],
+                pageWidthPx = layout.widths[pageIndex],
+                pageHeightPx = layout.heights[pageIndex],
+                scale = { scale },
+                offset = { offset }
+            )
+        }
     }
     }
     }
@@ -1587,6 +1627,10 @@ private fun PdfPage(
     displayedKeys: MutableSet<PdfPageKey>,
     knownSize: IntSize?,
     pageIndex: Int,
+    // vc225 ITEM 1: reports the landed base render up so the viewer
+    // can compose this page's selection layer in unscaled screen
+    // space, outside this page's scaled graphicsLayer.
+    onRendered: (RenderedPage?) -> Unit = {},
     tileState: PdfPageTileState<PdfTileBitmap>?,
     noTextNoteVisible: Boolean,
     onNoTextLongPress: () -> Unit,
@@ -1692,6 +1736,7 @@ private fun PdfPage(
     // replaces its own region as it lands.
 
     val page = rendered
+    LaunchedEffect(page) { onRendered(page) }
     // vc209 (G4): the early return this replaces drew an unrendered
     // page as a BARE WHITE rect and hid any tiles that had already
     // landed for it. The page now always composes its rect: tiles
@@ -1817,34 +1862,19 @@ private fun PdfPage(
                     .semantics { linkLabel?.let { contentDescription = it } }
             )
         }
-        // vc224: the native selection layer — REPLACES the vc221
-        // custom layer (own hit-testing, own handles drawn inside
-        // the zoom-scaled page, own toolbar pill). One transparent
-        // Material3 Text per LINE (PdfTextModel.lines — round 3:
-        // per-word-segment nodes made the manager's copy dirty,
-        // see PdfNativeSelectionLayer) inside a SelectionContainer,
-        // each node's layout forced onto its line's printed glyph
-        // box, so the platform SelectionManager owns handles,
-        // hit-testing, dragging and the text toolbar exactly as it
-        // does in the TXT viewer.
-        // Composed whenever the page carries cells (PDFium at every
-        // API level; Built-in on API 35+ — empty where the engine
-        // exposes no text, so no fake layer, and the no-text pill
-        // below keeps its page). Gating is the vc221 layer's: only
-        // pages with cells get a layer.
-        if (page != null && page.textCells.isNotEmpty()) {
-            // Hoisted like the tile layers above: inside the layer's
-            // own scope the BoxWithConstraintsScope sizes are
-            // unreachable through the implicit receiver.
-            val layerPageMaxWidth = maxWidth
-            val layerPageMaxHeight = maxHeight
-            PdfNativeSelectionLayer(
-                cells = page.textCells,
-                pageWidth = layerPageMaxWidth,
-                pageHeight = layerPageMaxHeight,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+        // vc225 ITEM 1: the native selection layer NO LONGER lives
+        // here. In vc224 it was composed inside this page's scaled
+        // graphicsLayer, and the platform SelectionManager — which
+        // anchors its handles assuming a translation-only
+        // container→window mapping — ballooned and detached them
+        // under zoom (report 159, research amendment: androidx.pdf
+        // counter-scales its handles by 1/zoom; MuPDF keeps one
+        // document coordinate space; Compose offers no counter-scale
+        // API for its foundation-owned handle popups). The layer is
+        // now composed by the viewer in unscaled screen space (see
+        // PdfPageSelectionOverlay), fed by the onRendered report.
+        // Everything else in this page — bitmap, tiles, links, the
+        // no-text pill below — is untouched.
         // vc219: a page with NO segments used to show literally
         // nothing in selection mode — indistinguishable from a
         // broken feature (Pranto's vc218 verdict: "select text is
@@ -1887,9 +1917,66 @@ private fun PdfPage(
 }
 
 /**
+ * vc225 ITEM 1 — one page's selection layer, composed in UNSCALED
+ * SCREEN SPACE: a sibling of the page's scaled graphicsLayer, never
+ * a child of it. The live transform is BAKED INTO THE LAYOUT: this
+ * box's screen origin is `offset + scale × (pageLeft, pageTop)` and
+ * its size is the page size × scale, so every line node inside is
+ * positioned and sized in true screen pixels and its fontSize is
+ * the glyph-box height × scale (inside [PdfNativeSelectionLayer],
+ * whose geometry derives entirely from the page width/height it is
+ * handed). The SelectionManager's handle anchoring — exact only
+ * when container space differs from window space by translation —
+ * therefore runs in the same space the TXT viewer's does.
+ *
+ * The transform state is read through the [scale]/[offset] provider
+ * lambdas INSIDE this composable, so a pinch frame recomposes only
+ * these overlay subtrees, never the page bitmaps (whose transform
+ * stays a draw-phase graphicsLayer update, as before).
+ *
+ * The per-line node's own measure-correction graphicsLayer (in
+ * [PdfNativeLineText]) is kept: it is a near-1 font-metric
+ * correction (measured size → printed glyph box), not the zoom —
+ * the zoom was the layer that broke the handles.
+ */
+@Composable
+private fun PdfPageSelectionOverlay(
+    cells: List<PdfCharCell>,
+    pageLeftPx: Int,
+    pageTopPx: Int,
+    pageWidthPx: Int,
+    pageHeightPx: Int,
+    scale: () -> Float,
+    offset: () -> Offset
+) {
+    val liveScale = scale()
+    val liveOffset = offset()
+    val density = LocalDensity.current
+    val widthDp = with(density) { (pageWidthPx * liveScale).toDp() }
+    val heightDp = with(density) { (pageHeightPx * liveScale).toDp() }
+    val xDp = with(density) { (liveOffset.x + liveScale * pageLeftPx).toDp() }
+    val yDp = with(density) { (liveOffset.y + liveScale * pageTopPx).toDp() }
+    Box(
+        modifier = Modifier
+            .offset(x = xDp, y = yDp)
+            .size(width = widthDp, height = heightDp)
+    ) {
+        PdfNativeSelectionLayer(
+            cells = cells,
+            pageWidth = widthDp,
+            pageHeight = heightDp,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+/**
  * vc224 — the native selection layer for one page: the TXT
  * viewer's method (real Compose text layouts inside a
  * SelectionContainer) rebuilt on the PDF's own geometry.
+ * vc225: composed by [PdfPageSelectionOverlay] in unscaled screen
+ * space (the page width/height it receives are already the
+ * on-screen, zoom-baked sizes), not inside the scaled page layer.
  *
  * Why not vc221's custom layer: its handles were drawn INSIDE this
  * zoom-scaled page layer with a knob sized from the line height in
