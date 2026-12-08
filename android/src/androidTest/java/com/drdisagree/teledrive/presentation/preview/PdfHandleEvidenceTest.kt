@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.printToLog
 import androidx.compose.ui.text.font.FontFamily
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -380,6 +381,23 @@ class PdfHandleEvidenceTest {
         return m
     }
 
+    /** Measure a stage's handles; if the Copy tap inside the
+     * channel acceptance dismissed the handle popups, re-press via
+     * the SAME accepted channel and measure the fresh selection. */
+    private fun measureStage(tag: String, hl: Rect): HandleMeasure {
+        return try {
+            measureHandles(tag, hl)
+        } catch (e: AssertionError) {
+            println(
+                "PdfHandleEvidence[$tag] measure failed (${e.message}); " +
+                    "re-pressing via accepted channel $lastChannel"
+            )
+            clearSelection()
+            val hl2 = pressSecondPdf(tag + "r", lastChannel)
+            measureHandles(tag, hl2)
+        }
+    }
+
     private fun assertGlued(base: HandleMeasure, m: HandleMeasure) {
         // Size: platform-constant across zoom/scroll (±6 px).
         assertTrue(
@@ -485,6 +503,22 @@ class PdfHandleEvidenceTest {
         composeRule.waitForIdle()
     }
 
+    /** Copy the live selection through the toolbar and return the
+     * clipboard text — the ground truth of WHAT is selected (run
+     * 48165691525's scroll stage produced a highlight mask spanning
+     * two words under one channel; masks alone cannot arbitrate). */
+    private fun copyAndRead(tag: String): String {
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val copy = device.wait(Until.findObject(By.text("Copy")), 8_000)
+        assertTrue("[$tag] the toolbar must offer Copy", copy != null)
+        clearClipboard()
+        copy!!.click()
+        Thread.sleep(500)
+        val text = clipboardText()
+        println("PdfHandleEvidence[$tag] clipboard after Copy: '$text'")
+        return text
+    }
+
     /**
      * Press SECOND in the PDF viewer, trying three drive channels in
      * order and PRINTING which one produced the selection:
@@ -496,18 +530,21 @@ class PdfHandleEvidenceTest {
      * Run 48159761973 showed channel A selecting at 100% but
      * producing NO highlight at 175%/250% in the geometry suite;
      * this discrimination is the diagnostic that separates a broken
-     * test instrument from a broken product hit path. The gate
-     * assertions (highlight + handle measurements) are unchanged —
-     * a channel only counts if the highlight actually appears.
+     * test instrument from a broken product hit path. A channel
+     * only counts if the highlight appears AND the clipboard (via
+     * the toolbar's Copy) is exactly "SECOND" — the gate assertions
+     * (highlight + handle measurements) are unchanged.
      */
-    private fun pressSecondPdf(tag: String): Rect {
+    private var lastChannel = -1
+
+    private fun pressSecondPdf(tag: String, onlyChannel: Int = -1): Rect {
         val rect = pageRect()
         val near = Offset(
             rect.left + (180.0 / PAGE_W * rect.width).toFloat(),
             rect.top + ((PAGE_H - 640.0) / PAGE_H * rect.height).toFloat()
         )
         // Channel A: node-targeted longClick.
-        run {
+        if (onlyChannel == -1 || onlyChannel == 0) run {
             val baseline = captureRoot()
             val pressed = pressWord("SECOND", near)
             val hl = if (pressed) highlightBounds(baseline, 5_000) else null
@@ -515,7 +552,10 @@ class PdfHandleEvidenceTest {
                 "PdfHandleEvidence[$tag] channel A (node longClick): " +
                     "pressed=$pressed highlight=$hl"
             )
-            if (hl != null) return hl
+            if (hl != null && copyAndRead("$tag-A") == "SECOND") {
+                lastChannel = 0
+                return hl
+            }
             clearSelection()
         }
         // Drawn word centre from the line node's own (drawn) bounds.
@@ -530,24 +570,30 @@ class PdfHandleEvidenceTest {
                 "pageRect=${runCatching { pageRect() }}"
         )
         // Channel B: compose root injection at the drawn centre.
-        run {
+        if (onlyChannel == -1 || onlyChannel == 1) run {
             val baseline = captureRoot()
             rootNode().performTouchInput { longClick(centre) }
             composeRule.waitForIdle()
             val hl = highlightBounds(baseline, 5_000)
             println("PdfHandleEvidence[$tag] channel B (root longClick): highlight=$hl")
-            if (hl != null) return hl
+            if (hl != null && copyAndRead("$tag-B") == "SECOND") {
+                lastChannel = 1
+                return hl
+            }
             clearSelection()
         }
         // Channel C: raw instrumentation press at the drawn centre.
-        run {
+        if (onlyChannel == -1 || onlyChannel == 2) run {
             val baseline = captureRoot()
             rawLongPress(centre)
             val hl = highlightBounds(baseline, 5_000)
             println("PdfHandleEvidence[$tag] channel C (sendPointerSync): highlight=$hl")
-            if (hl != null) return hl
+            if (hl != null && copyAndRead("$tag-C") == "SECOND") {
+                lastChannel = 2
+                return hl
+            }
         }
-        fail("[$tag] NO press channel produced a selection for SECOND")
+        fail("[$tag] NO press channel produced a verified 'SECOND' selection")
         throw AssertionError("unreachable")
     }
 
@@ -559,7 +605,7 @@ class PdfHandleEvidenceTest {
         openPdf()
         val h100 = pressSecondPdf("pdf-100")
         screenshot("pdf-handles-100.png")
-        val m100 = measureHandles("pdf-100", h100)
+        val m100 = measureStage("pdf-100", h100)
         // Platform size sanity: the teardrop popup is a small
         // constant-size window (66x66 on this host in vc224).
         assertTrue(
@@ -585,11 +631,14 @@ class PdfHandleEvidenceTest {
         composeRule.waitForIdle()
         val hScroll = pressSecondPdf("pdf-scroll")
         screenshot("pdf-handles-scroll.png")
-        val mScroll = measureHandles("pdf-scroll", hScroll)
+        val mScroll = measureStage("pdf-scroll", hScroll)
         assertGlued(m100, mScroll)
         clearSelection()
 
         // ---------- PDF, ~175%
+        runCatching {
+            composeRule.onRoot().printToLog("VC225TREE175")
+        }.onFailure { println("PdfHandleEvidence tree dump failed: ${it.message}") }
         val node175 = lineNode("SECOND", hScroll.center)
         val c175 = node175?.first?.center ?: hScroll.center
         pinchAbout(c175, 50f, 90f)
@@ -598,7 +647,7 @@ class PdfHandleEvidenceTest {
         println("PdfHandleEvidence[pdf-175] achieved zoom from highlight heights: $s175")
         assertTrue("[pdf-175] achieved zoom $s175 must be ~1.75x", s175 in 1.35f..2.2f)
         screenshot("pdf-handles-175.png")
-        val m175 = measureHandles("pdf-175", h175)
+        val m175 = measureStage("pdf-175", h175)
         assertGlued(m100, m175)
         clearSelection()
 
@@ -611,7 +660,7 @@ class PdfHandleEvidenceTest {
         println("PdfHandleEvidence[pdf-250] achieved zoom from highlight heights: $s250")
         assertTrue("[pdf-250] achieved zoom $s250 must be ~2.5x", s250 in 2.05f..3.4f)
         screenshot("pdf-handles-250.png")
-        val m250 = measureHandles("pdf-250", h250)
+        val m250 = measureStage("pdf-250", h250)
         assertGlued(m100, m250)
         clearSelection()
 
