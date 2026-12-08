@@ -15,7 +15,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.SemanticsNodeInteraction
-import androidx.compose.ui.test.onAllRoots
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -252,7 +252,7 @@ class PdfSelectionGeometryTest {
      * is the first root; every gesture/capture in this suite funnels
      * through here. */
     private fun rootNode(): SemanticsNodeInteraction =
-        composeRule.onAllRoots().onFirst()
+        composeRule.onAllNodes(isRoot()).onFirst()
 
     /** Dismiss the live selection with a plain tap on an empty
      * corner (the SelectionContainer dismisses on an outside tap
