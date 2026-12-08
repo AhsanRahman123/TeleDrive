@@ -86,6 +86,15 @@ fun FolderGridItem(
                         .padding(2.dp)
                 )
             }
+            // vc224: subtree downloaded-presence badge, bottom-left overlay
+            // (selection checkbox owns TopEnd; nothing else uses BottomStart).
+            FolderDownloadBadge(
+                state = folder.downloadState,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp),
+                size = 22.dp
+            )
         }
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = space.sm)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

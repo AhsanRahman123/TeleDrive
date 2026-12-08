@@ -89,6 +89,14 @@ fun FolderRow(
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary
             )
+            // vc224: subtree downloaded-presence badge, bottom-left overlay.
+            FolderDownloadBadge(
+                state = folder.downloadState,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(2.dp),
+                size = if (compact) 14.dp else 16.dp
+            )
         }
         Spacer(Modifier.width(if (compact) 10.dp else 14.dp))
         Column(modifier = Modifier.weight(1f)) {

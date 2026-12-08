@@ -343,4 +343,52 @@ interface FolderDao {
             GROUP BY folder_tree.rootId"""
     )
     suspend fun folderTotalSizes(chatId: Long?): List<FolderTotalSize>
+
+    /**
+     * vc224: ONE recursive query returning, for every folder, the number of
+     * non-trashed files in its whole subtree (totalFiles) and how many of
+     * them have a recorded local copy (localFiles, localPath IS NOT NULL —
+     * the exact predicate the vc222 file badge reads). Same folder_tree CTE
+     * shape as observeFolderTotalSizes: a single Room query over indexed
+     * folderId/parentId columns, observed once per screen and joined in
+     * memory by folder id — no per-row queries and no disk I/O during
+     * scroll. Room re-emits when files/folders change, so badges flip live
+     * as downloads complete or local copies are deleted. UNION (not UNION
+     * ALL) keeps a parent cycle from recursing forever.
+     */
+    @Query(
+        """WITH RECURSIVE folder_tree(rootId, id) AS (
+               SELECT id, id FROM folders WHERE chatId IS :chatId AND trashedAt IS NULL
+               UNION
+               SELECT folder_tree.rootId, child.id FROM folders AS child
+               JOIN folder_tree ON child.parentId = folder_tree.id
+               WHERE child.trashedAt IS NULL
+           )
+           SELECT folder_tree.rootId AS folderId,
+                  COUNT(files.id) AS totalFiles,
+                  COALESCE(SUM(CASE WHEN files.localPath IS NOT NULL THEN 1 ELSE 0 END), 0) AS localFiles
+             FROM folder_tree
+             LEFT JOIN files ON files.folderId = folder_tree.id
+               AND files.trashedAt IS NULL AND files.chatId IS :chatId
+            GROUP BY folder_tree.rootId"""
+    )
+    fun observeFolderDownloadCounts(chatId: Long?): Flow<List<FolderDownloadCounts>>
+
+    @Query(
+        """WITH RECURSIVE folder_tree(rootId, id) AS (
+               SELECT id, id FROM folders WHERE chatId IS :chatId AND trashedAt IS NULL
+               UNION
+               SELECT folder_tree.rootId, child.id FROM folders AS child
+               JOIN folder_tree ON child.parentId = folder_tree.id
+               WHERE child.trashedAt IS NULL
+           )
+           SELECT folder_tree.rootId AS folderId,
+                  COUNT(files.id) AS totalFiles,
+                  COALESCE(SUM(CASE WHEN files.localPath IS NOT NULL THEN 1 ELSE 0 END), 0) AS localFiles
+             FROM folder_tree
+             LEFT JOIN files ON files.folderId = folder_tree.id
+               AND files.trashedAt IS NULL AND files.chatId IS :chatId
+            GROUP BY folder_tree.rootId"""
+    )
+    suspend fun folderDownloadCounts(chatId: Long?): List<FolderDownloadCounts>
 }
