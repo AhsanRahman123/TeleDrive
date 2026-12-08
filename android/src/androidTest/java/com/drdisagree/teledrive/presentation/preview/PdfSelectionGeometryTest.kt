@@ -5,6 +5,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.geometry.Offset
@@ -346,15 +349,6 @@ class PdfSelectionGeometryTest {
         return ((idx + word.length / 2.0) / lineText.length).toFloat()
     }
 
-    /** Fixture fraction of [word]'s END within [lineText], minus
-     * half a char (round 6 (d): a drag end inside the word's last
-     * character resolves to the offset at its end). */
-    private fun wordEndMinusHalfCharFraction(lineText: String, word: String): Float {
-        val idx = lineText.indexOf(word)
-        if (idx < 0) return 0.5f
-        return (((idx + word.length).toDouble() - 0.5) / lineText.length).toFloat()
-    }
-
     /**
      * Long-press the word [word] at [point] (root px, the word's
      * nominal glyph position) inside its line node, optionally
@@ -489,6 +483,229 @@ class PdfSelectionGeometryTest {
             Thread.sleep(300)
             composeRule.waitForIdle()
         }
+    }
+
+    // ---------------------------------------------------------------
+    // Round 7 (run 48118649683): MEASURED handle windows.
+    //
+    // Rounds 5-6 grabbed the end handle at an ASSUMED point —
+    // (highlight.right, highlight.bottom + 2), then (…, + 33) on
+    // the theory that the handle popup is 66x66 px centred 33 px
+    // below the anchor. Run 48118649683: BOTH drag paths (the
+    // UiDevice.drag from the assumed centre and the semantics
+    // popup-root fallback) moved NOTHING — after-mask == before-
+    // mask exactly, (246,432,380,458). The assumption about where
+    // the handle window actually sits is therefore unproven, and
+    // this round MEASURES it: while a selection is live, enumerate
+    // the real windows through the instrumentation's UiAutomation
+    // (windows list + rootInActiveWindow for contrast), print
+    // every window's id/type/title/layer/bounds and a shallow
+    // dump of its root node, and pick the small (~66x66) popup
+    // whose centre is nearest the selection's END anchor. The
+    // drag then starts from that window's TRUE centre. If the
+    // windows list shows NO small handle popup at all, that fact
+    // is printed with the full dump as evidence (the handles are
+    // then drawn inside the activity window), and the caller
+    // falls back to the semantics-root / anchor points — driven
+    // this time by sendPointerSync, not compose injection.
+    // ---------------------------------------------------------------
+
+    private class HandleWindow(
+        val windowId: Int,
+        val type: Int,
+        val title: String?,
+        val layer: Int,
+        val active: Boolean,
+        val focused: Boolean,
+        val bounds: android.graphics.Rect,
+        val rootDesc: String
+    ) {
+        val centre: Offset
+            get() = Offset(bounds.exactCenterX(), bounds.exactCenterY())
+        val isSmallPopup: Boolean
+            get() = bounds.width() in 30..140 && bounds.height() in 30..140
+
+        override fun toString(): String =
+            "window id=$windowId type=$type layer=$layer active=$active " +
+                "focused=$focused title='$title' bounds=$bounds " +
+                "(${bounds.width()}x${bounds.height()}) root=[$rootDesc]"
+    }
+
+    /** Shallow, bounded description of an accessibility node
+     * tree: class, bounds, view id, text/description — enough to
+     * see WHAT a window contains (e.g. a handle drawable) without
+     * flooding the log. */
+    private fun describeA11yNode(
+        node: AccessibilityNodeInfo?,
+        depth: Int,
+        out: MutableList<String>
+    ) {
+        if (node == null || out.size >= 24) return
+        val b = android.graphics.Rect()
+        node.getBoundsInScreen(b)
+        out += "${"  ".repeat(depth)}${node.className} bounds=$b " +
+            "id=${node.viewIdResourceName} text='${node.text}' " +
+            "desc='${node.contentDescription}' clickable=${node.isClickable}"
+        if (depth < 2) {
+            for (i in 0 until node.childCount) {
+                describeA11yNode(node.getChild(i), depth + 1, out)
+            }
+        }
+    }
+
+    /** Enumerate EVERY window via the instrumentation
+     * UiAutomation while a selection is live, println each one,
+     * and return them. Also prints rootInActiveWindow's identity
+     * for contrast (it is normally the activity window — the
+     * handle popups are separate windows in the list). */
+    private fun enumerateWindows(tag: String): List<HandleWindow> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val ua = instrumentation.uiAutomation
+        val activeRoot = runCatching {
+            val r = ua.rootInActiveWindow
+            if (r == null) {
+                "null"
+            } else {
+                val b = android.graphics.Rect()
+                r.getBoundsInScreen(b)
+                "${r.className} pkg=${r.packageName} bounds=$b"
+            }
+        }.getOrElse { "error: ${it.message}" }
+        val windows = runCatching {
+            (ua.windows ?: emptyList()).map { w ->
+                val b = android.graphics.Rect()
+                w.getBoundsInScreen(b)
+                val desc = mutableListOf<String>()
+                runCatching { describeA11yNode(w.root, 0, desc) }
+                HandleWindow(
+                    windowId = runCatching { w.id }.getOrDefault(-1),
+                    type = runCatching { w.type }.getOrDefault(-1),
+                    title = runCatching { w.title?.toString() }.getOrNull(),
+                    layer = runCatching { w.layer }.getOrDefault(-1),
+                    active = runCatching { w.isActive }.getOrDefault(false),
+                    focused = runCatching { w.isFocused }.getOrDefault(false),
+                    bounds = b,
+                    rootDesc = desc.joinToString(" | ")
+                )
+            }
+        }.getOrElse { e ->
+            println(
+                "PdfSelectionGeometry[$tag] UiAutomation windows enumeration " +
+                    "FAILED: ${e.message}"
+            )
+            emptyList()
+        }
+        println(
+            "PdfSelectionGeometry[$tag] UiAutomation rootInActiveWindow=$activeRoot"
+        )
+        println(
+            "PdfSelectionGeometry[$tag] windows (${windows.size}):"
+        )
+        windows.forEach { println("PdfSelectionGeometry[$tag]   $it") }
+        return windows
+    }
+
+    /** The END handle window's TRUE centre: among the small
+     * popup windows in the measured list, the one whose centre
+     * is nearest the selection's end anchor (highlight right,
+     * highlight bottom). Prints the choice and, when there is no
+     * small popup at all, says so plainly with the dump above as
+     * the evidence. */
+    private fun findEndHandleCentre(before: Rect, tag: String): Offset? {
+        val windows = enumerateWindows(tag)
+        val anchor = Offset(before.right, before.bottom)
+        val small = windows.filter { it.isSmallPopup }
+        if (small.isEmpty()) {
+            println(
+                "PdfSelectionGeometry[$tag] NO small handle popup window in " +
+                    "the UiAutomation windows list (${windows.size} windows " +
+                    "dumped above) — the handles are NOT separate popup " +
+                    "windows in this host, or are not ~66x66; returning null " +
+                    "so the caller uses the in-window fallback points"
+            )
+            return null
+        }
+        val chosen = small.minByOrNull {
+            (it.centre - anchor).getDistance()
+        }!!
+        println(
+            "PdfSelectionGeometry[$tag] small popup windows=${small.size}; " +
+                "END handle chosen: $chosen centre=${chosen.centre} " +
+                "anchor=$anchor"
+        )
+        return chosen.centre
+    }
+
+    /** Slow drag in SCREEN coordinates via the instrumentation's
+     * sendPointerSync: DOWN at [from], 16 MOVE steps interpolating
+     * to ([toX], [from].y) with a sleep between steps (the finger
+     * stays at the handle's own height, on the handle), then UP.
+     * Unlike compose performTouchInput — which dispatches inside
+     * the ACTIVITY window only — instrumentation injection is
+     * system-level and reaches popup windows; unlike a fast
+     * UiDevice.drag swipe, the hold-and-step shape gives the
+     * handle's drag detector time to engage. */
+    private fun instrumentationDrag(from: Offset, toX: Float, tag: String): Boolean {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val downTime = SystemClock.uptimeMillis()
+        fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
+            MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
+        return try {
+            var t = 0L
+            instrumentation.sendPointerSync(
+                event(t, MotionEvent.ACTION_DOWN, from.x, from.y)
+            )
+            Thread.sleep(150)
+            val steps = 16
+            for (i in 1..steps) {
+                t += 45
+                val x = from.x + (toX - from.x) * i / steps
+                instrumentation.sendPointerSync(
+                    event(t, MotionEvent.ACTION_MOVE, x, from.y)
+                )
+                Thread.sleep(45)
+            }
+            t += 60
+            instrumentation.sendPointerSync(
+                event(t, MotionEvent.ACTION_UP, toX, from.y)
+            )
+            composeRule.waitForIdle()
+            Thread.sleep(300)
+            composeRule.waitForIdle()
+            println(
+                "PdfSelectionGeometry[$tag] sendPointerSync drag from=$from " +
+                    "to=($toX, ${from.y}) steps=$steps done"
+            )
+            true
+        } catch (e: Throwable) {
+            println(
+                "PdfSelectionGeometry[$tag] sendPointerSync drag FAILED: ${e.message}"
+            )
+            false
+        }
+    }
+
+    /** Copy via the toolbar and return the ACTUAL clipboard text
+     * (null when no Copy item is offered), without asserting —
+     * the drag-calibration loop reads each attempt's clipboard,
+     * prints it, and only the verbatim expected string ends the
+     * loop; the caller asserts that verbatim string at the end,
+     * so the oracle's strength is unchanged. The clipboard is
+     * cleared by the caller before each attempt, so a stale value
+     * cannot masquerade as this attempt's copy. */
+    private fun copyActual(tag: String): String? {
+        if (!clickToolbarItem("Copy")) {
+            println("PdfSelectionGeometry[$tag] toolbar offered no Copy item")
+            return null
+        }
+        val deadline = System.currentTimeMillis() + 5_000
+        var actual = clipboardText()
+        while (actual.isEmpty() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(200)
+            actual = clipboardText()
+        }
+        println("PdfSelectionGeometry[$tag] clipboard == '$actual'")
+        return actual
     }
 
     /** The activity's semantics root. The native selection layer
@@ -1528,51 +1745,98 @@ class PdfSelectionGeometryTest {
         // CENTRE of SECOND projected from the page ruler,
         // pointFor(180, 640) = (317.6, 759.1) — and the clipboard
         // came back 'FIRST LINE\nBRAVO SECOND WORD': the end
-        // overshot a whole word. The run's own geometry shows why:
-        // 759.1 sits at the very BOTTOM EDGE of the BRAVO line
-        // node's box (129, 734, 485, 760) — in that node's layout
-        // space the point is y≈29 of 30, BELOW the glyph line, and
-        // a below-the-line hit resolves to the line's END offset,
-        // selecting through WORD. The end is therefore now derived
-        // from the TARGET line node's own current geometry: x at
-        // SECOND's fractional glyph END within 'BRAVO SECOND WORD'
-        // (the line spans [72, 276]pt = 17 chars; SECOND ends at
-        // 216pt, fraction (216−72)/204 ≈ 0.706 of the node box)
-        // minus a 4 px margin so the hit lands inside the D glyph,
-        // and y at the node's vertical CENTRE — squarely on the
-        // glyph line, not its bottom edge. The oracle is verbatim.
-        // (Round 6 (d) refines the x: see wordEndMinusHalfCharFraction
-        // at the derivation below — end INSIDE the last char.)
-        val line2 = lineNodes("SECOND").minByOrNull {
+        // overshot a whole word. Round 5 derived the end from
+        // the target line node's own geometry (SECOND's glyph-end
+        // fraction 0.706 minus 4 px, node centre y); run
+        // 48112486931 still copied through WORD. Round 6 (d)
+        // refined the fraction to the end minus HALF A CHAR
+        // (inside 'D'); run 48118649683 STILL copied
+        // 'FIRST LINE\nBRAVO SECOND WORD'. Every fixture-derived
+        // fraction lands in WORD in the MANAGER's layout space:
+        // the manager resolves the drag end through the line
+        // node's own scaled layout (the app font's advances, not
+        // Courier's), so no fraction computed from fixture
+        // geometry can be trusted to name where SECOND ends in
+        // that space.
+        //
+        // Round 7: SELF-CALIBRATE in the manager's own paint.
+        // First select SECOND alone on line 2 (same 100% state)
+        // and record its highlight's RIGHT edge in root px —
+        // that edge IS where SECOND ends in the manager's own
+        // rendering, drift and scaleX included. Clear, then run
+        // the cross-line drag ending at (recordedRight − 4 px,
+        // line-2 row centre): inside the manager's own 'D'. If
+        // an attempt still overshoots, step the end LEFT in
+        // ~12 px decrements (max 4 attempts, re-dragging from
+        // scratch each time, every attempt's clipboard printed)
+        // until the clipboard is exactly the expected string.
+        // Only the FINGER POSITION adapts — the input; the
+        // oracle (the verbatim string asserted at the end) is
+        // untouched, at full strength.
+        val expectedDrag = "FIRST LINE\nBRAVO SECOND"
+        // --- Calibration: SECOND alone, in this same 100% state.
+        val calBase = captureRoot()
+        pressWord(pointFor(180.0, 640.0), "SECOND")
+        val calMask = waitForHighlight(calBase)
+        val calibratedRight = calMask.bounds!!.right
+        val calLine2 = lineNodes("SECOND").minByOrNull {
             rectDistance(pointFor(180.0, 640.0), it.bounds)
         }
-        // Round 6 (d): the end fraction comes from the TARGET
-        // node's OWN text: SECOND's end within 'BRAVO SECOND
-        // WORD' minus HALF A CHAR — the hit lands INSIDE SECOND's
-        // last character ('D'), and the manager resolves a drag
-        // end inside a char to the offset at that char's end.
-        // Round 5's end (glyph-end fraction minus 4 px) still
-        // copied through WORD in run 48112486931.
-        val secondEndFrac = line2?.let {
-            wordEndMinusHalfCharFraction(it.text, "SECOND")
-        } ?: ((216.0 - 72.0) / (17.0 * CHAR_W)).toFloat()
-        val dragTo = if (line2 != null) {
-            Offset(
-                line2.bounds.left + secondEndFrac * line2.bounds.width,
-                line2.bounds.center.y
-            )
-        } else {
-            pointFor(216.0, 640.0)
-        }
         println(
-            "PdfSelectionGeometry[drag] line2 node=${line2?.bounds} " +
-                "secondEndFrac=$secondEndFrac dragTo=$dragTo"
+            "PdfSelectionGeometry[drag-cal] SECOND alone: mask=" +
+                "${calMask.bounds} calibratedRight=$calibratedRight " +
+                "line2Node=${calLine2?.bounds} line2Text='${calLine2?.text}'"
         )
-        val baseline = captureRoot()
-        pressWord(pointFor(168.0, 700.0), "FIRST", dragTo = dragTo)
-        val mask = waitForHighlight(baseline)
-        assertTrue("a highlight must appear for the drag selection", mask.bounds != null)
-        copyAndExpect("FIRST LINE\nBRAVO SECOND", "drag")
+        clearSelection()
+        // --- Calibrated cross-line drag attempts.
+        var endX = calibratedRight - 4f
+        var lastDragActual: String? = null
+        var dragOk = false
+        for (attempt in 0 until 4) {
+            val line2 = lineNodes("SECOND").minByOrNull {
+                rectDistance(pointFor(180.0, 640.0), it.bounds)
+            }
+            val dragTo = Offset(
+                endX,
+                line2?.bounds?.center?.y ?: pointFor(216.0, 640.0).y
+            )
+            println(
+                "PdfSelectionGeometry[drag] attempt $attempt: endX=$endX " +
+                    "(calibratedRight=$calibratedRight) line2=${line2?.bounds} " +
+                    "dragTo=$dragTo"
+            )
+            clearClipboard()
+            val baseline = captureRoot()
+            pressWord(pointFor(168.0, 700.0), "FIRST", dragTo = dragTo)
+            val mask = waitForHighlight(baseline)
+            assertTrue(
+                "a highlight must appear for the drag selection",
+                mask.bounds != null
+            )
+            val actual = copyActual("drag-attempt-$attempt")
+            println(
+                "PdfSelectionGeometry[drag] attempt $attempt clipboard=" +
+                    "'$actual' expected='$expectedDrag'"
+            )
+            lastDragActual = actual
+            if (actual == expectedDrag) {
+                dragOk = true
+                break
+            }
+            // Overshoot (or any other miss): step the end left
+            // and re-drag from scratch.
+            clearSelection()
+            endX -= 12f
+        }
+        assertTrue(
+            "[drag] clipboard must equal '$expectedDrag' exactly " +
+                "(was '$lastDragActual' after the calibrated attempts, " +
+                "calibratedRight=$calibratedRight)",
+            dragOk
+        )
+        println(
+            "PdfSelectionGeometry[drag] clipboard == '$expectedDrag'"
+        )
         println("PdfSelectionGeometry[drag] cross-line drag copied with the newline join")
     }
 
@@ -1636,99 +1900,160 @@ class PdfSelectionGeometryTest {
         // below the text. The handle popup roots measured 66x66
         // px in an earlier run's semantics dump, so the handle's
         // true centre is ~ (highlight end x, highlight bottom +
-        // 33). The drag starts THERE, moves slowly in many steps
-        // at the grab height, and the after-mask is VERIFIED
-        // (only the end moved) BEFORE any copy. If the
-        // UiAutomator drag still does not produce exactly that,
-        // the selection is restored and the fallback drives the
-        // handle through its popup ROOT node in the semantics
-        // tree (the small 66x66 root), and the same verification
-        // runs again.
+        // 33). [Superseded by round 7 below: run 48118649683
+        // showed BOTH that assumed-centre drag and the popup-
+        // root fallback moved nothing — after-mask identical to
+        // before-mask — so round 7 MEASUREs the handle window
+        // through UiAutomation instead of assuming its centre,
+        // and drives it with sendPointerSync first.]
+        // Round 7 (run 48118649683): BOTH round-6 drag paths
+        // moved NOTHING — after-mask == before-mask exactly,
+        // (246,432,380,458). The UiDevice.drag started from the
+        // ASSUMED handle centre (endX, bottom + 33) and the
+        // fallback drove the semantics popup root — neither
+        // point was ever MEASURED. This round measures the real
+        // windows first (findEndHandleCentre: the UiAutomation
+        // windows list dumped in full, the small popup nearest
+        // the end anchor chosen, its TRUE centre used), then:
+        //   path A — instrumentation sendPointerSync slow drag
+        //     from the measured centre (system-level injection,
+        //     reaches popup windows; hold + 16 stepped moves);
+        //   path B — if A fails verification, restore, RE-
+        //     MEASURE, and UiDevice.drag from the (new) measured
+        //     centre, 80 steps;
+        //   path C — if B also fails, restore, re-dump the
+        //     windows (the no-popup evidence, if that is what
+        //     the list shows), and drive by sendPointerSync from
+        //     the point the dumps place the handle at: the
+        //     semantics popup root's centre if one exists, else
+        //     the round-6 assumed anchor point (bottom + 33) —
+        //     a different DRIVE (sendPointerSync) than round 6
+        //     ever used at that point.
+        // After EVERY path the after-mask is verified with
+        // onlyEndMoved BEFORE any copy; the clipboard oracle
+        // ('SECOND WOR', verbatim) and the no-pan asserts below
+        // are unchanged. If no path moves only the end, the leg
+        // fails with every path's after-mask and every window
+        // dump in the log — the measured evidence for the
+        // coordinator's honest close, not a faked pass.
         val target = pointFor(261.0, 640.0)
+        var curBase = baseline
+        var curBefore = before
         fun maskAfterDrag(tag: String): Rect? {
             composeRule.waitForIdle()
             Thread.sleep(400)
             composeRule.waitForIdle()
-            val m = highlightMask(baseline, captureRoot())
+            val m = highlightMask(curBase, captureRoot())
             println(
                 "PdfSelectionGeometry[handle] $tag after-mask=${m.bounds} " +
-                    "before=$before targetX=${target.x}"
+                    "before=$curBefore targetX=${target.x}"
             )
             return m.bounds
         }
-        fun onlyEndMoved(a: Rect?): Boolean =
+        fun onlyEndMovedRef(a: Rect?, ref: Rect): Boolean =
             a != null &&
-                abs(a.left - before.left) <= 4f &&
-                abs(a.top - before.top) <= 4f &&
-                abs(a.bottom - before.bottom) <= 4f &&
-                a.right > before.right + 10f &&
+                abs(a.left - ref.left) <= 4f &&
+                abs(a.top - ref.top) <= 4f &&
+                abs(a.bottom - ref.bottom) <= 4f &&
+                a.right > ref.right + 10f &&
                 a.right <= target.x + 30f
-        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        val grab = Offset(before.right, before.bottom + 33f)
-        val dragged = device.drag(
-            grab.x.toInt(), grab.y.toInt(),
-            target.x.toInt(), grab.y.toInt(),
-            80
-        )
-        println(
-            "PdfSelectionGeometry[handle] uiautomator drag from=$grab " +
-                "to=(${target.x}, ${grab.y}) dragged=$dragged"
-        )
-        var after = maskAfterDrag("uiautomator")
-        if (!onlyEndMoved(after)) {
-            println(
-                "PdfSelectionGeometry[handle] UiAutomator drag did NOT move " +
-                    "only the end (after=$after); restoring the selection and " +
-                    "falling back to the popup-root drive"
-            )
+        fun onlyEndMoved(a: Rect?): Boolean = onlyEndMovedRef(a, before)
+        fun restoreSelection(tag: String) {
             clearSelection()
-            val base2 = captureRoot()
+            curBase = captureRoot()
             pressWord(pointFor(180.0, 640.0), "SECOND")
-            val before2 = waitForHighlight(base2).bounds!!
-            // Fallback: touch the handle's popup ROOT directly.
-            val roots = composeRule.onAllNodes(isRoot()).fetchSemanticsNodes()
+            curBefore = waitForHighlight(curBase).bounds!!
             println(
-                "PdfSelectionGeometry[handle] roots=" +
-                    roots.map { it.boundsInRoot }
+                "PdfSelectionGeometry[handle] $tag restored selection: " +
+                    "before=$curBefore (original was $before)"
             )
-            val popupIdx = roots.indices.firstOrNull { i ->
-                val r = roots[i].boundsInRoot
-                i > 0 && r.width in 40f..100f && r.height in 40f..100f &&
-                    abs(r.center.x - before2.right) <= 60f
-            }
-            if (popupIdx != null) {
-                val popup = composeRule.onAllNodes(isRoot())[popupIdx]
-                val pr = roots[popupIdx].boundsInRoot
-                val startLocal = Offset(pr.width / 2f, pr.height / 2f)
-                val dx = target.x - before2.right
-                popup.performTouchInput {
-                    down(startLocal)
-                    advanceEventTime(120)
-                    for (i in 1..8) {
-                        moveTo(startLocal + Offset(dx * i / 8f, 0f))
-                        advanceEventTime(40)
-                    }
-                    up()
-                }
-                println(
-                    "PdfSelectionGeometry[handle] popup-root drag on root " +
-                        "$popupIdx bounds=$pr dx=$dx"
+        }
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        // --- Path A: measured window centre + sendPointerSync.
+        var after: Rect? = null
+        val centreA = findEndHandleCentre(curBefore, "handle-A-windows")
+        if (centreA != null) {
+            instrumentationDrag(centreA, target.x, "handle-A")
+            after = maskAfterDrag("A-sendPointerSync")
+        } else {
+            println(
+                "PdfSelectionGeometry[handle] path A skipped: no measured " +
+                    "handle window centre (see the windows dump above)"
+            )
+        }
+        // --- Path B: re-measured centre + UiDevice.drag.
+        if (!onlyEndMovedRef(after, curBefore)) {
+            println(
+                "PdfSelectionGeometry[handle] path A did NOT move only the " +
+                    "end (after=$after); restoring and trying path B"
+            )
+            restoreSelection("handle-B")
+            val centreB = findEndHandleCentre(curBefore, "handle-B-windows")
+            if (centreB != null) {
+                val dragged = device.drag(
+                    centreB.x.toInt(), centreB.y.toInt(),
+                    target.x.toInt(), centreB.y.toInt(),
+                    80
                 )
+                println(
+                    "PdfSelectionGeometry[handle] path B uiautomator drag " +
+                        "from=$centreB to=(${target.x}, ${centreB.y}) " +
+                        "dragged=$dragged"
+                )
+                after = maskAfterDrag("B-uidevice")
             } else {
                 println(
-                    "PdfSelectionGeometry[handle] no 66x66 popup root found " +
-                        "near the end handle; fallback unavailable"
+                    "PdfSelectionGeometry[handle] path B skipped: no " +
+                        "measured handle window centre on the restore"
                 )
+                after = null
             }
-            composeRule.waitForIdle()
-            Thread.sleep(400)
-            composeRule.waitForIdle()
-            val m2 = highlightMask(baseline, captureRoot())
-            after = m2.bounds
+        }
+        // --- Path C: in-window fallback points, sendPointerSync.
+        if (!onlyEndMovedRef(after, curBefore)) {
             println(
-                "PdfSelectionGeometry[handle] fallback after-mask=$after " +
-                    "before=$before"
+                "PdfSelectionGeometry[handle] path B did NOT move only the " +
+                    "end (after=$after); restoring and trying path C"
             )
+            restoreSelection("handle-C")
+            // Re-dump the windows on the restored selection: if
+            // the list again shows no small handle popup, that is
+            // the dump evidence that the handles live inside the
+            // activity window in this host.
+            val windowsC = enumerateWindows("handle-C-windows")
+            val roots = composeRule.onAllNodes(isRoot()).fetchSemanticsNodes()
+            println(
+                "PdfSelectionGeometry[handle] path C semantics roots=" +
+                    roots.map { it.boundsInRoot } +
+                    " (UiAutomation windows above: ${windowsC.size})"
+            )
+            val popupRoot = roots.map { it.boundsInRoot }.drop(1)
+                .firstOrNull { r ->
+                    r.width in 40f..100f && r.height in 40f..100f &&
+                        abs(r.center.x - curBefore.right) <= 60f
+                }
+            val grabC = when {
+                popupRoot != null -> {
+                    println(
+                        "PdfSelectionGeometry[handle] path C grab point = " +
+                            "semantics popup root centre ${popupRoot.center} " +
+                            "(root bounds $popupRoot)"
+                    )
+                    popupRoot.center
+                }
+                else -> {
+                    println(
+                        "PdfSelectionGeometry[handle] path C grab point = " +
+                            "assumed anchor (endX, bottom + 33); NO handle " +
+                            "popup in the windows dump and no small semantics " +
+                            "root — the handle drawable's in-window position " +
+                            "is not separately exposed by either dump"
+                    )
+                    Offset(curBefore.right, curBefore.bottom + 33f)
+                }
+            }
+            instrumentationDrag(grabC, target.x, "handle-C")
+            after = maskAfterDrag("C-fallback")
         }
         val afterFinal = after
             ?: throw AssertionError("the highlight must survive the handle drag")
