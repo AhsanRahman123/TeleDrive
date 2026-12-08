@@ -309,23 +309,45 @@ class PdfHandleEvidenceTest {
     }
 
     private fun smallPopups(tag: String): List<android.graphics.Rect> {
+        // Poll: in run 48159761973 the first enumeration (taken the
+        // moment the highlight pixels appeared) saw an EMPTY window
+        // list — the handle popups attach slightly after the
+        // highlight is drawn. Poll for up to ~12 s until both handle
+        // windows are visible, printing the window count per attempt.
         val ua = InstrumentationRegistry.getInstrumentation().uiAutomation
-        val out = mutableListOf<android.graphics.Rect>()
-        runCatching {
-            (ua.windows ?: emptyList()).forEach { w ->
-                val b = android.graphics.Rect()
-                w.getBoundsInScreen(b)
-                println(
-                    "PdfHandleEvidence[$tag] window id=${runCatching { w.id }.getOrDefault(-1)} " +
-                        "type=${runCatching { w.type }.getOrDefault(-1)} bounds=$b " +
-                        "(${b.width()}x${b.height()})"
-                )
-                if (b.width() in 30..140 && b.height() in 30..140) out += b
+        val deadline = System.currentTimeMillis() + 12_000
+        var attempt = 0
+        while (true) {
+            attempt++
+            val out = mutableListOf<android.graphics.Rect>()
+            var total = -1
+            runCatching {
+                val wins = ua.windows ?: emptyList()
+                total = wins.size
+                wins.forEach { w ->
+                    val b = android.graphics.Rect()
+                    w.getBoundsInScreen(b)
+                    if (attempt == 1) {
+                        println(
+                            "PdfHandleEvidence[$tag] window " +
+                                "id=${runCatching { w.id }.getOrDefault(-1)} " +
+                                "type=${runCatching { w.type }.getOrDefault(-1)} bounds=$b " +
+                                "(${b.width()}x${b.height()})"
+                        )
+                    }
+                    if (b.width() in 30..140 && b.height() in 30..140) out += b
+                }
+            }.onFailure {
+                println("PdfHandleEvidence[$tag] windows enumeration FAILED: ${it.message}")
             }
-        }.onFailure {
-            println("PdfHandleEvidence[$tag] windows enumeration FAILED: ${it.message}")
+            println(
+                "PdfHandleEvidence[$tag] windows attempt $attempt: " +
+                    "total=$total smallPopups=${out.size}"
+            )
+            if (out.size >= 2 || System.currentTimeMillis() >= deadline) return out
+            Thread.sleep(400)
+            composeRule.waitForIdle()
         }
-        return out
     }
 
     /** Measure both handles against the highlight anchors. */
@@ -441,18 +463,92 @@ class PdfHandleEvidenceTest {
         composeRule.waitForIdle()
     }
 
+    /** Raw instrumentation long-press at a raw screen point — the
+     * closest drive to a human finger (no compose-test semantics
+     * coordinate machinery involved). */
+    private fun rawLongPress(p: Offset, holdMs: Long = 900) {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val downTime = android.os.SystemClock.uptimeMillis()
+        fun event(action: Int, t: Long) = android.view.MotionEvent.obtain(
+            downTime, t, action, p.x, p.y, 0
+        )
+        inst.sendPointerSync(event(android.view.MotionEvent.ACTION_DOWN, downTime))
+        Thread.sleep(holdMs)
+        inst.sendPointerSync(
+            event(
+                android.view.MotionEvent.ACTION_UP,
+                android.os.SystemClock.uptimeMillis()
+            )
+        )
+        composeRule.waitForIdle()
+        Thread.sleep(300)
+        composeRule.waitForIdle()
+    }
+
+    /**
+     * Press SECOND in the PDF viewer, trying three drive channels in
+     * order and PRINTING which one produced the selection:
+     *  A — node-targeted compose longClick (the geometry suite's
+     *      press instrument);
+     *  B — compose ROOT injection at the drawn word centre (bounds-
+     *      derived, plain screen coordinates);
+     *  C — raw instrumentation sendPointerSync at the same centre.
+     * Run 48159761973 showed channel A selecting at 100% but
+     * producing NO highlight at 175%/250% in the geometry suite;
+     * this discrimination is the diagnostic that separates a broken
+     * test instrument from a broken product hit path. The gate
+     * assertions (highlight + handle measurements) are unchanged —
+     * a channel only counts if the highlight actually appears.
+     */
     private fun pressSecondPdf(tag: String): Rect {
         val rect = pageRect()
         val near = Offset(
             rect.left + (180.0 / PAGE_W * rect.width).toFloat(),
             rect.top + ((PAGE_H - 640.0) / PAGE_H * rect.height).toFloat()
         )
-        val baseline = captureRoot()
-        assertTrue("[$tag] SECOND line node must be pressable", pressWord("SECOND", near))
-        val hl = highlightBounds(baseline)
-        assertTrue("[$tag] a highlight must appear for SECOND", hl != null)
-        println("PdfHandleEvidence[$tag] highlight=$hl pageRect=${runCatching { pageRect() }}")
-        return hl!!
+        // Channel A: node-targeted longClick.
+        run {
+            val baseline = captureRoot()
+            val pressed = pressWord("SECOND", near)
+            val hl = if (pressed) highlightBounds(baseline, 5_000) else null
+            println(
+                "PdfHandleEvidence[$tag] channel A (node longClick): " +
+                    "pressed=$pressed highlight=$hl"
+            )
+            if (hl != null) return hl
+            clearSelection()
+        }
+        // Drawn word centre from the line node's own (drawn) bounds.
+        val found = lineNode("SECOND", near)
+        assertTrue("[$tag] SECOND line node must exist", found != null)
+        val (nb, info) = found!!
+        val idx = info.text.indexOf("SECOND")
+        val frac = ((idx + 3.0) / info.text.length).toFloat()
+        val centre = Offset(nb.left + frac * nb.width, nb.center.y)
+        println(
+            "PdfHandleEvidence[$tag] drawn centre=$centre nodeBounds=$nb " +
+                "pageRect=${runCatching { pageRect() }}"
+        )
+        // Channel B: compose root injection at the drawn centre.
+        run {
+            val baseline = captureRoot()
+            rootNode().performTouchInput { longClick(centre) }
+            composeRule.waitForIdle()
+            val hl = highlightBounds(baseline, 5_000)
+            println("PdfHandleEvidence[$tag] channel B (root longClick): highlight=$hl")
+            if (hl != null) return hl
+            clearSelection()
+        }
+        // Channel C: raw instrumentation press at the drawn centre.
+        run {
+            val baseline = captureRoot()
+            rawLongPress(centre)
+            val hl = highlightBounds(baseline, 5_000)
+            println("PdfHandleEvidence[$tag] channel C (sendPointerSync): highlight=$hl")
+            if (hl != null) return hl
+        }
+        fail("[$tag] NO press channel produced a selection for SECOND")
+        throw AssertionError("unreachable")
     }
 
     // ---------------- the evidence test
@@ -462,8 +558,8 @@ class PdfHandleEvidenceTest {
         // ---------- PDF, 100%
         openPdf()
         val h100 = pressSecondPdf("pdf-100")
-        val m100 = measureHandles("pdf-100", h100)
         screenshot("pdf-handles-100.png")
+        val m100 = measureHandles("pdf-100", h100)
         // Platform size sanity: the teardrop popup is a small
         // constant-size window (66x66 on this host in vc224).
         assertTrue(
@@ -488,8 +584,8 @@ class PdfHandleEvidenceTest {
         Thread.sleep(800)
         composeRule.waitForIdle()
         val hScroll = pressSecondPdf("pdf-scroll")
-        val mScroll = measureHandles("pdf-scroll", hScroll)
         screenshot("pdf-handles-scroll.png")
+        val mScroll = measureHandles("pdf-scroll", hScroll)
         assertGlued(m100, mScroll)
         clearSelection()
 
@@ -501,8 +597,8 @@ class PdfHandleEvidenceTest {
         val s175 = h175.height / h100.height
         println("PdfHandleEvidence[pdf-175] achieved zoom from highlight heights: $s175")
         assertTrue("[pdf-175] achieved zoom $s175 must be ~1.75x", s175 in 1.35f..2.2f)
-        val m175 = measureHandles("pdf-175", h175)
         screenshot("pdf-handles-175.png")
+        val m175 = measureHandles("pdf-175", h175)
         assertGlued(m100, m175)
         clearSelection()
 
@@ -514,8 +610,8 @@ class PdfHandleEvidenceTest {
         val s250 = h250.height / h100.height
         println("PdfHandleEvidence[pdf-250] achieved zoom from highlight heights: $s250")
         assertTrue("[pdf-250] achieved zoom $s250 must be ~2.5x", s250 in 2.05f..3.4f)
-        val m250 = measureHandles("pdf-250", h250)
         screenshot("pdf-handles-250.png")
+        val m250 = measureHandles("pdf-250", h250)
         assertGlued(m100, m250)
         clearSelection()
 
