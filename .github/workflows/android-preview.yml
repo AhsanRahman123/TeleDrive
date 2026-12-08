@@ -237,6 +237,49 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: |
+            set -x
+            mkdir -p "$GITHUB_WORKSPACE/smoke-evidence"
+            adb install -r "$(find "$GITHUB_WORKSPACE/android/build/outputs/apk/debug" -name '*-universal-debug.apk' -print -quit)"
+            adb logcat -c || true
+            adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-book.pdf" /sdcard/Download/smoke-book.pdf
+            adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-song.mp3" /sdcard/Download/smoke-song.mp3
+            adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-song.lrc" /sdcard/Download/smoke-song.lrc
+            adb push "$GITHUB_WORKSPACE/emulator-smoke/fixtures/smoke-archive.7z" /sdcard/Download/smoke-archive.7z
+            adb shell monkey -p com.drdisagree.teledrive.preview2 -c android.intent.category.LAUNCHER 1
+            sleep 15
+            adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/01-after-launch.png"
+            adb shell pidof com.drdisagree.teledrive.preview2 > "$GITHUB_WORKSPACE/smoke-evidence/pid-after-launch.txt" || true
+            adb shell dumpsys activity activities | grep -A2 "mResumedActivity" > "$GITHUB_WORKSPACE/smoke-evidence/resumed-activity.txt" || true
+            adb shell am start -a android.intent.action.SEND -t '*/*' --eu android.intent.extra.STREAM "file:///sdcard/Download/smoke-book.pdf" || true
+            sleep 6
+            adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/02-send-smoke-book.pdf.png" || true
+            adb shell input keyevent 4 || true
+            sleep 2
+            adb shell am start -a android.intent.action.SEND -t '*/*' --eu android.intent.extra.STREAM "file:///sdcard/Download/smoke-song.mp3" || true
+            sleep 6
+            adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/02-send-smoke-song.mp3.png" || true
+            adb shell input keyevent 4 || true
+            sleep 2
+            adb shell am start -a android.intent.action.SEND -t '*/*' --eu android.intent.extra.STREAM "file:///sdcard/Download/smoke-archive.7z" || true
+            sleep 6
+            adb exec-out screencap -p > "$GITHUB_WORKSPACE/smoke-evidence/02-send-smoke-archive.7z.png" || true
+            adb shell input keyevent 4 || true
+            sleep 2
+            adb shell pidof com.drdisagree.teledrive.preview2 > "$GITHUB_WORKSPACE/smoke-evidence/pid-after-probes.txt" || true
+            adb logcat -d > "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" || true
+            grep -q "FATAL EXCEPTION" "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" && grep -q "com.drdisagree.teledrive.preview2" "$GITHUB_WORKSPACE/smoke-evidence/logcat.txt" && exit 1 || true
+
+      - name: Run instrumented surface tests on the emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          arch: x86_64
+          profile: pixel_6
+          disk-size: 4096M
+          heap-size: 512M
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
             : > "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfRenderSmokeTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/pdf-render-smoke" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/pdf-render-smoke/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*PdfRenderSmokeTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/pdf-render-smoke/" || true; echo "pdf-render-smoke $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfiumEngineReproTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/pdfium-engine-repro" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/pdfium-engine-repro/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*PdfiumEngineReproTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/pdfium-engine-repro/" || true; echo "pdfium-engine-repro $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
