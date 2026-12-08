@@ -58,7 +58,6 @@ import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Image
@@ -305,7 +304,6 @@ fun PreviewScreen(
     var deleteTarget by remember { mutableStateOf<DriveFile?>(null) }
     var copyTarget by remember { mutableStateOf<DriveFile?>(null) }
     var moveTarget by remember { mutableStateOf<DriveFile?>(null) }
-    var showOverflow by remember { mutableStateOf(false) }
 
     val deleteConsentLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
@@ -636,278 +634,45 @@ fun PreviewScreen(
                 exit = slideOutVertically { height -> -height } + fadeOut(),
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    currentFile.name,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                // vc222: the same downloaded-presence marker
-                                // as the thumbnail badge, beside the pager's
-                                // file name — presence is hasLocalCopy only.
-                                if (currentFile.hasLocalCopy) {
-                                    Icon(
-                                        imageVector = Icons.Filled.DownloadDone,
-                                        contentDescription = DOWNLOADED_CONTENT_DESCRIPTION,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            Text(
-                                "$previewFolderName · ${pagerState.currentPage + 1}/${state.files.size}",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                PreviewPagerTopBar(
+                    currentFile = currentFile,
+                    subtitle = "$previewFolderName · ${pagerState.currentPage + 1}/${state.files.size}",
+                    onBack = stepBack,
+                    onEditNote = onEditNote,
+                    onShowInfo = { viewModel.showInfo(currentFile) },
+                    onDownload = { viewModel.download(currentFile) },
+                    onToggleFavorite = {
+                        viewModel.setFavorite(currentFile, !currentFile.isFavorite)
+                    },
+                    // vc191 S2 (Note 7): "Open containing folder" — the
+                    // same action (same string, same Route.Files(folderId,
+                    // fileId) navigation) the Search selection menu already
+                    // offers. Like Search, it is not offered for archived
+                    // files; a root file's folderId is null, which the
+                    // route reads as the Drive root.
+                    onOpenContainingFolder = if (!currentFile.isArchived) {
+                        {
+                            onOpenContainingFolder(
+                                currentFile.folderId,
+                                currentFile.id
                             )
                         }
+                    } else {
+                        null
                     },
-                    navigationIcon = {
-                        IconButton(onClick = stepBack) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(Res.string.common_back)
-                            )
-                        }
+                    onShareCopy = { shareFile(context, currentFile, shareChooserTitle) },
+                    onCopy = { copyTarget = currentFile },
+                    onMove = { moveTarget = currentFile },
+                    onUpload = { viewModel.upload(currentFile) },
+                    onFreeUpSpace = { viewModel.freeUpSpace(currentFile) },
+                    onToggleHidden = {
+                        viewModel.setHidden(currentFile, !currentFile.isHidden)
                     },
-                    actions = {
-                        // vc186 A11: Previous/Next file, same sequence as
-                        // the counter in the title, shown only when there is
-                        // more than one file and disabled at the ends (the
-                        // desktop viewer's convention).
-                        if (state.files.size > 1) {
-                            IconButton(
-                                onClick = { stepViewerPage(-1) },
-                                enabled = viewerHasPreviousFile(pagerState.currentPage)
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                                    contentDescription = stringResource(Res.string.preview_previous)
-                                )
-                            }
-                            IconButton(
-                                onClick = { stepViewerPage(1) },
-                                enabled = viewerHasNextFile(
-                                    pagerState.currentPage,
-                                    state.files.size
-                                )
-                            ) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                    contentDescription = stringResource(Res.string.preview_next)
-                                )
-                            }
-                        }
-                        if (MimeTypes.isText(currentFile.mimeType)) {
-                            IconButton(
-                                onClick = {
-                                    onEditNote(
-                                        currentFile.id,
-                                        currentFile.name.substringBeforeLast('.')
-                                    )
-                                }
-                            ) {
-                                Icon(
-                                    Icons.Filled.Edit,
-                                    contentDescription = stringResource(Res.string.note_edit_action)
-                                )
-                            }
-                        }
-                        // vc183 item 8: a top-bar Download beside Info, matching
-                        // the in-zip viewer's Download+Info pair (vc182 item 3).
-                        // This top bar is the ONE viewer chrome for photos and
-                        // videos alike — the same PreviewScreen serves files
-                        // opened from Files and from Gallery, and the video
-                        // player's own control row sits directly under this bar —
-                        // so this single button covers every viewer surface.
-                        // It routes through viewModel.download, the exact path
-                        // the overflow menu's Download item and the Files list's
-                        // download action use (enqueueDownload: a real transfer
-                        // with a Transfers record and the download-queued
-                        // snackbar with its View action). Like the list action
-                        // (SelectionCapabilities.canDownload), it is offered
-                        // whenever the file is an image or a video, even when a
-                        // local copy already exists: enqueueDownload then queues
-                        // a fresh download of the remote copy (deduplicated
-                        // against an unfinished transfer for the same file).
-                        if (showsViewerDownloadButton(currentFile.category)) {
-                            IconButton(onClick = { viewModel.download(currentFile) }) {
-                                Icon(
-                                    Icons.Filled.Download,
-                                    contentDescription = stringResource(Res.string.common_download)
-                                )
-                            }
-                        }
-                        IconButton(onClick = { viewModel.showInfo(currentFile) }) {
-                            Icon(
-                                Icons.Filled.Info,
-                                contentDescription = stringResource(Res.string.preview_file_info)
-                            )
-                        }
-                        Box {
-                            IconButton(onClick = { showOverflow = true }) {
-                                Icon(
-                                    Icons.Filled.MoreVert,
-                                    contentDescription = stringResource(Res.string.common_actions)
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showOverflow,
-                                onDismissRequest = { showOverflow = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            if (currentFile.isFavorite) stringResource(Res.string.preview_remove_favorites)
-                                            else stringResource(Res.string.preview_add_favorites)
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflow = false
-                                        viewModel.setFavorite(
-                                            currentFile,
-                                            !currentFile.isFavorite
-                                        )
-                                    }
-                                )
-                                // vc191 S2 (Note 7): "Open containing folder",
-                                // the same action (same string, same
-                                // Route.Files(folderId, fileId) navigation)
-                                // the Search selection menu already offers.
-                                // This top-bar menu is the one file menu for
-                                // every viewer surface this screen serves —
-                                // video, audio, image, document and text —
-                                // so this single item covers them all. Like
-                                // Search, it is not offered for archived
-                                // files; a root file's folderId is null,
-                                // which the route reads as the Drive root.
-                                if (!currentFile.isArchived) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(stringResource(Res.string.search_open_folder))
-                                        },
-                                        onClick = {
-                                            showOverflow = false
-                                            onOpenContainingFolder(
-                                                currentFile.folderId,
-                                                currentFile.id
-                                            )
-                                        }
-                                    )
-                                }
-                                if (currentFile.hasLocalCopy) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(Res.string.preview_share_copy)) },
-                                        onClick = {
-                                            showOverflow = false
-                                            shareFile(context, currentFile, shareChooserTitle)
-                                        }
-                                    )
-                                }
-                                if (currentFile.hasRemoteCopy && !currentFile.hasLocalCopy) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(Res.string.common_download)) },
-                                        onClick = {
-                                            showOverflow = false
-                                            viewModel.download(currentFile)
-                                        }
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(Res.string.files_copy_to)) },
-                                    onClick = {
-                                        showOverflow = false
-                                        copyTarget = currentFile
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(Res.string.files_move_to)) },
-                                    onClick = {
-                                        showOverflow = false
-                                        moveTarget = currentFile
-                                    }
-                                )
-                                if (!currentFile.hasRemoteCopy) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(Res.string.common_upload)) },
-                                        onClick = {
-                                            showOverflow = false
-                                            viewModel.upload(currentFile)
-                                        }
-                                    )
-                                }
-                                if (currentFile.hasRemoteCopy && currentFile.hasLocalCopy) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(Res.string.common_free_space)) },
-                                        onClick = {
-                                            showOverflow = false
-                                            viewModel.freeUpSpace(currentFile)
-                                        }
-                                    )
-                                }
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            if (currentFile.isHidden) stringResource(Res.string.files_unhide)
-                                            else stringResource(Res.string.files_hide)
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflow = false
-                                        viewModel.setHidden(currentFile, !currentFile.isHidden)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            if (currentFile.isArchived) stringResource(Res.string.preview_unarchive)
-                                            else stringResource(Res.string.preview_archive)
-                                        )
-                                    },
-                                    onClick = {
-                                        showOverflow = false
-                                        viewModel.setArchived(
-                                            currentFile,
-                                            !currentFile.isArchived
-                                        )
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(Res.string.common_rename)) },
-                                    onClick = {
-                                        showOverflow = false
-                                        renameTarget = currentFile
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(Res.string.common_move_trash)) },
-                                    onClick = {
-                                        showOverflow = false
-                                        deleteTarget = currentFile
-                                    }
-                                )
-                            }
-                        }
+                    onToggleArchived = {
+                        viewModel.setArchived(currentFile, !currentFile.isArchived)
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        // vc214 ghost-bleed fix: this bar is an overlay over the
-                        // full-bleed pager (Scaffold contentWindowInsets = 0), so
-                        // at alpha 0.92 the page/list beneath showed through at
-                        // 8% — the field "ghosting" in the header band (measured
-                        // 0.076 effective alpha in the NAVELLA.zip exhibit, an
-                        // exact match for 1 - 0.92). Opaque surface: nothing
-                        // under the bar can show through it.
-                        containerColor = MaterialTheme.colorScheme.surface
-                    )
+                    onRename = { renameTarget = currentFile },
+                    onDelete = { deleteTarget = currentFile }
                 )
             }
             state.archivePreview?.let { preview ->
@@ -1078,6 +843,287 @@ fun PreviewScreen(
     archiveInfoTarget?.let { info ->
         ArchiveEntryInfoSheet(info = info, onDismiss = viewModel::dismissArchiveEntryInfo)
     }
+}
+
+/**
+ * vc224 ITEM 3 — the media pager's top bar, extracted from [PreviewScreen]
+ * as a pure extraction (same composition, same callbacks; the overflow
+ * menu's expanded state, previously hoisted in PreviewScreen, was used
+ * only by this bar and now lives here) so the header layout is testable
+ * in isolation (PagerHeaderLayoutTest).
+ *
+ * Approved composition (Pranto, vc224): back arrow | filename +
+ * "folder · position/count" taking the FULL remaining width | Download
+ * (where it showed before, image/video files) | 3-dot overflow menu.
+ * The header Previous/Next IconButtons (vc186 A11) are REMOVED — file
+ * stepping stays on the big on-image side arrows (ViewerSideArrows) and
+ * on swipe, which were already wired to the same step action. Info
+ * moves into the overflow menu as its FIRST item (same
+ * Res.string.preview_file_info label, same onShowInfo call), and the
+ * text-file Edit action moves with it as the second item (same
+ * Res.string.note_edit_action label, same onEditNote call) — no action
+ * is lost. The vc222 downloaded tick beside the filename is unchanged.
+ * The bar itself is still composed by PreviewScreen under the same
+ * AnimatedVisibility chromeShown gate, so tap-to-hide/unhide behaviour
+ * is untouched.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PreviewPagerTopBar(
+    currentFile: DriveFile,
+    subtitle: String,
+    onBack: () -> Unit,
+    onEditNote: (String, String) -> Unit,
+    onShowInfo: () -> Unit,
+    onDownload: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onOpenContainingFolder: (() -> Unit)?,
+    onShareCopy: () -> Unit,
+    onCopy: () -> Unit,
+    onMove: () -> Unit,
+    onUpload: () -> Unit,
+    onFreeUpSpace: () -> Unit,
+    onToggleHidden: () -> Unit,
+    onToggleArchived: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var showOverflow by remember { mutableStateOf(false) }
+    TopAppBar(
+        title = {
+            Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        currentFile.name,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    // vc222: the same downloaded-presence marker
+                    // as the thumbnail badge, beside the pager's
+                    // file name — presence is hasLocalCopy only.
+                    if (currentFile.hasLocalCopy) {
+                        Icon(
+                            imageVector = Icons.Filled.DownloadDone,
+                            contentDescription = DOWNLOADED_CONTENT_DESCRIPTION,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text(
+                    subtitle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        navigationIcon = {
+            IconButton(onClick = onBack) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = stringResource(Res.string.common_back)
+                )
+            }
+        },
+        actions = {
+            // vc183 item 8: a top-bar Download beside the menu, matching
+            // the in-zip viewer's Download+Info pair (vc182 item 3).
+            // This top bar is the ONE viewer chrome for photos and
+            // videos alike — the same PreviewScreen serves files
+            // opened from Files and from Gallery, and the video
+            // player's own control row sits directly under this bar —
+            // so this single button covers every viewer surface.
+            // It routes through viewModel.download, the exact path
+            // the overflow menu's Download item and the Files list's
+            // download action use (enqueueDownload: a real transfer
+            // with a Transfers record and the download-queued
+            // snackbar with its View action). Like the list action
+            // (SelectionCapabilities.canDownload), it is offered
+            // whenever the file is an image or a video, even when a
+            // local copy already exists: enqueueDownload then queues
+            // a fresh download of the remote copy (deduplicated
+            // against an unfinished transfer for the same file).
+            if (showsViewerDownloadButton(currentFile.category)) {
+                IconButton(onClick = onDownload) {
+                    Icon(
+                        Icons.Filled.Download,
+                        contentDescription = stringResource(Res.string.common_download)
+                    )
+                }
+            }
+            Box {
+                IconButton(onClick = { showOverflow = true }) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = stringResource(Res.string.common_actions)
+                    )
+                }
+                DropdownMenu(
+                    expanded = showOverflow,
+                    onDismissRequest = { showOverflow = false }
+                ) {
+                    // vc224 ITEM 3: Info is the FIRST overflow item —
+                    // it lived as a standalone top-bar icon before,
+                    // crowding the filename; same string resource and
+                    // same showInfo path, now reached from the menu.
+                    DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.preview_file_info)) },
+                        onClick = {
+                            showOverflow = false
+                            onShowInfo()
+                        }
+                    )
+                    // vc224 ITEM 3: the text-file Edit action follows
+                    // Info in the menu — it was a text-only top-bar
+                    // IconButton before; same string resource and same
+                    // onEditNote call.
+                    if (MimeTypes.isText(currentFile.mimeType)) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(Res.string.note_edit_action)) },
+                            onClick = {
+                                showOverflow = false
+                                onEditNote(
+                                    currentFile.id,
+                                    currentFile.name.substringBeforeLast('.')
+                                )
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (currentFile.isFavorite) stringResource(Res.string.preview_remove_favorites)
+                                else stringResource(Res.string.preview_add_favorites)
+                            )
+                        },
+                        onClick = {
+                            showOverflow = false
+                            onToggleFavorite()
+                        }
+                    )
+                    // vc191 S2 (Note 7): "Open containing folder" — the
+                    // caller supplies the action only when it applies
+                    // (not offered for archived files).
+                    if (onOpenContainingFolder != null) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(stringResource(Res.string.search_open_folder))
+                            },
+                            onClick = {
+                                showOverflow = false
+                                onOpenContainingFolder()
+                            }
+                        )
+                    }
+                    if (currentFile.hasLocalCopy) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(Res.string.preview_share_copy)) },
+                            onClick = {
+                                showOverflow = false
+                                onShareCopy()
+                            }
+                        )
+                    }
+                    if (currentFile.hasRemoteCopy && !currentFile.hasLocalCopy) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(Res.string.common_download)) },
+                            onClick = {
+                                showOverflow = false
+                                onDownload()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.files_copy_to)) },
+                        onClick = {
+                            showOverflow = false
+                            onCopy()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.files_move_to)) },
+                        onClick = {
+                            showOverflow = false
+                            onMove()
+                        }
+                    )
+                    if (!currentFile.hasRemoteCopy) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(Res.string.common_upload)) },
+                            onClick = {
+                                showOverflow = false
+                                onUpload()
+                            }
+                        )
+                    }
+                    if (currentFile.hasRemoteCopy && currentFile.hasLocalCopy) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(Res.string.common_free_space)) },
+                            onClick = {
+                                showOverflow = false
+                                onFreeUpSpace()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (currentFile.isHidden) stringResource(Res.string.files_unhide)
+                                else stringResource(Res.string.files_hide)
+                            )
+                        },
+                        onClick = {
+                            showOverflow = false
+                            onToggleHidden()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                if (currentFile.isArchived) stringResource(Res.string.preview_unarchive)
+                                else stringResource(Res.string.preview_archive)
+                            )
+                        },
+                        onClick = {
+                            showOverflow = false
+                            onToggleArchived()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.common_rename)) },
+                        onClick = {
+                            showOverflow = false
+                            onRename()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.common_move_trash)) },
+                        onClick = {
+                            showOverflow = false
+                            onDelete()
+                        }
+                    )
+                }
+            }
+        },
+        colors = TopAppBarDefaults.topAppBarColors(
+            // vc214 ghost-bleed fix: this bar is an overlay over the
+            // full-bleed pager (Scaffold contentWindowInsets = 0), so
+            // at alpha 0.92 the page/list beneath showed through at
+            // 8% — the field "ghosting" in the header band (measured
+            // 0.076 effective alpha in the NAVELLA.zip exhibit, an
+            // exact match for 1 - 0.92). Opaque surface: nothing
+            // under the bar can show through it.
+            containerColor = MaterialTheme.colorScheme.surface
+        )
+    )
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
