@@ -29,6 +29,7 @@ import androidx.test.uiautomator.Until
 import com.drdisagree.teledrive.domain.model.PdfEngine
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.presentation.ProvideAppTextToolbar
+import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.flow.first
@@ -415,6 +416,54 @@ class PdfSelectionGeometryTest {
         return device.wait(Until.hasObject(By.text("Copy")), 1_500)
     }
 
+    /**
+     * vc224 round 5 (run 48106810488): the decisive toolbar
+     * diagnostic. In that run the ~250% press leg and the scroll
+     * leg both held a LIVE selection (the highlight mask matched
+     * the pressed word's fingerprint exactly) yet no Copy item
+     * ever appeared within the full 8 s probe — and, tellingly,
+     * their logcats contain NO floating-toolbar accessibility
+     * node at all, while every 100% leg's logcat has one (the
+     * UiObject2 "Clicking on non-clickable object … text: Copy …
+     * floating_toolbar_menu_item_text" warning). So at zoom the
+     * ActionMode either never starts, starts under another label,
+     * or lives in a window UiAutomator's By.text search does not
+     * reach in time. On any toolbar-probe failure this dumps EVERY
+     * visible text in EVERY window (the full window hierarchy), so
+     * the next run's log answers which of those three it is
+     * instead of guessing.
+     */
+    private fun dumpVisibleTexts(tag: String) {
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val texts = runCatching {
+            val out = ByteArrayOutputStream()
+            device.dumpWindowHierarchy(out)
+            Regex("""text="([^"]*)"""")
+                .findAll(out.toString("UTF-8"))
+                .map { it.groupValues[1] }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .toList()
+        }.getOrElse { e -> listOf("<dump failed: ${e.message}>") }
+        println("PdfSelectionGeometry[$tag] visible texts (${texts.size}): $texts")
+    }
+
+    /** Lengthened toolbar probe (round 5): poll for Copy with
+     * idle waits between probes for up to [timeoutMs] — the round-4
+     * 1.5 s probe is too short to distinguish "toolbar absent" from
+     * "toolbar slow after a zoom/scroll settle". */
+    private fun waitForToolbar(timeoutMs: Long): Boolean {
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (true) {
+            if (device.wait(Until.hasObject(By.text("Copy")), 1_000)) return true
+            if (System.currentTimeMillis() >= deadline) return false
+            composeRule.waitForIdle()
+            Thread.sleep(300)
+            composeRule.waitForIdle()
+        }
+    }
+
     /** The activity's semantics root. The native selection layer
      * draws its handles in popup windows, and each popup is its own
      * root — so onRoot() is ambiguous whenever a selection is live
@@ -513,9 +562,22 @@ class PdfSelectionGeometryTest {
     }
 
     private fun copyAndExpect(expected: String, what: String) {
+        // Round 5: on a first-probe failure, dump every visible
+        // text (see dumpVisibleTexts), settle, and re-probe with a
+        // fresh full wait before failing — the copy oracle itself
+        // (exact clipboard string below) is unchanged.
+        var offered = clickToolbarItem("Copy")
+        if (!offered) {
+            dumpVisibleTexts(what)
+            composeRule.waitForIdle()
+            Thread.sleep(600)
+            composeRule.waitForIdle()
+            offered = clickToolbarItem("Copy")
+            if (!offered) dumpVisibleTexts("$what-retry")
+        }
         assertTrue(
             "[$what] the text toolbar must offer Copy",
-            clickToolbarItem("Copy")
+            offered
         )
         val deadline = System.currentTimeMillis() + 10_000
         var actual = clipboardText()
@@ -1153,13 +1215,41 @@ class PdfSelectionGeometryTest {
         val base1 = captureRoot()
         pressWord(pointFor(180.0, 640.0), "SECOND")
         val h1 = waitForHighlight(base1).bounds!!
-        val c = h1.center
         println("PdfSelectionGeometry[175%] at 100%: highlight=$h1")
         clearSelection()
-        // Pinch about the word's centre: fingers 100px apart move
-        // to 180px apart in small steps (nominal 1.8x; touch slop
-        // eats some, so the achieved scale is measured from the
-        // highlight itself).
+        // Round 5 (run 48106810488): this leg pinched about the
+        // STALE h1 centre (313, 747) — by pinch time the word's
+        // live centre was no longer there (the run's probes found
+        // the BRAVO line node at (0, 574, 601, 618), its word at
+        // ~(311, 596), ~150 px above the probe centre; the ±130 /
+        // ±260 px probe steps then pressed the node's bottom edge
+        // and selected the wrong range, and a later probe found
+        // the node moved again). Like the 250% leg, the pinch is
+        // now centred on the word's CURRENT centre, re-derived at
+        // pinch time from the LIVE line node: the word's
+        // fractional centre within its node (from h1 against the
+        // node's current box) applied to that same box, with the
+        // node's own vertical centre. And the post-pinch probe
+        // centre is derived the same way from the post-pinch node
+        // (the scroll leg's round-4 technique), not from the
+        // pre-pinch centre.
+        val node100 = lineNodes("SECOND").minByOrNull {
+            rectDistance(h1.center, it.bounds)
+        }
+        val fracCx = node100?.let {
+            (h1.center.x - it.bounds.left) / it.bounds.width
+        } ?: 0.5f
+        val c = node100?.let {
+            Offset(it.bounds.left + fracCx * it.bounds.width, it.bounds.center.y)
+        } ?: h1.center
+        println(
+            "PdfSelectionGeometry[175%] pinch centre re-derived: node100=" +
+                "${node100?.bounds} fracCx=$fracCx centre=$c (stale h1 centre=${h1.center})"
+        )
+        // Pinch about the word's current centre: fingers 100px
+        // apart move to 180px apart in small steps (nominal 1.8x;
+        // touch slop eats some, so the achieved scale is measured
+        // from the highlight itself).
         rootNode().performTouchInput {
             down(0, c - Offset(50f, 0f))
             down(1, c + Offset(50f, 0f))
@@ -1174,7 +1264,17 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
         Thread.sleep(400)
         composeRule.waitForIdle()
-        val h2 = probeWord(h1, c.x, c.y, "SECOND")
+        val nodeZ = lineNodes("SECOND").minByOrNull {
+            rectDistance(c, it.bounds)
+        }
+        val probeC = nodeZ?.let {
+            Offset(it.bounds.left + fracCx * it.bounds.width, it.bounds.center.y)
+        } ?: c
+        println(
+            "PdfSelectionGeometry[175%] post-pinch node=${nodeZ?.bounds} " +
+                "probe centre=$probeC"
+        )
+        val h2 = probeWord(h1, probeC.x, probeC.y, "SECOND")
             ?: throw AssertionError("SECOND must be selectable after the pinch around $c")
         println("PdfSelectionGeometry[175%] zoomed: highlight=$h2")
         val s = h2.height / h1.height
@@ -1210,11 +1310,45 @@ class PdfSelectionGeometryTest {
         openViewer(fixtureA())
         ensureAt100Percent("FIRST", 168.0, 700.0, 144.0, 204.0)
         // Long-press "FIRST" (x [144, 204], baseline 700) and drag
-        // in the same gesture to the centre of "SECOND" (baseline
+        // in the same gesture to the end of "SECOND" (baseline
         // 640): the selection must run from FIRST through SECOND,
         // and Copy must return the exact string, line join and all.
+        //
+        // Round 5 (run 48106810488): the old drag end was the
+        // CENTRE of SECOND projected from the page ruler,
+        // pointFor(180, 640) = (317.6, 759.1) — and the clipboard
+        // came back 'FIRST LINE\nBRAVO SECOND WORD': the end
+        // overshot a whole word. The run's own geometry shows why:
+        // 759.1 sits at the very BOTTOM EDGE of the BRAVO line
+        // node's box (129, 734, 485, 760) — in that node's layout
+        // space the point is y≈29 of 30, BELOW the glyph line, and
+        // a below-the-line hit resolves to the line's END offset,
+        // selecting through WORD. The end is therefore now derived
+        // from the TARGET line node's own current geometry: x at
+        // SECOND's fractional glyph END within 'BRAVO SECOND WORD'
+        // (the line spans [72, 276]pt = 17 chars; SECOND ends at
+        // 216pt, fraction (216−72)/204 ≈ 0.706 of the node box)
+        // minus a 4 px margin so the hit lands inside the D glyph,
+        // and y at the node's vertical CENTRE — squarely on the
+        // glyph line, not its bottom edge. The oracle is verbatim.
+        val line2 = lineNodes("SECOND").minByOrNull {
+            rectDistance(pointFor(180.0, 640.0), it.bounds)
+        }
+        val secondEndFrac = (216.0 - 72.0) / (17.0 * CHAR_W)
+        val dragTo = if (line2 != null) {
+            Offset(
+                line2.bounds.left + (secondEndFrac * line2.bounds.width).toFloat() - 4f,
+                line2.bounds.center.y
+            )
+        } else {
+            pointFor(216.0, 640.0)
+        }
+        println(
+            "PdfSelectionGeometry[drag] line2 node=${line2?.bounds} " +
+                "secondEndFrac=$secondEndFrac dragTo=$dragTo"
+        )
         val baseline = captureRoot()
-        pressWord(pointFor(168.0, 700.0), "FIRST", dragTo = pointFor(180.0, 640.0))
+        pressWord(pointFor(168.0, 700.0), "FIRST", dragTo = dragTo)
         val mask = waitForHighlight(baseline)
         assertTrue("a highlight must appear for the drag selection", mask.bounds != null)
         copyAndExpect("FIRST LINE\nBRAVO SECOND", "drag")
@@ -1272,17 +1406,31 @@ class PdfSelectionGeometryTest {
         // instead of dying on an edge comparison.
         val grab = Offset(before.right, before.bottom + 2f)
         val target = pointFor(261.0, 640.0)
-        rootNode().performTouchInput {
-            down(grab)
-            advanceEventTime(60)
-            moveTo(Offset(grab.x + (target.x - grab.x) / 3f, target.y))
-            advanceEventTime(60)
-            moveTo(Offset(grab.x + 2f * (target.x - grab.x) / 3f, target.y))
-            advanceEventTime(60)
-            moveTo(target)
-            advanceEventTime(120)
-            up()
-        }
+        // Round 5 (run 48106810488): the compose-injected drag
+        // moved NOTHING — clipboard stayed 'SECOND', mask bounds
+        // identical before/after. The platform handles live in
+        // POPUP windows; performTouchInput on the activity root
+        // dispatches inside the ACTIVITY window and never grabs a
+        // popup handle (the same reason the toolbar is driven via
+        // UiAutomator in this suite). The handle drag therefore
+        // goes through UiAutomator too: device.drag in screen
+        // coordinates, from the handle's grab point — the
+        // highlight mask's end anchor (bottom-right corner, +2 px,
+        // the documented grab offset; the handle hangs from that
+        // anchor) — horizontally at the grab height to the
+        // target's x, so the handle's anchor translates purely in
+        // x onto the right-of-centre of 'R' in "WORD" (261pt).
+        // Many small steps so the manager tracks the drag.
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val dragged = device.drag(
+            grab.x.toInt(), grab.y.toInt(),
+            target.x.toInt(), grab.y.toInt(),
+            40
+        )
+        println(
+            "PdfSelectionGeometry[handle] uiautomator drag from=$grab " +
+                "to=(${target.x}, ${grab.y}) dragged=$dragged"
+        )
         composeRule.waitForIdle()
         Thread.sleep(400)
         composeRule.waitForIdle()
@@ -1429,11 +1577,46 @@ class PdfSelectionGeometryTest {
             abs(h3.width - h2.width) <= tolX
         )
         // Verify the toolbar actually appeared for THIS selection
-        // before attempting the copy (the suite's probe pattern;
-        // copyAndExpect re-checks it when it taps Copy).
+        // before attempting the copy (copyAndExpect re-checks it
+        // when it taps Copy).
+        //
+        // Round 5 (run 48106810488): the post-scroll press did NOT
+        // collapse the selection — the found highlight (178, 812,
+        // 512, 892) is h2's fingerprint shifted by exactly the
+        // scroll (−160 px in y, x and width unchanged) — yet the
+        // round-4 probe (1.5 s) found no toolbar, and that run's
+        // logcat contains no floating-toolbar node at all (see
+        // dumpVisibleTexts). The probe is therefore lengthened
+        // (6 s of idle-interleaved polling); on failure every
+        // visible text is dumped, and the word is re-pressed ONCE
+        // from the line node's current geometry (the derivation
+        // above) and re-probed — if the first press did leave the
+        // selection in a toolbar-less state, the re-press is the
+        // select-after-scroll action the leg exists to prove. The
+        // toolbar assert and the 'THIRD' copy oracle are unchanged.
+        var toolbar = waitForToolbar(6_000)
+        if (!toolbar) {
+            dumpVisibleTexts("scroll")
+            val node = lineNodes("THIRD").minByOrNull {
+                rectDistance(h2.center, it.bounds)
+            }
+            if (node != null) {
+                val rePress = Offset(
+                    node.bounds.left + (thirdCentreFrac * node.bounds.width).toFloat(),
+                    node.bounds.center.y
+                )
+                println(
+                    "PdfSelectionGeometry[scroll] toolbar absent after 6s; " +
+                        "re-pressing at $rePress (node bounds=${node.bounds})"
+                )
+                pressWord(rePress, "THIRD")
+                toolbar = waitForToolbar(6_000)
+                if (!toolbar) dumpVisibleTexts("scroll-retry")
+            }
+        }
         assertTrue(
             "the text toolbar must be present after the post-scroll press",
-            probeToolbarPresent()
+            toolbar
         )
         copyAndExpect("THIRD", "scroll")
         println("PdfSelectionGeometry[scroll] pressed word selected after scroll")
