@@ -537,14 +537,19 @@ class PdfHandleEvidenceTest {
      */
     private var lastChannel = -1
 
-    private fun pressSecondPdf(tag: String, onlyChannel: Int = -1): Rect {
+    private fun pressSecondPdf(
+        tag: String,
+        onlyChannel: Int = -1,
+        order: List<Int> = listOf(0, 1, 2)
+    ): Rect {
         val rect = pageRect()
         val near = Offset(
             rect.left + (180.0 / PAGE_W * rect.width).toFloat(),
             rect.top + ((PAGE_H - 640.0) / PAGE_H * rect.height).toFloat()
         )
+      for (ch in order) {
         // Channel A: node-targeted longClick.
-        if (onlyChannel == -1 || onlyChannel == 0) run {
+        if ((onlyChannel == -1 || onlyChannel == 0) && ch == 0) run {
             val baseline = captureRoot()
             val pressed = pressWord("SECOND", near)
             val hl = if (pressed) highlightBounds(baseline, 5_000) else null
@@ -570,7 +575,7 @@ class PdfHandleEvidenceTest {
                 "pageRect=${runCatching { pageRect() }}"
         )
         // Channel B: compose root injection at the drawn centre.
-        if (onlyChannel == -1 || onlyChannel == 1) run {
+        if ((onlyChannel == -1 || onlyChannel == 1) && ch == 1) run {
             val baseline = captureRoot()
             rootNode().performTouchInput { longClick(centre) }
             composeRule.waitForIdle()
@@ -583,7 +588,7 @@ class PdfHandleEvidenceTest {
             clearSelection()
         }
         // Channel C: raw instrumentation press at the drawn centre.
-        if (onlyChannel == -1 || onlyChannel == 2) run {
+        if ((onlyChannel == -1 || onlyChannel == 2) && ch == 2) run {
             val baseline = captureRoot()
             rawLongPress(centre)
             val hl = highlightBounds(baseline, 5_000)
@@ -593,6 +598,7 @@ class PdfHandleEvidenceTest {
                 return hl
             }
         }
+      }
         fail("[$tag] NO press channel produced a verified 'SECOND' selection")
         throw AssertionError("unreachable")
     }
@@ -636,13 +642,13 @@ class PdfHandleEvidenceTest {
         clearSelection()
 
         // ---------- PDF, ~175%
-        runCatching {
-            rootNode().printToLog("VC225TREE175")
-        }.onFailure { println("PdfHandleEvidence tree dump failed: ${it.message}") }
         val node175 = lineNode("SECOND", hScroll.center)
         val c175 = node175?.first?.center ?: hScroll.center
         pinchAbout(c175, 50f, 90f)
-        val h175 = pressSecondPdf("pdf-175")
+        runCatching {
+            rootNode().printToLog("VC225TREE175")
+        }.onFailure { println("PdfHandleEvidence tree dump failed: ${it.message}") }
+        val h175 = pressSecondPdf("pdf-175", order = listOf(2, 0, 1))
         val s175 = h175.height / h100.height
         println("PdfHandleEvidence[pdf-175] achieved zoom from highlight heights: $s175")
         assertTrue("[pdf-175] achieved zoom $s175 must be ~1.75x", s175 in 1.35f..2.2f)
