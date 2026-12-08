@@ -214,6 +214,86 @@ class PdfSelectionModelTest {
         assertEquals("abcd", model.textInRange(model.wordRange(2)))
     }
 
+    // ---------------------------------------------------------------
+    // vc224: word segmentation for the native selection layer.
+    // Segments joined in order must reproduce pageText EXACTLY, and
+    // each segment's rect must be the union of its own cells.
+    // ---------------------------------------------------------------
+
+    @Test
+    fun wordSegmentsReconstructPageTextExactly() {
+        val model = modelOf(
+            lineCells("the quick brown", top = 0.10f),
+            lineCells("jumps over", top = 0.20f),
+            lineCells("lazy", top = 0.30f)
+        )
+        val segments = model.wordSegments()
+        assertEquals(model.pageText, segments.joinToString("") { it.text })
+        // "the " / "quick " / "brown\n" / "jumps " / "over\n" / "lazy"
+        assertEquals(
+            listOf("the ", "quick ", "brown\n", "jumps ", "over\n", "lazy"),
+            segments.map { it.text }
+        )
+    }
+
+    @Test
+    fun wordSegmentRectsAreTheUnionOfTheirCells() {
+        val model = modelOf(lineCells("the quick", top = 0.10f))
+        val segments = model.wordSegments()
+        assertEquals(2, segments.size)
+        // "the " covers cells 0..3 -> x [0.10, 0.14], y [0.10, 0.12].
+        assertEquals(0.10f, segments[0].rect.left, 1e-6f)
+        assertEquals(0.14f, segments[0].rect.right, 1e-6f)
+        assertEquals(0.10f, segments[0].rect.top, 1e-6f)
+        assertEquals(0.12f, segments[0].rect.bottom, 1e-6f)
+        assertEquals(0, segments[0].startIndex)
+        assertEquals(3, segments[0].endIndex)
+        // "quick" covers cells 4..8 -> x [0.14, 0.19].
+        assertEquals(0.14f, segments[1].rect.left, 1e-6f)
+        assertEquals(0.19f, segments[1].rect.right, 1e-6f)
+        assertEquals(4, segments[1].startIndex)
+        assertEquals(8, segments[1].endIndex)
+    }
+
+    @Test
+    fun wordSegmentsKeepLeadingAndTrailingWhitespace() {
+        val model = modelOf(
+            lineCells("  indented line  ", top = 0.10f),
+            lineCells("next", top = 0.20f)
+        )
+        val segments = model.wordSegments()
+        assertEquals(model.pageText, segments.joinToString("") { it.text })
+        // The leading spaces ride as a prefix of the first segment;
+        // the trailing spaces + line join ride on the last one.
+        assertEquals("  indented ", segments.first().text)
+        assertEquals("line  \n", segments[1].text)
+        assertEquals("next", segments.last().text)
+        // Segments partition the cells: contiguous, gapless.
+        var expect = 0
+        for (segment in segments) {
+            assertEquals(expect, segment.startIndex)
+            expect = segment.endIndex + 1
+        }
+        assertEquals(model.cells.size, expect)
+    }
+
+    @Test
+    fun wordSegmentsSurviveAWhitespaceOnlyLine() {
+        val model = modelOf(
+            lineCells("above", top = 0.10f),
+            lineCells("   ", top = 0.20f),
+            lineCells("below", top = 0.30f)
+        )
+        val segments = model.wordSegments()
+        assertEquals(model.pageText, segments.joinToString("") { it.text })
+        assertEquals(listOf("above\n", "   \n", "below"), segments.map { it.text })
+    }
+
+    @Test
+    fun wordSegmentsOfEmptyModelAreEmpty() {
+        assertTrue(pdfBuildTextModel(emptyList()).wordSegments().isEmpty())
+    }
+
     @Test
     fun emptyModelIsInert() {
         val model = pdfBuildTextModel(emptyList())
