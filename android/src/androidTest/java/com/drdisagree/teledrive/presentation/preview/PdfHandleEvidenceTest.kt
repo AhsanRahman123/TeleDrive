@@ -22,6 +22,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.printToLog
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontFamily
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -674,6 +679,142 @@ class PdfHandleEvidenceTest {
             Thread.sleep(1_000)
             composeRule.waitForIdle()
         }
+    }
+
+    // ---------------- minimal repro (run 48187414836 follow-up)
+    //
+    // At 175% in the real viewer, every press channel fails while
+    // 100%/scroll are perfect, with the overlay provably placed and
+    // sized right. Two candidate mechanisms remain:
+    //  (M1) an OVERSIZED, negatively-offset SelectionContainer (the
+    //       overlay at zoom: 630x815dp at a negative origin) breaks
+    //       Compose's selection hit-testing by itself;
+    //  (M2) something in PdfPreview's ancestry (the double-tap
+    //       detector / the custom transform loop) blocks presses
+    //       after a pinch.
+    // These two tests compose the selection structure WITHOUT
+    // PdfPreview: the oversized/offset variant mirrors the 175%
+    // overlay's geometry; the plain variant mirrors 100%. A node
+    // long-press + a root long-press are tried in each, verified by
+    // the toolbar clipboard.
+
+    @androidx.compose.runtime.Composable
+    private fun ReproLineText() {
+        // A line node built the way PdfNativeLineText builds it:
+        // measured text forced onto its glyph box by a
+        // correction graphicsLayer (origin 0,0).
+        val boxWidthDp = 203.7.dp
+        val boxHeightDp = 14.8.dp
+        val style = androidx.compose.ui.text.TextStyle(fontSize = 17.3.sp)
+        val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+        val measured = measurer.measure("BRAVO SECOND WORD", style)
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val boxWidthPx = with(density) { boxWidthDp.toPx() }
+        val boxHeightPx = with(density) { boxHeightDp.toPx() }
+        val sx = if (measured.size.width > 0) boxWidthPx / measured.size.width else 1f
+        val sy = if (measured.size.height > 0) boxHeightPx / measured.size.height else 1f
+        androidx.compose.material3.Text(
+            text = "BRAVO SECOND WORD",
+            color = androidx.compose.ui.graphics.Color.Black,
+            style = style,
+            softWrap = false,
+            modifier = androidx.compose.ui.Modifier
+                .offset(x = 74.dp, y = 136.dp)
+                .androidx.compose.ui.graphics.graphicsLayer {
+                    scaleX = sx
+                    scaleY = sy
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                }
+        )
+    }
+
+    @Test(timeout = 300_000)
+    fun reproOversizedOffsetContainer_pressSelects() {
+        composeRule.setContent {
+            ProvideAppTextToolbar {
+                MaterialTheme {
+                    androidx.compose.foundation.layout.Box(
+                        modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                    ) {
+                        androidx.compose.foundation.layout.Box(
+                            modifier = androidx.compose.ui.Modifier
+                                .offset(x = (-130).dp, y = 193.dp)
+                                .requiredSize(630.dp, 815.dp)
+                        ) {
+                            SelectionContainer(
+                                modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                            ) {
+                                androidx.compose.foundation.layout.Box(
+                                    modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                                ) {
+                                    ReproLineText()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        reproPressAndReport("repro-oversized")
+    }
+
+    @Test(timeout = 300_000)
+    fun reproPlainContainer_pressSelects() {
+        composeRule.setContent {
+            ProvideAppTextToolbar {
+                MaterialTheme {
+                    androidx.compose.foundation.layout.Box(
+                        modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                    ) {
+                        SelectionContainer(
+                            modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                        ) {
+                            androidx.compose.foundation.layout.Box(
+                                modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                            ) {
+                                ReproLineText()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        reproPressAndReport("repro-plain")
+    }
+
+    private fun reproPressAndReport(tag: String) {
+        // Node channel first.
+        val found = lineNode("SECOND", Offset(200f, 200f))
+        println("PdfHandleEvidence[$tag] line node=$found")
+        val baseline = captureRoot()
+        val pressed = found != null && pressWord("SECOND", Offset(200f, 200f))
+        val hl = if (pressed) highlightBounds(baseline, 5_000) else null
+        println("PdfHandleEvidence[$tag] node press: pressed=$pressed highlight=$hl")
+        if (hl != null) {
+            val clip = runCatching { copyAndRead(tag) }.getOrDefault("<no-copy>")
+            println("PdfHandleEvidence[$tag] RESULT node channel clipboard='$clip'")
+            return
+        }
+        // Root channel at the node's drawn centre.
+        if (found != null) {
+            val (nb, info) = found
+            val idx = info.text.indexOf("SECOND")
+            val frac = ((idx + 3.0) / info.text.length).toFloat()
+            val centre = Offset(nb.left + frac * nb.width, nb.center.y)
+            val baseline2 = captureRoot()
+            rootNode().performTouchInput { longClick(centre) }
+            composeRule.waitForIdle()
+            val hl2 = highlightBounds(baseline2, 5_000)
+            println("PdfHandleEvidence[$tag] root press at $centre: highlight=$hl2")
+            if (hl2 != null) {
+                val clip = runCatching { copyAndRead(tag) }.getOrDefault("<no-copy>")
+                println("PdfHandleEvidence[$tag] RESULT root channel clipboard='$clip'")
+                return
+            }
+        }
+        println("PdfHandleEvidence[$tag] RESULT: NO channel selected")
     }
 
     // ---------------- the evidence test
