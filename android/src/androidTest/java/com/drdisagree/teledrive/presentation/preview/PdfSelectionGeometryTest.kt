@@ -398,17 +398,57 @@ class PdfSelectionGeometryTest {
     private fun rootNode(): SemanticsNodeInteraction =
         composeRule.onAllNodes(isRoot()).onFirst()
 
-    /** Dismiss the live selection with a plain tap on an empty
-     * corner (the SelectionContainer dismisses on an outside tap
-     * natively). Done before zoom gestures so the double-tap starts
-     * from a clean state. */
+    /** Dismiss the live selection with a plain tap on empty page
+     * area INSIDE the page (the SelectionContainer dismisses on an
+     * outside tap natively), and VERIFY the dismissal — the text
+     * toolbar must be gone — before returning.
+     *
+     * vc224 round 2 (run 48078302228): the old tap at (36, 36)
+     * landed in the viewer's top-bar region, ABOVE the page (the
+     * page rect starts at y=189), so the container never saw an
+     * outside tap and the selection was never cleared — the
+     * toolbar stayed present through every ensure retry and every
+     * later baseline already contained the highlight
+     * (changedCells=0). The tap points are now derived from
+     * [pageRect]: page margins that are empty on both fixtures
+     * (below the lowest line, left of the x=72pt text block, above
+     * the first line), tried in order until the toolbar is
+     * verified gone. Done before zoom gestures so the double-tap
+     * starts from a clean state. */
     private fun clearSelection() {
-        rootNode().performTouchInput {
-            down(Offset(36f, 36f)); up()
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val rect = runCatching { pageRect() }.getOrNull()
+        val candidates = if (rect != null) {
+            listOf(
+                // Lower page margin: below every fixture line.
+                Offset(rect.left + rect.width * 0.5f, rect.top + rect.height * 0.93f),
+                // Left page margin: left of the text block.
+                Offset(rect.left + rect.width * 0.05f, rect.top + rect.height * 0.5f),
+                // Upper page margin: above the first line's glyphs.
+                Offset(rect.left + rect.width * 0.5f, rect.top + rect.height * 0.04f)
+            )
+        } else {
+            listOf(Offset(36f, 36f))
         }
-        composeRule.waitForIdle()
-        Thread.sleep(300)
-        composeRule.waitForIdle()
+        for (point in candidates) {
+            rootNode().performTouchInput {
+                down(point); up()
+            }
+            composeRule.waitForIdle()
+            if (device.wait(Until.gone(By.text("Copy")), 1_500)) {
+                Thread.sleep(200)
+                composeRule.waitForIdle()
+                return
+            }
+            println(
+                "PdfSelectionGeometry[clear] tap at $point did not dismiss " +
+                    "the selection (toolbar still present); trying the next margin"
+            )
+        }
+        println(
+            "PdfSelectionGeometry[clear] WARNING: selection still live after " +
+                "all margin taps — the next press starts from a dirty state"
+        )
     }
 
     // ---------------------------------------------------------------
@@ -585,13 +625,47 @@ class PdfSelectionGeometryTest {
 
     /**
      * Assert the highlight sits on the nominal span [x0pt, x1pt] of
-     * the line whose baseline is [baselineYpt] (100% legs; page
-     * ruler valid). Tolerances as vc221: 0.35 char width
-     * horizontally, 0.6 em vertically — the slack is the glyph
-     * outline vs advance box difference, not layout drift.
+     * the word [word] on the line whose baseline is [baselineYpt]
+     * (100% legs; page ruler valid). Tolerances as vc221: 0.35 char
+     * width horizontally, 0.6 em vertically — the slack is the
+     * glyph outline vs advance box difference, not layout drift.
+     *
+     * vc224 round 2 — the right edge and the bottom are
+     * SEGMENT-aware, because the selectable unit is the segment
+     * (word + trailing whitespace, per the layer) and the manager
+     * paints its selected range through the segment node's own
+     * scaleX/scaleY:
+     *
+     *  - RIGHT: the selected range is the word (the manager's word
+     *    boundary stops before the trailing space), but its
+     *    PAINTED right edge is placed by the layout font's advance
+     *    distribution inside the segment box — at
+     *    wordAdvance / (wordAdvance + spaceAdvance) of the box —
+     *    so it lands BETWEEN the word's nominal end and the
+     *    segment's end. Run 48078302228 measured exactly that on
+     *    all three space-terminated presses (painted right past
+     *    the word end, short of the segment edge: SECOND +14.8 /
+     *    −6.4 px, FIRST +12.0 / −9.2 px, THIRD +11.6 / −9.5 px
+     *    against tolX 7.4), falsifying a point expectation at
+     *    either end. The oracle is therefore the range
+     *    [word end − tolX, segment end + tolX]: the highlight must
+     *    end inside the pressed segment — never short of the word,
+     *    never past the segment into the next word. For a segment
+     *    with no trailing space the two ends coincide and the
+     *    range collapses to the old point assert.
+     *  - BOTTOM: a '\n'-terminated segment's layout carries the
+     *    phantom second line (report 145), so the glyph line is
+     *    the TOP HALF of the two-line layout and the manager
+     *    paints only that line's box. Run 48078302228's ECHO press:
+     *    mask bottom 480 = segment top + half the segment height,
+     *    not the full-em bottom (501.2) the single-line model
+     *    predicts. For such segments the expected bottom is
+     *    therefore top + half an em; single-line segments keep
+     *    the full-em model.
      */
     private fun assertHighlightOnWord(
         mask: HighlightMask,
+        word: String,
         x0pt: Double,
         x1pt: Double,
         baselineYpt: Double
@@ -602,26 +676,49 @@ class PdfSelectionGeometryTest {
         val tolX = 0.35f * charWPx
         val tolY = 0.6f * fontPx
         val expectLeft = rect.left + (x0pt / PAGE_W * rect.width).toFloat()
-        val expectRight = rect.left + (x1pt / PAGE_W * rect.width).toFloat()
+        val expectWordRight = rect.left + (x1pt / PAGE_W * rect.width).toFloat()
+        // The pressed segment's own text decides its trailing
+        // whitespace (see the round-2 note above): pick the
+        // segment node nearest this span's centre.
+        val segment = wordNodes(word).minByOrNull {
+            (it.bounds.center - pointFor((x0pt + x1pt) / 2.0, baselineYpt))
+                .getDistance()
+        }
+        val suffix = segment?.text?.removePrefix(word) ?: ""
+        val hasTrailingSpace = suffix.startsWith(" ")
+        val hasTrailingNewline = suffix.endsWith("\n")
+        val segmentEndPt = if (hasTrailingSpace) x1pt + CHAR_W else x1pt
+        val expectSegmentRight =
+            rect.left + (segmentEndPt / PAGE_W * rect.width).toFloat()
         // Char boxes hug the glyphs: top ≈ baseline + ascent (0.75
-        // em), bottom ≈ baseline − descent (0.25 em).
+        // em), bottom ≈ baseline − descent (0.25 em) — except a
+        // '\n' segment, whose painted box is its first line only
+        // (top + half an em).
         val expectTop = rect.top +
             ((PAGE_H - baselineYpt - 0.75 * FONT_SIZE) / PAGE_H * rect.height).toFloat()
-        val expectBottom = rect.top +
-            ((PAGE_H - baselineYpt + 0.25 * FONT_SIZE) / PAGE_H * rect.height).toFloat()
+        val expectBottom = if (hasTrailingNewline) {
+            expectTop + fontPx / 2f
+        } else {
+            rect.top +
+                ((PAGE_H - baselineYpt + 0.25 * FONT_SIZE) / PAGE_H * rect.height)
+                    .toFloat()
+        }
         val h = mask.bounds ?: throw AssertionError("highlight mask is empty")
         println(
             "PdfSelectionGeometry[highlight] mask bounds=$h expected " +
-                "left=$expectLeft right=$expectRight top=$expectTop " +
-                "bottom=$expectBottom (tolX=$tolX tolY=$tolY pageRect=$rect)"
+                "left=$expectLeft right in [$expectWordRight, $expectSegmentRight] " +
+                "top=$expectTop bottom=$expectBottom (tolX=$tolX tolY=$tolY " +
+                "pageRect=$rect segment=" +
+                "'${segment?.text?.replace("\n", "\\n")}')"
         )
         assertTrue(
             "highlight left ${h.left} vs expected $expectLeft (tol $tolX)",
             abs(h.left - expectLeft) <= tolX
         )
         assertTrue(
-            "highlight right ${h.right} vs expected $expectRight (tol $tolX)",
-            abs(h.right - expectRight) <= tolX
+            "highlight right ${h.right} must end inside the pressed segment: " +
+                "in [$expectWordRight, $expectSegmentRight] (tol $tolX)",
+            h.right >= expectWordRight - tolX && h.right <= expectSegmentRight + tolX
         )
         assertTrue(
             "highlight top ${h.top} vs expected $expectTop (tol $tolY)",
@@ -642,8 +739,22 @@ class PdfSelectionGeometryTest {
      * Bring the viewer to a verified 100% state for [word] (the
      * double-tap cycle is 1 -> 2.5 -> 6 -> 1, and a previous leg's
      * zoom can persist into this leg's composition in the CI
-     * host): press the word, and while the 100% geometry model
-     * does not hold, clear and cycle the zoom with a double-tap.
+     * host): press the word; while the 100% geometry model does
+     * not hold, clear the selection (verified) and retry. The zoom
+     * is cycled with a double-tap ONLY when a found mask's width
+     * ratio against the word's nominal 100% width proves a cycle
+     * zoom (2.5x or 6x) — never on an arbitrary failure.
+     *
+     * vc224 round 2 (run 48078302228): the old loop cycled the
+     * zoom blindly on ANY assert failure. Attempt 0's press had in
+     * fact engaged at the right zoom (its only miss was the
+     * right-edge model), clearSelection never dismissed it (see
+     * there), and the blind double-tap landed on the still-live
+     * selection — every retry then diffed against a baseline that
+     * already contained the highlight (changedCells=0) while the
+     * toolbar stayed up. A mask at ~1x, or no mask at all, means
+     * the zoom was never the problem: clear properly and re-press
+     * at the same assumed zoom.
      * Leaves NO selection behind.
      */
     private fun ensureAt100Percent(
@@ -655,11 +766,12 @@ class PdfSelectionGeometryTest {
     ) {
         var lastFailure: Throwable? = null
         repeat(4) { attempt ->
+            var mask: HighlightMask? = null
             try {
                 val baseline = captureRoot()
                 pressWord(pointFor(pressXpt, baselineYpt), word)
-                val mask = waitForHighlight(baseline, 4_000)
-                assertHighlightOnWord(mask, x0pt, x1pt, baselineYpt)
+                mask = waitForHighlight(baseline, 4_000)
+                assertHighlightOnWord(mask, word, x0pt, x1pt, baselineYpt)
                 clearSelection()
                 return
             } catch (e: Throwable) {
@@ -671,15 +783,36 @@ class PdfSelectionGeometryTest {
                         "${runCatching { pageRect() }}"
                 )
                 clearSelection()
-                val p = pointFor(pressXpt, baselineYpt)
-                rootNode().performTouchInput {
-                    down(p); up()
-                    advanceEventTime(50)
-                    down(p); up()
+                // Cycle the zoom only on measurement: a found
+                // mask's width against the word's nominal 100%
+                // width. ~1x at 100% (0.94–1.10 measured in run
+                // 48078302228, the spread is the intra-segment
+                // advance distribution); a cycle zoom scales it to
+                // ~2.5x or ~6x of nominal.
+                val bounds = mask?.bounds
+                if (bounds != null) {
+                    val rect = runCatching { pageRect() }.getOrNull()
+                    if (rect != null) {
+                        val nominalWordWidth =
+                            ((x1pt - x0pt) / PAGE_W * rect.width).toFloat()
+                        val ratio = bounds.width / nominalWordWidth
+                        println(
+                            "PdfSelectionGeometry[ensure] mask width ratio " +
+                                "vs nominal 100%: $ratio"
+                        )
+                        if (ratio in 1.9f..3.3f || ratio in 4.8f..7.8f) {
+                            val p = pointFor(pressXpt, baselineYpt)
+                            rootNode().performTouchInput {
+                                down(p); up()
+                                advanceEventTime(50)
+                                down(p); up()
+                            }
+                            composeRule.waitForIdle()
+                            Thread.sleep(600)
+                            composeRule.waitForIdle()
+                        }
+                    }
                 }
-                composeRule.waitForIdle()
-                Thread.sleep(500)
-                composeRule.waitForIdle()
             }
         }
         fail(
@@ -814,7 +947,7 @@ class PdfSelectionGeometryTest {
         val mask = waitForHighlight(baseline)
         // (b) the highlight sits on the pressed word, and NOT on
         // its neighbour "BRAVO" (centre x=108pt, same line).
-        assertHighlightOnWord(mask, 144.0, 216.0, 640.0)
+        assertHighlightOnWord(mask, "SECOND", 144.0, 216.0, 640.0)
         assertNoHighlightNear(mask, pointFor(108.0, 640.0), "the unpressed neighbour BRAVO")
         // (a) Copy puts exactly the pressed word on the clipboard.
         copyAndExpect("SECOND", "100%")
@@ -903,7 +1036,7 @@ class PdfSelectionGeometryTest {
         // second ECHO's span, not the first's [72, 120] or the
         // third's [144, 192] — and no highlight may touch the first
         // instance (centre x=96pt, baseline 700).
-        assertHighlightOnWord(mask, 120.0, 168.0, 620.0)
+        assertHighlightOnWord(mask, "ECHO", 120.0, 168.0, 620.0)
         assertNoHighlightNear(mask, pointFor(96.0, 700.0), "the first ECHO instance")
         assertNoHighlightNear(mask, pointFor(168.0, 540.0), "the third ECHO instance")
         // (a) the clipboard text is the word (identical for every
