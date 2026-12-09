@@ -906,6 +906,97 @@ class PdfHandleEvidenceTest {
         println("PdfHandleEvidence[$tag] RESULT: NO channel selected")
     }
 
+    // ---------------- ancestry repro (round 18)
+    //
+    // The oversized repro host selects perfectly, even after a
+    // pinch. The viewer at zoom does not, though the overlay is
+    // now placed exactly right (raw Layout) and pinch-back to
+    // ~100% presses work again (probe-PB green in run 48246730130).
+    // What the repro host lacks is the viewer's gesture ANCESTRY:
+    // (a) an Initial-pass awaitEachGesture loop that consumes
+    // spent drag changes, (b) a detectTapGestures double-tap
+    // detector. Each test wraps the repro host in ONE of them,
+    // pinches, and presses.
+
+    @Test(timeout = 300_000)
+    fun reproWithTransformLoopAncestry_thenPinchPress() {
+        composeRule.setContent {
+            ProvideAppTextToolbar {
+                MaterialTheme {
+                    androidx.compose.foundation.layout.Box(
+                        modifier = androidx.compose.ui.Modifier
+                            .fillMaxSize()
+                            .androidx.compose.ui.input.pointer.pointerInput(Unit) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(
+                                        requireUnconsumed = false,
+                                        androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                                    )
+                                    var withinSlop = true
+                                    val downPos = down.position
+                                    var event = awaitPointerEvent(
+                                        androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                                    )
+                                    while (event.changes.any { it.pressed }) {
+                                        val pressed = event.changes.filter { it.pressed }
+                                        if (pressed.size == 1 &&
+                                            (pressed.first().position - downPos)
+                                                .getDistance() > viewConfiguration.touchSlop
+                                        ) {
+                                            withinSlop = false
+                                        }
+                                        if (!withinSlop) {
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                        event = awaitPointerEvent(
+                                            androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                                        )
+                                    }
+                                }
+                            }
+                    ) {
+                        OversizedReproHost()
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val found = lineNode("SECOND", Offset(200f, 200f))
+        val centre = found?.first?.center ?: Offset(374f, 938f)
+        pinchAbout(centre, 50f, 90f)
+        Thread.sleep(1_000)
+        composeRule.waitForIdle()
+        reproPressAndReport("repro-loop-ancestry")
+    }
+
+    @Test(timeout = 300_000)
+    fun reproWithDoubleTapAncestry_thenPinchPress() {
+        composeRule.setContent {
+            ProvideAppTextToolbar {
+                MaterialTheme {
+                    androidx.compose.foundation.layout.Box(
+                        modifier = androidx.compose.ui.Modifier
+                            .fillMaxSize()
+                            .androidx.compose.ui.input.pointer.pointerInput(Unit) {
+                                androidx.compose.foundation.gestures.detectTapGestures(
+                                    onDoubleTap = {}
+                                )
+                            }
+                    ) {
+                        OversizedReproHost()
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val found = lineNode("SECOND", Offset(200f, 200f))
+        val centre = found?.first?.center ?: Offset(374f, 938f)
+        pinchAbout(centre, 50f, 90f)
+        Thread.sleep(1_000)
+        composeRule.waitForIdle()
+        reproPressAndReport("repro-doubletap-ancestry")
+    }
+
     // ---------------- zoom-path probes (round 7 follow-up)
     //
     // The repro host proved a pinch (either pacing) does NOT
