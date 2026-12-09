@@ -191,7 +191,7 @@ class PdfHandleEvidenceTest {
                 .fetchSemanticsNodes()
             for (node in pill) {
                 val b = node.boundsInRoot
-                out += Rect(b.left - 3f, b.top - 3f, b.right + 3f, b.bottom + 3f)
+                out += Rect(b.left - 36f, b.top - 30f, b.right + 36f, b.bottom + 19f)
             }
         }
         runCatching {

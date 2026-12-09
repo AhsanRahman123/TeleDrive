@@ -1446,6 +1446,33 @@ class PdfSelectionGeometryTest {
 
     private class HighlightMask(val bounds: Rect?, val cells: BooleanArray, val cellW: Int, val cellH: Int)
 
+    private var lastExclusions: List<Rect> = emptyList()
+
+    /** Row-band shape of a mask (root px extents of the changed,
+     * NON-excluded cells per 16px band) — the diagnostic that
+     * shows WHAT an unexcluded region actually is. */
+    private fun describeMask(mask: HighlightMask): String {
+        val sb = StringBuilder()
+        var row = 0
+        while (row < mask.cellH) {
+            var minX = Int.MAX_VALUE
+            var maxX = Int.MIN_VALUE
+            for (yy in row until minOf(row + 8, mask.cellH)) {
+                for (x in 0 until mask.cellW) {
+                    if (mask.cells[yy * mask.cellW + x]) {
+                        if (x < minX) minX = x
+                        if (x > maxX) maxX = x
+                    }
+                }
+            }
+            if (minX != Int.MAX_VALUE) {
+                sb.append("[y ${row * 2}-${minOf(row + 8, mask.cellH) * 2}: x ${minX * 2}-${(maxX + 1) * 2}] ")
+            }
+            row += 8
+        }
+        return sb.toString()
+    }
+
     /** vc227: the selection CHROME is in-composition now — the two
      * drawn handles and the Copy/Select-all pill enter the root
      * capture, where vc225's popup windows/ActionMode never did.
@@ -1477,7 +1504,15 @@ class PdfSelectionGeometryTest {
                 .fetchSemanticsNodes()
             for (node in pill) {
                 val b = node.boundsInRoot
-                out += Rect(b.left - 3f, b.top - 3f, b.right + 3f, b.bottom + 3f)
+                // vc227 round 4: runs 48347070591..48362327706 put
+                // the mask bounds AT the +-3 exclusion rect (120,
+                // 320, 500, 458) — the pill's drawn shadow reaches
+                // past its layout bounds on every side, so the mask
+                // became the ring just outside the exclusion. Widen
+                // to cover the shadow; the downward reach stays
+                // inside the 8dp gap above the selection's line so
+                // the highlight itself is never eaten.
+                out += Rect(b.left - 36f, b.top - 30f, b.right + 36f, b.bottom + 19f)
             }
         }
         runCatching {
@@ -1523,6 +1558,7 @@ class PdfSelectionGeometryTest {
             return d > 30
         }
         val exclusions = selectionChromeExclusions()
+        lastExclusions = exclusions
         val cells = BooleanArray(cellW * cellH)
         var minX = Int.MAX_VALUE
         var minY = Int.MAX_VALUE
@@ -1610,6 +1646,10 @@ class PdfSelectionGeometryTest {
             Thread.sleep(350)
             composeRule.waitForIdle()
             mask = highlightMask(baseline, captureRoot())
+            println(
+                "PdfSelectionGeometry[maskshape] bounds=${mask.bounds} " +
+                    "exclusions=$lastExclusions bands=${describeMask(mask)}"
+            )
         }
         if (mask.bounds == null) {
             val changedCells = mask.cells.count { it }
