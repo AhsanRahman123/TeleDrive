@@ -1182,8 +1182,37 @@ class PdfHandleEvidenceTest {
         val first = pressViaNode("probe-PT-first")
         screenshot("probe-pt-after-press.png")
         val second = pressViaNode("probe-PT-second")
+        // Real-time hold press (round 23): the compose longClick
+        // holds in VIRTUAL event time; if the viewer's selection
+        // detector matures its long-press on a real-time delay
+        // that the virtual hold never satisfies in this state, a
+        // down held 800 REAL ms (separate injection blocks share
+        // the pointer state) must select if anything can.
+        val nodeNow = lineNode("SECOND", Offset(300f, 600f))
+        val nb = nodeNow?.first
+        var rtResult = false
+        if (nb != null) {
+            val centre = Offset(nb.left + 0.529f * nb.width, nb.center.y)
+            val baseline = captureRoot()
+            rootNode().performTouchInput { down(centre) }
+            Thread.sleep(800)
+            rootNode().performTouchInput { up() }
+            composeRule.waitForIdle()
+            val hl = highlightBounds(baseline, 5_000)
+            println(
+                "PdfHandleEvidence[probe-PT-RT] real-time hold at $centre: highlight=$hl"
+            )
+            if (hl != null) {
+                val clip = runCatching { copyAndRead("probe-PT-RT") }
+                    .getOrDefault("<no-copy>")
+                println("PdfHandleEvidence[probe-PT-RT] clipboard='$clip'")
+                rtResult = clip == "SECOND"
+            }
+        } else {
+            println("PdfHandleEvidence[probe-PT-RT] no line node found")
+        }
         println(
-            "PdfHandleEvidence[probe-PT] RESULT first=$first second=$second"
+            "PdfHandleEvidence[probe-PT] RESULT first=$first second=$second realtime=$rtResult"
         )
     }
 
