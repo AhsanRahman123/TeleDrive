@@ -136,7 +136,7 @@ class PdfHandleEvidenceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dst = File(context.cacheDir, "vc225-evidence-a.pdf")
         dst.writeBytes(buildPdf(listOf(line3, line1, line2)))
-        assertTrue("fixture must be non-empty", dst.length > 0)
+        assertTrue("fixture must be non-empty", dst.length() > 0)
         return dst
     }
 
