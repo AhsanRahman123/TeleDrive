@@ -147,6 +147,21 @@ class PdfHandleEvidenceTest {
     private fun captureRoot(): Bitmap =
         rootNode().captureToImage().asAndroidBitmap()
 
+    /** See the geometry suite's captureStable: baselines and
+     * final frames must sit on the same settled tile render. */
+    private fun captureStable(maxMs: Long = 15_000): Bitmap {
+        val deadline = System.currentTimeMillis() + maxMs
+        var prev = captureRoot()
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(350)
+            composeRule.waitForIdle()
+            val next = captureRoot()
+            if (prev.sameAs(next)) return next
+            prev = next
+        }
+        return prev
+    }
+
     private fun pageRect(): Rect {
         val layer = composeRule.onAllNodesWithContentDescription("pdf-page-layer")
             .fetchSemanticsNodes()
@@ -226,7 +241,7 @@ class PdfHandleEvidenceTest {
             // frame — see the geometry suite's note).
             Thread.sleep(350)
             composeRule.waitForIdle()
-            bounds = maskBounds(baseline, captureRoot()) ?: bounds
+            bounds = maskBounds(baseline, captureStable()) ?: bounds
         }
         return bounds
     }
@@ -454,7 +469,7 @@ class PdfHandleEvidenceTest {
             nominal + Offset(0f, 0.5f * lineHPx)
         )
         for ((i, point) in candidates.withIndex()) {
-            val baseline = captureRoot()
+            val baseline = captureStable()
             rootNode().performTouchInput { down(point) }
             composeRule.mainClock.advanceTimeBy(1_200)
             composeRule.waitForIdle()

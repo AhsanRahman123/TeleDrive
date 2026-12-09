@@ -1464,6 +1464,31 @@ class PdfSelectionGeometryTest {
     private fun captureRoot(): Bitmap =
         rootNode().captureToImage().asAndroidBitmap()
 
+    /** vc227 round 6: capture until the frame stops changing
+     * (two consecutive roots pixel-identical). Every transform-
+     * loop gesture — now including the selection long-press and
+     * the clear tap — ends in a settle tile pass that lands
+     * ASYNC after the gesture; a baseline taken while the
+     * previous gesture's pass is still in flight, or an "after"
+     * taken while this gesture's pass is landing, diffs the
+     * whole re-rendered page into the mask (run 48381484500:
+     * at-100% mask (0,128,790,724) for a word highlight).
+     * Waiting for pixel-quiescence puts the baseline and the
+     * after on the same settled render. Falls back to the last
+     * capture if the frame never fully settles. */
+    private fun captureStable(maxMs: Long = 15_000): Bitmap {
+        val deadline = System.currentTimeMillis() + maxMs
+        var prev = captureRoot()
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(350)
+            composeRule.waitForIdle()
+            val next = captureRoot()
+            if (prev.sameAs(next)) return next
+            prev = next
+        }
+        return prev
+    }
+
     private class HighlightMask(val bounds: Rect?, val cells: BooleanArray, val cellW: Int, val cellH: Int)
 
     private var lastExclusions: List<Rect> = emptyList()
@@ -1665,7 +1690,7 @@ class PdfSelectionGeometryTest {
             // the settled ones.
             Thread.sleep(350)
             composeRule.waitForIdle()
-            mask = highlightMask(baseline, captureRoot())
+            mask = highlightMask(baseline, captureStable())
             println(
                 "PdfSelectionGeometry[maskshape] bounds=${mask.bounds} " +
                     "exclusions=$lastExclusions bands=${describeMask(mask)}"
@@ -1989,10 +2014,10 @@ class PdfSelectionGeometryTest {
             "[$what] the text toolbar must be present after pinching back to 1x",
             waitForToolbar(6_000)
         )
-        val withSelection = captureRoot()
+        val withSelection = captureStable()
         copyAndExpect(expected, what)
         clearSelection()
-        val withoutSelection = captureRoot()
+        val withoutSelection = captureStable()
         val hBack = highlightMask(withoutSelection, withSelection).bounds
         println(
             "PdfSelectionGeometry[$what] highlight after pinch-in: $hBack " +
@@ -2057,7 +2082,7 @@ class PdfSelectionGeometryTest {
             var mask: HighlightMask? = null
             try {
                 normalizeScrollToFresh()
-                val baseline = captureRoot()
+                val baseline = captureStable()
                 pressWord(pointFor(pressXpt, baselineYpt), word)
                 mask = waitForHighlight(baseline, 4_000)
                 assertHighlightOnWord(mask, word, x0pt, x1pt, baselineYpt)
@@ -2209,7 +2234,7 @@ class PdfSelectionGeometryTest {
      * press, and if a highlight appears return its mask. A probe
      * that selects the wrong thing is cleared by the caller. */
     private fun probeHighlight(cx: Float, cy: Float, word: String? = null): HighlightMask? {
-        val baseline = captureRoot()
+        val baseline = captureStable()
         // Round 6 (a): when the word is known and ANY line node
         // contains it, press that node — pressWord derives the
         // touch from the node itself, so the nominal (cx, cy)
@@ -2368,7 +2393,7 @@ class PdfSelectionGeometryTest {
         ensureAt100Percent("SECOND", 180.0, 640.0, 144.0, 216.0)
         // "SECOND": x [144, 216] on the baseline-640 line; press its
         // centre char (x=180pt, on the baseline).
-        val baseline = captureRoot()
+        val baseline = captureStable()
         pressWord(pointFor(180.0, 640.0), "SECOND")
         val mask = waitForHighlight(baseline)
         // (b) the highlight sits on the pressed word, and NOT on
@@ -2384,7 +2409,7 @@ class PdfSelectionGeometryTest {
     fun pressAt250Percent_copyGivesPressedWord_highlightGlued() {
         openViewer(fixtureA())
         ensureAt100Percent("SECOND", 180.0, 640.0, 144.0, 216.0)
-        val base1 = captureRoot()
+        val base1 = captureStable()
         pressWord(pointFor(180.0, 640.0), "SECOND")
         val h1 = waitForHighlight(base1).bounds!!
         val c = h1.center
@@ -2425,7 +2450,7 @@ class PdfSelectionGeometryTest {
     fun pressAt175Percent_copyGivesPressedWord_highlightGlued() {
         openViewer(fixtureA())
         ensureAt100Percent("SECOND", 180.0, 640.0, 144.0, 216.0)
-        val base1 = captureRoot()
+        val base1 = captureStable()
         pressWord(pointFor(180.0, 640.0), "SECOND")
         val h1 = waitForHighlight(base1).bounds!!
         println("PdfSelectionGeometry[175%] at 100%: highlight=$h1")
@@ -2507,7 +2532,7 @@ class PdfSelectionGeometryTest {
         ensureAt100Percent("ECHO", 144.0, 620.0, 120.0, 168.0)
         // The SECOND "ECHO": x [120, 168], baseline 620; press its
         // centre (x=144pt).
-        val baseline = captureRoot()
+        val baseline = captureStable()
         pressWord(pointFor(144.0, 620.0), "ECHO")
         val mask = waitForHighlight(baseline)
         // (b) bounds prove the instance: they must sit on the
@@ -2629,7 +2654,7 @@ class PdfSelectionGeometryTest {
         // attempt and the verbatim oracle are unchanged.
         val expectedDrag = "FIRST LINE\nBRAVO SECOND"
         // --- Calibration: SECOND alone, in this same 100% state.
-        val calBase = captureRoot()
+        val calBase = captureStable()
         pressWord(pointFor(180.0, 640.0), "SECOND")
         val calMask = waitForHighlight(calBase)
         val calibratedRight = calMask.bounds!!.right
@@ -2759,7 +2784,7 @@ class PdfSelectionGeometryTest {
                     "fracFirst=$fracFirst dragFrom=$dragFrom"
             )
             clearClipboard()
-            val baseline = captureRoot()
+            val baseline = captureStable()
             // FIRST's nominal glyph box in root px (fixture
             // geometry: x [144, 204]pt, baseline 700, char box
             // top = baseline + 0.75 em, bottom = baseline −
@@ -2873,7 +2898,7 @@ class PdfSelectionGeometryTest {
     fun selectAll_copiesTheWholePageText() {
         openViewer(fixtureA())
         ensureAt100Percent("SECOND", 180.0, 640.0, 144.0, 216.0)
-        val baseline = captureRoot()
+        val baseline = captureStable()
         pressWord(pointFor(180.0, 640.0), "SECOND")
         waitForHighlight(baseline)
         assertTrue(
@@ -2898,7 +2923,7 @@ class PdfSelectionGeometryTest {
     fun handleDrag_extendsCharByChar_andPageDoesNotPan() {
         openViewer(fixtureA())
         ensureAt100Percent("SECOND", 180.0, 640.0, 144.0, 216.0)
-        val baseline = captureRoot()
+        val baseline = captureStable()
         pressWord(pointFor(180.0, 640.0), "SECOND")
         val before = waitForHighlight(baseline).bounds!!
         // (c) drag the END handle from its measured popup centre
@@ -3066,7 +3091,7 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
         Thread.sleep(400)
         composeRule.waitForIdle()
-        val afterFinal = highlightMask(baseline, captureRoot()).bounds
+        val afterFinal = highlightMask(baseline, captureStable()).bounds
             ?: throw AssertionError("the highlight must survive the handle drag")
         println(
             "PdfSelectionGeometry[handle] after-mask=$afterFinal " +
@@ -3110,7 +3135,7 @@ class PdfSelectionGeometryTest {
         openViewer(fixtureA())
         ensureAt100Percent("THIRD", 198.0, 580.0, 168.0, 228.0)
         // "THIRD" at 100%: x [168, 228], baseline 580.
-        val base1 = captureRoot()
+        val base1 = captureStable()
         pressWord(pointFor(198.0, 580.0), "THIRD")
         val h1 = waitForHighlight(base1).bounds!!
         val c = h1.center
@@ -3194,7 +3219,7 @@ class PdfSelectionGeometryTest {
                 "PdfSelectionGeometry[scroll] attempt $attempts: line node " +
                     "bounds=${node.bounds} pressPoint=$pressPoint"
             )
-            val baseline = captureRoot()
+            val baseline = captureStable()
             pressWord(pressPoint, "THIRD")
             val b = try {
                 waitForHighlight(baseline, 2_500, diagnose = false).bounds
