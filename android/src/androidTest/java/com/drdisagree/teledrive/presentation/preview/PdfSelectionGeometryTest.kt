@@ -2307,11 +2307,15 @@ class PdfSelectionGeometryTest {
         // to handle (nominal point far from the moved node).
         // Probes into possibly-empty space (word == null, or no
         // node) keep the root-space press and its meaning.
-        if (word != null && lineNodes(word).isNotEmpty()) {
-            pressWord(Offset(cx, cy), word)
-        } else {
-            longPressAt(Offset(cx, cy))
-        }
+        // vc227 round 11: always the clock-held pressWord. The
+        // single-block longPressAt races the viewer's long-press
+        // timer on this host (its up is dispatched in the same
+        // block as its down) and, worse, its presses chained
+        // into zoom cycles across probe attempts (run
+        // 48420614165: probe masks growing (0,458,784,1074) ->
+        // (0,478,1080,1914) attempt over attempt). pressWord is
+        // the shape every passing leg uses.
+        pressWord(Offset(cx, cy), word ?: "")
         return try {
             waitForHighlight(baseline, 2_500, diagnose = false)
         } catch (e: Throwable) {
@@ -2340,8 +2344,12 @@ class PdfSelectionGeometryTest {
         // lines at 250% and ~+-3 lines at 175%. The acceptance
         // oracle is unchanged (the highlight's width must match
         // the word's at the height-implied scale).
+        // Steps are in h1.height units; one line PITCH is 4
+        // units (60pt pitch vs the ~15pt cell height), so the
+        // +-12-unit reach covers ~+-3 pitches at 100% scale —
+        // ~+-1.2 pitches even at 250%, where a pitch is ~265px.
         val probeOffsets = listOf(
-            0f, -1f, 1f, -2f, 2f, -3f, 3f
+            0f, -3f, 3f, -6f, 6f, -9f, 9f, -12f, 12f
         )
         for ((attempt, dyUnits) in probeOffsets.withIndex()) {
             val b = probeHighlight(cx, cy + dyUnits * h1.height, word)?.bounds

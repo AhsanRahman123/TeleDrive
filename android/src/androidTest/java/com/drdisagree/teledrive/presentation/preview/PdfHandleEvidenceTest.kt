@@ -479,6 +479,11 @@ class PdfHandleEvidenceTest {
         // height — a pinch can pan the page by ~a full line at
         // the new scale (run 48414705476's pdf-175 search stepped
         // +-34px against a ~46px displacement and found nothing).
+        // One line PITCH is ~4x the cell height (60pt vs
+        // ~15pt), so +-2.2 hMid in 0.55 steps reaches past one
+        // full pitch at the target scale (run 48420614165:
+        // pdf-175's word sat exactly one pitch away and every
+        // candidate landed on the neighbouring line).
         val offsets = listOf(
             Offset(0f, 0f),
             Offset(0f, -0.55f * hMid),
@@ -487,6 +492,8 @@ class PdfHandleEvidenceTest {
             Offset(0f, 1.1f * hMid),
             Offset(0f, -1.65f * hMid),
             Offset(0f, 1.65f * hMid),
+            Offset(0f, -2.2f * hMid),
+            Offset(0f, 2.2f * hMid),
             Offset(-0.4f * w, 0f),
             Offset(0.4f * w, 0f)
         )
