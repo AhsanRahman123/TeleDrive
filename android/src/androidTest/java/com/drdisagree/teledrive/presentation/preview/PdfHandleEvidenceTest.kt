@@ -1057,6 +1057,67 @@ class PdfHandleEvidenceTest {
         reproPressAndReport("repro-doubletap-ancestry")
     }
 
+    // ---------------- custom-layout repro (round 24)
+    //
+    // Every failing viewer case since round 17 has the layer
+    // placed by the custom raw Layout; every working repro used
+    // plain Boxes. This test wraps the oversized repro container
+    // in the SAME raw Layout placement the viewer uses (measure
+    // fixed at the container's size, place() at its origin)
+    // inside a plain root, then pinches and presses.
+
+    @Test(timeout = 300_000)
+    fun reproCustomLayout_thenPinchPress() {
+        composeRule.setContent {
+            ProvideAppTextToolbar {
+                MaterialTheme {
+                    androidx.compose.foundation.layout.Box(
+                        modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                    ) {
+                        androidx.compose.ui.layout.Layout(
+                            content = {
+                                androidx.compose.foundation.layout.Box(
+                                    modifier = androidx.compose.ui.Modifier
+                                        .requiredSize(630.dp, 815.dp)
+                                ) {
+                                    SelectionContainer(
+                                        modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                                    ) {
+                                        androidx.compose.foundation.layout.Box(
+                                            modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                                        ) {
+                                            ReproLineText()
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                        ) { measurables, constraints ->
+                            val density = androidx.compose.ui.platform.LocalDensity.current
+                            val w = with(density) { 630.dp.roundToPx() }
+                            val h = with(density) { 815.dp.roundToPx() }
+                            val x = with(density) { (-100).dp.roundToPx() }
+                            val y = with(density) { 50.dp.roundToPx() }
+                            val placeable = measurables.single().measure(
+                                androidx.compose.ui.unit.Constraints.fixed(w, h)
+                            )
+                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                placeable.place(x, y)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val found = lineNode("SECOND", Offset(200f, 200f))
+        val centre = found?.first?.center ?: Offset(374f, 938f)
+        pinchAbout(centre, 50f, 90f)
+        Thread.sleep(1_000)
+        composeRule.waitForIdle()
+        reproPressAndReport("repro-custom-layout")
+    }
+
     // ---------------- zoom-path probes (round 7 follow-up)
     //
     // The repro host proved a pinch (either pacing) does NOT
