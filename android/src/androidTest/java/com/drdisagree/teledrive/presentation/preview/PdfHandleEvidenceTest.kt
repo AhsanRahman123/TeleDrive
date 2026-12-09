@@ -474,12 +474,19 @@ class PdfHandleEvidenceTest {
         expectedW: ClosedFloatingPointRange<Float>
     ): Rect {
         val w = (expectedW.start + expectedW.endInclusive) / 2f
+        val hMid = (expectedH.start + expectedH.endInclusive) / 2f
+        // vc227 round 10: steps are in units of the TARGET line
+        // height — a pinch can pan the page by ~a full line at
+        // the new scale (run 48414705476's pdf-175 search stepped
+        // +-34px against a ~46px displacement and found nothing).
         val offsets = listOf(
             Offset(0f, 0f),
-            Offset(0f, -stepY),
-            Offset(0f, stepY),
-            Offset(0f, -2 * stepY),
-            Offset(0f, 2 * stepY),
+            Offset(0f, -0.55f * hMid),
+            Offset(0f, 0.55f * hMid),
+            Offset(0f, -1.1f * hMid),
+            Offset(0f, 1.1f * hMid),
+            Offset(0f, -1.65f * hMid),
+            Offset(0f, 1.65f * hMid),
             Offset(-0.4f * w, 0f),
             Offset(0.4f * w, 0f)
         )

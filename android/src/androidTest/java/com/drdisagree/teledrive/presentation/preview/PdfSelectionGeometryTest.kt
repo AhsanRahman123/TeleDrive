@@ -2330,8 +2330,21 @@ class PdfSelectionGeometryTest {
         // fraction x node width, node centre y). Retries re-read
         // the node (it can still be settling after a pinch) and
         // press the same derived point again.
-        repeat(4) { attempt ->
-            val b = probeHighlight(cx, cy, word)?.bounds
+        // vc227 round 10: the nominal centre is only the SEARCH
+        // CENTRE now. There are no line nodes to derive a touch
+        // from, and a pinch can pan the page by ~a line (a clamp
+        // biting mid-gesture), so the word may sit a line or two
+        // above/below the pinch centre. Attempts step vertically
+        // in units of the 100% line height (h1.height): at 2.5x
+        // one line is 2.5 units, so +-3 units covers ~+-1.2
+        // lines at 250% and ~+-3 lines at 175%. The acceptance
+        // oracle is unchanged (the highlight's width must match
+        // the word's at the height-implied scale).
+        val probeOffsets = listOf(
+            0f, -1f, 1f, -2f, 2f, -3f, 3f
+        )
+        for ((attempt, dyUnits) in probeOffsets.withIndex()) {
+            val b = probeHighlight(cx, cy + dyUnits * h1.height, word)?.bounds
             if (b != null) {
                 val sc = b.height / h1.height
                 val expectedWidth = h1.width * sc
