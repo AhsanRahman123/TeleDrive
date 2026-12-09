@@ -396,7 +396,42 @@ class PdfSelectionGeometryTest {
                 "layout=${target.layoutSize} wordCentreFrac=$frac " +
                 "derivedRootPoint=$derivedRoot (nominal was $point)"
         )
-        val startLocal = Offset(
+        // vc225: derive the press point from the manager's OWN
+        // text layout (the node's GetTextLayoutResult semantics
+        // action): the centre of the word's middle glyph in the
+        // layout itself. The char-fraction point used before
+        // lands in the wrong word at large zooms, where the
+        // proportional default font's cumulative glyph widths
+        // drift from the PDF's monospace fractions (run
+        // 48308693091: at ~3x the 53% fraction mapped into WORD
+        // instead of SECOND, and the root drag's drawn-fraction
+        // DOWN selected LINE instead of FIRST). The fraction
+        // remains as the fallback if the layout is unavailable.
+        val layoutPoint = runCatching {
+            val results =
+                mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            val action = target.interaction.fetchSemanticsNode()
+                .config[
+                    androidx.compose.ui.semantics.SemanticsActions
+                        .GetTextLayoutResult
+                ].action
+            if (action != null && action(results) && results.isNotEmpty()) {
+                val layout = results.first()
+                val start = target.text.indexOf(word)
+                val midChar = start + word.length / 2
+                val box = layout.getBoundingBox(midChar)
+                Offset(box.center.x, box.center.y)
+            } else {
+                null
+            }
+        }.getOrNull()
+        println(
+            "PdfSelectionGeometry[press] layoutPoint=$layoutPoint " +
+                "(fraction fallback would be " +
+                "${frac * target.layoutSize.width} x " +
+                "${target.layoutSize.height / 2f})"
+        )
+        val startLocal = layoutPoint ?: Offset(
             frac * target.layoutSize.width.toFloat(),
             target.layoutSize.height / 2f
         )
@@ -839,23 +874,53 @@ class PdfSelectionGeometryTest {
         baseline: Bitmap,
         wordBox: Rect
     ): PageDragResult {
-        // vc225: the drag is driven on the ACTIVITY ROOT in plain
-        // screen coordinates. This is the new reason this channel
-        // can work where vc224's six mechanisms could not: the
-        // selectables now live in UNSCALED screen space (the
-        // selection layer was moved out of the page's zoom
-        // graphicsLayer — report 159), so compose-test touch
-        // injection on the root maps 1:1 to the manager's layout
-        // coordinates, exactly as it does in the TXT viewer. No
-        // node-local conversion, no start-node clamping, no
-        // transform between the injected point and the manager.
-        var channel: TouchChannel = rootTouchChannel()
-        var startLocal = channel.toLocal(from)
+        // vc225 (round 29): the drag is driven on the LINE-1
+        // NODE, with the DOWN at the manager's OWN layout centre
+        // of FIRST (GetTextLayoutResult, as in pressWord) and the
+        // drag end converted through the node's (bounds, layout)
+        // — pressWord's dragTo conversion. Two earlier channels
+        // are retired with their evidence: the root channel's
+        // drawn-fraction DOWN selected LINE instead of FIRST
+        // (run 48308693091: the manager maps a root point through
+        // the proportional font layout, where the PDF-fraction
+        // point lands past FIRST's end), and vc224's node channel
+        // never had a reliable hold (now solved by the
+        // clock-held hold below, the same medicine as pressWord).
+        val line1 = lineNodes("FIRST").minByOrNull {
+            rectDistance(from, it.bounds)
+        } ?: run {
+            println(
+                "PdfSelectionGeometry[$tag] no line-1 node for the drag"
+            )
+            return PageDragResult.NO_SELECTION
+        }
+        val channel = TouchChannel(
+            "line1-node", line1.interaction, line1.bounds, line1.layoutSize
+        )
         var endLocal = channel.toLocal(to)
+        val layoutStart = runCatching {
+            val results =
+                mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            val action = line1.interaction.fetchSemanticsNode()
+                .config[
+                    androidx.compose.ui.semantics.SemanticsActions
+                        .GetTextLayoutResult
+                ].action
+            if (action != null && action(results) && results.isNotEmpty()) {
+                val layout = results.first()
+                val start = line1.text.indexOf("FIRST")
+                val box = layout.getBoundingBox(start + 2)
+                Offset(box.center.x, box.center.y)
+            } else {
+                null
+            }
+        }.getOrNull()
+        var startLocal = layoutStart ?: channel.toLocal(from)
         println(
             "PdfSelectionGeometry[$tag] channel=${channel.name} " +
                 "bounds=${channel.bounds} layout=${channel.layoutSize} " +
                 "from(root)=$from startLocal=$startLocal " +
+                "(layoutStart=$layoutStart) " +
                 "to(root)=$to endLocal=$endLocal wordBox=$wordBox"
         )
         // Stage 1: DOWN + hold past the long-press timeout,
@@ -868,36 +933,11 @@ class PdfSelectionGeometryTest {
                 advanceEventTime(800)
             }
         } catch (e: Throwable) {
-            if (channel.name != "pdf-page-layer") {
-                println(
-                    "PdfSelectionGeometry[$tag] root-channel DOWN " +
-                        "FAILED: ${e.message}"
-                )
-                return PageDragResult.NO_SELECTION
-            }
             println(
-                "PdfSelectionGeometry[$tag] pdf-page-layer DOWN " +
-                    "FAILED (${e.message}); falling back to the " +
-                    "activity root channel"
+                "PdfSelectionGeometry[$tag] node-channel DOWN " +
+                    "FAILED: ${e.message}"
             )
-            runCatching {
-                channel.interaction.performTouchInput { up() }
-            }
-            channel = rootTouchChannel()
-            startLocal = channel.toLocal(from)
-            endLocal = channel.toLocal(to)
-            try {
-                channel.interaction.performTouchInput {
-                    down(startLocal)
-                    advanceEventTime(800)
-                }
-            } catch (e2: Throwable) {
-                println(
-                    "PdfSelectionGeometry[$tag] root-channel DOWN " +
-                        "FAILED: ${e2.message}"
-                )
-                return PageDragResult.NO_SELECTION
-            }
+            return PageDragResult.NO_SELECTION
         }
         // vc225: force the test clock past the long-press
         // timeout while the pointer is still down, so the

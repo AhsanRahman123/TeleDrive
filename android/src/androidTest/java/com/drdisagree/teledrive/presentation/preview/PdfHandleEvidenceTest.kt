@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -91,6 +92,11 @@ class PdfHandleEvidenceTest {
 
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    // The main evidence test switches its single setContent
+    // between the PDF viewer and the TXT host through this
+    // state (a second setContent in one test crashes the rule).
+    private val showTxt = mutableStateOf(false)
 
     private companion object {
         const val PAGE_W = 612.0
@@ -541,13 +547,40 @@ class PdfHandleEvidenceTest {
         }
     }
 
+    @androidx.compose.runtime.Composable
+    private fun TxtHostContent() {
+        SelectionContainer {
+            Column {
+                Text(
+                    "ALPHA FIRST LINE",
+                    style = MaterialTheme.typography.bodyLarge
+                        .copy(fontFamily = FontFamily.Monospace)
+                )
+                Text(
+                    "BRAVO SECOND WORD",
+                    style = MaterialTheme.typography.bodyLarge
+                        .copy(fontFamily = FontFamily.Monospace)
+                )
+                Text(
+                    "CHARLIE THIRD PART",
+                    style = MaterialTheme.typography.bodyLarge
+                        .copy(fontFamily = FontFamily.Monospace)
+                )
+            }
+        }
+    }
+
     private fun openPdf() {
         setEngine(PdfEngine.PDFIUM)
         val fixture = fixtureA()
         composeRule.setContent {
             ProvideAppTextToolbar {
                 MaterialTheme {
-                    PdfPreview(path = fixture.absolutePath)
+                    if (showTxt.value) {
+                        TxtHostContent()
+                    } else {
+                        PdfPreview(path = fixture.absolutePath)
+                    }
                 }
             }
         }
@@ -1349,35 +1382,6 @@ class PdfHandleEvidenceTest {
     }
 
     @Test(timeout = 420_000)
-    fun probePinchThenEngineSwitchThenPress() {
-        openPdf()
-        val centre = Offset(317.6f, 444.9f)
-        pinchAbout(centre, 50f, 90f)
-        Thread.sleep(2_000)
-        composeRule.waitForIdle()
-        val before = pressViaNode("probe-PES-before")
-        setEngine(PdfEngine.BUILTIN)
-        composeRule.waitUntil(timeoutMillis = 60_000) {
-            composeRule.onAllNodesWithText("ALPHA", substring = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.waitForIdle()
-        Thread.sleep(2_000)
-        setEngine(PdfEngine.PDFIUM)
-        composeRule.waitUntil(timeoutMillis = 60_000) {
-            composeRule.onAllNodesWithText("ALPHA", substring = true)
-                .fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.waitForIdle()
-        Thread.sleep(2_000)
-        composeRule.waitForIdle()
-        val after = pressViaNode("probe-PES-after")
-        println(
-            "PdfHandleEvidence[probe-PES] RESULT before=$before after=$after"
-        )
-    }
-
-    @Test(timeout = 420_000)
     fun probePinchThenLongWaitThenPress() {
         openPdf()
         val centre = Offset(317.6f, 444.9f)
@@ -1531,31 +1535,11 @@ class PdfHandleEvidenceTest {
      * (SelectionContainer over plain Text lines, monospace) — the
      * same mechanism PreviewScreen's TXT route uses. */
     private fun measureTxtHandles(): HandleMeasure {
-        composeRule.setContent {
-            ProvideAppTextToolbar {
-                MaterialTheme {
-                    SelectionContainer {
-                        Column {
-                            Text(
-                                "ALPHA FIRST LINE",
-                                style = MaterialTheme.typography.bodyLarge
-                                    .copy(fontFamily = FontFamily.Monospace)
-                            )
-                            Text(
-                                "BRAVO SECOND WORD",
-                                style = MaterialTheme.typography.bodyLarge
-                                    .copy(fontFamily = FontFamily.Monospace)
-                            )
-                            Text(
-                                "CHARLIE THIRD PART",
-                                style = MaterialTheme.typography.bodyLarge
-                                    .copy(fontFamily = FontFamily.Monospace)
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        // Switch the main test's single composition to the TXT
+        // host (a second setContent would crash the rule).
+        showTxt.value = true
+        composeRule.waitForIdle()
+        Thread.sleep(500)
         composeRule.waitForIdle()
         val baseline = captureRoot()
         val near = Offset(300f, 200f)
