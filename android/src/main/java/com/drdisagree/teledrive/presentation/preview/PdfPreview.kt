@@ -445,6 +445,33 @@ fun PdfPreview(
     var renderedPages by remember(path) {
         mutableStateOf<Map<Int, RenderedPage>>(emptyMap())
     }
+    // vc225 (round 10): the transform the selection overlays'
+    // LAYOUT is baked from. It tracks the live transform only
+    // while NO gesture is in flight. During a gesture the
+    // overlay's layout stays frozen — the pinch stream then hits
+    // a static subtree, exactly vc224's condition — and the
+    // residual live-vs-settled transform rides as a draw-phase
+    // graphicsLayer on the overlay root (see
+    // PdfPageSelectionOverlay). When the gesture ends, the
+    // layout re-bakes once, at rest. Emulator evidence (reports
+    // 159/160): with per-frame re-baking, every post-pinch press
+    // on the overlay selected nothing for the rest of the
+    // session, on every drive channel, while pinch-free presses
+    // and the identical structure in a bare host worked — the
+    // overlay's text model being replaced mid-gesture is the
+    // poison. The settled snapshot also keeps pinch frames off
+    // the text re-measure path entirely (a phone perf win).
+    var settledScale by remember(path) { mutableFloatStateOf(1f) }
+    var settledOffset by remember(path) { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(path) {
+        snapshotFlow { Triple(scale, offset, gestureActive) }
+            .collect { (s, o, active) ->
+                if (!active) {
+                    settledScale = s
+                    settledOffset = o
+                }
+            }
+    }
     val sessionState = remember(path) { mutableStateOf<PdfDocSession?>(null) }
     // vc213: the persisted engine choice (LocalPreviewScreen pattern:
     // koinInject + collectAsStateWithLifecycle). The session's
@@ -1610,6 +1637,8 @@ fun PdfPreview(
                 pageTopPx = layout.tops[pageIndex],
                 pageWidthPx = layout.widths[pageIndex],
                 pageHeightPx = layout.heights[pageIndex],
+                settledScale = settledScale,
+                settledOffset = settledOffset,
                 scale = { scale },
                 offset = { offset }
             )
@@ -1930,10 +1959,15 @@ private fun PdfPage(
  * when container space differs from window space by translation —
  * therefore runs in the same space the TXT viewer's does.
  *
- * The transform state is read through the [scale]/[offset] provider
- * lambdas INSIDE this composable, so a pinch frame recomposes only
- * these overlay subtrees, never the page bitmaps (whose transform
- * stays a draw-phase graphicsLayer update, as before).
+ * The LIVE transform is read through the [scale]/[offset] provider
+ * lambdas INSIDE this composable and feeds only the root's
+ * residual graphicsLayer; the LAYOUT (position, size, and every
+ * line node's fontSize inside [PdfNativeSelectionLayer]) is baked
+ * from the SETTLED transform, which is frozen while a gesture is
+ * in flight and re-bakes once when it ends. A pinch frame
+ * therefore never re-measures a text node — vc224's condition,
+ * under which post-pinch presses select exactly as pre-pinch
+ * ones do.
  *
  * The per-line node's own measure-correction graphicsLayer (in
  * [PdfNativeLineText]) is kept: it is a near-1 font-metric
@@ -1947,16 +1981,20 @@ private fun PdfPageSelectionOverlay(
     pageTopPx: Int,
     pageWidthPx: Int,
     pageHeightPx: Int,
+    settledScale: Float,
+    settledOffset: Offset,
     scale: () -> Float,
     offset: () -> Offset
 ) {
     val liveScale = scale()
     val liveOffset = offset()
     val density = LocalDensity.current
-    val widthDp = with(density) { (pageWidthPx * liveScale).toDp() }
-    val heightDp = with(density) { (pageHeightPx * liveScale).toDp() }
-    val xDp = with(density) { (liveOffset.x + liveScale * pageLeftPx).toDp() }
-    val yDp = with(density) { (liveOffset.y + liveScale * pageTopPx).toDp() }
+    // Layout is baked from the SETTLED transform (frozen during
+    // gestures — see the settledScale/settledOffset state).
+    val widthDp = with(density) { (pageWidthPx * settledScale).toDp() }
+    val heightDp = with(density) { (pageHeightPx * settledScale).toDp() }
+    val xDp = with(density) { (settledOffset.x + settledScale * pageLeftPx).toDp() }
+    val yDp = with(density) { (settledOffset.y + settledScale * pageTopPx).toDp() }
     Box(
         modifier = Modifier
             .offset(x = xDp, y = yDp)
@@ -1966,12 +2004,32 @@ private fun PdfPageSelectionOverlay(
             // overlay (and with it the SelectionContainer) came out
             // viewport-clamped instead of page-sized (run
             // 48178520099's tree dump: overlay layout 1080x2211 at
-            // 175% instead of 1890x2445), and no press channel —
-            // node, root, or raw — could select at zoom, while
-            // 100%/scroll (no clamping) selected perfectly. The
-            // overlay must be exactly the scaled page size, outside
-            // the parent's constraint clamp.
+            // 175% instead of 1890x2445). The overlay must be
+            // exactly the scaled page size, outside the parent's
+            // constraint clamp.
             .requiredSize(width = widthDp, height = heightDp)
+            // The residual live-vs-settled transform, draw-phase
+            // only: while a gesture is in flight the settled
+            // layout still tracks the content exactly (the layer
+            // maps settled screen space onto live screen space);
+            // at rest live == settled and the layer is the
+            // identity, so the SelectionManager's anchoring runs
+            // in pure layout space — the state every measurement
+            // in report 160 was taken in.
+            .graphicsLayer {
+                val ratio = if (settledScale != 0f) {
+                    liveScale / settledScale
+                } else {
+                    1f
+                }
+                scaleX = ratio
+                scaleY = ratio
+                transformOrigin = TransformOrigin(0f, 0f)
+                translationX = liveOffset.x - settledOffset.x +
+                    (liveScale - settledScale) * pageLeftPx
+                translationY = liveOffset.y - settledOffset.y +
+                    (liveScale - settledScale) * pageTopPx
+            }
     ) {
         PdfNativeSelectionLayer(
             cells = cells,
