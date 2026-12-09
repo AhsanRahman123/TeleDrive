@@ -1993,7 +1993,9 @@ private fun PdfPageSelectionOverlay(
     LaunchedEffect(settledScale, settledOffset) {
         println(
             "Vc225Diag overlay settled=($settledScale, $settledOffset) " +
-                "live=($liveScale, $liveOffset)"
+                "live=($liveScale, $liveOffset) " +
+                "pageLeftPx=$pageLeftPx pageTopPx=$pageTopPx " +
+                "pageWidthPx=$pageWidthPx pageHeightPx=$pageHeightPx"
         )
     }
     val density = LocalDensity.current
