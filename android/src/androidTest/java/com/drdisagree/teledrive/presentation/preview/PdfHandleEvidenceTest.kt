@@ -1037,6 +1037,44 @@ class PdfHandleEvidenceTest {
         println("PdfHandleEvidence[probe-PLW] RESULT pressWorks=$ok")
     }
 
+    @Test(timeout = 300_000)
+    fun probePinchFarFromText_thenPress() {
+        openPdf()
+        // Pinch at the page's bottom margin — no text anywhere
+        // near the fingers (lines end above y=800 at 100%).
+        pinchAbout(Offset(540f, 1800f), 50f, 90f)
+        Thread.sleep(2_000)
+        composeRule.waitForIdle()
+        val ok = pressViaNode("probe-PFAR")
+        println("PdfHandleEvidence[probe-PFAR] RESULT pressWorks=$ok")
+    }
+
+    @Test(timeout = 300_000)
+    fun probePinchThenPan_thenPress() {
+        openPdf()
+        val centre = Offset(317.6f, 444.9f)
+        pinchAbout(centre, 50f, 90f)
+        Thread.sleep(1_500)
+        composeRule.waitForIdle()
+        // A clean single-finger pan (the gesture class that works
+        // pinch-free at 100%): drag the content up 200px.
+        val root = rootNode().fetchSemanticsNode().boundsInRoot
+        val sc = Offset(root.center.x, root.center.y)
+        rootNode().performTouchInput {
+            down(sc)
+            for (i in 1..6) {
+                moveTo(sc - Offset(0f, i * 33f))
+                advanceEventTime(40)
+            }
+            up()
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(1_500)
+        composeRule.waitForIdle()
+        val ok = pressViaNode("probe-PPAN")
+        println("PdfHandleEvidence[probe-PPAN] RESULT pressWorks=$ok")
+    }
+
     // ---------------- the evidence test
 
     @Test(timeout = 600_000)
