@@ -524,6 +524,17 @@ class PdfHandleEvidenceTest {
         return highlightBounds(baseline, 5_000)
     }
 
+    private fun settleAfterPinch(tag: String) {
+        Thread.sleep(2_500)
+        composeRule.waitForIdle()
+        Thread.sleep(800)
+        composeRule.waitForIdle()
+        println(
+            "PdfHandleEvidence[$tag] settled; pageRect=" +
+                "${runCatching { pageRect() }}"
+        )
+    }
+
     private class HandleMeasure(
         val tag: String,
         val startSize: android.graphics.Rect,
