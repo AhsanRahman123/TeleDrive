@@ -59,31 +59,36 @@ import org.koin.core.context.GlobalContext
  * therefore the ones a reader actually experiences, in the task's
  * order of importance:
  *
- *  (a) CLIPBOARD: after a long-press and a tap on the text
- *      toolbar's Copy (the app-level AppTextToolbar, driven via
- *      UiAutomator like TextSelectionLinkTest), the clipboard
- *      equals exactly the pressed word; after a drag across words
- *      it equals the exact string with '\n' line joins; Select all
- *      + Copy yields the whole page text (per-page parity with
- *      vc221).
+ *  (a) CLIPBOARD: after a long-press and a tap on the
+ *      selection pill's Copy (vc227: the viewer's OWN pill —
+ *      Copy / Select all — driven via UiAutomator like
+ *      TextSelectionLinkTest), the clipboard equals exactly the
+ *      pressed word (PdfTextModel.textInRange, verbatim); after
+ *      a drag across words it equals the exact string with '\n'
+ *      line joins; Select all + Copy yields the whole page text
+ *      (per-page parity with vc221).
  *  (b) HIGHLIGHT pixels: a root capture taken after the press is
  *      diffed against a baseline taken just before it — the
- *      changed region IS the selection highlight (the toolbar and
- *      the handles are separate popup windows and never enter the
- *      compose capture). Its bounds must sit on the pressed word's
+ *      changed region IS the selection highlight (vc227: the
+ *      handles and the pill are drawn in-composition and DO enter
+ *      the capture; their regions — from the overlay's semantics
+ *      seam and the pill's UiAutomator bounds — are excluded from
+ *      the bounds derivation, see selectionChromeExclusions). Its
+ *      bounds must sit on the pressed word's
  *      nominal glyph span (generated Courier fixtures put words at
  *      exact positions), and it must be ABSENT at the same word's
  *      other instance / a neighbouring unpressed word — the
  *      duplicate-instance proof the clipboard alone cannot give.
- *  (c) HANDLE behaviour: the platform handles expose no semantics
- *      node, so the end handle is dragged from its MEASURED popup
- *      centre (UiAutomation windows dump, round 7) by
- *      sendPointerSync. Round 9 (report 155): a mid-word release
- *      is provably unavailable in this host (calibration cliff,
- *      run 48130411704) and foundation 1.12.1's selectable nodes
- *      expose no SetSelection semantics action, so the leg
- *      asserts the proven physical claim — the drag extends the
- *      selection to 'SECOND WORD' with only the end moved, and
+ *  (c) HANDLE behaviour: vc227's handles are drawn by the
+ *      viewer's own Canvas, and the overlay publishes their drawn
+ *      bounds as semantics properties — the end handle is dragged
+ *      from its MEASURED drawn centre by sendPointerSync (root
+ *      coordinates, the real input pipeline). The drag resolves
+ *      through hitCell in page space, so the char-exact mid-word
+ *      landing the SelectionManager provably could not produce in
+ *      this host (round 9's cliff, report 155) is asserted again
+ *      at its original rounds 3-8 strength: the drag extends the
+ *      selection to 'SECOND WOR' with only the end moved, and
  *      the page must NOT have panned: the highlight's start
  *      anchor and top stay put during the drag.
  *
@@ -375,108 +380,41 @@ class PdfSelectionGeometryTest {
      * the same fraction x layout width, y = layout height / 2.
      */
     private fun pressWord(point: Offset, word: String, dragTo: Offset? = null): Boolean {
-        val candidates = lineNodes(word)
+        // vc227: there are no line Text nodes any more — the press
+        // is a ROOT-space long-press at the nominal glyph point,
+        // exactly what a reader's finger does. The viewer's own
+        // transform loop owns the gesture: a stationary hold past
+        // the long-press timeout creates the selection itself
+        // (hitCell -> wordRange in page space), and the same
+        // gesture's moves drag the end through hitCell. The press
+        // shape is the clock-held one (report 160): pointer held
+        // down across injection blocks, the test clock forced past
+        // the timeout while still down, then release — the shape
+        // that proved reliable against timeout races in this host.
         println(
-            "PdfSelectionGeometry[press] word='$word' nominalPoint=$point candidates=" +
-                candidates.map {
-                    "'${it.text.replace("\n", "\\n")}' @ ${it.bounds}"
-                }
-        )
-        val target = candidates.minByOrNull { rectDistance(point, it.bounds) }
-        if (target == null) {
-            println("PdfSelectionGeometry[press] no line node for '$word'; root press")
-            longPressAt(point, dragTo)
-            return false
-        }
-        val b = target.bounds
-        val frac = wordCentreFraction(target.text, word)
-        val derivedRoot = Offset(b.left + frac * b.width, b.center.y)
-        println(
-            "PdfSelectionGeometry[press] target='${target.text}' bounds=$b " +
-                "layout=${target.layoutSize} wordCentreFrac=$frac " +
-                "derivedRootPoint=$derivedRoot (nominal was $point)"
-        )
-        // vc225: derive the press point from the manager's OWN
-        // text layout (the node's GetTextLayoutResult semantics
-        // action): the centre of the word's middle glyph in the
-        // layout itself. The char-fraction point used before
-        // lands in the wrong word at large zooms, where the
-        // proportional default font's cumulative glyph widths
-        // drift from the PDF's monospace fractions (run
-        // 48308693091: at ~3x the 53% fraction mapped into WORD
-        // instead of SECOND, and the root drag's drawn-fraction
-        // DOWN selected LINE instead of FIRST). The fraction
-        // remains as the fallback if the layout is unavailable.
-        val layoutPoint = runCatching {
-            val results =
-                mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-            val action = target.interaction.fetchSemanticsNode()
-                .config[
-                    androidx.compose.ui.semantics.SemanticsActions
-                        .GetTextLayoutResult
-                ].action
-            if (action != null && action(results) && results.isNotEmpty()) {
-                val layout = results.first()
-                val start = target.text.indexOf(word)
-                val midChar = start + word.length / 2
-                val box = layout.getBoundingBox(midChar)
-                Offset(box.center.x, box.center.y)
-            } else {
-                null
-            }
-        }.getOrNull()
-        println(
-            "PdfSelectionGeometry[press] layoutPoint=$layoutPoint " +
-                "(fraction fallback would be " +
-                "${frac * target.layoutSize.width} x " +
-                "${target.layoutSize.height / 2f})"
-        )
-        val startLocal = layoutPoint ?: Offset(
-            frac * target.layoutSize.width.toFloat(),
-            target.layoutSize.height / 2f
+            "PdfSelectionGeometry[press] word='$word' rootPoint=$point dragTo=$dragTo"
         )
         if (dragTo == null) {
-            // vc225: clock-held press (report 160). The plain
-            // longClick's UP outran the selection's long-press
-            // timeout resumption under the emulator's zoom render
-            // load, so foundation's awaitLongPressOrCancellation
-            // read the gesture as a tap and no selection ever
-            // formed at zoom — while the product itself selects
-            // fine (proven by the evidence class's clock-held
-            // probe: pointer held down, test clock forced past
-            // the timeout, selection forms at 1.72x). Hold the
-            // pointer down across injection blocks (the ui-test
-            // dispatcher shares pointer state across
-            // performTouchInput calls), force the clock past the
-            // timeout while still down, let the resumption land,
-            // then release.
-            target.interaction.performTouchInput { down(startLocal) }
+            rootNode().performTouchInput { down(point) }
             composeRule.mainClock.advanceTimeBy(1_200)
             composeRule.waitForIdle()
-            target.interaction.performTouchInput { up() }
+            rootNode().performTouchInput { up() }
             composeRule.waitForIdle()
             return true
         }
-        target.interaction.performTouchInput {
-            down(startLocal)
+        rootNode().performTouchInput {
+            down(point)
             advanceEventTime(700)
-            // The drag END is a root-space target derived by the
-            // caller from the TARGET line's node (round 6 (d));
-            // converting it through THIS node's transform
-            // reproduces the exact root point on injection.
-            val sx = if (target.layoutSize.width > 0) {
-                b.width / target.layoutSize.width
-            } else { 1f }
-            val sy = if (target.layoutSize.height > 0) {
-                b.height / target.layoutSize.height
-            } else { 1f }
-            val endLocal = Offset(
-                (dragTo.x - b.left) / sx,
-                (dragTo.y - b.top) / sy
-            )
-            moveTo(Offset((startLocal.x + endLocal.x) / 2f, endLocal.y))
-            advanceEventTime(80)
-            moveTo(endLocal)
+            val steps = 8
+            for (i in 1..steps) {
+                moveTo(
+                    Offset(
+                        point.x + (dragTo.x - point.x) * i / steps,
+                        point.y + (dragTo.y - point.y) * i / steps
+                    )
+                )
+                advanceEventTime(40)
+            }
             advanceEventTime(100)
             up()
         }
@@ -691,6 +629,33 @@ class PdfSelectionGeometryTest {
                 "anchor=$anchor"
         )
         return chosen.centre
+    }
+
+    /** vc227: the END handle's drawn centre from the selection
+     * overlay's semantics seam (PdfEndHandleBoundsKey on the
+     * pdf-page-layer node — the bounds the Canvas actually drew,
+     * in root px). Polled briefly: the selection (and with it the
+     * published bounds) lands a frame after the highlight pixels. */
+    private fun endHandleCentreFromSemantics(tag: String): Offset? {
+        val deadline = System.currentTimeMillis() + 8_000
+        while (true) {
+            val nodes = composeRule
+                .onAllNodesWithContentDescription("pdf-page-layer")
+                .fetchSemanticsNodes()
+            for (node in nodes) {
+                val b = runCatching {
+                    node.config[PdfEndHandleBoundsKey]
+                }.getOrNull() ?: continue
+                println(
+                    "PdfSelectionGeometry[$tag] end handle bounds=$b " +
+                        "centre=${b.center}"
+                )
+                return b.center
+            }
+            if (System.currentTimeMillis() >= deadline) return null
+            Thread.sleep(250)
+            composeRule.waitForIdle()
+        }
     }
 
     /** Slow drag in SCREEN coordinates via the instrumentation's
@@ -1481,6 +1446,48 @@ class PdfSelectionGeometryTest {
 
     private class HighlightMask(val bounds: Rect?, val cells: BooleanArray, val cellW: Int, val cellH: Int)
 
+    /** vc227: the selection CHROME is in-composition now — the two
+     * drawn handles and the Copy/Select-all pill enter the root
+     * capture, where vc225's popup windows/ActionMode never did.
+     * The highlight BOUNDS must therefore be derived with the
+     * chrome regions excluded: the handle bounds come from the
+     * overlay's own semantics seam (the drawn bounds, root px),
+     * the pill's from its UiAutomator bounds. The changed CELLS
+     * are left untouched (the neighbour-absence oracle reads them;
+     * its probe points are far from the chrome by fixture
+     * geometry). With no live selection both sources are absent
+     * and the mask is the plain diff, exactly as before. */
+    private fun selectionChromeExclusions(): List<Rect> {
+        val out = mutableListOf<Rect>()
+        runCatching {
+            val nodes = composeRule
+                .onAllNodesWithContentDescription("pdf-page-layer")
+                .fetchSemanticsNodes()
+            for (node in nodes) {
+                for (key in listOf(PdfStartHandleBoundsKey, PdfEndHandleBoundsKey)) {
+                    runCatching { node.config[key] }.getOrNull()?.let { b ->
+                        out += Rect(b.left - 3f, b.top - 3f, b.right + 3f, b.bottom + 3f)
+                    }
+                }
+            }
+        }
+        runCatching {
+            val device = UiDevice.getInstance(
+                InstrumentationRegistry.getInstrumentation()
+            )
+            for (label in listOf("Copy", "Select all")) {
+                device.findObject(By.text(label))?.let { o ->
+                    val b = o.visibleBounds
+                    out += Rect(
+                        (b.left - 4).toFloat(), (b.top - 4).toFloat(),
+                        (b.right + 4).toFloat(), (b.bottom + 4).toFloat()
+                    )
+                }
+            }
+        }
+        return out
+    }
+
     private fun highlightMask(before: Bitmap, after: Bitmap): HighlightMask {
         val w = minOf(before.width, after.width)
         val h = minOf(before.height, after.height)
@@ -1506,6 +1513,7 @@ class PdfSelectionGeometryTest {
             // filter below still keeps noise from moving bounds.
             return d > 30
         }
+        val exclusions = selectionChromeExclusions()
         val cells = BooleanArray(cellW * cellH)
         var minX = Int.MAX_VALUE
         var minY = Int.MAX_VALUE
@@ -1522,10 +1530,20 @@ class PdfSelectionGeometryTest {
                 if (changed(x + 1, y + 1)) n++
                 if (n >= 2) {
                     cells[cy * cellW + cx] = true
-                    if (cx < minX) minX = cx
-                    if (cy < minY) minY = cy
-                    if (cx > maxX) maxX = cx
-                    if (cy > maxY) maxY = cy
+                    // vc227: bounds skip the selection chrome
+                    // (handles + pill) — see selectionChromeExclusions.
+                    val px = (cx * 2 + 1).toFloat()
+                    val py = (cy * 2 + 1).toFloat()
+                    val inChrome = exclusions.any {
+                        px >= it.left && px <= it.right &&
+                            py >= it.top && py <= it.bottom
+                    }
+                    if (!inChrome) {
+                        if (cx < minX) minX = cx
+                        if (cy < minY) minY = cy
+                        if (cx > maxX) maxX = cx
+                        if (cy > maxY) maxY = cy
+                    }
                 }
             }
         }
@@ -2244,52 +2262,17 @@ class PdfSelectionGeometryTest {
      * start from. A press aimed at a partially off-screen node
      * is not a faithful press in this host. */
     private fun settleAndCentreNode(word: String, near: Offset) {
-        var last: Rect? = null
-        val deadline = System.currentTimeMillis() + 12_000
-        while (System.currentTimeMillis() < deadline) {
-            val b = lineNodes(word).minByOrNull {
-                rectDistance(near, it.bounds)
-            }?.bounds
-            if (b != null && last != null &&
-                abs(b.left - last!!.left) < 1f &&
-                abs(b.top - last!!.top) < 1f &&
-                abs(b.right - last!!.right) < 1f &&
-                abs(b.bottom - last!!.bottom) < 1f
-            ) {
-                break
-            }
-            last = b
-            Thread.sleep(600)
-            composeRule.waitForIdle()
-        }
-        val root = rootNode().fetchSemanticsNode().boundsInRoot
-        repeat(3) { pass ->
-            val b = lineNodes(word).minByOrNull {
-                rectDistance(near, it.bounds)
-            }?.bounds
-            println(
-                "PdfSelectionGeometry[centre] pass $pass for " +
-                    "'$word': node=$b root=$root"
-            )
-            if (b == null) return
-            val clipped = b.left < 2f || b.right > root.width - 2f ||
-                b.top < 2f || b.bottom > root.height - 2f
-            if (!clipped) return
-            val dx = root.center.x - b.center.x
-            val dy = root.center.y - b.center.y
-            val from = Offset(root.center.x, root.center.y)
-            rootNode().performTouchInput {
-                down(from)
-                for (i in 1..8) {
-                    moveTo(from + Offset(dx * i / 8, dy * i / 8))
-                    advanceEventTime(40)
-                }
-                up()
-            }
-            composeRule.waitForIdle()
-            Thread.sleep(800)
-            composeRule.waitForIdle()
-        }
+        // vc227: there is no line node to centre on. The pinch
+        // that precedes this call is centred on the word's own
+        // highlight centre, so the word stays at the pinch anchor;
+        // what the press needs is only a settled viewer (the
+        // settled-transform snapshot published, tiles landed).
+        composeRule.waitForIdle()
+        Thread.sleep(900)
+        composeRule.waitForIdle()
+        println(
+            "PdfSelectionGeometry[centre] settled for '$word' near $near"
+        )
     }
 
     // ---------------------------------------------------------------
@@ -2962,14 +2945,33 @@ class PdfSelectionGeometryTest {
         // What this leg does NOT prove: a mid-word (char-exact)
         // handle release — no mechanism available to this suite
         // in this host produces one (report 155).
-        val expectedHandle = "SECOND WORD"
-        // The proven release X (run 48124474996): the PDF-point
-        // target for the 'R' in WORD, as rounds 3-8 computed it.
-        val candidateX = pointFor(261.0, 640.0).x
-        val centre = findEndHandleCentre(before, "handle-windows")
+        //
+        // vc227 SUPERSEDES the round-9 settlement above: the
+        // mechanism under test is no longer the SelectionManager.
+        // The viewer's own loop owns the handle drag and resolves
+        // it through hitCell in page space, so a mid-word release
+        // lands mid-word by construction — the leg below asserts
+        // the char-exact claim again ('SECOND WOR'), with the
+        // onlyEndMoved / no-pan asserts unchanged.
+        // vc227: the handles are drawn IN the composition (a
+        // Canvas in the overlay), so there are no popup windows
+        // to enumerate — the centre comes from the overlay's own
+        // semantics seam (the drawn end-handle bounds the viewer
+        // publishes on the pdf-page-layer node). And the drag
+        // resolves through hitCell in page space, so the
+        // char-exact landing the SelectionManager could never
+        // produce in this host (round 9's cliff: word-end or
+        // nothing) is available again: the release is inside
+        // 'D' (270pt, its centre) and the grab offset (the
+        // handle's lean, ~10pt) maps the effective target inside
+        // 'R' — the rounds 3-8 claim, restored at full strength:
+        // clipboard exactly 'SECOND WOR'.
+        val expectedHandle = "SECOND WOR"
+        val candidateX = pointFor(270.0, 640.0).x
+        val centre = endHandleCentreFromSemantics("handle-bounds")
         assertTrue(
             "[handle] END handle centre must be measurable from " +
-                "the windows dump on the fresh SECOND selection",
+                "the overlay semantics on the fresh SECOND selection",
             centre != null
         )
         println(
@@ -3017,7 +3019,7 @@ class PdfSelectionGeometryTest {
             "highlight must extend to the right (right ${afterFinal.right} vs ${finalBefore.right})",
             afterFinal.right > finalBefore.right + 10f
         )
-        println("PdfSelectionGeometry[handle] end handle physically extended the selection to 'SECOND WORD', page unmoved")
+        println("PdfSelectionGeometry[handle] end handle physically extended the selection to 'SECOND WOR', page unmoved")
     }
 
     @Test(timeout = 300_000)
