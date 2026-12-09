@@ -1074,6 +1074,11 @@ class PdfHandleEvidenceTest {
                     androidx.compose.foundation.layout.Box(
                         modifier = androidx.compose.ui.Modifier.fillMaxSize()
                     ) {
+                        val density = androidx.compose.ui.platform.LocalDensity.current
+                        val layW = with(density) { 630.dp.roundToPx() }
+                        val layH = with(density) { 815.dp.roundToPx() }
+                        val layX = with(density) { (-100).dp.roundToPx() }
+                        val layY = with(density) { 50.dp.roundToPx() }
                         androidx.compose.ui.layout.Layout(
                             content = {
                                 androidx.compose.foundation.layout.Box(
@@ -1093,16 +1098,11 @@ class PdfHandleEvidenceTest {
                             },
                             modifier = androidx.compose.ui.Modifier.fillMaxSize()
                         ) { measurables, constraints ->
-                            val density = androidx.compose.ui.platform.LocalDensity.current
-                            val w = with(density) { 630.dp.roundToPx() }
-                            val h = with(density) { 815.dp.roundToPx() }
-                            val x = with(density) { (-100).dp.roundToPx() }
-                            val y = with(density) { 50.dp.roundToPx() }
                             val placeable = measurables.single().measure(
-                                androidx.compose.ui.unit.Constraints.fixed(w, h)
+                                androidx.compose.ui.unit.Constraints.fixed(layW, layH)
                             )
                             layout(constraints.maxWidth, constraints.maxHeight) {
-                                placeable.place(x, y)
+                                placeable.place(layX, layY)
                             }
                         }
                     }
