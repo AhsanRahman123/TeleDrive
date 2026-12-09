@@ -911,6 +911,61 @@ class PdfHandleEvidenceTest {
         println("PdfHandleEvidence[$tag] RESULT: NO channel selected")
     }
 
+    // ---------------- size-flip repro (round 19)
+    //
+    // Both ancestry repros passed (run 48254270813): neither
+    // gesture modifier poisons the repro host. The one variable
+    // the repro never exercised is a RUNTIME layout change: in
+    // the viewer the selectables' layouts are re-measured at the
+    // new font size when the zoom settles; in every repro the
+    // layout was born at its final size. This test composes the
+    // line at the small geometry, presses (must work), flips a
+    // state so the SAME composition re-lays-out at the big
+    // geometry, and presses again.
+
+    @Test(timeout = 300_000)
+    fun reproSizeFlip_thenPress() {
+        var zoomed = androidx.compose.runtime.mutableStateOf(false)
+        composeRule.setContent {
+            ProvideAppTextToolbar {
+                MaterialTheme {
+                    androidx.compose.foundation.layout.Box(
+                        modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                    ) {
+                        SelectionContainer(
+                            modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                        ) {
+                            androidx.compose.foundation.layout.Box(
+                                modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                            ) {
+                                if (zoomed.value) {
+                                    ReproLineText()
+                                } else {
+                                    androidx.compose.material3.Text(
+                                        text = "BRAVO SECOND WORD",
+                                        style = androidx.compose.ui.text.TextStyle(
+                                            fontSize = 17.3.sp
+                                        ),
+                                        softWrap = false,
+                                        modifier = androidx.compose.ui.Modifier
+                                            .offset(x = 74.dp, y = 136.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        reproPressAndReport("repro-sizeflip-before")
+        composeRule.runOnIdle { zoomed.value = true }
+        composeRule.waitForIdle()
+        Thread.sleep(1_000)
+        composeRule.waitForIdle()
+        reproPressAndReport("repro-sizeflip-after")
+    }
+
     // ---------------- ancestry repro (round 18)
     //
     // The oversized repro host selects perfectly, even after a

@@ -2032,11 +2032,22 @@ private fun PdfPageSelectionOverlay(
     val yPx = (settledOffset.y + settledScale * pageTopPx).roundToInt()
     Layout(
         content = {
-            PdfNativeSelectionLayer(
-                cells = cells,
-                pageWidth = widthDp,
-                pageHeight = heightDp
-            )
+            // vc225 (round 19): the layer is RECREATED whenever
+            // the settled transform changes (key on it), instead
+            // of being re-measured in place. A selectable whose
+            // layout is mutated at runtime by a zoom settle stops
+            // answering presses in this foundation version (the
+            // size-flip repro isolates it); a container born at
+            // its final size — the plain repro's condition, and
+            // the at-rest state after every settle — answers
+            // exactly as the TXT viewer's does.
+            androidx.compose.runtime.key(settledScale, settledOffset) {
+                PdfNativeSelectionLayer(
+                    cells = cells,
+                    pageWidth = widthDp,
+                    pageHeight = heightDp
+                )
+            }
         },
         modifier = Modifier.fillMaxSize()
     ) { measurables, constraints ->
