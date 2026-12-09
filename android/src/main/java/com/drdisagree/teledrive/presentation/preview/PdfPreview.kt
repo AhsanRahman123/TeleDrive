@@ -2706,8 +2706,30 @@ internal fun pdfViewportStep(
         contentSize,
         viewport
     )
+    // vc225 (round 26): a step spends the drag only if the EVENT
+    // ITSELF carries motion (a real pan or zoom request) and the
+    // step actually applies some of it. The old test —
+    // `moved != offset` alone — is an exact float comparison on
+    // an offset recomputed through a divide/multiply round trip
+    // (pdfAnchoredOffset): at any scale != 1 the recomputation
+    // differs from the stored offset by float noise on EVERY
+    // event, so every zero-pan move event of a stationary hold
+    // was "spent" and consumed by the gesture loop. A real
+    // finger's hold is full of such micro-move events, and the
+    // first consumed one aborts the selection layer's
+    // awaitLongPressOrCancellation (foundation
+    // DragGestureDetector: any consumed change before the
+    // timeout cancels the long-press) — text selection at zoom
+    // was dead for real fingers, not just in tests (UiAutomator
+    // hold-drag evidence, report 160). At scale 1 the round
+    // trip is exact, which is why 100% always worked. A
+    // stationary event (pan == 0, zoom == 1) now never spends,
+    // at any scale; real pans and pinches spend exactly as
+    // before.
+    val requestsMotion = event.pan != Offset.Zero || event.zoom != 1f
     val spendsDrag = event.pressedCount >= 2 ||
-        (moved != offset && (target > 1f || event.pressedCount == 1))
+        (requestsMotion && (moved != offset || target != scale) &&
+            (target > 1f || event.pressedCount == 1))
     return PdfGestureStep(scale = target, offset = moved, spendsDrag = spendsDrag)
 }
 
