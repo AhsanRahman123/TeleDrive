@@ -1309,9 +1309,40 @@ class PdfHandleEvidenceTest {
         } else {
             println("PdfHandleEvidence[probe-PT-UA] no line node found")
         }
+        // Test-clock hold (round 27): keep the pointer DOWN and
+        // force the test clock forward past the long-press
+        // timeout, checking for the highlight WHILE the pointer
+        // is still down. If the selection forms here, the
+        // product is correct and every earlier failure was the
+        // injected UP outrunning the starved timeout resumption
+        // under the emulator's render load.
+        var clockResult = false
+        val nodeClock = lineNode("SECOND", Offset(300f, 600f))
+        val nbClock = nodeClock?.first
+        if (nbClock != null) {
+            val centre = Offset(nbClock.left + 0.529f * nbClock.width, nbClock.center.y)
+            val baseline = captureRoot()
+            rootNode().performTouchInput { down(centre) }
+            composeRule.mainClock.advanceBy(2_000)
+            composeRule.waitForIdle()
+            val hl = highlightBounds(baseline, 3_000)
+            println(
+                "PdfHandleEvidence[probe-PT-CLOCK] clock-held press at $centre: highlight=$hl"
+            )
+            rootNode().performTouchInput { up() }
+            composeRule.waitForIdle()
+            if (hl != null) {
+                val clip = runCatching { copyAndRead("probe-PT-CLOCK") }
+                    .getOrDefault("<no-copy>")
+                println("PdfHandleEvidence[probe-PT-CLOCK] clipboard='$clip'")
+                clockResult = clip == "SECOND"
+            }
+        } else {
+            println("PdfHandleEvidence[probe-PT-CLOCK] no line node found")
+        }
         println(
             "PdfHandleEvidence[probe-PT] RESULT first=$first second=$second " +
-                "realtime=$rtResult uiautomator=$uaResult"
+                "realtime=$rtResult uiautomator=$uaResult clock=$clockResult"
         )
     }
 
