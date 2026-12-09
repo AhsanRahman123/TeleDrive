@@ -399,6 +399,17 @@ class PdfSelectionGeometryTest {
         // down across injection blocks, the test clock forced past
         // the timeout while still down, then release — the shape
         // that proved reliable against timeout races in this host.
+        // vc227 round 7: keep this press out of the viewer's
+        // double-tap window after any preceding injected tap
+        // (clearSelection's clear tap especially). Injected
+        // events carry mainClock timestamps and the real-time
+        // waits between gestures do not advance that clock, so
+        // a press landing <300 virtual ms after the clear tap
+        // was read as a double tap and the viewer zoomed
+        // mid-leg (run 48387896382: settled scale ~2.7 read off
+        // the handle anchors after a textbook ensure).
+        composeRule.mainClock.advanceTimeBy(400)
+        composeRule.waitForIdle()
         println(
             "PdfSelectionGeometry[press] word='$word' rootPoint=$point dragTo=$dragTo"
         )
