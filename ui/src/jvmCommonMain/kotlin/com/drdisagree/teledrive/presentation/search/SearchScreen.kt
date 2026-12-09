@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.StarOutline
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -44,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -75,6 +77,7 @@ import com.drdisagree.teledrive.presentation.components.keyboardCollection
 import com.drdisagree.teledrive.presentation.components.keyboardCollectionItem
 import com.drdisagree.teledrive.presentation.components.LoadingState
 import com.drdisagree.teledrive.presentation.components.MenuAction
+import com.drdisagree.teledrive.presentation.components.SortMenu
 import com.drdisagree.teledrive.presentation.components.label
 import com.drdisagree.teledrive.presentation.components.liftedTopAppBarColors
 import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollection
@@ -101,6 +104,7 @@ import com.drdisagree.teledrive.resources.common_move_trash
 import com.drdisagree.teledrive.resources.common_remove_from_offline
 import com.drdisagree.teledrive.resources.common_select
 import com.drdisagree.teledrive.resources.common_select_all
+import com.drdisagree.teledrive.resources.files_sort
 import com.drdisagree.teledrive.resources.search_open_folder
 import com.drdisagree.teledrive.resources.search_section_files
 import com.drdisagree.teledrive.resources.search_section_folders
@@ -140,6 +144,7 @@ fun SearchScreen(
     val lifted by rememberToolbarLift(listState)
     var showSelectionMenu by remember { mutableStateOf(false) }
     var showTypeMenu by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectionMode) {
         if (!selectionMode) showSelectionMenu = false
@@ -250,7 +255,8 @@ fun SearchScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            Box(modifier = Modifier.fillMaxWidth()) {
+            Row(modifier = Modifier.fillMaxWidth()) {
+            Box(modifier = Modifier.weight(1f)) {
                     Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -335,6 +341,32 @@ fun SearchScreen(
                         modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(8.dp)
                     )
                 }
+            // vc226: the folder-browsing Sort control, same shared
+            // SortMenu and same setSort state the files query already
+            // used — fixed at the end of the chips row so the chips
+            // keep their scroll and the search field never moves. The
+            // chosen sort orders BOTH the Folders and Files sections
+            // and is independent of the chips.
+            Box {
+                TextButton(onClick = { showSortMenu = true }) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Sort,
+                        contentDescription = stringResource(Res.string.files_sort)
+                    )
+                    Text(stringResource(Res.string.files_sort))
+                }
+                SortMenu(
+                    expanded = showSortMenu,
+                    current = state.filters.sortField,
+                    direction = state.filters.sortDirection,
+                    onDismiss = { showSortMenu = false },
+                    onSelect = { field, direction ->
+                        showSortMenu = false
+                        viewModel.setSort(field, direction)
+                    }
+                )
+            }
+            }
 
             val commandFocusRequester = rememberCollectionCommandFocusRequester()
             Box(

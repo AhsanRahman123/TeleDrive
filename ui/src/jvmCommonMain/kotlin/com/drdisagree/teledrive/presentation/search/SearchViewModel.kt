@@ -144,7 +144,12 @@ class SearchViewModel(
             if (text.isBlank() || fileOnlyFilterActive) {
                 flowOf(emptyList())
             } else {
-                fileRepository.searchFolders(text, showArchived = true)
+                fileRepository.searchFolders(
+                    text,
+                    showArchived = true,
+                    sortField = filterValues.sortField,
+                    sortDirection = filterValues.sortDirection
+                )
             }
         }
 

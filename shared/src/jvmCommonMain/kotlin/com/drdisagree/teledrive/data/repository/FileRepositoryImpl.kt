@@ -52,6 +52,7 @@ import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.LinkMetadata
 import com.drdisagree.teledrive.domain.model.MediaAlbum
 import com.drdisagree.teledrive.domain.model.SortDirection
+import com.drdisagree.teledrive.domain.model.sortedFolders
 import com.drdisagree.teledrive.domain.model.StorageSlice
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
@@ -252,30 +253,15 @@ class FileRepositoryImpl(
                     .withDownloadCounts(counts)
             }
                 .distinctUntilChanged()
-                .map { list -> list.sortedBy(sortField, sortDirection) }
+                .map { list -> list.sortedFolders(sortField, sortDirection) }
         }
-
-    /**
-     * Folders carry a recursive total size; type and backup state fall back to
-     * the name while still honouring the chosen direction.
-     */
-    private fun List<DriveFolder>.sortedBy(
-        field: FileSortField,
-        direction: SortDirection
-    ): List<DriveFolder> {
-        val ordered = when (field) {
-            FileSortField.DATE_MODIFIED -> sortedBy { it.modifiedAt }
-            FileSortField.DATE_ADDED -> sortedBy { it.createdAt }
-            FileSortField.SIZE -> sortedBy { it.totalSizeBytes }
-            else -> sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
-        }
-        return if (direction == SortDirection.ASCENDING) ordered else ordered.reversed()
-    }
 
     override fun searchFolders(
         nameQuery: String,
         showHidden: Boolean,
-        showArchived: Boolean
+        showArchived: Boolean,
+        sortField: FileSortField,
+        sortDirection: SortDirection
     ): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
             combine(
@@ -292,7 +278,7 @@ class FileRepositoryImpl(
                 val totals = sizes.associate { it.folderId to it.totalBytes }
                 list.map { it.toDomain().copy(totalSizeBytes = totals[it.folder.id] ?: 0L) }
                     .withDownloadCounts(counts)
-            }
+            }.map { list -> list.sortedFolders(sortField, sortDirection) }
         }
 
     override fun observeStorageByCategory(): Flow<List<StorageSlice>> =
