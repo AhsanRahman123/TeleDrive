@@ -721,7 +721,7 @@ class PdfHandleEvidenceTest {
             style = style,
             softWrap = false,
             modifier = androidx.compose.ui.Modifier
-                .offset(x = 74.dp, y = 136.dp)
+                .offset(x = 250.dp, y = 300.dp)
                 .graphicsLayer {
                     scaleX = sx
                     scaleY = sy
@@ -740,7 +740,7 @@ class PdfHandleEvidenceTest {
                     ) {
                         androidx.compose.foundation.layout.Box(
                             modifier = androidx.compose.ui.Modifier
-                                .offset(x = (-130).dp, y = 193.dp)
+                                .offset(x = (-100).dp, y = 50.dp)
                                 .requiredSize(630.dp, 815.dp)
                         ) {
                             SelectionContainer(
