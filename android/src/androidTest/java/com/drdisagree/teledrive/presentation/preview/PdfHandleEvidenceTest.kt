@@ -283,6 +283,42 @@ class PdfHandleEvidenceTest {
     }
 
     private fun pinchAbout(centre: Offset, halfFrom: Float, halfTo: Float, steps: Int = 5) {
+        // Real-time-PACED pinch (diagnostics round 7): the old
+        // single-block compressed pinch (all moves inside ~200
+        // virtual ms) made the emulator's saturated main thread
+        // drop/coalesce move events — identical pinches landed at
+        // different pans across runs, and every post-pinch press
+        // failed on every channel while the same presses work
+        // pinch-free (repro tests). Each step now goes in its own
+        // injection block (injection state is shared across
+        // performTouchInput blocks) with a real sleep between
+        // steps, the pacing of a human pinch.
+        val step = (halfTo - halfFrom) / steps
+        rootNode().performTouchInput {
+            down(0, centre - Offset(halfFrom, 0f))
+            down(1, centre + Offset(halfFrom, 0f))
+            advanceEventTime(60)
+        }
+        for (i in 1..steps) {
+            rootNode().performTouchInput {
+                moveBy(0, Offset(-step, 0f))
+                moveBy(1, Offset(step, 0f))
+                advanceEventTime(40)
+            }
+            composeRule.waitForIdle()
+            Thread.sleep(150)
+        }
+        rootNode().performTouchInput {
+            up(0); up(1)
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(500)
+        composeRule.waitForIdle()
+    }
+
+    /** The OLD compressed pinch, kept for the repro discrimination:
+     * all moves in one block, virtual time only. */
+    private fun pinchAboutCompressed(centre: Offset, halfFrom: Float, halfTo: Float, steps: Int = 5) {
         val step = (halfTo - halfFrom) / steps
         rootNode().performTouchInput {
             down(0, centre - Offset(halfFrom, 0f))
@@ -759,6 +795,57 @@ class PdfHandleEvidenceTest {
         }
         composeRule.waitForIdle()
         reproPressAndReport("repro-oversized")
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun OversizedReproHost() {
+        ProvideAppTextToolbar {
+            MaterialTheme {
+                androidx.compose.foundation.layout.Box(
+                    modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                ) {
+                    androidx.compose.foundation.layout.Box(
+                        modifier = androidx.compose.ui.Modifier
+                            .offset(x = (-100).dp, y = 50.dp)
+                            .requiredSize(630.dp, 815.dp)
+                    ) {
+                        SelectionContainer(
+                            modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                        ) {
+                            androidx.compose.foundation.layout.Box(
+                                modifier = androidx.compose.ui.Modifier.fillMaxSize()
+                            ) {
+                                ReproLineText()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test(timeout = 300_000)
+    fun reproPinchCompressed_thenPress() {
+        composeRule.setContent { OversizedReproHost() }
+        composeRule.waitForIdle()
+        val found = lineNode("SECOND", Offset(200f, 200f))
+        val centre = found?.first?.center ?: Offset(374f, 938f)
+        pinchAboutCompressed(centre, 50f, 90f)
+        Thread.sleep(1_000)
+        composeRule.waitForIdle()
+        reproPressAndReport("repro-pinch-compressed")
+    }
+
+    @Test(timeout = 300_000)
+    fun reproPinchPaced_thenPress() {
+        composeRule.setContent { OversizedReproHost() }
+        composeRule.waitForIdle()
+        val found = lineNode("SECOND", Offset(200f, 200f))
+        val centre = found?.first?.center ?: Offset(374f, 938f)
+        pinchAbout(centre, 50f, 90f)
+        Thread.sleep(1_000)
+        composeRule.waitForIdle()
+        reproPressAndReport("repro-pinch-paced")
     }
 
     @Test(timeout = 300_000)
