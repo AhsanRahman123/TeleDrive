@@ -742,6 +742,137 @@ class PdfSelectionGeometryTest {
         }
     }
 
+    /**
+     * vc225 round 32: the cross-line drag as a SYSTEM-LEVEL
+     * long-press drag — sendPointerSync DOWN at [from] (root
+     * px), a real-time 950 ms hold, a word-sized mid-hold
+     * verification while the pointer is still down, then 16
+     * stepped real-time MOVEs to [to] and UP. Same
+     * [PageDragResult] contract as the retired channels: a null
+     * mid-hold mask is NO_SELECTION, a non-word-sized mask is
+     * CORRUPTED (the pointer is released and NO move is sent, so
+     * the caller aborts the attempt without consuming a
+     * calibration step); a failed mid-hold CAPTURE is logged and
+     * the drag proceeds unverified (a diagnostic failure must
+     * not abort the channel under test).
+     *
+     * Why this channel, on this product: it is the only
+     * injection path that enters through the real input pipeline
+     * in true root coordinates — no semantics-node local→root
+     * conversion anywhere (the conversion that mis-delivered the
+     * drag end in rounds 29–30), and no handle-popup drag
+     * resolution (which round 31 proved clamps to the handle's
+     * own line). It was tried once before, on the vc224 product
+     * (rounds 8–10 of this leg's history), where the bare hold
+     * selected nothing or produced a screen-sized mask — both
+     * failure shapes of that generation's layer structure: the
+     * selection lived under the live-zoom graphicsLayer and the
+     * old overlay's highlight WAS page-sized. Neither structure
+     * exists in vc225 (report 159: the SelectionContainer is an
+     * unscaled screen-space sibling of the page layer, and its
+     * highlight is per-line). The hold also runs in real time,
+     * so the long-press resumption cannot lose the race round
+     * 28 measured against injected test-clock events.
+     */
+    private fun systemLongPressDrag(
+        from: Offset,
+        to: Offset,
+        tag: String,
+        baseline: Bitmap,
+        wordBox: Rect
+    ): PageDragResult {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val downTime = SystemClock.uptimeMillis()
+        fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
+            MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
+        fun sendUp(t: Long, x: Float, y: Float) {
+            runCatching {
+                instrumentation.sendPointerSync(
+                    event(t, MotionEvent.ACTION_UP, x, y)
+                )
+            }
+        }
+        try {
+            instrumentation.sendPointerSync(
+                event(0, MotionEvent.ACTION_DOWN, from.x, from.y)
+            )
+        } catch (e: Throwable) {
+            println(
+                "PdfSelectionGeometry[$tag] system DOWN FAILED: ${e.message}"
+            )
+            return PageDragResult.NO_SELECTION
+        }
+        // Real-time hold past the long-press timeout, pointer
+        // still down, then verify the hold selected the word —
+        // before any MOVE is sent.
+        Thread.sleep(950)
+        val holdMask = runCatching {
+            highlightMask(baseline, captureRoot())
+        }.getOrNull()
+        if (holdMask != null) {
+            val b = holdMask.bounds
+            val wordSized = b != null &&
+                b.width <= 2.5f * wordBox.width &&
+                b.height <= 2.5f * wordBox.height &&
+                abs(b.center.x - wordBox.center.x) <=
+                1.25f * wordBox.width &&
+                abs(b.center.y - wordBox.center.y) <=
+                1.25f * wordBox.height
+            println(
+                "PdfSelectionGeometry[$tag] mid-hold mask=$b " +
+                    "wordBox=$wordBox wordSized=$wordSized"
+            )
+            if (b == null || !wordSized) {
+                sendUp(1_000, from.x, from.y)
+                composeRule.waitForIdle()
+                Thread.sleep(300)
+                composeRule.waitForIdle()
+                return if (b == null) {
+                    PageDragResult.NO_SELECTION
+                } else {
+                    PageDragResult.CORRUPTED
+                }
+            }
+        } else {
+            println(
+                "PdfSelectionGeometry[$tag] mid-hold capture FAILED; " +
+                    "proceeding with the drag unverified"
+            )
+        }
+        // Stepped real-time moves to the calibrated end, then UP.
+        try {
+            var t = 1_000L
+            val steps = 16
+            for (i in 1..steps) {
+                t += 45
+                val x = from.x + (to.x - from.x) * i / steps
+                val y = from.y + (to.y - from.y) * i / steps
+                instrumentation.sendPointerSync(
+                    event(t, MotionEvent.ACTION_MOVE, x, y)
+                )
+                Thread.sleep(45)
+            }
+            t += 60
+            instrumentation.sendPointerSync(
+                event(t, MotionEvent.ACTION_UP, to.x, to.y)
+            )
+        } catch (e: Throwable) {
+            println(
+                "PdfSelectionGeometry[$tag] system move/up FAILED: ${e.message}"
+            )
+            sendUp(2_000, to.x, to.y)
+            return PageDragResult.NO_SELECTION
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(300)
+        composeRule.waitForIdle()
+        println(
+            "PdfSelectionGeometry[$tag] system long-press drag " +
+                "from=$from to=$to done"
+        )
+        return PageDragResult.DRAGGED
+    }
+
     /** Two-axis variant of [instrumentationDrag]: DOWN at [from],
      * 20 stepped MOVEs interpolating BOTH axes to [to] with a
      * real sleep between steps, then UP — the same slow,
@@ -2532,16 +2663,34 @@ class PdfSelectionGeometryTest {
                 endX,
                 line2?.bounds?.center?.y ?: pointFor(216.0, 640.0).y
             )
-            // vc225 round 31: the drag START is no longer a
-            // one-gesture long-press-drag — the drive is
-            // pressWord(FIRST) + a physical END-HANDLE drag (see
-            // handleDragAcrossLines for the full evidence). Only
-            // the anchor target is computed here: (endX, line-2
-            // centre y), as before.
+            // vc225 round 31 drove the drag as pressWord(FIRST)
+            // + a physical END-HANDLE drag; run 48322309447
+            // proved that channel clamps to the handle's own
+            // line (every attempt extended the end exactly to
+            // line 1's end — clipboard 'FIRST LINE'). Round 32:
+            // the drag START is FIRST's node-derived centre
+            // again — line-1 node bounds + the word-centre
+            // fraction, exactly as pressWord computes its touch
+            // (the nominal point only chooses the node) — and
+            // the gesture is a SYSTEM-LEVEL long-press drag in
+            // true root coordinates (see systemLongPressDrag).
+            val line1 = lineNodes("FIRST").minByOrNull {
+                rectDistance(pointFor(168.0, 700.0), it.bounds)
+            }
+            val fracFirst = line1?.let {
+                wordCentreFraction(it.text, "FIRST")
+            } ?: 0.5f
+            val dragFrom = line1?.let {
+                Offset(
+                    it.bounds.left + fracFirst * it.bounds.width,
+                    it.bounds.center.y
+                )
+            } ?: pointFor(168.0, 700.0)
             println(
                 "PdfSelectionGeometry[drag] attempt $attempt: endX=$endX " +
                     "(calibratedRight=$calibratedRight) line2=${line2?.bounds} " +
-                    "dragTo=$dragTo"
+                    "dragTo=$dragTo line1=${line1?.bounds} " +
+                    "fracFirst=$fracFirst dragFrom=$dragFrom"
             )
             clearClipboard()
             val baseline = captureRoot()
@@ -2561,8 +2710,8 @@ class PdfSelectionGeometryTest {
                     ((PAGE_H - 700.0 + 0.25 * FONT_SIZE) / PAGE_H *
                         rectNow.height).toFloat()
             )
-            val dragResult = handleDragAcrossLines(
-                endX, dragTo.y, "drag-attempt-$attempt", baseline, wordBox
+            val dragResult = systemLongPressDrag(
+                dragFrom, dragTo, "drag-attempt-$attempt", baseline, wordBox
             )
             if (dragResult != PageDragResult.DRAGGED) {
                 if (dragResult == PageDragResult.CORRUPTED) {
@@ -2572,7 +2721,7 @@ class PdfSelectionGeometryTest {
                 }
                 println(
                     "PdfSelectionGeometry[drag] attempt $attempt: " +
-                        "handle drag aborted with $dragResult; " +
+                        "drag aborted with $dragResult; " +
                         "endX=$endX is NOT stepped — the attempt is " +
                         "aborted cleanly (clear + renormalize) and " +
                         "does not count as a calibration step " +
@@ -2580,13 +2729,13 @@ class PdfSelectionGeometryTest {
                         "corruptedFailures=$corruptedFailures)"
                 )
                 assertTrue(
-                    "[drag] the handle-drag press failed to " +
+                    "[drag] the drag hold failed to " +
                         "select FIRST on $holdFailures separate " +
                         "normalized attempts",
                     holdFailures < 3
                 )
                 assertTrue(
-                    "[drag] the handle-drag press corrupted the viewer " +
+                    "[drag] the drag hold corrupted the viewer " +
                         "state (screen-sized mid-hold mask) on " +
                         "$corruptedFailures separate normalized attempts",
                     corruptedFailures < 3
@@ -2617,7 +2766,7 @@ class PdfSelectionGeometryTest {
                         "(corruptedFailures=$corruptedFailures)"
                 )
                 assertTrue(
-                    "[drag] the handle drag produced a " +
+                    "[drag] the drag produced a " +
                         "screen-sized mask on $corruptedFailures " +
                         "separate normalized attempts",
                     corruptedFailures < 3
