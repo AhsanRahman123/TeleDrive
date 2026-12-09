@@ -1090,14 +1090,16 @@ class PdfHandleEvidenceTest {
     fun probeDoubleTapZoom_thenPress() {
         openPdf()
         val centre = Offset(317.6f, 444.9f)
-        // Manual double-tap (this ui-test version has no
-        // doubleClick on the injection scope): two quick taps at
-        // the same point, inside the double-tap timeout.
-        rootNode().performTouchInput {
-            down(centre); up()
-            advanceEventTime(90)
-            down(centre); up()
-        }
+        // Real OS-level double tap via UiAutomator (the compose
+        // manual double-tap in the previous version never fired
+        // the viewer's detector — layout height stayed 30): two
+        // clicks at the same point, 120ms apart in REAL time.
+        val device = UiDevice.getInstance(
+            InstrumentationRegistry.getInstrumentation()
+        )
+        device.click(centre.x.toInt(), centre.y.toInt())
+        Thread.sleep(120)
+        device.click(centre.x.toInt(), centre.y.toInt())
         composeRule.waitForIdle()
         // Wait until the animated zoom lands (line layout grows).
         val deadline = System.currentTimeMillis() + 20_000
