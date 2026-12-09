@@ -1323,7 +1323,7 @@ class PdfHandleEvidenceTest {
             val centre = Offset(nbClock.left + 0.529f * nbClock.width, nbClock.center.y)
             val baseline = captureRoot()
             rootNode().performTouchInput { down(centre) }
-            composeRule.mainClock.advanceBy(2_000)
+            composeRule.mainClock.advanceTimeBy(2_000)
             composeRule.waitForIdle()
             val hl = highlightBounds(baseline, 3_000)
             println(
