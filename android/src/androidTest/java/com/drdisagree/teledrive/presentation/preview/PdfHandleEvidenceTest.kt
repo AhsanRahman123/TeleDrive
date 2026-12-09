@@ -906,6 +906,76 @@ class PdfHandleEvidenceTest {
         println("PdfHandleEvidence[$tag] RESULT: NO channel selected")
     }
 
+    // ---------------- zoom-path probes (round 7 follow-up)
+    //
+    // The repro host proved a pinch (either pacing) does NOT
+    // poison later presses, and the oversized container is
+    // innocent — the block is inside PdfPreview and bound to the
+    // zoomed state. Two probes separate "zoomed state" from
+    // "pinch aftermath in this viewer":
+    //  DT: zoom by the viewer's own DOUBLE-TAP (to 2.5x, no pinch
+    //      anywhere in the session), then press.
+    //  PB: pinch to ~175%, pinch BACK to ~100%, then press — if
+    //      the press works again, the block follows the zoom
+    //      state; if it stays dead, the pinch poisons the session.
+
+    private fun pressViaNode(tag: String): Boolean {
+        val rect = pageRect()
+        val near = Offset(
+            rect.left + (180.0 / PAGE_W * rect.width).toFloat(),
+            rect.top + ((PAGE_H - 640.0) / PAGE_H * rect.height).toFloat()
+        )
+        val baseline = captureRoot()
+        val pressed = pressWord("SECOND", near)
+        val hl = if (pressed) highlightBounds(baseline, 5_000) else null
+        println("PdfHandleEvidence[$tag] node press: pressed=$pressed highlight=$hl")
+        if (hl == null) return false
+        val clip = runCatching { copyAndRead(tag) }.getOrDefault("<no-copy>")
+        println("PdfHandleEvidence[$tag] clipboard='$clip'")
+        return clip == "SECOND"
+    }
+
+    @Test(timeout = 300_000)
+    fun probeDoubleTapZoom_thenPress() {
+        openPdf()
+        val centre = Offset(317.6f, 444.9f)
+        rootNode().performTouchInput { doubleClick(centre) }
+        composeRule.waitForIdle()
+        // Wait until the animated zoom lands (line layout grows).
+        val deadline = System.currentTimeMillis() + 20_000
+        var layoutH = 0
+        while (System.currentTimeMillis() < deadline) {
+            val n = lineNode("SECOND", centre)
+            layoutH = n?.second?.h ?: 0
+            if (layoutH >= 60) break
+            Thread.sleep(400)
+            composeRule.waitForIdle()
+        }
+        println("PdfHandleEvidence[probe-DT] post-doubleTap line layout height=$layoutH")
+        Thread.sleep(3_000)
+        composeRule.waitForIdle()
+        val ok = pressViaNode("probe-DT")
+        println("PdfHandleEvidence[probe-DT] RESULT pressWorks=$ok")
+    }
+
+    @Test(timeout = 300_000)
+    fun probePinchThenPinchBack_thenPress() {
+        openPdf()
+        val centre = Offset(317.6f, 444.9f)
+        pinchAbout(centre, 50f, 90f)
+        Thread.sleep(2_000)
+        composeRule.waitForIdle()
+        val zoomed = lineNode("SECOND", centre)
+        println("PdfHandleEvidence[probe-PB] after pinch out: node=${zoomed?.first}")
+        pinchAbout(centre, 90f, 52f)
+        Thread.sleep(2_000)
+        composeRule.waitForIdle()
+        val back = lineNode("SECOND", centre)
+        println("PdfHandleEvidence[probe-PB] after pinch back: node=${back?.first}")
+        val ok = pressViaNode("probe-PB")
+        println("PdfHandleEvidence[probe-PB] RESULT pressWorks=$ok")
+    }
+
     // ---------------- the evidence test
 
     @Test(timeout = 600_000)
