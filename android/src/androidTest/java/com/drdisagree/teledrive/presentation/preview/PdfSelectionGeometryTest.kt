@@ -1340,6 +1340,18 @@ class PdfSelectionGeometryTest {
      * verified gone. Done before zoom gestures so the pinch
      * starts from a clean state. */
     private fun clearSelection() {
+        // vc227 round 5: separate this tap from the preceding
+        // long-press's release in the viewer's own time base.
+        // Compose-injected events carry mainClock timestamps;
+        // the path from the press's up() to this tap advances
+        // that clock by less than the 300ms double-tap window,
+        // so the viewer read the clear tap as a DOUBLE tap and
+        // cycled its zoom (run 48375125820: pageRect jumped to a
+        // mid-animation (0,0,1080,2159) after a verified press).
+        // A human's later tap is seconds later; advance past the
+        // window before tapping.
+        composeRule.mainClock.advanceTimeBy(400)
+        composeRule.waitForIdle()
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         val rect = runCatching { pageRect() }.getOrNull()
         val candidates = if (rect != null) {
