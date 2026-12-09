@@ -2009,42 +2009,29 @@ private fun PdfPageSelectionOverlay(
         "Vc225Diag overlay compose xDp=$xDp yDp=$yDp " +
             "widthDp=$widthDp heightDp=$heightDp"
     )
-    Box(
-        modifier = Modifier
-            .semantics { contentDescription = "vc225-overlay-root" }
-            .offset(x = xDp, y = yDp)
-            // requiredSize, NOT size: the parent container's max
-            // constraints are the viewport, and a plain size() is
-            // coerced down to them — at any zoom above 100% the
-            // overlay (and with it the SelectionContainer) came out
-            // viewport-clamped instead of page-sized (run
-            // 48178520099's tree dump: overlay layout 1080x2211 at
-            // 175% instead of 1890x2445). The overlay must be
-            // exactly the scaled page size, outside the parent's
-            // constraint clamp.
-            .requiredSize(width = widthDp, height = heightDp)
-            // vc225 (round 14): NO residual graphicsLayer here any
-            // more. Round 10 added one to keep the overlay glued
-            // to the content mid-gesture, but run 48231205845's
-            // semantics proved it toxic: at rest after a pinch the
-            // layer was still applying a translation of
-            // (-388.7, -96.5) — the overlay root sat at (-621, 127)
-            // instead of the page origin (-232.3, 223.5) its own
-            // (correct, printed) inputs produce — so the whole
-            // selection layer floated off the bitmap and every
-            // post-pinch press missed the text it was aimed at.
-            // The layer's captured live values could go stale in a
-            // way the settled params never did. Without it, the
-            // overlay is pure layout: mid-gesture it holds the
-            // settled transform while the bitmap moves (the
-            // highlight re-glues when the gesture ends and the
-            // layout re-bakes), and at rest it is exact.
-    ) {
+    // vc225 (round 16): the overlay is a VIEWPORT-SIZED box (it IS
+    // the screen, in unscaled screen space) and the page's
+    // selection layer inside it is placed with a plain offset at
+    // the page's settled screen origin, at the page's settled
+    // screen size. Rounds 1-15 placed the page-sized box itself
+    // with offset+requiredSize in the gesture container, and the
+    // laid-out overlay persistently landed shifted by exactly
+    // -((pageW-viewportW)/2, (pageH-viewportH)/2) from its
+    // composed offset — a centre-alignment of the oversized child
+    // somewhere in that parent chain — floating the layer off
+    // the bitmap at every zoom above 100% (runs 48227252330 /
+    // 48231205845 / 48234970499 / 48238531013 semantics +
+    // screenshots). A viewport-sized child cannot be centre-
+    // shifted in a viewport-sized parent, and the inner offset
+    // sits in a plain TopStart box under our own control.
+    Box(modifier = Modifier.fillMaxSize()) {
         PdfNativeSelectionLayer(
             cells = cells,
             pageWidth = widthDp,
             pageHeight = heightDp,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .offset(x = xDp, y = yDp)
+                .requiredSize(width = widthDp, height = heightDp)
         )
     }
 }
