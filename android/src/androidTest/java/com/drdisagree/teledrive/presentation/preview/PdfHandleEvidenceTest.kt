@@ -25,6 +25,8 @@ import androidx.compose.ui.test.printToLog
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontFamily
@@ -720,10 +722,10 @@ class PdfHandleEvidenceTest {
             softWrap = false,
             modifier = androidx.compose.ui.Modifier
                 .offset(x = 74.dp, y = 136.dp)
-                .androidx.compose.ui.graphics.graphicsLayer {
+                .graphicsLayer {
                     scaleX = sx
                     scaleY = sy
-                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                    transformOrigin = TransformOrigin(0f, 0f)
                 }
         )
     }
