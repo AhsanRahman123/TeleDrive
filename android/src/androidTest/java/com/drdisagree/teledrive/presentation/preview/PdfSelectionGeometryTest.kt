@@ -239,7 +239,15 @@ class PdfSelectionGeometryTest {
     private fun pageRect(): Rect {
         val layer = composeRule.onAllNodesWithContentDescription("pdf-page-layer")
             .fetchSemanticsNodes()
-        if (layer.isNotEmpty()) return layer.first().boundsInRoot
+        if (layer.isNotEmpty()) {
+            if (layer.size > 1) {
+                println(
+                    "PdfSelectionGeometry[pageRect] ${layer.size} layer nodes: " +
+                        layer.map { it.boundsInRoot.toString() }.toString()
+                )
+            }
+            return layer.first().boundsInRoot
+        }
         val nodes = composeRule.onAllNodesWithContentDescription("Page 1")
             .fetchSemanticsNodes()
         assertTrue("Page 1 node must exist", nodes.isNotEmpty())
