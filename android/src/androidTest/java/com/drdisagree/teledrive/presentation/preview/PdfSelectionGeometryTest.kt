@@ -721,7 +721,16 @@ class PdfSelectionGeometryTest {
 
     private fun instrumentationDrag(from: Offset, toX: Float, tag: String): Boolean {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val downTime = SystemClock.uptimeMillis()
+        // vc227 round 12: event times on the suite's own clock,
+        // 400ms past the last injected tap. Real uptimes fall
+        // BEFORE the drifted-ahead virtual clock's last tap in
+        // event time — inside the viewer's double-tap window —
+        // and a system drag's release then completed a "double
+        // tap" that zoomed the viewer mid-leg (run 48426107425's
+        // drag attempt 0: NO_SELECTION, then pageRect stuck at a
+        // ~1.55x rect the renormalizer could not undo).
+        composeRule.mainClock.advanceTimeBy(400)
+        val downTime = composeRule.mainClock.currentTime
         fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
             MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
         return try {
@@ -799,7 +808,16 @@ class PdfSelectionGeometryTest {
         wordBox: Rect
     ): PageDragResult {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val downTime = SystemClock.uptimeMillis()
+        // vc227 round 12: event times on the suite's own clock,
+        // 400ms past the last injected tap. Real uptimes fall
+        // BEFORE the drifted-ahead virtual clock's last tap in
+        // event time — inside the viewer's double-tap window —
+        // and a system drag's release then completed a "double
+        // tap" that zoomed the viewer mid-leg (run 48426107425's
+        // drag attempt 0: NO_SELECTION, then pageRect stuck at a
+        // ~1.55x rect the renormalizer could not undo).
+        composeRule.mainClock.advanceTimeBy(400)
+        val downTime = composeRule.mainClock.currentTime
         fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
             MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
         fun sendUp(t: Long, x: Float, y: Float) {
@@ -900,7 +918,16 @@ class PdfSelectionGeometryTest {
         tag: String
     ): Boolean {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val downTime = SystemClock.uptimeMillis()
+        // vc227 round 12: event times on the suite's own clock,
+        // 400ms past the last injected tap. Real uptimes fall
+        // BEFORE the drifted-ahead virtual clock's last tap in
+        // event time — inside the viewer's double-tap window —
+        // and a system drag's release then completed a "double
+        // tap" that zoomed the viewer mid-leg (run 48426107425's
+        // drag attempt 0: NO_SELECTION, then pageRect stuck at a
+        // ~1.55x rect the renormalizer could not undo).
+        composeRule.mainClock.advanceTimeBy(400)
+        val downTime = composeRule.mainClock.currentTime
         fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
             MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
         return try {
@@ -3286,29 +3313,32 @@ class PdfSelectionGeometryTest {
         // and cover the word's centre x (h2's centre: a vertical
         // scroll preserves x).
         val tolX = 0.35f * (h2.width / 5f) // "THIRD" = 5 chars
-        val thirdCentreFrac = (198.0 - 72.0) / 216.0
         var found: Rect? = null
         var attempts = 0
-        while (found == null && attempts < 8) {
-            attempts++
-            val node = lineNodes("THIRD").minByOrNull {
-                rectDistance(h2.center, it.bounds)
-            }
-            if (node == null) {
-                println(
-                    "PdfSelectionGeometry[scroll] attempt $attempts: " +
-                        "no THIRD line node after the scroll"
-                )
-                Thread.sleep(300)
-                continue
-            }
+        // vc227 round 12: no line nodes exist to re-derive the
+        // press point from (the native layer is gone). The
+        // scroll drag moved the finger 6 x 40px = 240px up and
+        // the content follows the finger, so THIRD's centre is
+        // expected ~240px above h2's, plus/minus fling decay.
+        // Probe around that point in half-pitch steps (a pitch
+        // at this zoom is ~4x the highlight height) and keep
+        // the SAME fingerprint acceptance as before: left edge
+        // and width match h2 and the highlight covers h2's
+        // centre x (a vertical scroll preserves x).
+        val pitch = h2.height * 4f
+        val expectedCentre = Offset(h2.center.x, h2.center.y - 240f)
+        val dySteps = listOf(
+            0f, -0.5f, 0.5f, -1f, 1f, -1.5f, 1.5f, -2f, 2f
+        )
+        while (found == null && attempts < dySteps.size) {
             val pressPoint = Offset(
-                node.bounds.left + (thirdCentreFrac * node.bounds.width).toFloat(),
-                node.bounds.center.y
+                expectedCentre.x,
+                expectedCentre.y + dySteps[attempts] * pitch
             )
+            attempts++
             println(
-                "PdfSelectionGeometry[scroll] attempt $attempts: line node " +
-                    "bounds=${node.bounds} pressPoint=$pressPoint"
+                "PdfSelectionGeometry[scroll] attempt $attempts: " +
+                    "pressPoint=$pressPoint"
             )
             val baseline = captureStable()
             pressWord(pressPoint, "THIRD")
