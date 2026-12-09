@@ -1379,6 +1379,7 @@ fun PdfPreview(
                     )
                     flingJob?.cancel()
                     gestureActive = true
+                    println("Vc225Diag loop gesture START")
                     // vc224: no handle gate and no dismiss here any
                     // more. The native selection handles are popup
                     // windows ABOVE this view — a drag that starts
@@ -1503,6 +1504,7 @@ fun PdfPreview(
                         }
                     } finally {
                         gestureActive = false
+                        println("Vc225Diag loop gesture END")
                     }
                     // Fling: a released single-finger drag keeps its
                     // velocity as a decaying pan over the same clamped
@@ -1988,6 +1990,12 @@ private fun PdfPageSelectionOverlay(
 ) {
     val liveScale = scale()
     val liveOffset = offset()
+    LaunchedEffect(settledScale, settledOffset) {
+        println(
+            "Vc225Diag overlay settled=($settledScale, $settledOffset) " +
+                "live=($liveScale, $liveOffset)"
+        )
+    }
     val density = LocalDensity.current
     // Layout is baked from the SETTLED transform (frozen during
     // gestures — see the settledScale/settledOffset state).
@@ -2104,6 +2112,13 @@ private fun PdfNativeSelectionLayer(
     modifier: Modifier = Modifier
 ) {
     val model = remember(cells) { pdfBuildTextModel(cells) }
+    DisposableEffect(cells) {
+        println(
+            "Vc225Diag layer composed cells=${cells.size} " +
+                "cellsHash=${System.identityHashCode(cells)}"
+        )
+        onDispose { println("Vc225Diag layer DISPOSED") }
+    }
     if (model.isEmpty) return
     val lines = remember(model) { model.lines() }
     val selectionColors = TextSelectionColors(
