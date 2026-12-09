@@ -2018,28 +2018,22 @@ private fun PdfPageSelectionOverlay(
             // exactly the scaled page size, outside the parent's
             // constraint clamp.
             .requiredSize(width = widthDp, height = heightDp)
-            // The residual live-vs-settled transform, draw-phase
-            // only: while a gesture is in flight the settled
-            // layout still tracks the content exactly (the layer
-            // maps settled screen space onto live screen space);
-            // at rest live == settled and the layer is the
-            // identity, so the SelectionManager's anchoring runs
-            // in pure layout space — the state every measurement
-            // in report 160 was taken in.
-            .graphicsLayer {
-                val ratio = if (settledScale != 0f) {
-                    liveScale / settledScale
-                } else {
-                    1f
-                }
-                scaleX = ratio
-                scaleY = ratio
-                transformOrigin = TransformOrigin(0f, 0f)
-                translationX = liveOffset.x - settledOffset.x +
-                    (liveScale - settledScale) * pageLeftPx
-                translationY = liveOffset.y - settledOffset.y +
-                    (liveScale - settledScale) * pageTopPx
-            }
+            // vc225 (round 14): NO residual graphicsLayer here any
+            // more. Round 10 added one to keep the overlay glued
+            // to the content mid-gesture, but run 48231205845's
+            // semantics proved it toxic: at rest after a pinch the
+            // layer was still applying a translation of
+            // (-388.7, -96.5) — the overlay root sat at (-621, 127)
+            // instead of the page origin (-232.3, 223.5) its own
+            // (correct, printed) inputs produce — so the whole
+            // selection layer floated off the bitmap and every
+            // post-pinch press missed the text it was aimed at.
+            // The layer's captured live values could go stale in a
+            // way the settled params never did. Without it, the
+            // overlay is pure layout: mid-gesture it holds the
+            // settled transform while the bitmap moves (the
+            // highlight re-glues when the gesture ends and the
+            // layout re-bakes), and at rest it is exact.
     ) {
         PdfNativeSelectionLayer(
             cells = cells,
