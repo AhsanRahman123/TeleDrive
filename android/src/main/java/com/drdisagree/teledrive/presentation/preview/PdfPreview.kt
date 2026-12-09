@@ -2139,10 +2139,28 @@ private fun PdfNativeSelectionLayer(
     )
     CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
         Box(
-            modifier = modifier.semantics {
-                contentDescription = "pdf-page-layer"
-                text = AnnotatedString(model.pageText)
-            }
+            modifier = modifier
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(
+                            requireUnconsumed = false,
+                            PointerEventPass.Final
+                        )
+                        println(
+                            "Vc225Diag layer saw DOWN at ${down.position} " +
+                                "consumed=${down.isConsumed}"
+                        )
+                        var event = awaitPointerEvent(PointerEventPass.Final)
+                        while (event.changes.any { it.pressed }) {
+                            event = awaitPointerEvent(PointerEventPass.Final)
+                        }
+                        println("Vc225Diag layer saw gesture END")
+                    }
+                }
+                .semantics {
+                    contentDescription = "pdf-page-layer"
+                    text = AnnotatedString(model.pageText)
+                }
         ) {
             SelectionContainer(modifier = Modifier.fillMaxSize()) {
                 Box(modifier = Modifier.fillMaxSize()) {
