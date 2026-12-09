@@ -990,7 +990,31 @@ class PdfHandleEvidenceTest {
         pinchAbout(centre, 50f, 90f)
         Thread.sleep(2_000)
         composeRule.waitForIdle()
+        // Ground truth for the post-pinch state: the line node's
+        // UNCLIPPED layout origin + size (positionInRoot / size),
+        // its clipped drawn bounds, the page image node's
+        // position, and a screenshot of what is actually on
+        // screen.
+        val nodes = composeRule.onAllNodesWithText("SECOND", substring = true)
+            .fetchSemanticsNodes()
+        nodes.forEach { n ->
+            println(
+                "Vc225Diag node text='${n.config[SemanticsProperties.Text].firstOrNull()}' " +
+                    "positionInRoot=${n.positionInRoot} size=${n.size} " +
+                    "boundsInRoot=${n.boundsInRoot}"
+            )
+        }
+        val pages = composeRule.onAllNodesWithContentDescription("Page 1")
+            .fetchSemanticsNodes()
+        pages.forEach { n ->
+            println(
+                "Vc225Diag pageNode positionInRoot=${n.positionInRoot} " +
+                    "size=${n.size} boundsInRoot=${n.boundsInRoot}"
+            )
+        }
+        screenshot("probe-pt-after-pinch.png")
         val first = pressViaNode("probe-PT-first")
+        screenshot("probe-pt-after-press.png")
         val second = pressViaNode("probe-PT-second")
         println(
             "PdfHandleEvidence[probe-PT] RESULT first=$first second=$second"
