@@ -63,6 +63,7 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -73,6 +74,7 @@ import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -105,6 +107,7 @@ import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -2009,30 +2012,40 @@ private fun PdfPageSelectionOverlay(
         "Vc225Diag overlay compose xDp=$xDp yDp=$yDp " +
             "widthDp=$widthDp heightDp=$heightDp"
     )
-    // vc225 (round 16): the overlay is a VIEWPORT-SIZED box (it IS
-    // the screen, in unscaled screen space) and the page's
-    // selection layer inside it is placed with a plain offset at
-    // the page's settled screen origin, at the page's settled
-    // screen size. Rounds 1-15 placed the page-sized box itself
-    // with offset+requiredSize in the gesture container, and the
-    // laid-out overlay persistently landed shifted by exactly
-    // -((pageW-viewportW)/2, (pageH-viewportH)/2) from its
-    // composed offset — a centre-alignment of the oversized child
-    // somewhere in that parent chain — floating the layer off
-    // the bitmap at every zoom above 100% (runs 48227252330 /
-    // 48231205845 / 48234970499 / 48238531013 semantics +
-    // screenshots). A viewport-sized child cannot be centre-
-    // shifted in a viewport-sized parent, and the inner offset
-    // sits in a plain TopStart box under our own control.
-    Box(modifier = Modifier.fillMaxSize()) {
-        PdfNativeSelectionLayer(
-            cells = cells,
-            pageWidth = widthDp,
-            pageHeight = heightDp,
-            modifier = Modifier
-                .offset(x = xDp, y = yDp)
-                .requiredSize(width = widthDp, height = heightDp)
+    // vc225 (round 17): the overlay is a raw Layout that measures
+    // the page's selection layer at the page's settled screen
+    // size and PLACES it at the page's settled screen origin —
+    // no Box, no alignment, no offset modifier. Rounds 1-16
+    // established, with four independent exact measurements
+    // (including a bare-host repro), that in this tree an
+    // oversized child of a Box is centre-placed: the layer
+    // persistently landed at composedOffset -
+    // ((pageW-viewportW)/2, (pageH-viewportH)/2), floating it
+    // off the bitmap at every zoom above 100% (at 100% the
+    // delta is (0, negative) for an undersized child and the
+    // placement was exact — which is why 100%/scroll always
+    // worked). A raw Layout's place() is absolute: nothing in
+    // the chain can re-align it.
+    val widthPx = (pageWidthPx * settledScale).roundToInt()
+    val heightPx = (pageHeightPx * settledScale).roundToInt()
+    val xPx = (settledOffset.x + settledScale * pageLeftPx).roundToInt()
+    val yPx = (settledOffset.y + settledScale * pageTopPx).roundToInt()
+    Layout(
+        content = {
+            PdfNativeSelectionLayer(
+                cells = cells,
+                pageWidth = widthDp,
+                pageHeight = heightDp
+            )
+        },
+        modifier = Modifier.fillMaxSize()
+    ) { measurables, constraints ->
+        val placeable = measurables.single().measure(
+            Constraints.fixed(widthPx, heightPx)
         )
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            placeable.place(xPx, yPx)
+        }
     }
 }
 
