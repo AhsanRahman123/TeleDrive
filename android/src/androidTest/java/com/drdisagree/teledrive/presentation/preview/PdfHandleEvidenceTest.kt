@@ -26,6 +26,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -926,16 +930,16 @@ class PdfHandleEvidenceTest {
                     androidx.compose.foundation.layout.Box(
                         modifier = androidx.compose.ui.Modifier
                             .fillMaxSize()
-                            .androidx.compose.ui.input.pointer.pointerInput(Unit) {
+                            .pointerInput(Unit) {
                                 awaitEachGesture {
                                     val down = awaitFirstDown(
                                         requireUnconsumed = false,
-                                        androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                                        PointerEventPass.Initial
                                     )
                                     var withinSlop = true
                                     val downPos = down.position
                                     var event = awaitPointerEvent(
-                                        androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                                        PointerEventPass.Initial
                                     )
                                     while (event.changes.any { it.pressed }) {
                                         val pressed = event.changes.filter { it.pressed }
@@ -949,7 +953,7 @@ class PdfHandleEvidenceTest {
                                             event.changes.forEach { it.consume() }
                                         }
                                         event = awaitPointerEvent(
-                                            androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                                            PointerEventPass.Initial
                                         )
                                     }
                                 }
@@ -977,8 +981,8 @@ class PdfHandleEvidenceTest {
                     androidx.compose.foundation.layout.Box(
                         modifier = androidx.compose.ui.Modifier
                             .fillMaxSize()
-                            .androidx.compose.ui.input.pointer.pointerInput(Unit) {
-                                androidx.compose.foundation.gestures.detectTapGestures(
+                            .pointerInput(Unit) {
+                                detectTapGestures(
                                     onDoubleTap = {}
                                 )
                             }
