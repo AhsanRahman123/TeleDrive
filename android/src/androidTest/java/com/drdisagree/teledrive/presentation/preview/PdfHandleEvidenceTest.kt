@@ -524,6 +524,20 @@ class PdfHandleEvidenceTest {
         return highlightBounds(baseline, 5_000)
     }
 
+    private class HandleMeasure(
+        val tag: String,
+        val startSize: android.graphics.Rect,
+        val endSize: android.graphics.Rect,
+        val startDelta: Offset,
+        val endDelta: Offset,
+        val highlight: Rect
+    ) {
+        override fun toString(): String =
+            "tag=$tag startHandle=${startSize.width()}x${startSize.height()} " +
+                "endHandle=${endSize.width()}x${endSize.height()} " +
+                "startDelta=$startDelta endDelta=$endDelta highlight=$highlight"
+    }
+
     private fun measureHandles(tag: String, highlight: Rect): HandleMeasure {
         val deadline = System.currentTimeMillis() + 10_000
         while (true) {
