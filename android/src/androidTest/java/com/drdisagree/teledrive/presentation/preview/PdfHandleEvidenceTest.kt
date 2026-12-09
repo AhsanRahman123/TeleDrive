@@ -1272,8 +1272,46 @@ class PdfHandleEvidenceTest {
         } else {
             println("PdfHandleEvidence[probe-PT-RT] no line node found")
         }
+        // UiAutomator press (round 25): the last human-equivalent
+        // drive never tried for a press in this viewer. UiDevice
+        // injects at the OS level with real timing and real event
+        // batching (the channel vc224's physical handle drags
+        // used successfully in this same viewer). A drag from the
+        // word's centre to itself over ~2s is a long-press hold.
+        var uaResult = false
+        val nodeUa = lineNode("SECOND", Offset(300f, 600f))
+        val nbUa = nodeUa?.first
+        if (nbUa != null) {
+            val centre = Offset(nbUa.left + 0.529f * nbUa.width, nbUa.center.y)
+            val baseline = captureRoot()
+            val device = UiDevice.getInstance(
+                InstrumentationRegistry.getInstrumentation()
+            )
+            val dragged = device.drag(
+                centre.x.toInt(), centre.y.toInt(),
+                centre.x.toInt(), centre.y.toInt(), 240
+            )
+            composeRule.waitForIdle()
+            Thread.sleep(500)
+            composeRule.waitForIdle()
+            val hl = highlightBounds(baseline, 5_000)
+            println(
+                "PdfHandleEvidence[probe-PT-UA] uiautomator hold-drag at $centre: " +
+                    "dragged=$dragged highlight=$hl"
+            )
+            screenshot("probe-pt-after-uiautomator.png")
+            if (hl != null) {
+                val clip = runCatching { copyAndRead("probe-PT-UA") }
+                    .getOrDefault("<no-copy>")
+                println("PdfHandleEvidence[probe-PT-UA] clipboard='$clip'")
+                uaResult = clip == "SECOND"
+            }
+        } else {
+            println("PdfHandleEvidence[probe-PT-UA] no line node found")
+        }
         println(
-            "PdfHandleEvidence[probe-PT] RESULT first=$first second=$second realtime=$rtResult"
+            "PdfHandleEvidence[probe-PT] RESULT first=$first second=$second " +
+                "realtime=$rtResult uiautomator=$uaResult"
         )
     }
 
