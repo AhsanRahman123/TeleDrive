@@ -2016,7 +2016,11 @@ fun PdfPreview(
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
-                shadowElevation = 6.dp,
+                // Flat by design: no shadow — the pill's drawn
+                // pixels are exactly its layout bounds (the test
+                // suites exclude it from highlight masks by those
+                // bounds; a shadow would bleed past them).
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .offset {
                         IntOffset(

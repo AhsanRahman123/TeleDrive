@@ -1500,7 +1500,13 @@ class PdfSelectionGeometryTest {
         return prev
     }
 
-    private class HighlightMask(val bounds: Rect?, val cells: BooleanArray, val cellW: Int, val cellH: Int)
+    private class HighlightMask(
+        val bounds: Rect?,
+        val cells: BooleanArray,
+        val cellW: Int,
+        val cellH: Int,
+        val exclusions: List<Rect> = emptyList()
+    )
 
     private var lastExclusions: List<Rect> = emptyList()
 
@@ -1656,7 +1662,7 @@ class PdfSelectionGeometryTest {
                 ((maxX + 1) * 2).toFloat(), ((maxY + 1) * 2).toFloat()
             )
         }
-        return HighlightMask(bounds, cells, cellW, cellH)
+        return HighlightMask(bounds, cells, cellW, cellH, exclusions)
     }
 
     /** Changed-cell count in a square window around a root point. */
@@ -1669,7 +1675,21 @@ class PdfSelectionGeometryTest {
             for (xx in (cx - r)..(cx + r)) {
                 if (xx in 0 until mask.cellW && yy in 0 until mask.cellH &&
                     mask.cells[yy * mask.cellW + xx]
-                ) n++
+                ) {
+                    // vc227 round 8: the neighbour-absence oracle
+                    // reads CELLS, and the in-composition chrome
+                    // (pill/handles) legitimately changes cells —
+                    // a probe point inside the pill's area (it
+                    // sits above the previous line) must not count
+                    // chrome as highlight.
+                    val px = (xx * 2 + 1).toFloat()
+                    val py = (yy * 2 + 1).toFloat()
+                    val inChrome = mask.exclusions.any {
+                        px >= it.left && px <= it.right &&
+                            py >= it.top && py <= it.bottom
+                    }
+                    if (!inChrome) n++
+                }
             }
         }
         return n
@@ -3102,7 +3122,13 @@ class PdfSelectionGeometryTest {
         composeRule.waitForIdle()
         Thread.sleep(400)
         composeRule.waitForIdle()
-        val afterFinal = highlightMask(baseline, captureStable()).bounds
+        val afterMask = highlightMask(baseline, captureStable())
+        println(
+            "PdfSelectionGeometry[handle] after bands=${describeMask(afterMask)} " +
+                "exclusions=${afterMask.exclusions} pageRect=" +
+                "${runCatching { pageRect() }}"
+        )
+        val afterFinal = afterMask.bounds
             ?: throw AssertionError("the highlight must survive the handle drag")
         println(
             "PdfSelectionGeometry[handle] after-mask=$afterFinal " +

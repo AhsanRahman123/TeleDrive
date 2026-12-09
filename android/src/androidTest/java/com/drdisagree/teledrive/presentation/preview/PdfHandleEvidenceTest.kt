@@ -451,6 +451,41 @@ class PdfHandleEvidenceTest {
      * why the copy comes after the measurement, not inside the
      * press).
      */
+    private fun pressSecondPdfAt(
+        tag: String,
+        centre: Offset,
+        stepPx: Float,
+        expectedHeight: ClosedFloatingPointRange<Float>
+    ): Rect {
+        val candidates = listOf(
+            centre,
+            centre - Offset(0f, stepPx),
+            centre + Offset(0f, stepPx),
+            centre - Offset(stepPx, 0f),
+            centre + Offset(stepPx, 0f)
+        )
+        for ((i, point) in candidates.withIndex()) {
+            val baseline = captureStable()
+            rootNode().performTouchInput { down(point) }
+            composeRule.mainClock.advanceTimeBy(1_200)
+            composeRule.waitForIdle()
+            rootNode().performTouchInput { up() }
+            composeRule.waitForIdle()
+            val hl = highlightBounds(baseline, 5_000)
+            val ok = hl != null &&
+                hl.height in expectedHeight &&
+                (hl.center - centre).getDistance() < 110f
+            println(
+                "PdfHandleEvidence[$tag] anchored candidate $i at $point: " +
+                    "highlight=$hl ok=$ok"
+            )
+            if (ok) return hl!!
+            clearSelection()
+        }
+        fail("[$tag] no anchored candidate produced the word's highlight")
+        throw AssertionError("unreachable")
+    }
+
     private fun pressSecondPdf(tag: String): Rect {
         val nominal = pointFor(180.0, 640.0)
         val rect = pageRect()
@@ -660,7 +695,11 @@ class PdfHandleEvidenceTest {
         // ---------- PDF, ~175%
         pinchAbout(hScroll.center, 50f, 90f)
         settleAfterPinch("pdf-175")
-        val h175 = pressSecondPdf("pdf-175")
+        val h175 = pressSecondPdfAt(
+            "pdf-175", hScroll.center,
+            stepPx = hScroll.height * 0.75f,
+            expectedHeight = (hScroll.height * 1.3f)..(hScroll.height * 2.3f)
+        )
         val s175 = h175.height / h100.height
         println("PdfHandleEvidence[pdf-175] achieved zoom from highlight heights: $s175")
         assertTrue("[pdf-175] achieved zoom $s175 must be ~1.75x", s175 in 1.35f..2.2f)
@@ -676,7 +715,11 @@ class PdfHandleEvidenceTest {
         // ---------- PDF, ~250%
         pinchAbout(h175.center, 50f, 72f)
         settleAfterPinch("pdf-250")
-        val h250 = pressSecondPdf("pdf-250")
+        val h250 = pressSecondPdfAt(
+            "pdf-250", h175.center,
+            stepPx = h175.height * 0.75f,
+            expectedHeight = (h175.height * 1.15f)..(h175.height * 2.1f)
+        )
         val s250 = h250.height / h100.height
         println("PdfHandleEvidence[pdf-250] achieved zoom from highlight heights: $s250")
         assertTrue("[pdf-250] achieved zoom $s250 must be ~2.5x", s250 in 2.05f..3.4f)
