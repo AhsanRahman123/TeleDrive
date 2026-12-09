@@ -206,14 +206,16 @@ class PdfHandleEvidenceTest {
         if (idx < 0) return false
         val frac = ((idx + word.length / 2.0) / info.text.length).toFloat()
         val collection = composeRule.onAllNodesWithText(word, substring = true)
-        collection[info.index].performTouchInput {
-            longClick(
-                Offset(
-                    frac * info.w.toFloat(),
-                    info.h / 2f
-                )
-            )
-        }
+        // vc225: clock-held press (report 160) — hold the pointer
+        // down across injection blocks, force the test clock past
+        // the long-press timeout while still down, then release.
+        // The plain longClick's UP outran the starved timeout
+        // resumption under zoom render load and read as a tap.
+        val local = Offset(frac * info.w.toFloat(), info.h / 2f)
+        collection[info.index].performTouchInput { down(local) }
+        composeRule.mainClock.advanceTimeBy(1_200)
+        composeRule.waitForIdle()
+        collection[info.index].performTouchInput { up() }
         composeRule.waitForIdle()
         println(
             "PdfHandleEvidence[press] word='$word' line='${info.text}' " +

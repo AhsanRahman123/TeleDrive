@@ -396,15 +396,33 @@ class PdfSelectionGeometryTest {
                 "layout=${target.layoutSize} wordCentreFrac=$frac " +
                 "derivedRootPoint=$derivedRoot (nominal was $point)"
         )
+        val startLocal = Offset(
+            frac * target.layoutSize.width.toFloat(),
+            target.layoutSize.height / 2f
+        )
+        if (dragTo == null) {
+            // vc225: clock-held press (report 160). The plain
+            // longClick's UP outran the selection's long-press
+            // timeout resumption under the emulator's zoom render
+            // load, so foundation's awaitLongPressOrCancellation
+            // read the gesture as a tap and no selection ever
+            // formed at zoom — while the product itself selects
+            // fine (proven by the evidence class's clock-held
+            // probe: pointer held down, test clock forced past
+            // the timeout, selection forms at 1.72x). Hold the
+            // pointer down across injection blocks (the ui-test
+            // dispatcher shares pointer state across
+            // performTouchInput calls), force the clock past the
+            // timeout while still down, let the resumption land,
+            // then release.
+            target.interaction.performTouchInput { down(startLocal) }
+            composeRule.mainClock.advanceTimeBy(1_200)
+            composeRule.waitForIdle()
+            target.interaction.performTouchInput { up() }
+            composeRule.waitForIdle()
+            return true
+        }
         target.interaction.performTouchInput {
-            val startLocal = Offset(
-                frac * target.layoutSize.width.toFloat(),
-                target.layoutSize.height / 2f
-            )
-            if (dragTo == null) {
-                longClick(startLocal)
-                return@performTouchInput
-            }
             down(startLocal)
             advanceEventTime(700)
             // The drag END is a root-space target derived by the
@@ -881,6 +899,14 @@ class PdfSelectionGeometryTest {
                 return PageDragResult.NO_SELECTION
             }
         }
+        // vc225: force the test clock past the long-press
+        // timeout while the pointer is still down, so the
+        // selection's long-press resumption is processed before
+        // the mid-hold capture (and before any move is sent) —
+        // under the emulator's render load the resumption
+        // otherwise loses the race against later injected
+        // events and the hold reads as no selection (report 160).
+        composeRule.mainClock.advanceTimeBy(800)
         composeRule.waitForIdle()
         // Mid-hold verification: capture while the pointer is
         // still down and diff against the pre-gesture baseline.
