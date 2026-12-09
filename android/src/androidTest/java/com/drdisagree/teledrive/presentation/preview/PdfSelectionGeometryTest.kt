@@ -1597,6 +1597,20 @@ class PdfSelectionGeometryTest {
             composeRule.waitForIdle()
             mask = highlightMask(baseline, captureRoot())
         }
+        if (mask.bounds != null) {
+            // vc227 round 2: the pill and the highlight appear in
+            // the same frame, but the pill's SEMANTICS node (the
+            // chrome exclusion's source) can lag the capture by a
+            // frame — a mask computed in that window still carries
+            // the pill's pixels and poisons every bounds oracle
+            // downstream (run 48355868330: mask (120,320,500,458)
+            // for a (254..381, 431..466) highlight). Settle once
+            // and recompute, so the returned mask's exclusions are
+            // the settled ones.
+            Thread.sleep(350)
+            composeRule.waitForIdle()
+            mask = highlightMask(baseline, captureRoot())
+        }
         if (mask.bounds == null) {
             val changedCells = mask.cells.count { it }
             println(

@@ -219,6 +219,15 @@ class PdfHandleEvidenceTest {
             composeRule.waitForIdle()
             bounds = maskBounds(baseline, captureRoot())
         }
+        if (bounds != null) {
+            // vc227 round 2: settle + recompute once, so the
+            // chrome exclusions come from the settled semantics
+            // tree (the pill's node can lag its first captured
+            // frame — see the geometry suite's note).
+            Thread.sleep(350)
+            composeRule.waitForIdle()
+            bounds = maskBounds(baseline, captureRoot()) ?: bounds
+        }
         return bounds
     }
 
