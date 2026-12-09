@@ -1568,7 +1568,12 @@ fun PdfPreview(
                     var withinSlop = true
                     var selectionOwned = false
                     var prevPressedCount = 0
-                    var maxPressedCount = 0
+                    // vc227: starts at 1 — the firstDown IS one
+                    // pressed pointer. (A test-injected instantaneous
+                    // tap can deliver its up-change as the loop's
+                    // first event, so the loop body may never run;
+                    // the tap-clear below must not depend on it.)
+                    var maxPressedCount = 1
                     var lastEventTimeMillis = downTimeMillis
                     // vc227 (b): the (page, model, cell) the down
                     // landed on, resolved at first down — the
@@ -2021,6 +2026,10 @@ fun PdfPreview(
                         )
                     }
                     .onSizeChanged { pillHeightPx = it.height }
+                    // The tests' chrome-exclusion seam: the pill's
+                    // exact root bounds, so highlight masks can
+                    // subtract the pill precisely.
+                    .semantics { contentDescription = "pdf-selection-pill" }
             ) {
                 Row {
                     TextButton(onClick = {

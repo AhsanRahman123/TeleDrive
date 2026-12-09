@@ -1472,6 +1472,15 @@ class PdfSelectionGeometryTest {
             }
         }
         runCatching {
+            val pill = composeRule
+                .onAllNodesWithContentDescription("pdf-selection-pill")
+                .fetchSemanticsNodes()
+            for (node in pill) {
+                val b = node.boundsInRoot
+                out += Rect(b.left - 3f, b.top - 3f, b.right + 3f, b.bottom + 3f)
+            }
+        }
+        runCatching {
             val device = UiDevice.getInstance(
                 InstrumentationRegistry.getInstrumentation()
             )

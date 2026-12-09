@@ -186,6 +186,15 @@ class PdfHandleEvidenceTest {
             }
         }
         runCatching {
+            val pill = composeRule
+                .onAllNodesWithContentDescription("pdf-selection-pill")
+                .fetchSemanticsNodes()
+            for (node in pill) {
+                val b = node.boundsInRoot
+                out += Rect(b.left - 3f, b.top - 3f, b.right + 3f, b.bottom + 3f)
+            }
+        }
+        runCatching {
             val device = UiDevice.getInstance(
                 InstrumentationRegistry.getInstrumentation()
             )
@@ -395,25 +404,29 @@ class PdfHandleEvidenceTest {
 
     /**
      * Press SECOND in the PDF viewer and return its highlight
-     * bounds. vc227's press is the reader's gesture: a root-space
-     * long-press at the word's nominal centre (from the CURRENT
-     * page rect — valid at every zoom, see pointFor), clock-held
-     * past the long-press timeout (the report-160 shape). The
-     * press only counts if the highlight appears AND the pill's
-     * Copy returns exactly "SECOND". Candidate points step
-     * vertically by half a line height around the nominal centre
-     * — the input adapts, the oracle does not.
-     *
-     * NOTE: Copy dismisses the selection (the pill's Copy
-     * completes the interaction, like the old ActionMode's
-     * finish), so a verified press is re-done WITHOUT the copy
-     * before returning, leaving a live selection for the handle
-     * measurement.
+     * bounds, leaving the selection LIVE for the caller's handle
+     * measurement. vc227's press is the reader's gesture: a
+     * root-space long-press at the word's nominal centre (from
+     * the CURRENT page rect — valid at every zoom, see
+     * pointFor), clock-held past the long-press timeout (the
+     * report-160 shape). The caller then measures the handles on
+     * the live selection and verifies the clipboard truth via
+     * the pill's Copy (which dismisses the selection — that is
+     * why the copy comes after the measurement, not inside the
+     * press).
      */
     private fun pressSecondPdf(tag: String): Rect {
         val nominal = pointFor(180.0, 640.0)
         val rect = pageRect()
         val lineHPx = (FONT_SIZE / PAGE_H * rect.height).toFloat()
+        // The word's nominal span (root px): x 144..216pt, the
+        // baseline-640 row ± one line height. A candidate counts
+        // only if the (chrome-excluded) highlight's centre lands
+        // inside it — the input adapts, the oracle does not.
+        val spanLeft = rect.left + (130.0 / PAGE_W * rect.width).toFloat()
+        val spanRight = rect.left + (230.0 / PAGE_W * rect.width).toFloat()
+        val spanTop = rect.top + ((PAGE_H - 665.0) / PAGE_H * rect.height).toFloat()
+        val spanBottom = rect.top + ((PAGE_H - 615.0) / PAGE_H * rect.height).toFloat()
         val candidates = listOf(
             nominal,
             nominal - Offset(0f, 0.5f * lineHPx),
@@ -427,29 +440,17 @@ class PdfHandleEvidenceTest {
             rootNode().performTouchInput { up() }
             composeRule.waitForIdle()
             val hl = highlightBounds(baseline, 5_000)
+            val inSpan = hl != null &&
+                hl.center.x in spanLeft..spanRight &&
+                hl.center.y in spanTop..spanBottom
             println(
-                "PdfHandleEvidence[$tag] press candidate $i at $point: highlight=$hl"
+                "PdfHandleEvidence[$tag] press candidate $i at $point: " +
+                    "highlight=$hl inSpan=$inSpan"
             )
-            if (hl != null && copyAndRead("$tag-$i") == "SECOND") {
-                // Re-press the same point to leave a live
-                // selection for the measurement (Copy dismissed
-                // the verified one).
-                val baseline2 = captureRoot()
-                rootNode().performTouchInput { down(point) }
-                composeRule.mainClock.advanceTimeBy(1_200)
-                composeRule.waitForIdle()
-                rootNode().performTouchInput { up() }
-                composeRule.waitForIdle()
-                val hl2 = highlightBounds(baseline2, 5_000)
-                assertTrue(
-                    "[$tag] the re-press must reproduce the SECOND highlight",
-                    hl2 != null
-                )
-                return hl2!!
-            }
+            if (inSpan) return hl!!
             clearSelection()
         }
-        fail("[$tag] no press candidate produced a verified 'SECOND' selection")
+        fail("[$tag] no press candidate produced a SECOND highlight in span")
         throw AssertionError("unreachable")
     }
 
@@ -582,6 +583,10 @@ class PdfHandleEvidenceTest {
         val h100 = pressSecondPdf("pdf-100")
         screenshot("pdf-handles-100.png")
         val m100 = measureHandles("pdf-100", h100)
+        assertTrue(
+            "[pdf-100] the pill's Copy must return exactly 'SECOND'",
+            copyAndRead("pdf-100") == "SECOND"
+        )
         // Drawn-size sanity: the teardrop is a small constant-size
         // shape (24x27 dp by construction — 48..72 px wide on this
         // host's density class).
@@ -609,6 +614,10 @@ class PdfHandleEvidenceTest {
         val hScroll = pressSecondPdf("pdf-scroll")
         screenshot("pdf-handles-scroll.png")
         val mScroll = measureHandles("pdf-scroll", hScroll)
+        assertTrue(
+            "[pdf-scroll] the pill's Copy must return exactly 'SECOND'",
+            copyAndRead("pdf-scroll") == "SECOND"
+        )
         assertGlued(m100, mScroll)
         clearSelection()
 
@@ -621,6 +630,10 @@ class PdfHandleEvidenceTest {
         assertTrue("[pdf-175] achieved zoom $s175 must be ~1.75x", s175 in 1.35f..2.2f)
         screenshot("pdf-handles-175.png")
         val m175 = measureHandles("pdf-175", h175)
+        assertTrue(
+            "[pdf-175] the pill's Copy must return exactly 'SECOND'",
+            copyAndRead("pdf-175") == "SECOND"
+        )
         assertGlued(m100, m175)
         clearSelection()
 
@@ -633,6 +646,10 @@ class PdfHandleEvidenceTest {
         assertTrue("[pdf-250] achieved zoom $s250 must be ~2.5x", s250 in 2.05f..3.4f)
         screenshot("pdf-handles-250.png")
         val m250 = measureHandles("pdf-250", h250)
+        assertTrue(
+            "[pdf-250] the pill's Copy must return exactly 'SECOND'",
+            copyAndRead("pdf-250") == "SECOND"
+        )
         assertGlued(m100, m250)
         clearSelection()
         println(
