@@ -451,115 +451,79 @@ class PdfHandleEvidenceTest {
      * why the copy comes after the measurement, not inside the
      * press).
      */
-    private fun pressSecondPdfAt(
+    /** Press for SECOND around [nominal] and return its live
+     * highlight bounds. A candidate counts only when the pill's
+     * Copy returns exactly "SECOND" (the clipboard is the text
+     * oracle — at zoom the pageRect mapping and even the pinch
+     * centre can be a line off, because a two-pointer pinch can
+     * pan the page by a line when a clamp bites mid-gesture;
+     * run 48400705394's pdf-175 anchored press selected
+     * 'THIRD'). Copy dismisses the selection, so a verified
+     * candidate is re-pressed at the same point, leaving a live
+     * selection for the handle measurement. Candidates step
+     * vertically by [stepY] (then sideways once), each press
+     * clock-separated from the last by 400ms so no two injected
+     * gestures can pair into a double tap. The size bands are
+     * loose pre-filters so an obvious non-word is not copied;
+     * they never accept anything by themselves. */
+    private fun pressSecondPdfVerified(
         tag: String,
-        centre: Offset,
-        stepPx: Float,
-        expectedHeight: ClosedFloatingPointRange<Float>
+        nominal: Offset,
+        stepY: Float,
+        expectedH: ClosedFloatingPointRange<Float>,
+        expectedW: ClosedFloatingPointRange<Float>
     ): Rect {
-        val candidates = listOf(
-            centre,
-            centre - Offset(0f, stepPx),
-            centre + Offset(0f, stepPx),
-            centre - Offset(stepPx, 0f),
-            centre + Offset(stepPx, 0f)
+        val w = (expectedW.start + expectedW.endInclusive) / 2f
+        val offsets = listOf(
+            Offset(0f, 0f),
+            Offset(0f, -stepY),
+            Offset(0f, stepY),
+            Offset(0f, -2 * stepY),
+            Offset(0f, 2 * stepY),
+            Offset(-0.4f * w, 0f),
+            Offset(0.4f * w, 0f)
         )
-        for ((i, point) in candidates.withIndex()) {
-            val baseline = captureStable()
-            rootNode().performTouchInput { down(point) }
-            composeRule.mainClock.advanceTimeBy(1_200)
-            composeRule.waitForIdle()
-            rootNode().performTouchInput { up() }
-            composeRule.waitForIdle()
-            val hl = highlightBounds(baseline, 5_000)
-            val ok = hl != null &&
-                hl.height in expectedHeight &&
-                (hl.center - centre).getDistance() < 110f
+        for ((i, off) in offsets.withIndex()) {
+            val point = nominal + off
+            val hl = pressOnceForHighlight(point)
+            val sizeOk = hl != null &&
+                hl.height in expectedH && hl.width in expectedW
             println(
-                "PdfHandleEvidence[$tag] anchored candidate $i at $point: " +
-                    "highlight=$hl ok=$ok"
+                "PdfHandleEvidence[$tag] candidate $i at $point: " +
+                    "highlight=$hl sizeOk=$sizeOk"
             )
-            if (ok) return hl!!
+            if (!sizeOk) {
+                clearSelection()
+                continue
+            }
+            val copied = copyAndRead(tag)
+            println("PdfHandleEvidence[$tag] candidate $i clipboard: '$copied'")
+            if (copied != "SECOND") {
+                clearSelection()
+                continue
+            }
+            val hl2 = pressOnceForHighlight(point)
+            if (hl2 != null) return hl2
             clearSelection()
         }
-        fail("[$tag] no anchored candidate produced the word's highlight")
+        fail("[$tag] no candidate produced a verified SECOND selection")
         throw AssertionError("unreachable")
     }
 
-    private fun pressSecondPdf(tag: String): Rect {
-        val nominal = pointFor(180.0, 640.0)
-        val rect = pageRect()
-        val lineHPx = (FONT_SIZE / PAGE_H * rect.height).toFloat()
-        // The word's nominal span (root px): x 144..216pt, the
-        // baseline-640 row ± one line height. A candidate counts
-        // only if the (chrome-excluded) highlight's centre lands
-        // inside it — the input adapts, the oracle does not.
-        val spanLeft = rect.left + (130.0 / PAGE_W * rect.width).toFloat()
-        val spanRight = rect.left + (230.0 / PAGE_W * rect.width).toFloat()
-        val spanTop = rect.top + ((PAGE_H - 665.0) / PAGE_H * rect.height).toFloat()
-        val spanBottom = rect.top + ((PAGE_H - 615.0) / PAGE_H * rect.height).toFloat()
-        val candidates = listOf(
-            nominal,
-            nominal - Offset(0f, 0.5f * lineHPx),
-            nominal + Offset(0f, 0.5f * lineHPx)
-        )
-        for ((i, point) in candidates.withIndex()) {
-            val baseline = captureStable()
-            rootNode().performTouchInput { down(point) }
-            composeRule.mainClock.advanceTimeBy(1_200)
-            composeRule.waitForIdle()
-            rootNode().performTouchInput { up() }
-            composeRule.waitForIdle()
-            val hl = highlightBounds(baseline, 5_000)
-            val inSpan = hl != null &&
-                hl.center.x in spanLeft..spanRight &&
-                hl.center.y in spanTop..spanBottom
-            println(
-                "PdfHandleEvidence[$tag] press candidate $i at $point: " +
-                    "highlight=$hl inSpan=$inSpan"
-            )
-            if (inSpan) return hl!!
-            clearSelection()
-        }
-        fail("[$tag] no press candidate produced a SECOND highlight in span")
-        throw AssertionError("unreachable")
-    }
-
-    /** After a pinch: a plain settle wait. The pinch is centred
-     * on the word, so it stays at the anchor; the press derives
-     * its point from the CURRENT page rect, so no node centring
-     * is needed (there are no line nodes in vc227). */
-    private fun settleAfterPinch(tag: String) {
-        Thread.sleep(2_500)
+    /** One clock-held long-press at [point]; returns the
+     * (chrome-excluded) highlight bounds it produced, or null. */
+    private fun pressOnceForHighlight(point: Offset): Rect? {
+        composeRule.mainClock.advanceTimeBy(400)
         composeRule.waitForIdle()
-        Thread.sleep(800)
+        val baseline = captureStable()
+        rootNode().performTouchInput { down(point) }
+        composeRule.mainClock.advanceTimeBy(1_200)
         composeRule.waitForIdle()
-        println(
-            "PdfHandleEvidence[$tag] settled; pageRect=" +
-                "${runCatching { pageRect() }}"
-        )
+        rootNode().performTouchInput { up() }
+        composeRule.waitForIdle()
+        return highlightBounds(baseline, 5_000)
     }
 
-    // ---------------- handle measurement (the drawn bounds seam)
-
-    private class HandleMeasure(
-        val tag: String,
-        val startSize: android.graphics.Rect,
-        val endSize: android.graphics.Rect,
-        val startDelta: Offset,
-        val endDelta: Offset,
-        val highlight: Rect
-    ) {
-        override fun toString(): String =
-            "tag=$tag startHandle=${startSize.width()}x${startSize.height()} " +
-                "endHandle=${endSize.width()}x${endSize.height()} " +
-                "startDelta=$startDelta endDelta=$endDelta highlight=$highlight"
-    }
-
-    /** Measure both handles from the overlay's semantics seam:
-     * the DRAWN bounds + anchor points the viewer publishes on
-     * the pdf-page-layer node while a selection is live. Polled:
-     * the seam lands a frame after the highlight pixels. */
     private fun measureHandles(tag: String, highlight: Rect): HandleMeasure {
         val deadline = System.currentTimeMillis() + 10_000
         while (true) {
@@ -651,7 +615,10 @@ class PdfHandleEvidenceTest {
     fun pdfHandles_constantSizeAndGlued_atAllZoomsAndAfterScroll() {
         // ---------- PDF, 100%
         openPdf()
-        val h100 = pressSecondPdf("pdf-100")
+        val h100 = pressSecondPdfVerified(
+            "pdf-100", pointFor(180.0, 640.0),
+            stepY = 17f, expectedH = 16f..46f, expectedW = 75f..200f
+        )
         screenshot("pdf-handles-100.png")
         val m100 = measureHandles("pdf-100", h100)
         assertTrue(
@@ -682,7 +649,10 @@ class PdfHandleEvidenceTest {
         composeRule.waitForIdle()
         Thread.sleep(800)
         composeRule.waitForIdle()
-        val hScroll = pressSecondPdf("pdf-scroll")
+        val hScroll = pressSecondPdfVerified(
+            "pdf-scroll", pointFor(180.0, 640.0),
+            stepY = 17f, expectedH = 16f..46f, expectedW = 75f..200f
+        )
         screenshot("pdf-handles-scroll.png")
         val mScroll = measureHandles("pdf-scroll", hScroll)
         assertTrue(
@@ -695,10 +665,11 @@ class PdfHandleEvidenceTest {
         // ---------- PDF, ~175%
         pinchAbout(hScroll.center, 50f, 90f)
         settleAfterPinch("pdf-175")
-        val h175 = pressSecondPdfAt(
+        val h175 = pressSecondPdfVerified(
             "pdf-175", hScroll.center,
-            stepPx = hScroll.height * 0.75f,
-            expectedHeight = (hScroll.height * 1.3f)..(hScroll.height * 2.3f)
+            stepY = hScroll.height * 0.6f,
+            expectedH = (hScroll.height * 1.15f)..(hScroll.height * 2.5f),
+            expectedW = (hScroll.width * 1.15f)..(hScroll.width * 2.7f)
         )
         val s175 = h175.height / h100.height
         println("PdfHandleEvidence[pdf-175] achieved zoom from highlight heights: $s175")
@@ -715,10 +686,11 @@ class PdfHandleEvidenceTest {
         // ---------- PDF, ~250%
         pinchAbout(h175.center, 50f, 72f)
         settleAfterPinch("pdf-250")
-        val h250 = pressSecondPdfAt(
+        val h250 = pressSecondPdfVerified(
             "pdf-250", h175.center,
-            stepPx = h175.height * 0.75f,
-            expectedHeight = (h175.height * 1.15f)..(h175.height * 2.1f)
+            stepY = h175.height * 0.6f,
+            expectedH = (h175.height * 1.0f)..(h175.height * 2.3f),
+            expectedW = (h175.width * 0.95f)..(h175.width * 2.5f)
         )
         val s250 = h250.height / h100.height
         println("PdfHandleEvidence[pdf-250] achieved zoom from highlight heights: $s250")

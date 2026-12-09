@@ -686,6 +686,39 @@ class PdfSelectionGeometryTest {
      * system-level and reaches popup windows; unlike a fast
      * UiDevice.drag swipe, the hold-and-step shape gives the
      * handle's drag detector time to engage. */
+    /** vc227 round 9: the handle drag as a COMPOSE-INJECTED
+     * gesture, on the same clock as every other gesture in this
+     * suite. The sendPointerSync variant's events carry REAL
+     * uptimes; by this leg the test clock has been advanced
+     * seconds ahead of real time by the clock-held presses, so
+     * the real DOWN landed BEFORE the preceding virtual tap's
+     * UP in event time — inside the viewer's double-tap window
+     * — and the drag's release completed a "double tap" that
+     * zoomed the viewer (run 48400705394: after-mask spanning a
+     * zoomed, shifted page, pageRect (0,0,1080,2211)). The grab
+     * needs no hold (blueprint (a): selection-owned from the
+     * first event), so the shape is down, stepped moves, up. */
+    private fun injectedHandleDrag(from: Offset, toX: Float) {
+        composeRule.mainClock.advanceTimeBy(400)
+        composeRule.waitForIdle()
+        rootNode().performTouchInput {
+            down(from)
+            advanceEventTime(60)
+            val steps = 16
+            for (i in 1..steps) {
+                moveBy(Offset((toX - from.x) * i / steps - (toX - from.x) * (i - 1) / steps, 0f))
+                advanceEventTime(45)
+            }
+            up()
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(300)
+        composeRule.waitForIdle()
+        println(
+            "PdfSelectionGeometry[handle] injected drag from=$from to=($toX, ${from.y}) done"
+        )
+    }
+
     private fun instrumentationDrag(from: Offset, toX: Float, tag: String): Boolean {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val downTime = SystemClock.uptimeMillis()
@@ -3118,7 +3151,7 @@ class PdfSelectionGeometryTest {
                 "releaseX=$candidateX before=$before"
         )
         clearClipboard()
-        instrumentationDrag(centre!!, candidateX, "handle")
+        injectedHandleDrag(centre!!, candidateX)
         composeRule.waitForIdle()
         Thread.sleep(400)
         composeRule.waitForIdle()
