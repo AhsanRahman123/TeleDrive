@@ -1004,6 +1004,14 @@ class PdfHandleEvidenceTest {
                     "boundsInRoot=${n.boundsInRoot}"
             )
         }
+        val overlays = composeRule.onAllNodesWithContentDescription("vc225-overlay-root")
+            .fetchSemanticsNodes()
+        overlays.forEach { n ->
+            println(
+                "Vc225Diag overlayRoot positionInRoot=${n.positionInRoot} " +
+                    "size=${n.size} boundsInRoot=${n.boundsInRoot}"
+            )
+        }
         val pages = composeRule.onAllNodesWithContentDescription("Page 1")
             .fetchSemanticsNodes()
         pages.forEach { n ->

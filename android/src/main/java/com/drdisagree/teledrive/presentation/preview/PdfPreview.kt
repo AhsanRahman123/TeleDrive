@@ -2005,8 +2005,13 @@ private fun PdfPageSelectionOverlay(
     val heightDp = with(density) { (pageHeightPx * settledScale).toDp() }
     val xDp = with(density) { (settledOffset.x + settledScale * pageLeftPx).toDp() }
     val yDp = with(density) { (settledOffset.y + settledScale * pageTopPx).toDp() }
+    println(
+        "Vc225Diag overlay compose xDp=$xDp yDp=$yDp " +
+            "widthDp=$widthDp heightDp=$heightDp"
+    )
     Box(
         modifier = Modifier
+            .semantics { contentDescription = "vc225-overlay-root" }
             .offset(x = xDp, y = yDp)
             // requiredSize, NOT size: the parent container's max
             // constraints are the viewport, and a plain size() is
