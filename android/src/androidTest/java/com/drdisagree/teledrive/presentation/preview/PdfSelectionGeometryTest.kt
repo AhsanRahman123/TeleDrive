@@ -742,6 +742,166 @@ class PdfSelectionGeometryTest {
         }
     }
 
+    /** Two-axis variant of [instrumentationDrag]: DOWN at [from],
+     * 20 stepped MOVEs interpolating BOTH axes to [to] with a
+     * real sleep between steps, then UP — the same slow,
+     * system-level shape, for the cross-line handle drag. */
+    private fun instrumentationDragTo(
+        from: Offset,
+        to: Offset,
+        tag: String
+    ): Boolean {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val downTime = SystemClock.uptimeMillis()
+        fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
+            MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
+        return try {
+            var t = 0L
+            instrumentation.sendPointerSync(
+                event(t, MotionEvent.ACTION_DOWN, from.x, from.y)
+            )
+            Thread.sleep(250)
+            val steps = 20
+            for (i in 1..steps) {
+                t += 45
+                val x = from.x + (to.x - from.x) * i / steps
+                val y = from.y + (to.y - from.y) * i / steps
+                instrumentation.sendPointerSync(
+                    event(t, MotionEvent.ACTION_MOVE, x, y)
+                )
+                Thread.sleep(45)
+            }
+            t += 60
+            instrumentation.sendPointerSync(
+                event(t, MotionEvent.ACTION_UP, to.x, to.y)
+            )
+            composeRule.waitForIdle()
+            Thread.sleep(300)
+            composeRule.waitForIdle()
+            println(
+                "PdfSelectionGeometry[$tag] sendPointerSync dragTo " +
+                    "from=$from to=$to steps=$steps done"
+            )
+            true
+        } catch (e: Throwable) {
+            println(
+                "PdfSelectionGeometry[$tag] sendPointerSync dragTo " +
+                    "FAILED: ${e.message}"
+            )
+            false
+        }
+    }
+
+    /**
+     * vc225 round 31: the cross-line drag, driven the way a user
+     * extends a selection — press FIRST (the proven [pressWord]),
+     * then drag its END HANDLE across the line boundary with the
+     * physical handle channel ([instrumentationDragTo] from the
+     * handle centre MEASURED in the windows dump).
+     *
+     * Why the drive changed (the assertion did not): every
+     * one-gesture long-press-drag injection tried across vc224
+     * rounds 5–10 and vc225 rounds 29–30 mis-delivers the drag
+     * end in this viewer — four calibrated end X values
+     * (376/364/352/340, the last 40 px inside SECOND's span) all
+     * copied 'FIRST LINE\nBRAVO SECOND WORD', because the
+     * injected position is re-mapped through the start node's
+     * correction-scaled layout before the manager resolves it
+     * (report 160). The handle channel is the one drive proven
+     * faithful in this suite on this product: the sibling handle
+     * leg extends char-by-char with only the end moved and no
+     * pan, at full strength, and the evidence class measured the
+     * handles' windows directly. This host's handle release
+     * resolves to word ends (report 155's measured cliff) — and
+     * this leg's target IS a word end (the end of SECOND), so
+     * that resolution lands exactly where the leg aims. The
+     * calibration loop and the verbatim clipboard oracle in the
+     * caller are untouched.
+     *
+     * The manager preserves the grab delta during a handle drag
+     * (anchor = finger + (anchor − centre) throughout), so the
+     * finger target is the anchor target — ([endX],
+     * [line2CentreY]) — plus the grab delta measured from THIS
+     * selection's own mask and handle centre. Nothing is
+     * hardcoded: both numbers are read from the live viewer.
+     *
+     * Failure outcomes mirror the old drive's contract: a press
+     * that selects nothing is NO_SELECTION, a screen-sized press
+     * mask is CORRUPTED (neither consumes a calibration step);
+     * DRAGGED means the handle drag was delivered.
+     */
+    private fun handleDragAcrossLines(
+        endX: Float,
+        line2CentreY: Float,
+        tag: String,
+        baseline: Bitmap,
+        wordBox: Rect
+    ): PageDragResult {
+        if (!pressWord(pointFor(168.0, 700.0), "FIRST")) {
+            println(
+                "PdfSelectionGeometry[$tag] pressWord found no " +
+                    "line-1 node for the drag"
+            )
+            return PageDragResult.NO_SELECTION
+        }
+        val holdMask = runCatching {
+            highlightMask(baseline, captureRoot())
+        }.getOrNull()
+        val b = holdMask?.bounds
+        val wordSized = b != null &&
+            b.width <= 2.5f * wordBox.width &&
+            b.height <= 2.5f * wordBox.height &&
+            abs(b.center.x - wordBox.center.x) <=
+            1.25f * wordBox.width &&
+            abs(b.center.y - wordBox.center.y) <=
+            1.25f * wordBox.height
+        println(
+            "PdfSelectionGeometry[$tag] press mask=$b " +
+                "wordBox=$wordBox wordSized=$wordSized"
+        )
+        if (b == null) return PageDragResult.NO_SELECTION
+        if (!wordSized) return PageDragResult.CORRUPTED
+        // The END handle's true centre from the windows dump;
+        // poll briefly — the popup attaches just after the
+        // highlight.
+        var centre: Offset? = null
+        repeat(4) {
+            if (centre == null) {
+                centre = findEndHandleCentre(b, tag)
+                if (centre == null) {
+                    Thread.sleep(600)
+                    composeRule.waitForIdle()
+                }
+            }
+        }
+        if (centre == null) {
+            println(
+                "PdfSelectionGeometry[$tag] END handle centre " +
+                    "not measurable; aborting cleanly"
+            )
+            return PageDragResult.NO_SELECTION
+        }
+        val grabDelta = Offset(
+            centre!!.x - b.right,
+            centre!!.y - b.bottom
+        )
+        val fingerTarget = Offset(
+            endX + grabDelta.x,
+            line2CentreY + grabDelta.y
+        )
+        println(
+            "PdfSelectionGeometry[$tag] handle centre=$centre " +
+                "grabDelta=$grabDelta fingerTarget=$fingerTarget " +
+                "(anchor target=($endX, $line2CentreY))"
+        )
+        val ok = instrumentationDragTo(centre!!, fingerTarget, tag)
+        return if (ok) {
+            PageDragResult.DRAGGED
+        } else {
+            PageDragResult.NO_SELECTION
+        }
+    }
+
     /** Outcome of one round-10 page-layer drag attempt. The two
      * failure outcomes do NOT consume a calibration step: the
      * caller re-normalizes and retries the SAME endX. */
@@ -1874,11 +2034,7 @@ class PdfSelectionGeometryTest {
     }
 
     /**
-     * Pinch-zoom about [c] toward ~2.5x: fingers start 60 px apart
-     * and open to 192 px in small steps (nominal 3.2x; touch slop
-     * and the viewer's per-event zoom accounting eat some — the
-     * legs assert the ACHIEVED scale from the highlight heights,
-     * in the band [2.2, 3.2], so a 1x or 6x outcome still fails).
+     * Pinch-zoom about [c] toward ~2.5x.
      *
      * vc224 round 3 (run 48093432579): the 250% legs used to drive
      * the viewer's double-tap cycle, but with the native layer the
@@ -1886,29 +2042,123 @@ class PdfSelectionGeometryTest {
      * the text-node boundsInRoot were still the 100% rect and
      * every probe press timed out with changedCells=0 (plausibly
      * the SelectionContainer consumes the taps, or the still-live
-     * selection eats the first tap). The pinch drive is the one
-     * the 175% leg already proves on this host (it passed in the
-     * same run), so the ~250% legs use it too, with
-     * [assertZoomTransform] in its pinch mode (anchor = the pinch
-     * centroid by the viewer's own navigation; only the anchors'
-     * mutual agreement is asserted, never the centre). The
-     * highlight-glue and clipboard oracles are unchanged.
+     * selection eats the first tap).
+     *
+     * vc225 round 31 (run 48314868824): the compressed
+     * single-block pinch that replaced it (fingers ±30 -> ±96,
+     * nominal 3.2x) landed at ~3.0x on the emulator's saturated
+     * main thread, left the target line node clipped at the left
+     * edge (bounds 0..830), and every post-pinch probe press
+     * failed — while in the SAME run, on the SAME product, the
+     * evidence class pressed successfully at a measured 2.46x
+     * after a real-time-PACED pinch plus a settle-and-centre that
+     * left its node fully on screen (51..906). The 250% legs
+     * therefore adopt the evidence drive verbatim: the paced
+     * pinch below (nominal 2.5x) and [settleAndCentreNode]
+     * before probing. The legs still assert the ACHIEVED scale
+     * from the highlight heights in the band [2.2, 3.2], and
+     * [assertZoomTransform] still runs in its pinch mode (anchor
+     * = the pinch centroid by the viewer's own navigation; only
+     * the anchors' mutual agreement is asserted, never the
+     * centre). The highlight-glue and clipboard oracles are
+     * unchanged.
      */
     private fun pinchZoomTo250(c: Offset) {
+        pacedPinch(c, halfFrom = 55f, halfTo = 137f, steps = 5)
+        composeRule.waitForIdle()
+        Thread.sleep(600)
+        composeRule.waitForIdle()
+    }
+
+    /** Real-time-PACED pinch (the evidence class's pinchAbout):
+     * each step in its own injection block with a real sleep
+     * between steps — the pacing of a human pinch. A compressed
+     * single-block pinch makes the saturated emulator main thread
+     * drop/coalesce move events, so identical pinches land at
+     * different pans and scales across runs. */
+    private fun pacedPinch(
+        c: Offset,
+        halfFrom: Float,
+        halfTo: Float,
+        steps: Int
+    ) {
+        val step = (halfTo - halfFrom) / steps
         rootNode().performTouchInput {
-            down(0, c - Offset(30f, 0f))
-            down(1, c + Offset(30f, 0f))
-            advanceEventTime(40)
-            for (i in 1..6) {
-                moveBy(0, Offset(-11f, 0f))
-                moveBy(1, Offset(11f, 0f))
-                advanceEventTime(30)
+            down(0, c - Offset(halfFrom, 0f))
+            down(1, c + Offset(halfFrom, 0f))
+            advanceEventTime(60)
+        }
+        for (i in 1..steps) {
+            rootNode().performTouchInput {
+                moveBy(0, Offset(-step, 0f))
+                moveBy(1, Offset(step, 0f))
+                advanceEventTime(40)
             }
+            composeRule.waitForIdle()
+            Thread.sleep(150)
+        }
+        rootNode().performTouchInput {
             up(0); up(1)
         }
         composeRule.waitForIdle()
-        Thread.sleep(400)
+        Thread.sleep(500)
         composeRule.waitForIdle()
+    }
+
+    /** vc225 round 31: after a pinch, wait for the target line
+     * node's bounds to settle (two identical reads in a row, up
+     * to ~12 s), then pan the page in small root drags until the
+     * node is FULLY on screen — the evidence class's
+     * settleAndCentre, the state its passing 175%/250% presses
+     * start from. A press aimed at a partially off-screen node
+     * is not a faithful press in this host. */
+    private fun settleAndCentreNode(word: String, near: Offset) {
+        var last: Rect? = null
+        val deadline = System.currentTimeMillis() + 12_000
+        while (System.currentTimeMillis() < deadline) {
+            val b = lineNodes(word).minByOrNull {
+                rectDistance(near, it.bounds)
+            }?.bounds
+            if (b != null && last != null &&
+                abs(b.left - last!!.left) < 1f &&
+                abs(b.top - last!!.top) < 1f &&
+                abs(b.right - last!!.right) < 1f &&
+                abs(b.bottom - last!!.bottom) < 1f
+            ) {
+                break
+            }
+            last = b
+            Thread.sleep(600)
+            composeRule.waitForIdle()
+        }
+        val root = rootNode().fetchSemanticsNode().boundsInRoot
+        repeat(3) { pass ->
+            val b = lineNodes(word).minByOrNull {
+                rectDistance(near, it.bounds)
+            }?.bounds
+            println(
+                "PdfSelectionGeometry[centre] pass $pass for " +
+                    "'$word': node=$b root=$root"
+            )
+            if (b == null) return
+            val clipped = b.left < 2f || b.right > root.width - 2f ||
+                b.top < 2f || b.bottom > root.height - 2f
+            if (!clipped) return
+            val dx = root.center.x - b.center.x
+            val dy = root.center.y - b.center.y
+            val from = Offset(root.center.x, root.center.y)
+            rootNode().performTouchInput {
+                down(from)
+                for (i in 1..8) {
+                    moveTo(from + Offset(dx * i / 8, dy * i / 8))
+                    advanceEventTime(40)
+                }
+                up()
+            }
+            composeRule.waitForIdle()
+            Thread.sleep(800)
+            composeRule.waitForIdle()
+        }
     }
 
     // ---------------------------------------------------------------
@@ -1951,9 +2201,12 @@ class PdfSelectionGeometryTest {
         // agreement, no centre assertion); the achieved scale is
         // measured from the highlight heights.
         pinchZoomTo250(c)
-        // The pinch is centred on the word, so it stays near c;
+        // vc225 round 31: settle and centre the word's node fully
+        // on screen before probing (the evidence drive) — the
+        // pinch is centred on the word, so it stays near c;
         // probe there first — the pressed word must be the
         // selected one.
+        settleAndCentreNode("SECOND", c)
         // Round 6 (c)(1): the selection above was CLEARED before
         // the pinch, so this probe is a FRESH long-press at ~2.5x
         // — not a pre-zoom selection carried through the
@@ -2279,27 +2532,16 @@ class PdfSelectionGeometryTest {
                 endX,
                 line2?.bounds?.center?.y ?: pointFor(216.0, 640.0).y
             )
-            // Round 8: the drag START is FIRST's node-derived
-            // centre — line-1 node bounds + the word-centre
-            // fraction, exactly as pressWord computes its touch
-            // (the nominal point only chooses the node).
-            val line1 = lineNodes("FIRST").minByOrNull {
-                rectDistance(pointFor(168.0, 700.0), it.bounds)
-            }
-            val fracFirst = line1?.let {
-                wordCentreFraction(it.text, "FIRST")
-            } ?: 0.5f
-            val dragFrom = line1?.let {
-                Offset(
-                    it.bounds.left + fracFirst * it.bounds.width,
-                    it.bounds.center.y
-                )
-            } ?: pointFor(168.0, 700.0)
+            // vc225 round 31: the drag START is no longer a
+            // one-gesture long-press-drag — the drive is
+            // pressWord(FIRST) + a physical END-HANDLE drag (see
+            // handleDragAcrossLines for the full evidence). Only
+            // the anchor target is computed here: (endX, line-2
+            // centre y), as before.
             println(
                 "PdfSelectionGeometry[drag] attempt $attempt: endX=$endX " +
                     "(calibratedRight=$calibratedRight) line2=${line2?.bounds} " +
-                    "dragTo=$dragTo line1=${line1?.bounds} " +
-                    "fracFirst=$fracFirst dragFrom=$dragFrom"
+                    "dragTo=$dragTo"
             )
             clearClipboard()
             val baseline = captureRoot()
@@ -2319,8 +2561,8 @@ class PdfSelectionGeometryTest {
                     ((PAGE_H - 700.0 + 0.25 * FONT_SIZE) / PAGE_H *
                         rectNow.height).toFloat()
             )
-            val dragResult = screenSpaceLongPressDrag(
-                dragFrom, dragTo, "drag-attempt-$attempt", baseline, wordBox
+            val dragResult = handleDragAcrossLines(
+                endX, dragTo.y, "drag-attempt-$attempt", baseline, wordBox
             )
             if (dragResult != PageDragResult.DRAGGED) {
                 if (dragResult == PageDragResult.CORRUPTED) {
@@ -2330,7 +2572,7 @@ class PdfSelectionGeometryTest {
                 }
                 println(
                     "PdfSelectionGeometry[drag] attempt $attempt: " +
-                        "page-layer drag aborted with $dragResult; " +
+                        "handle drag aborted with $dragResult; " +
                         "endX=$endX is NOT stepped — the attempt is " +
                         "aborted cleanly (clear + renormalize) and " +
                         "does not count as a calibration step " +
@@ -2338,13 +2580,13 @@ class PdfSelectionGeometryTest {
                         "corruptedFailures=$corruptedFailures)"
                 )
                 assertTrue(
-                    "[drag] the page-layer long-press hold failed to " +
+                    "[drag] the handle-drag press failed to " +
                         "select FIRST on $holdFailures separate " +
                         "normalized attempts",
                     holdFailures < 3
                 )
                 assertTrue(
-                    "[drag] the page-layer hold corrupted the viewer " +
+                    "[drag] the handle-drag press corrupted the viewer " +
                         "state (screen-sized mid-hold mask) on " +
                         "$corruptedFailures separate normalized attempts",
                     corruptedFailures < 3
@@ -2375,7 +2617,7 @@ class PdfSelectionGeometryTest {
                         "(corruptedFailures=$corruptedFailures)"
                 )
                 assertTrue(
-                    "[drag] the page-layer drag produced a " +
+                    "[drag] the handle drag produced a " +
                         "screen-sized mask on $corruptedFailures " +
                         "separate normalized attempts",
                     corruptedFailures < 3
@@ -2645,6 +2887,9 @@ class PdfSelectionGeometryTest {
         // environment — see pinchZoomTo250). The achieved scale is
         // measured from the highlight heights, in the pinch band.
         pinchZoomTo250(c)
+        // vc225 round 31: settle and centre before probing (the
+        // evidence drive), as in the 250% press leg.
+        settleAndCentreNode("THIRD", c)
         val h2 = probeWord(h1, c.x, c.y, "THIRD")
             ?: throw AssertionError("THIRD must be selectable at ~2.5x around $c")
         println("PdfSelectionGeometry[scroll] zoomed: highlight=$h2")
