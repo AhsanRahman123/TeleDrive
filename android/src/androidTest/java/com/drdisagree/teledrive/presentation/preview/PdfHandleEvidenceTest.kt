@@ -983,6 +983,60 @@ class PdfHandleEvidenceTest {
         println("PdfHandleEvidence[probe-PB] RESULT pressWorks=$ok")
     }
 
+    @Test(timeout = 300_000)
+    fun probePinchThenPressTwice() {
+        openPdf()
+        val centre = Offset(317.6f, 444.9f)
+        pinchAbout(centre, 50f, 90f)
+        Thread.sleep(2_000)
+        composeRule.waitForIdle()
+        val first = pressViaNode("probe-PT-first")
+        val second = pressViaNode("probe-PT-second")
+        println(
+            "PdfHandleEvidence[probe-PT] RESULT first=$first second=$second"
+        )
+    }
+
+    @Test(timeout = 420_000)
+    fun probePinchThenEngineSwitchThenPress() {
+        openPdf()
+        val centre = Offset(317.6f, 444.9f)
+        pinchAbout(centre, 50f, 90f)
+        Thread.sleep(2_000)
+        composeRule.waitForIdle()
+        val before = pressViaNode("probe-PES-before")
+        setEngine(PdfEngine.BUILTIN)
+        composeRule.waitUntil(timeoutMillis = 60_000) {
+            composeRule.onAllNodesWithText("ALPHA", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(2_000)
+        setEngine(PdfEngine.PDFIUM)
+        composeRule.waitUntil(timeoutMillis = 60_000) {
+            composeRule.onAllNodesWithText("ALPHA", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(2_000)
+        composeRule.waitForIdle()
+        val after = pressViaNode("probe-PES-after")
+        println(
+            "PdfHandleEvidence[probe-PES] RESULT before=$before after=$after"
+        )
+    }
+
+    @Test(timeout = 420_000)
+    fun probePinchThenLongWaitThenPress() {
+        openPdf()
+        val centre = Offset(317.6f, 444.9f)
+        pinchAbout(centre, 50f, 90f)
+        Thread.sleep(45_000)
+        composeRule.waitForIdle()
+        val ok = pressViaNode("probe-PLW")
+        println("PdfHandleEvidence[probe-PLW] RESULT pressWorks=$ok")
+    }
+
     // ---------------- the evidence test
 
     @Test(timeout = 600_000)
