@@ -820,6 +820,19 @@ class PdfSelectionGeometryTest {
             )
             return PageDragResult.NO_SELECTION
         }
+        // vc227 round 16: advance the suite clock while the real
+        // pointer stays down. The app's long-press creation is a
+        // timeout raced on the test-controlled clock (the same
+        // reason pressWord holds with advanceTimeBy): a real-time
+        // sleep alone leaves the clock wherever the last sync
+        // left it, and whether the creation had fired by the
+        // mid-hold capture became a host-load coin flip (passes
+        // in runs 48387896382/48394215241/48400705394/
+        // 48414705476; NO_SELECTION in 48420614165 attempt 0,
+        // 48442682054 and 48446614501). Advancing 1200 ms of
+        // suite time crosses the 500 ms deadline outright.
+        composeRule.mainClock.advanceTimeBy(1_200)
+        composeRule.waitForIdle()
         // Real-time hold past the long-press timeout, pointer
         // still down, then verify the hold selected the word —
         // before any MOVE is sent.
@@ -1534,6 +1547,35 @@ class PdfSelectionGeometryTest {
                     "after the first Copy click; clicking again"
             )
             clickToolbarItem("Copy")
+            deadline = System.currentTimeMillis() + 10_000
+            while (actual != expected && System.currentTimeMillis() < deadline) {
+                Thread.sleep(200)
+                actual = clipboardText()
+            }
+        }
+        if (actual != expected) {
+            // vc227 round 16: last resort — click the pill's
+            // Copy through the compose semantics tree (a real
+            // ACTION_CLICK on the button node; no coordinates,
+            // no UiAutomator). Runs 48433070363/48442682054/
+            // 48446614501's scroll leg: the UiAutomator click
+            // (text node, then the clickable button ancestor)
+            // cleared the selection but never copied, three
+            // runs in a row, while the same helper copied fine
+            // in the 175/250 legs. The oracle is unchanged.
+            println(
+                "PdfSelectionGeometry[$what] clipboard still " +
+                    "unchanged; clicking Copy via compose semantics"
+            )
+            runCatching {
+                composeRule.onNodeWithText("Copy").performClick()
+            }.onFailure {
+                println(
+                    "PdfSelectionGeometry[$what] compose Copy " +
+                        "click failed: ${it.message}"
+                )
+            }
+            composeRule.waitForIdle()
             deadline = System.currentTimeMillis() + 10_000
             while (actual != expected && System.currentTimeMillis() < deadline) {
                 Thread.sleep(200)
