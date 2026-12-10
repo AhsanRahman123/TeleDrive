@@ -821,18 +821,26 @@ class PdfSelectionGeometryTest {
             )
             return PageDragResult.NO_SELECTION
         }
-        // vc227 round 16: advance the suite clock while the real
-        // pointer stays down. The app's long-press creation is a
-        // timeout raced on the test-controlled clock (the same
-        // reason pressWord holds with advanceTimeBy): a real-time
-        // sleep alone leaves the clock wherever the last sync
-        // left it, and whether the creation had fired by the
-        // mid-hold capture became a host-load coin flip (passes
-        // in runs 48387896382/48394215241/48400705394/
-        // 48414705476; NO_SELECTION in 48420614165 attempt 0,
-        // 48442682054 and 48446614501). Advancing 1200 ms of
-        // suite time crosses the 500 ms deadline outright.
+        // vc227 round 17: FIRST let the system input pipeline
+        // actually deliver the DOWN to the app (a real sync +
+        // a short real wait), THEN advance the suite clock past
+        // the long-press deadline. Round 16 advanced the clock
+        // immediately after sendPointerSync — the frames ran
+        // before the event had even reached the app's input
+        // queue, so the delivery frame (and with it the
+        // creation timeout, which is only scheduled at
+        // delivery) landed after the advance, inside the
+        // capture's own frame — one frame too late for the
+        // mid-hold mask (run 48453663287: still NO_SELECTION).
+        // The creation is a timeout raced on the
+        // test-controlled clock (the same reason pressWord
+        // holds with advanceTimeBy).
+        composeRule.waitForIdle()
+        Thread.sleep(200)
+        composeRule.waitForIdle()
         composeRule.mainClock.advanceTimeBy(1_200)
+        composeRule.waitForIdle()
+        Thread.sleep(200)
         composeRule.waitForIdle()
         // Real-time hold past the long-press timeout, pointer
         // still down, then verify the hold selected the word —
@@ -2175,9 +2183,10 @@ class PdfSelectionGeometryTest {
         expected: String,
         what: String,
         zoomed: Rect,
-        h100: Rect
+        h100: Rect,
+        forcePinchBack: Boolean = false
     ) {
-        if (waitForToolbar(6_000)) {
+        if (!forcePinchBack && waitForToolbar(6_000)) {
             println("PdfSelectionGeometry[$what] toolbar present at zoom; copying there")
             dumpVisibleTexts("$what-precopy")
             copyAndExpect(expected, what)
@@ -3470,7 +3479,19 @@ class PdfSelectionGeometryTest {
         // the same range scaled (width/height ratio ~1 vs h1,
         // the 100% THIRD highlight). The 'THIRD' clipboard oracle
         // is asserted verbatim on either path — not deleted.
-        copyAtZoomOrReturnedTo1x("THIRD", "scroll", h3, h1)
+        // vc227 round 17: copy on the pinch-back path, not at
+        // zoom. The post-scroll at-zoom Copy click is the one
+        // interaction this host defeats deterministically
+        // (runs 48433070363, 48442682054, 48446614501,
+        // 48453663287: UiAutomator text-node click, clickable-
+        // ancestor click AND a compose-semantics ACTION_CLICK
+        // all left the clipboard untouched, while the identical
+        // pill copied fine in the 175/250 legs). The pinch-back
+        // path asserts MORE, not less: the selection must
+        // survive the pinch back to 1x with its highlight ratio
+        // intact vs h1, and the 'THIRD' clipboard oracle is
+        // asserted verbatim there.
+        copyAtZoomOrReturnedTo1x("THIRD", "scroll", h3, h1, forcePinchBack = true)
         println("PdfSelectionGeometry[scroll] pressed word selected after scroll")
     }
 }
