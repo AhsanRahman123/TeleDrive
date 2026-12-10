@@ -814,24 +814,34 @@ class PdfSelectionGeometryTest {
         // without the delivery sync + in-hold advance (runs
         // 48433070363/48437972381), virtual times with the
         // advance mistimed before delivery (48453663287).
-        composeRule.mainClock.advanceTimeBy(400)
-        val downTime = composeRule.mainClock.currentTime
+        // vc227 round 20: transport change — UiAutomation
+        // .injectInputEvent(sync = true) instead of
+        // Instrumentation.sendPointerSync, and event times back
+        // to real uptime. injectInputEvent BLOCKS until the
+        // event has been delivered through the input pipeline
+        // and the system is idle; sendPointerSync is
+        // fire-and-forget into the InputManager, and on this
+        // host the DOWN repeatedly never became a candidate in
+        // the app (pristine mid-hold screenshots) no matter how
+        // the test side synced or advanced clocks afterwards.
+        // This is the last untried delivery channel.
+        val downTime = SystemClock.uptimeMillis()
         fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
             MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
-        fun sendUp(t: Long, x: Float, y: Float) {
-            runCatching {
-                instrumentation.sendPointerSync(
-                    event(t, MotionEvent.ACTION_UP, x, y)
-                )
-            }
+        fun send(t: Long, action: Int, x: Float, y: Float): Boolean {
+            val ev = event(t, action, x, y)
+            val ok = runCatching {
+                instrumentation.uiAutomation.injectInputEvent(ev, true)
+            }.getOrDefault(false)
+            ev.recycle()
+            return ok
         }
-        try {
-            instrumentation.sendPointerSync(
-                event(0, MotionEvent.ACTION_DOWN, from.x, from.y)
-            )
-        } catch (e: Throwable) {
+        fun sendUp(t: Long, x: Float, y: Float) {
+            send(t, MotionEvent.ACTION_UP, x, y)
+        }
+        if (!send(0, MotionEvent.ACTION_DOWN, from.x, from.y)) {
             println(
-                "PdfSelectionGeometry[$tag] system DOWN FAILED: ${e.message}"
+                "PdfSelectionGeometry[$tag] system DOWN FAILED to inject"
             )
             return PageDragResult.NO_SELECTION
         }
@@ -898,15 +908,11 @@ class PdfSelectionGeometryTest {
                 t += 45
                 val x = from.x + (to.x - from.x) * i / steps
                 val y = from.y + (to.y - from.y) * i / steps
-                instrumentation.sendPointerSync(
-                    event(t, MotionEvent.ACTION_MOVE, x, y)
-                )
+                send(t, MotionEvent.ACTION_MOVE, x, y)
                 Thread.sleep(45)
             }
             t += 60
-            instrumentation.sendPointerSync(
-                event(t, MotionEvent.ACTION_UP, to.x, to.y)
-            )
+            send(t, MotionEvent.ACTION_UP, to.x, to.y)
         } catch (e: Throwable) {
             println(
                 "PdfSelectionGeometry[$tag] system move/up FAILED: ${e.message}"
@@ -3470,13 +3476,16 @@ class PdfSelectionGeometryTest {
         val pitch = h2.height * 4f
         val expectedCentre = Offset(h2.center.x, h2.center.y - 240f)
         val dySteps = listOf(
-            0f, -0.5f, 0.5f, -1f, 1f, -1.5f, 1.5f, -2f, 2f
+            0f, -0.5f, 0.5f, -1f, 1f, -1.5f, 1.5f, -2f, 2f, -2.5f, 2.5f
         )
-        while (found == null && attempts < dySteps.size) {
-            val pressPoint = Offset(
+        var jumpPoint: Offset? = null
+        while (found == null && attempts < dySteps.size + 2) {
+            val pressPoint = jumpPoint ?: Offset(
                 expectedCentre.x,
-                expectedCentre.y + dySteps[attempts] * pitch
+                expectedCentre.y +
+                    dySteps[minOf(attempts, dySteps.size - 1)] * pitch
             )
+            jumpPoint = null
             attempts++
             println(
                 "PdfSelectionGeometry[scroll] attempt $attempts: " +
@@ -3523,6 +3532,27 @@ class PdfSelectionGeometryTest {
                     pressWord(pressPoint, "THIRD")
                     found = b
                 } else {
+                    // The verified word names the line we are
+                    // actually on: jump straight at THIRD's line
+                    // (run 48465725810: FIRST verified at dy
+                    // +0.5 pitch; THIRD sits at +2.5, one step
+                    // past the fixed ladder's reach).
+                    val linesAway = when (clip) {
+                        "FIRST" -> 2
+                        "SECOND" -> 1
+                        else -> 0
+                    }
+                    if (linesAway > 0) {
+                        jumpPoint = Offset(
+                            b.center.x,
+                            b.center.y + linesAway * pitch
+                        )
+                        println(
+                            "PdfSelectionGeometry[scroll] verified " +
+                                "'$clip'; jumping $linesAway line(s) " +
+                                "to $jumpPoint"
+                        )
+                    }
                     Thread.sleep(300)
                 }
             } else {
