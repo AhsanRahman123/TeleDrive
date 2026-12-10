@@ -873,6 +873,7 @@ class PdfSelectionGeometryTest {
                     "wordBox=$wordBox wordSized=$wordSized"
             )
             if (b == null || !wordSized) {
+                if (b == null) screenshot("drag-midhold-$tag.png")
                 sendUp(1_000, from.x, from.y)
                 composeRule.waitForIdle()
                 Thread.sleep(300)
@@ -1469,6 +1470,47 @@ class PdfSelectionGeometryTest {
     // pattern; the toolbar is a floating ActionMode window, not a
     // compose node)
     // ---------------------------------------------------------------
+
+    /** vc227 round 18 diagnostics: a real screenshot into the
+     * evidence plumbing (externalCacheDir/vc225-evidence +
+     * MediaStore Pictures/vc225-evidence, which the workflow
+     * pulls into the run artifact), so a failing state can be
+     * SEEN instead of inferred from masks. */
+    private fun screenshot(name: String) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = java.io.File(context.externalCacheDir, "vc225-evidence")
+        dir.mkdirs()
+        val file = java.io.File(dir, name)
+        val ok = runCatching {
+            UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+                .takeScreenshot(file)
+        }.getOrDefault(false)
+        println("PdfSelectionGeometry[screenshot] $name ok=$ok")
+        if (ok) {
+            runCatching {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(
+                        android.provider.MediaStore.Images.Media.RELATIVE_PATH,
+                        "Pictures/vc225-evidence"
+                    )
+                    put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(
+                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    values
+                )!!
+                resolver.openOutputStream(uri)!!.use { out ->
+                    file.inputStream().use { it.copyTo(out) }
+                }
+                values.clear()
+                values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            }
+        }
+    }
 
     private fun clearClipboard() {
         composeRule.activityRule.scenario.onActivity { activity ->
@@ -3491,6 +3533,22 @@ class PdfSelectionGeometryTest {
         // survive the pinch back to 1x with its highlight ratio
         // intact vs h1, and the 'THIRD' clipboard oracle is
         // asserted verbatim there.
+        // vc227 round 18 diagnostics: photograph the exact
+        // copy moment and log the pill's SEMANTICS bounds, to
+        // compare against the accessibility bounds the
+        // UiAutomator click uses — six runs of inference have
+        // not separated "click never reaches the app" from
+        // "pill rendered somewhere its semantics are not".
+        screenshot("scroll-copy-moment.png")
+        runCatching {
+            val pill = composeRule
+                .onAllNodesWithContentDescription("pdf-selection-pill")
+                .fetchSemanticsNodes()
+            println(
+                "PdfSelectionGeometry[scroll] pill semantics nodes=" +
+                    pill.map { it.boundsInRoot }
+            )
+        }
         copyAtZoomOrReturnedTo1x("THIRD", "scroll", h3, h1, forcePinchBack = true)
         println("PdfSelectionGeometry[scroll] pressed word selected after scroll")
     }
