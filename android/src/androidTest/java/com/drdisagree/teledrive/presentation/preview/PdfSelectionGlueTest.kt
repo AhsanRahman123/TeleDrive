@@ -188,41 +188,59 @@ class PdfSelectionGlueTest {
      * own semantics, so it measures where the highlight was
      * actually drawn.
      */
-    private fun tintBounds(bmp: Bitmap): Rect? {
-        val w = bmp.width
-        val h = bmp.height
-        val px = IntArray(w * h)
-        bmp.getPixels(px, 0, w, 0, 0, w, h)
+    private fun tintBounds(bmp: Bitmap, anchors: Anchors): Rect? {
+        // Windowed around the anchors and row-density gated: the
+        // pill's anti-aliased label text produces sparse pixels in
+        // the same colour family, but only the highlight forms
+        // dense rows (>=30% of the span) across the word. Validated
+        // offline on run 48530608891's screenshot: tint x 257..379
+        // against anchors 256.6..379.8.
+        val span = anchors.span
+        val x0 = (anchors.start.x - 0.4f * span).toInt().coerceAtLeast(0)
+        val x1 = (anchors.end.x + 0.4f * span).toInt()
+            .coerceAtMost(bmp.width - 1)
+        val y0 = (anchors.mid.y - 0.6f * span).toInt().coerceAtLeast(0)
+        val y1 = (anchors.mid.y + 0.15f * span).toInt()
+            .coerceAtMost(bmp.height - 1)
+        if (x1 <= x0 || y1 <= y0) return null
+        val w = x1 - x0 + 1
+        val px = IntArray(w * (y1 - y0 + 1))
+        bmp.getPixels(px, 0, w, x0, y0, w, y1 - y0 + 1)
         var left = Int.MAX_VALUE
         var top = Int.MAX_VALUE
         var right = Int.MIN_VALUE
         var bottom = Int.MIN_VALUE
-        var count = 0
-        for (y in 0 until h) {
-            var x = 0
-            while (x < w) {
+        for (y in 0..(y1 - y0)) {
+            var rowLeft = Int.MAX_VALUE
+            var rowRight = Int.MIN_VALUE
+            var count = 0
+            for (x in 0 until w) {
                 val p = px[y * w + x]
                 val r = Color.red(p)
                 val g = Color.green(p)
                 val b = Color.blue(p)
                 if (r in 150..235 && b - r >= 12 && b - g >= 16) {
                     count++
-                    if (x < left) left = x
-                    if (y < top) top = y
-                    if (x > right) right = x
-                    if (y > bottom) bottom = y
+                    if (x0 + x < rowLeft) rowLeft = x0 + x
+                    if (x0 + x > rowRight) rowRight = x0 + x
                 }
-                x += 2
+            }
+            if (count >= 0.3f * span) {
+                if (rowLeft < left) left = rowLeft
+                if (rowRight > right) right = rowRight
+                if (y0 + y < top) top = y0 + y
+                if (y0 + y > bottom) bottom = y0 + y
             }
         }
-        if (count < 40 || right == Int.MIN_VALUE) return null
+        if (right == Int.MIN_VALUE) return null
         return Rect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
     }
 
     /**
      * The glyph-ink cluster nearest [nearX] in the horizontal band
      * above the anchor line: dark-pixel column projection, clusters
-     * split by >=6 empty columns (the inter-word spaces). This is
+     * split by >=11% of the span of empty columns (the inter-word
+     * spaces; letter gaps inside a word are narrower). This is
      * the word's actual ink on screen, wherever the page bitmap
      * currently sits — the ground truth the highlight must bracket.
      */
@@ -241,8 +259,8 @@ class PdfSelectionGlueTest {
         for (y in 0..(yBot - yTop)) {
             for (x in 0 until w) {
                 val p = px[y * w + x]
-                if (Color.red(p) < 110 && Color.green(p) < 110 &&
-                    Color.blue(p) < 110
+                if (Color.red(p) < 150 && Color.green(p) < 150 &&
+                    Color.blue(p) < 150
                 ) {
                     colInk[x] = true
                     if (yTop + y < rowTop[x]) rowTop[x] = yTop + y
@@ -267,7 +285,7 @@ class PdfSelectionGlueTest {
                     gap = 0
                 } else {
                     gap++
-                    if (gap >= 6) break
+                    if (gap >= maxOf(6, (0.11f * span).toInt())) break
                 }
                 probe++
             }
@@ -301,7 +319,7 @@ class PdfSelectionGlueTest {
         composeRule.waitForIdle()
         val a = anchors(tag)
         val bmp = captureRoot()
-        val tint = tintBounds(bmp)
+        val tint = tintBounds(bmp, a)
         assertTrue("[$tag] highlight tint must be visible", tint != null)
         val ink = inkCluster(bmp, a)
         assertTrue("[$tag] glyph ink cluster must be visible", ink != null)
