@@ -840,10 +840,33 @@ class PdfSelectionGeometryTest {
         // Real-time hold past the long-press timeout, pointer
         // still down, then verify the hold selected the word —
         // before any MOVE is sent.
-        Thread.sleep(950)
-        val holdMask = runCatching {
-            highlightMask(baseline, captureRoot())
-        }.getOrNull()
+        //
+        // vc227 round 13: POLL the mid-hold mask (up to ~4 s of
+        // holding) instead of one capture at 950 ms. Runs
+        // 48426107425 and 48433070363 both showed attempts where
+        // the hold had produced NO mask at 950 ms on every
+        // attempt — the creation fires on the app's main thread,
+        // which this emulator starves after the ensure churn;
+        // the selection is late, not absent (the same hold
+        // selected fine in runs 48387896382/48394215241/
+        // 48400705394/48414705476). Event offsets track the
+        // real elapsed hold so the MOVE/UP times stay coherent.
+        var elapsed = 0L
+        var holdMask: HighlightMask? = null
+        var captureFailed = false
+        while (elapsed < 4_000L) {
+            Thread.sleep(350)
+            elapsed += 350
+            val m = runCatching {
+                highlightMask(baseline, captureRoot())
+            }.getOrNull()
+            if (m == null) {
+                captureFailed = true
+                break
+            }
+            holdMask = m
+            if (m.bounds != null) break
+        }
         if (holdMask != null) {
             val b = holdMask.bounds
             val wordSized = b != null &&
@@ -855,10 +878,11 @@ class PdfSelectionGeometryTest {
                 1.25f * wordBox.height
             println(
                 "PdfSelectionGeometry[$tag] mid-hold mask=$b " +
-                    "wordBox=$wordBox wordSized=$wordSized"
+                    "wordBox=$wordBox wordSized=$wordSized " +
+                    "after ${elapsed}ms of holding"
             )
             if (b == null || !wordSized) {
-                sendUp(1_000, from.x, from.y)
+                sendUp(elapsed + 50, from.x, from.y)
                 composeRule.waitForIdle()
                 Thread.sleep(300)
                 composeRule.waitForIdle()
@@ -876,7 +900,7 @@ class PdfSelectionGeometryTest {
         }
         // Stepped real-time moves to the calibrated end, then UP.
         try {
-            var t = 1_000L
+            var t = maxOf(elapsed, 1_000L)
             val steps = 16
             for (i in 1..steps) {
                 t += 45
@@ -1511,11 +1535,28 @@ class PdfSelectionGeometryTest {
             "[$what] the text toolbar must offer Copy",
             offered
         )
-        val deadline = System.currentTimeMillis() + 10_000
+        var deadline = System.currentTimeMillis() + 10_000
         var actual = clipboardText()
         while (actual != expected && System.currentTimeMillis() < deadline) {
             Thread.sleep(200)
             actual = clipboardText()
+        }
+        if (actual != expected) {
+            // vc227 round 13: the first click can land while the
+            // pill is still settling (run 48433070363's scroll
+            // leg: Copy was offered and "clicked", yet the
+            // clipboard never changed). Re-click once and
+            // re-poll; the oracle below is unchanged.
+            println(
+                "PdfSelectionGeometry[$what] clipboard unchanged " +
+                    "after the first Copy click; clicking again"
+            )
+            clickToolbarItem("Copy")
+            deadline = System.currentTimeMillis() + 10_000
+            while (actual != expected && System.currentTimeMillis() < deadline) {
+                Thread.sleep(200)
+                actual = clipboardText()
+            }
         }
         assertTrue(
             "[$what] clipboard must equal '$expected' exactly (was '$actual')",
