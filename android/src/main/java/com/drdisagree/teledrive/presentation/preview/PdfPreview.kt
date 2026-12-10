@@ -410,7 +410,7 @@ import kotlin.math.floor
 // draws the highlight rects and the two teardrop handles from the indices
 // alone. Handle geometry is defined in DP so the drawn size is constant
 // at every zoom: the tip sits ON the anchor (the model's startHandle /
-// endHandle fraction, mapped through the settled transform); the body —
+// endHandle fraction, mapped through the LIVE transform); the body —
 // a circle of [PDF_HANDLE_RADIUS_DP] — hangs below the line, its centre
 // leaned [PDF_HANDLE_LEAN_DP] AWAY from the selection (end handle leans
 // right, start handle mirrored to the left) and dropped
@@ -449,7 +449,7 @@ internal fun pdfStartHandleBounds(anchor: Offset, density: androidx.compose.ui.u
 }
 
 /** Page-fraction point -> the screen (content-box) point the overlay is
- * placed at: the same settled-transform mapping PdfPageSelectionOverlay
+ * placed at: the same live-transform mapping PdfPageSelectionOverlay
  * bakes into its Layout placement. */
 internal fun pdfFractionToScreen(
     frac: Offset,
@@ -587,33 +587,28 @@ fun PdfPreview(
     var renderedPages by remember(path) {
         mutableStateOf<Map<Int, RenderedPage>>(emptyMap())
     }
-    // vc225 (round 10): the transform the selection overlays'
-    // LAYOUT is baked from. It tracks the live transform only
-    // while NO gesture is in flight. During a gesture the
-    // overlay's layout stays frozen — the pinch stream then hits
-    // a static subtree, exactly vc224's condition — and the
-    // residual live-vs-settled transform rides as a draw-phase
-    // graphicsLayer on the overlay root (see
-    // PdfPageSelectionOverlay). When the gesture ends, the
-    // layout re-bakes once, at rest. Emulator evidence (reports
-    // 159/160): with per-frame re-baking, every post-pinch press
-    // on the overlay selected nothing for the rest of the
-    // session, on every drive channel, while pinch-free presses
-    // and the identical structure in a bare host worked — the
-    // overlay's text model being replaced mid-gesture is the
-    // poison. The settled snapshot also keeps pinch frames off
-    // the text re-measure path entirely (a phone perf win).
-    var settledScale by remember(path) { mutableFloatStateOf(1f) }
-    var settledOffset by remember(path) { mutableStateOf(Offset.Zero) }
-    LaunchedEffect(path) {
-        snapshotFlow { Triple(scale, offset, gestureActive) }
-            .collect { (s, o, active) ->
-                if (!active) {
-                    settledScale = s
-                    settledOffset = o
-                }
-            }
-    }
+    // vc229 (selection glue): the selection overlays and the Copy
+    // pill are placed from the LIVE scale/offset above, at every
+    // frame — pinch, pan, scroll, fling and zoom animation alike —
+    // so the highlight and handles ride the page bitmap exactly
+    // and never slide off the words mid-gesture. History: vc225
+    // froze the overlay layout on a settled-transform snapshot
+    // during gestures (its SelectionContainer text model being
+    // replaced mid-gesture was the poison, reports 159/160), with
+    // the residual live-vs-settled transform meant to ride a
+    // draw-phase graphicsLayer on the overlay root. The vc227
+    // Canvas replacement kept the frozen snapshot but dropped
+    // that residual layer, so during any pinch/pan the page moved
+    // under a stationary highlight and the overlay snapped onto
+    // the words only at gesture settle — the user's vc228 field
+    // defect. The Canvas layer has no text model to poison and
+    // no gesture handling of its own (the transform loop above
+    // is the one owner), so the snapshot is gone: the overlay
+    // box re-places from the live transform each frame (this
+    // composition already reads scale/offset per frame for the
+    // visible-page window), the highlight fractions map onto the
+    // same glyphs at every instant, and the dp-sized handles
+    // keep their constant screen size with no settle pop.
     val sessionState = remember(path) { mutableStateOf<PdfDocSession?>(null) }
     // vc213: the persisted engine choice (LocalPreviewScreen pattern:
     // koinInject + collectAsStateWithLifecycle). The session's
@@ -1972,7 +1967,8 @@ fun PdfPreview(
         // so they sit above all page bitmaps, and OUTSIDE every
         // page's scaled graphicsLayer (the vc225 placement, kept):
         // each overlay is a plain layout box in unscaled screen
-        // space whose position/size carry the SETTLED transform.
+        // space whose position/size carry the LIVE transform
+        // (vc229: glued to the page at every frame, see above).
         // Inside it, a Canvas draws the hoisted selection's
         // highlight + handles from the canonical indices alone.
         for (pageIndex in visible) {
@@ -1984,8 +1980,8 @@ fun PdfPreview(
                 pageTopPx = layout.tops[pageIndex],
                 pageWidthPx = layout.widths[pageIndex],
                 pageHeightPx = layout.heights[pageIndex],
-                settledScale = settledScale,
-                settledOffset = settledOffset,
+                scale = scale,
+                offset = offset,
                 selection = pdfSelection
                     ?.takeIf { it.pageIndex == pageIndex }?.range
             )
@@ -1994,7 +1990,8 @@ fun PdfPreview(
     // vc227: the selection toolbar pill — our own (Copy / Select
     // all), shown when a selection exists and no gesture/drag is in
     // flight, sitting above the selection's first line in root
-    // coordinates (the settled transform, like the overlay).
+    // coordinates (the live transform, like the overlay — vc229,
+    // so it also tracks fling/zoom-animation frames).
     val selPill = pdfSelection
     if (selPill != null && selectionDrag == null && !gestureActive &&
         layout != null && selPill.pageIndex in layout.tops.indices
@@ -2006,9 +2003,9 @@ fun PdfPreview(
             selPill.range.last in pillModel.cells.indices
         ) {
             val firstLine = pillModel.lineRect(pillModel.lineOf(selPill.range.first))
-            val anchorX = settledOffset.x + settledScale *
+            val anchorX = offset.x + scale *
                 (layout.lefts[selPill.pageIndex] + firstLine.left * layout.widths[selPill.pageIndex])
-            val lineTopY = settledOffset.y + settledScale *
+            val lineTopY = offset.y + scale *
                 (layout.tops[selPill.pageIndex] + firstLine.top * layout.heights[selPill.pageIndex])
             var pillHeightPx by remember { mutableIntStateOf(0) }
             val densityPill = LocalDensity.current
@@ -2363,23 +2360,24 @@ private fun PdfPage(
 /**
  * vc227 — one page's selection overlay, composed in UNSCALED SCREEN
  * SPACE (the vc225 placement shell, kept verbatim in shape): a raw
- * Layout measures the layer at the page's settled screen size and
- * place()s it at the page's settled screen origin — absolute
- * placement, so nothing in the chain can re-align it (rounds 1–16
- * of vc225 established that an oversized child of a Box is
- * centre-placed and floats off the bitmap above 100% zoom).
+ * Layout measures the layer at the page's screen size and
+ * place()s it at the page's screen origin — absolute placement,
+ * so nothing in the chain can re-align it (rounds 1–16 of vc225
+ * established that an oversized child of a Box is centre-placed
+ * and floats off the bitmap above 100% zoom).
  *
- * What changed in vc227 is only the CONTENT: instead of a
- * SelectionContainer of per-line Text nodes (the discarded
- * SelectionManager mechanism), the layer is a Canvas that draws,
- * from the hoisted (pageIndex, IntRange) selection alone, the
- * model's per-line highlight rects and the two teardrop handles.
- * The settled transform stays frozen during gestures (the
- * settledScale/settledOffset snapshot), which is exactly right for
- * a selection drag: the transform does not move during one, only
- * the range does. No key() recreation is needed any more — that
- * existed to appease the SelectionManager; a Canvas holding its
- * range in hoisted snapshot state redraws in place.
+ * vc229: the box is placed from the LIVE scale/offset, re-placed
+ * every frame of a pinch/pan/scroll/fling/zoom animation, so the
+ * Canvas content (highlight rects + constant-size teardrop
+ * handles, drawn from the hoisted (pageIndex, IntRange) selection
+ * alone) stays glued to the same glyphs at every instant, with
+ * no snap when the gesture settles. vc227 placed this box from a
+ * settled-transform snapshot frozen during gestures and carried
+ * no residual-transform layer, so the page slid under a
+ * stationary selection mid-gesture (see the vc229 note at the
+ * scale/offset state). No key() recreation is needed — that
+ * existed to appease the discarded SelectionManager; a Canvas
+ * holding its range in hoisted snapshot state redraws in place.
  */
 @Composable
 private fun PdfPageSelectionOverlay(
@@ -2388,14 +2386,14 @@ private fun PdfPageSelectionOverlay(
     pageTopPx: Int,
     pageWidthPx: Int,
     pageHeightPx: Int,
-    settledScale: Float,
-    settledOffset: Offset,
+    scale: Float,
+    offset: Offset,
     selection: IntRange?
 ) {
-    val widthPx = (pageWidthPx * settledScale).roundToInt()
-    val heightPx = (pageHeightPx * settledScale).roundToInt()
-    val xPx = (settledOffset.x + settledScale * pageLeftPx).roundToInt()
-    val yPx = (settledOffset.y + settledScale * pageTopPx).roundToInt()
+    val widthPx = (pageWidthPx * scale).roundToInt()
+    val heightPx = (pageHeightPx * scale).roundToInt()
+    val xPx = (offset.x + scale * pageLeftPx).roundToInt()
+    val yPx = (offset.y + scale * pageTopPx).roundToInt()
     Layout(
         content = {
             PdfSelectionCanvasLayer(
@@ -2420,7 +2418,7 @@ private fun PdfPageSelectionOverlay(
 
 /**
  * vc227 — the selection layer itself: a Canvas over the page's
- * settled screen box. Draws, from the canonical indices alone:
+ * live screen box (vc229). Draws, from the canonical indices alone:
  *  - the highlight: [PdfTextModel.highlightRects] (page fractions)
  *    mapped fraction -> overlay px, primary at 35% (the colour the
  *    vc221/vc224 layers used);
