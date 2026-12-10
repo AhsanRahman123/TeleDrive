@@ -23,6 +23,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -1568,7 +1569,8 @@ class PdfSelectionGeometryTest {
                     "unchanged; clicking Copy via compose semantics"
             )
             runCatching {
-                composeRule.onNodeWithText("Copy").performClick()
+                composeRule.onAllNodesWithText("Copy").onFirst()
+                    .performClick()
             }.onFailure {
                 println(
                     "PdfSelectionGeometry[$what] compose Copy " +
