@@ -721,16 +721,7 @@ class PdfSelectionGeometryTest {
 
     private fun instrumentationDrag(from: Offset, toX: Float, tag: String): Boolean {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        // vc227 round 12: event times on the suite's own clock,
-        // 400ms past the last injected tap. Real uptimes fall
-        // BEFORE the drifted-ahead virtual clock's last tap in
-        // event time — inside the viewer's double-tap window —
-        // and a system drag's release then completed a "double
-        // tap" that zoomed the viewer mid-leg (run 48426107425's
-        // drag attempt 0: NO_SELECTION, then pageRect stuck at a
-        // ~1.55x rect the renormalizer could not undo).
-        composeRule.mainClock.advanceTimeBy(400)
-        val downTime = composeRule.mainClock.currentTime
+        val downTime = SystemClock.uptimeMillis()
         fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
             MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
         return try {
@@ -808,16 +799,7 @@ class PdfSelectionGeometryTest {
         wordBox: Rect
     ): PageDragResult {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        // vc227 round 12: event times on the suite's own clock,
-        // 400ms past the last injected tap. Real uptimes fall
-        // BEFORE the drifted-ahead virtual clock's last tap in
-        // event time — inside the viewer's double-tap window —
-        // and a system drag's release then completed a "double
-        // tap" that zoomed the viewer mid-leg (run 48426107425's
-        // drag attempt 0: NO_SELECTION, then pageRect stuck at a
-        // ~1.55x rect the renormalizer could not undo).
-        composeRule.mainClock.advanceTimeBy(400)
-        val downTime = composeRule.mainClock.currentTime
+        val downTime = SystemClock.uptimeMillis()
         fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
             MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
         fun sendUp(t: Long, x: Float, y: Float) {
@@ -942,16 +924,7 @@ class PdfSelectionGeometryTest {
         tag: String
     ): Boolean {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        // vc227 round 12: event times on the suite's own clock,
-        // 400ms past the last injected tap. Real uptimes fall
-        // BEFORE the drifted-ahead virtual clock's last tap in
-        // event time — inside the viewer's double-tap window —
-        // and a system drag's release then completed a "double
-        // tap" that zoomed the viewer mid-leg (run 48426107425's
-        // drag attempt 0: NO_SELECTION, then pageRect stuck at a
-        // ~1.55x rect the renormalizer could not undo).
-        composeRule.mainClock.advanceTimeBy(400)
-        val downTime = composeRule.mainClock.currentTime
+        val downTime = SystemClock.uptimeMillis()
         fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
             MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
         return try {
@@ -1511,6 +1484,10 @@ class PdfSelectionGeometryTest {
     private fun clickToolbarItem(label: String, timeoutMs: Long = 8_000): Boolean {
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         val item = device.wait(Until.findObject(By.text(label)), timeoutMs) ?: return false
+        println(
+            "PdfSelectionGeometry[toolbar] clicking '$label' at " +
+                "bounds=${item.visibleBounds} class=${item.className}"
+        )
         item.click()
         Thread.sleep(400)
         composeRule.waitForIdle()
@@ -2130,6 +2107,7 @@ class PdfSelectionGeometryTest {
     ) {
         if (waitForToolbar(6_000)) {
             println("PdfSelectionGeometry[$what] toolbar present at zoom; copying there")
+            dumpVisibleTexts("$what-precopy")
             copyAndExpect(expected, what)
             return
         }
