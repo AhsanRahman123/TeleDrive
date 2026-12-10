@@ -801,7 +801,21 @@ class PdfSelectionGeometryTest {
         wordBox: Rect
     ): PageDragResult {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val downTime = SystemClock.uptimeMillis()
+        // vc227 round 19: the DOWN's event times live on the
+        // SUITE clock (400 ms past the last injected event, so
+        // no double-tap pairing), the delivery is synced, and
+        // the clock is then advanced past the long-press
+        // deadline while the pointer stays down. Every earlier
+        // combination missed one leg of that tripod: real
+        // uptimes (runs 48420614165/48442682054/48446614501/
+        // 48453663287/48458050041/48461661736 — the mid-hold
+        // screenshot in the last shows a pristine page, the
+        // event never became a candidate), virtual times
+        // without the delivery sync + in-hold advance (runs
+        // 48433070363/48437972381), virtual times with the
+        // advance mistimed before delivery (48453663287).
+        composeRule.mainClock.advanceTimeBy(400)
+        val downTime = composeRule.mainClock.currentTime
         fun event(timeOffset: Long, action: Int, x: Float, y: Float): MotionEvent =
             MotionEvent.obtain(downTime, downTime + timeOffset, action, x, y, 0)
         fun sendUp(t: Long, x: Float, y: Float) {
@@ -821,20 +835,6 @@ class PdfSelectionGeometryTest {
             )
             return PageDragResult.NO_SELECTION
         }
-        // vc227 round 17: FIRST let the system input pipeline
-        // actually deliver the DOWN to the app (a real sync +
-        // a short real wait), THEN advance the suite clock past
-        // the long-press deadline. Round 16 advanced the clock
-        // immediately after sendPointerSync — the frames ran
-        // before the event had even reached the app's input
-        // queue, so the delivery frame (and with it the
-        // creation timeout, which is only scheduled at
-        // delivery) landed after the advance, inside the
-        // capture's own frame — one frame too late for the
-        // mid-hold mask (run 48453663287: still NO_SELECTION).
-        // The creation is a timeout raced on the
-        // test-controlled clock (the same reason pressWord
-        // holds with advanceTimeBy).
         composeRule.waitForIdle()
         Thread.sleep(200)
         composeRule.waitForIdle()
@@ -3493,7 +3493,38 @@ class PdfSelectionGeometryTest {
                 abs(b.width - h2.width) <= tolX &&
                 b.left < h2.center.x && b.right > h2.center.x
             ) {
-                found = b
+                // vc227 round 19: the left/width fingerprint
+                // CANNOT be the acceptance on its own — FIRST
+                // and THIRD are both 5 letters starting at the
+                // same x, and run 48461661736's copy-moment
+                // screenshot shows the probe had selected FIRST
+                // (its pill copied 'FIRST' correctly all along;
+                // the leg had been failing its own probe, not
+                // the app). Verify by clipboard: Copy must give
+                // 'THIRD' exactly. A wrong word's Copy clears
+                // the selection itself, so the loop can step on.
+                val offered = clickToolbarItem("Copy")
+                var clip = ""
+                if (offered) {
+                    val dl = System.currentTimeMillis() + 4_000
+                    clip = clipboardText()
+                    while (clip.isEmpty() && System.currentTimeMillis() < dl) {
+                        Thread.sleep(150)
+                        clip = clipboardText()
+                    }
+                }
+                println(
+                    "PdfSelectionGeometry[scroll] attempt $attempts: " +
+                        "fingerprint match at $b, clipboard='$clip'"
+                )
+                if (clip == "THIRD") {
+                    // Re-select for the copy stage below (Copy
+                    // cleared the selection, by design).
+                    pressWord(pressPoint, "THIRD")
+                    found = b
+                } else {
+                    Thread.sleep(300)
+                }
             } else {
                 if (b != null) clearSelection()
                 Thread.sleep(300)
