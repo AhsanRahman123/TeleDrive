@@ -2255,7 +2255,16 @@ class PdfSelectionGeometryTest {
         )
         val withSelection = captureStable()
         copyAndExpect(expected, what)
-        clearSelection()
+        // vc227 round 22: NO clearSelection() tap between the
+        // captures. The pill's Copy already cleared the
+        // selection (its onClick nulls the state, like the old
+        // ActionMode's finish), and the extra injected tap —
+        // landing right after the REAL UiAutomator Copy tap —
+        // paired with it in event time and double-tap-zoomed
+        // the page, so the "without" frame differed by the
+        // whole re-zoomed text block (run 48473678013: hBack
+        // (0,610,514,890), ratio 4.94, on a leg whose
+        // clipboard oracle had just passed verbatim).
         val withoutSelection = captureStable()
         val hBack = highlightMask(withoutSelection, withSelection).bounds
         println(
