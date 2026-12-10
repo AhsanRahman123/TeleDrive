@@ -28,6 +28,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
 import com.drdisagree.teledrive.domain.model.PdfEngine
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
@@ -823,32 +824,19 @@ class PdfSelectionGeometryTest {
         // still down, then verify the hold selected the word —
         // before any MOVE is sent.
         //
-        // vc227 round 13: POLL the mid-hold mask (up to ~4 s of
-        // holding) instead of one capture at 950 ms. Runs
-        // 48426107425 and 48433070363 both showed attempts where
-        // the hold had produced NO mask at 950 ms on every
-        // attempt — the creation fires on the app's main thread,
-        // which this emulator starves after the ensure churn;
-        // the selection is late, not absent (the same hold
-        // selected fine in runs 48387896382/48394215241/
-        // 48400705394/48414705476). Event offsets track the
-        // real elapsed hold so the MOVE/UP times stay coherent.
-        var elapsed = 0L
-        var holdMask: HighlightMask? = null
-        var captureFailed = false
-        while (elapsed < 4_000L) {
-            Thread.sleep(350)
-            elapsed += 350
-            val m = runCatching {
-                highlightMask(baseline, captureRoot())
-            }.getOrNull()
-            if (m == null) {
-                captureFailed = true
-                break
-            }
-            holdMask = m
-            if (m.bounds != null) break
-        }
+        // vc227 round 15: back to the single capture at 950 ms
+        // (the round-13 poll is reverted). Run 48442682054: with
+        // the poll, attempt 0's hold produced no mask in
+        // 4200 ms and the release then double-tap-zoomed the
+        // viewer; the single-capture shape is the one that
+        // passed end-to-end in runs 48387896382, 48394215241,
+        // 48400705394 and 48414705476. The un-zoom recovery in
+        // normalizeScrollToFresh now covers the poll's intended
+        // failure mode (a corrupted post-abort state) directly.
+        Thread.sleep(950)
+        val holdMask = runCatching {
+            highlightMask(baseline, captureRoot())
+        }.getOrNull()
         if (holdMask != null) {
             val b = holdMask.bounds
             val wordSized = b != null &&
@@ -860,11 +848,10 @@ class PdfSelectionGeometryTest {
                 1.25f * wordBox.height
             println(
                 "PdfSelectionGeometry[$tag] mid-hold mask=$b " +
-                    "wordBox=$wordBox wordSized=$wordSized " +
-                    "after ${elapsed}ms of holding"
+                    "wordBox=$wordBox wordSized=$wordSized"
             )
             if (b == null || !wordSized) {
-                sendUp(elapsed + 50, from.x, from.y)
+                sendUp(1_000, from.x, from.y)
                 composeRule.waitForIdle()
                 Thread.sleep(300)
                 composeRule.waitForIdle()
@@ -882,7 +869,7 @@ class PdfSelectionGeometryTest {
         }
         // Stepped real-time moves to the calibrated end, then UP.
         try {
-            var t = maxOf(elapsed, 1_000L)
+            var t = 1_000L
             val steps = 16
             for (i in 1..steps) {
                 t += 45
@@ -1484,11 +1471,29 @@ class PdfSelectionGeometryTest {
     private fun clickToolbarItem(label: String, timeoutMs: Long = 8_000): Boolean {
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         val item = device.wait(Until.findObject(By.text(label)), timeoutMs) ?: return false
+        // vc227 round 15: By.text finds the pill's inner TEXT
+        // node, which is not clickable — UiObject2 logs
+        // "Clicking on non-clickable object" and the injected
+        // tap can fall through the pill's non-clickable surface
+        // onto the page, clearing the selection without copying
+        // (run 48442682054's scroll leg: pill gone afterwards,
+        // clipboard untouched, twice). Click the nearest
+        // CLICKABLE ancestor (the TextButton itself) instead.
+        var target: UiObject2? = item
+        var hops = 0
+        while (target != null && !target.isClickable && hops < 3) {
+            target = target.parent
+            hops++
+        }
+        val clickTarget = if (target != null && target.isClickable) target else item
         println(
             "PdfSelectionGeometry[toolbar] clicking '$label' at " +
-                "bounds=${item.visibleBounds} class=${item.className}"
+                "bounds=${clickTarget.visibleBounds} " +
+                "class=${clickTarget.className} " +
+                "clickable=${clickTarget.isClickable} (text node " +
+                "bounds=${item.visibleBounds}, hops=$hops)"
         )
-        item.click()
+        clickTarget.click()
         Thread.sleep(400)
         composeRule.waitForIdle()
         return true
@@ -2030,6 +2035,29 @@ class PdfSelectionGeometryTest {
      * here — semantics bounds do not track zoom scale; the
      * ensure loop's measured mask ratio handles zoom. */
     private fun normalizeScrollToFresh() {
+        // vc227 round 15: un-zoom first. A failed system-drag
+        // attempt can leave the viewer at the ~1.55x double-tap
+        // zoom (run 48442682054: the held pointer's release
+        // completed a double tap when the hold had not created
+        // a selection); the scroll-only normalize below cannot
+        // recover from that and every mapped press then lands
+        // on empty space, failing the ensure twice and hitting
+        // the broken reopen path. The rect height tracks the
+        // scale (clipped at the window bottom it is a lower
+        // bound — the loop re-reads and re-pinches).
+        repeat(3) {
+            val rect = runCatching { pageRect() }.getOrNull() ?: return@repeat
+            val est = rect.height / freshPageRect.height
+            if (est <= 1.06f) return@repeat
+            println(
+                "PdfSelectionGeometry[reset] un-zooming: rect=$rect " +
+                    "estimated scale=$est"
+            )
+            val root = rootNode().fetchSemanticsNode().boundsInRoot
+            pinchInAbout(
+                Offset(root.center.x, root.center.y), est
+            )
+        }
         repeat(3) {
             val rect = runCatching { pageRect() }.getOrNull() ?: return
             if (pageRectIsFresh(rect)) return
