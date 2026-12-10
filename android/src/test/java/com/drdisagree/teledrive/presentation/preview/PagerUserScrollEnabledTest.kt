@@ -12,6 +12,11 @@ import org.junit.Test
  * either leave HTML pages switching files on scroll (the bug) or trap a
  * non-HTML page with no swipe (the regression the diagnosis flags as #1),
  * so every settled content type is pinned, on both pagers.
+ *
+ * vc228: PDF pages/entries join HTML under the lock (Pranto's order —
+ * a selection-handle drag must never slide the view to the next file);
+ * both PDF assertions below pin that, and PDF stays OUT of the
+ * keeps-swipe lists so the two can never silently disagree.
  */
 class PagerUserScrollEnabledTest {
 
@@ -21,6 +26,13 @@ class PagerUserScrollEnabledTest {
     fun `a settled HTML page locks pager swipe`() {
         assertFalse(pagerUserScrollEnabled(PreviewContent.Html("<p>x</p>", truncated = false)))
         assertFalse(pagerUserScrollEnabled(PreviewContent.Html("<p>x</p>", truncated = true)))
+    }
+
+    @Test
+    fun `a settled PDF page locks pager swipe`() {
+        // vc228: same lock as HTML — the file changes only via the
+        // side-arrow step while a PDF is showing.
+        assertFalse(pagerUserScrollEnabled(PreviewContent.Pdf(path = "/tmp/a.pdf")))
     }
 
     @Test
@@ -39,7 +51,6 @@ class PagerUserScrollEnabledTest {
             PreviewContent.LocalMedia(path = "/tmp/a.mp4", isAudio = false),
             PreviewContent.StreamedMedia(remoteFileId = "42", isAudio = false),
             PreviewContent.StreamedMedia(remoteFileId = "43", isAudio = true),
-            PreviewContent.Pdf(path = "/tmp/a.pdf"),
             PreviewContent.PlainText(text = "hello", truncated = false),
             PreviewContent.Archive(entries = emptyList(), format = "ZIP"),
             PreviewContent.RequiresDownload(sizeBytes = 10L),
@@ -65,6 +76,14 @@ class PagerUserScrollEnabledTest {
     }
 
     @Test
+    fun `a settled in-zip PDF entry locks pager swipe`() {
+        // vc228: the in-zip PDF renders the same PdfPreview with the
+        // same selection, so it takes the same lock as the Files route.
+        val pdf = ArchiveEntryPreview.Pdf(name = "a.pdf", path = "/tmp/a.pdf", entryIndex = 6)
+        assertFalse(archivePagerUserScrollEnabled(pdf))
+    }
+
+    @Test
     fun `every other settled in-zip entry type keeps pager swipe`() {
         val others: List<ArchiveEntryPreview> = listOf(
             ArchiveEntryPreview.Text(
@@ -77,8 +96,7 @@ class PagerUserScrollEnabledTest {
             ArchiveEntryPreview.Image(name = "a.jpg", path = "/tmp/a.jpg", entryIndex = 2),
             ArchiveEntryPreview.Audio(name = "a.mp3", path = "/tmp/a.mp3", entryIndex = 3),
             ArchiveEntryPreview.Video(name = "a.mp4", path = "/tmp/a.mp4", entryIndex = 4),
-            ArchiveEntryPreview.VideoPlaceholder(name = "b.mp4", entryIndex = 5, sizeBytes = 10L),
-            ArchiveEntryPreview.Pdf(name = "a.pdf", path = "/tmp/a.pdf", entryIndex = 6)
+            ArchiveEntryPreview.VideoPlaceholder(name = "b.mp4", entryIndex = 5, sizeBytes = 10L)
         )
         for (preview in others) {
             assertTrue("swipe must stay enabled for $preview", archivePagerUserScrollEnabled(preview))

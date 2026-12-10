@@ -424,6 +424,9 @@ fun PreviewScreen(
     // drives the pager's userScrollEnabled below (HTML pages lock swipe so
     // scrolling inside the WebView can never switch files; the header
     // Previous/Next step above is programmatic and keeps working).
+    // vc228: PDF pages lock the same way, so a selection-handle drag can
+    // never slide the view to the neighbouring file (see
+    // pagerUserScrollEnabled).
     val settledContent by viewModel.contentFor(currentFile)
         .collectAsStateWithLifecycle()
     var previewFolderName by remember { mutableStateOf("Files") }
@@ -492,6 +495,7 @@ fun PreviewScreen(
                 // vc188 Note 14: false only while the settled page is HTML
                 // (see pagerUserScrollEnabled); every other page — and any
                 // page still loading — swipes exactly as before.
+                // vc228: false also while the settled page is a PDF.
                 userScrollEnabled = pagerUserScrollEnabled(settledContent),
                 modifier = Modifier
                     .fillMaxSize()
@@ -1802,6 +1806,8 @@ internal fun ArchiveEntryPreviewOverlay(
             // locks user swipe (its WebView scrolls itself); the overlay's
             // header steppers and the resync scroll-back below are
             // programmatic and are not gated by this flag.
+            // vc228: a PDF entry locks the same way (same PdfPreview,
+            // same selection) — see archivePagerUserScrollEnabled.
             userScrollEnabled = archivePagerUserScrollEnabled(preview),
             modifier = Modifier.fillMaxSize()
         ) { page ->

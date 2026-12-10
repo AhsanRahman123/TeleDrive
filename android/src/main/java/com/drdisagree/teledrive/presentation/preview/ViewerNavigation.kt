@@ -152,6 +152,15 @@ fun viewerHasNextFile(currentPage: Int, pageCount: Int): Boolean =
  * gated by `userScrollEnabled`) switch files, and the WebView's own touch
  * path (checkbox taps, in-page anchors, its own scroll) is untouched.
  *
+ * vc228 — a settled PDF page locks the same way, on Pranto's order after
+ * his vc227 phone recording: the vc227 selection itself worked, but a
+ * sideways handle drag's horizontal drift leaked to the pager and slid
+ * the view toward the neighbouring file mid-selection. PDF now behaves
+ * exactly like HTML here — the file stays on screen until the ‹ › side
+ * arrows (the same programmatic step) switch it. The PDF page's own
+ * pan/pinch-zoom and the vc227 selection layer live inside the page and
+ * are untouched by this flag.
+ *
  * The input is the settled page's own [PreviewContent] — the exact value
  * `PreviewViewModel.contentFor` resolved for `pagerState.currentPage` and
  * the same value the pager's page composable branches on — never a
@@ -160,7 +169,7 @@ fun viewerHasNextFile(currentPage: Int, pageCount: Int): Boolean =
  * so no page can be trapped by a type that has not resolved yet.
  */
 fun pagerUserScrollEnabled(content: PreviewContent): Boolean =
-    content !is PreviewContent.Html
+    content !is PreviewContent.Html && content !is PreviewContent.Pdf
 
 /**
  * vc188 Note 14 — the in-zip pager's twin of [pagerUserScrollEnabled]:
@@ -168,9 +177,14 @@ fun pagerUserScrollEnabled(content: PreviewContent): Boolean =
  * on the same [ArchiveEntryPreview.Text.isHtml] flag the overlay's own
  * page `when` branches on to choose the WebView. Every other entry type
  * (including plain/markdown text) keeps swiping enabled.
+ *
+ * vc228 — an in-zip PDF entry locks the same way as its Files-route twin
+ * above: it renders the same PdfPreview with the same vc227 selection,
+ * so the same handle-drag drift would switch entries mid-selection.
  */
 fun archivePagerUserScrollEnabled(preview: ArchiveEntryPreview): Boolean =
-    !(preview is ArchiveEntryPreview.Text && preview.isHtml)
+    !(preview is ArchiveEntryPreview.Text && preview.isHtml) &&
+        preview !is ArchiveEntryPreview.Pdf
 
 /**
  * vc212 — whether the archive overlay composes the settled entry
