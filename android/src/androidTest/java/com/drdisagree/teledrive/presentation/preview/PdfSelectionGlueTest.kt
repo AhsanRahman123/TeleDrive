@@ -507,25 +507,30 @@ class PdfSelectionGlueTest {
             s100.tint.width in 75f..220f
         )
 
-        // ---------- pinch to ~1.8x about the word, pointers HELD
+        // ---------- pinch to ~1.6x, pointers HELD. Fingers start
+        // well clear of both handles (a first down inside the grab
+        // slop makes the gesture selection-owned and the injected
+        // pinch never becomes a transform — run 48536466998:
+        // anchors byte-identical after the held pinch), and the
+        // whole pinch is one injection block, the geometry suite's
+        // proven pinch-with-selection-live shape.
         val centre = Offset(
             s100.anchors.mid.x,
-            s100.anchors.mid.y - 0.12f * s100.anchors.span
+            s100.anchors.mid.y + 220f
         )
         rootNode().performTouchInput {
-            down(0, centre - Offset(50f, 0f))
-            down(1, centre + Offset(50f, 0f))
+            down(0, centre - Offset(150f, 0f))
+            down(1, centre + Offset(150f, 0f))
             advanceEventTime(60)
-        }
-        for (i in 1..5) {
-            rootNode().performTouchInput {
-                moveBy(0, Offset(-8f, 0f))
-                moveBy(1, Offset(8f, 0f))
-                advanceEventTime(40)
+            for (i in 1..6) {
+                moveBy(0, Offset(-16f, 0f))
+                moveBy(1, Offset(16f, 0f))
+                advanceEventTime(50)
             }
-            composeRule.waitForIdle()
-            Thread.sleep(150)
         }
+        composeRule.waitForIdle()
+        Thread.sleep(400)
+        composeRule.waitForIdle()
         // Pointers still down: this is the defect's moment.
         screenshot("pdf-glue-zoom-held.png")
         val sZoomHeld = measure("glue-zoom-held")
@@ -561,15 +566,14 @@ class PdfSelectionGlueTest {
         rootNode().performTouchInput {
             down(panFrom)
             advanceEventTime(40)
-        }
-        for (i in 1..6) {
-            rootNode().performTouchInput {
+            for (i in 1..6) {
                 moveBy(Offset(-25f, -100f / 6f))
-                advanceEventTime(40)
+                advanceEventTime(50)
             }
-            composeRule.waitForIdle()
-            Thread.sleep(120)
         }
+        composeRule.waitForIdle()
+        Thread.sleep(400)
+        composeRule.waitForIdle()
         screenshot("pdf-glue-pan-held.png")
         val sPanHeld = measure("glue-pan-held")
         val anchorDelta = sPanHeld.anchors.mid - sZoomSettled.anchors.mid
