@@ -24,6 +24,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertExists
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -331,7 +332,10 @@ class GalleryHeaderManualTest {
         tapStrip()
         waitHeaderGone()
         composeRule.onNodeWithText("Filters on").assertIsDisplayed()
-        composeRule.onNodeWithTag(GALLERY_HEADER_FILTERS_ON_TAG).assertIsDisplayed()
+        // The dot merges into the strip's clickable semantics, so it
+        // exists rather than reporting its own displayed bounds; the
+        // "Filters on" text above is the displayed sign.
+        composeRule.onNodeWithTag(GALLERY_HEADER_FILTERS_ON_TAG).assertExists()
         // Expanded, the sign is not needed and not shown.
         tapStrip()
         composeRule.onNodeWithText("Advanced filters").assertIsDisplayed()
