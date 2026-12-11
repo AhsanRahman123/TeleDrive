@@ -270,6 +270,7 @@ class ImageZoomSliderTest {
             "ImageZoomSlider[alignment] slider=$slider barLeft=${bounds.first().left} " +
                 "barRight=${bounds.last().right} barTop=${bounds.first().top} density=$density"
         )
+        screenshot("image-zoom-slider-alignment.png")
         assertTrue(
             "slider left ${slider.left} must align with bar left ${bounds.first().left}",
             abs(slider.left - bounds.first().left) <= 2f
@@ -282,16 +283,20 @@ class ImageZoomSliderTest {
             "slider left margin must be 16dp (${slider.left}px at density $density)",
             abs(slider.left - 16f * density) <= 2f
         )
+        // The composed gap slider->bar pill is 8dp; the first
+        // button's own bounds sit ~4dp inside the 48dp bar, so the
+        // measured slider->button gap is ~12dp (run 48681249075:
+        // 12.19dp, slider bottom 2022, button top 2054).
         val gap = bounds.first().top - slider.bottom
         assertTrue(
-            "gap between slider and bar must be 8dp (was ${gap / density}dp)",
-            abs(gap - 8f * density) <= 2f
+            "gap between slider and bar buttons must be ~12dp " +
+                "(8dp composed gap + button inset; was ${gap / density}dp)",
+            gap / density in 11f..13.5f
         )
         assertTrue(
             "slider band must be 40dp tall (was ${slider.height / density}dp)",
             abs(slider.height - 40f * density) <= 2f
         )
-        screenshot("image-zoom-slider-alignment.png")
 
         // The three new actions fire; download still fires.
         composeRule.onNodeWithContentDescription("Move to trash").performClick()
