@@ -118,8 +118,6 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -127,9 +125,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -230,7 +225,6 @@ import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
 import com.drdisagree.teledrive.presentation.theme.space
-import com.drdisagree.teledrive.presentation.common.imeTargetBottomInset
 import com.drdisagree.teledrive.presentation.common.rememberPosition
 
 @Composable
@@ -320,9 +314,7 @@ private fun AlbumGrid(
     onStartRange: () -> Unit,
     onRange: (IntRange, Boolean) -> Unit,
     onEndRange: () -> Unit,
-    shortcuts: CollectionShortcuts,
-    headerAutoHide: GalleryHeaderAutoHideState,
-    headerScrollConnection: NestedScrollConnection
+    shortcuts: CollectionShortcuts
 ) {
     if (albums.isEmpty()) {
         EmptyState(
@@ -354,14 +346,7 @@ private fun AlbumGrid(
             onEnd = onEndRange
         )
         val keyboard = rememberKeyboardCollection(listState)
-        val albumsAtTop by remember(listState) {
-            derivedStateOf {
-                listState.firstVisibleItemIndex == 0 &&
-                    listState.firstVisibleItemScrollOffset == 0
-            }
-        }
-        GalleryHeaderShowAtTopEffect(atTop = albumsAtTop, state = headerAutoHide)
-        Box(modifier = Modifier.fillMaxSize().nestedScroll(headerScrollConnection)) {
+        Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
             state = listState,
             modifier = Modifier
@@ -422,14 +407,7 @@ private fun AlbumGrid(
             onEnd = onEndRange
         )
         val keyboard = rememberKeyboardCollection(gridState, columns)
-        val albumsAtTop by remember(gridState) {
-            derivedStateOf {
-                gridState.firstVisibleItemIndex == 0 &&
-                    gridState.firstVisibleItemScrollOffset == 0
-            }
-        }
-        GalleryHeaderShowAtTopEffect(atTop = albumsAtTop, state = headerAutoHide)
-        Box(modifier = Modifier.fillMaxSize().nestedScroll(headerScrollConnection)) {
+        Box(modifier = Modifier.fillMaxSize()) {
             LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Fixed(columns),
@@ -529,19 +507,29 @@ fun GalleryScreen(
     var showSortMenu by remember { mutableStateOf(false) }
     var confirmDeleteLocal by remember { mutableStateOf(false) }
     var advancedFiltersExpanded by remember { mutableStateOf(false) }
-    // vc232: Gallery header auto-hide (exam-HTML rule). Scrolling down
-    // through the results slides the tabs/search/chips/advanced-filters
-    // stack away; scrolling up or reaching the top brings it back. While
-    // he is typing in the header (focus inside it and, on Android, the
-    // keyboard up) scrolling must not hide it out from under him; on
-    // desktop focus alone blocks, as there is no software keyboard.
-    val headerAutoHide = rememberGalleryHeaderAutoHideState()
-    val headerScrollConnection = rememberGalleryHeaderScrollConnection(headerAutoHide)
-    var headerHasFocus by remember { mutableStateOf(false) }
-    val imeBottomInset = imeTargetBottomInset()
-    SideEffect {
-        headerAutoHide.interactionBlocked =
-            headerHasFocus && (imeBottomInset > 0 || !androidLayout)
+    // vc233: Gallery header manual collapse. The vc232 scroll-driven
+    // auto-hide is gone — scrolling the grid has no say over the header.
+    // He taps the labelled strip under the tabs/search/chips/advanced-
+    // filters stack to put the whole stack away, taps it again to bring
+    // it back exactly as left. The choice is persisted (see
+    // GalleryViewModel.galleryHeaderCollapsed), so it holds across
+    // leaving and returning to Gallery; null while it loads.
+    val persistedHeaderCollapsed by viewModel.galleryHeaderCollapsed
+        .collectAsStateWithLifecycle()
+    // The tap answers instantly from local state; persistence writes
+    // behind it. The stored choice is applied once, when it loads.
+    var headerChoiceLoaded by remember { mutableStateOf(false) }
+    val headerState = remember {
+        GalleryHeaderManualState(
+            onCollapsedChange = viewModel::setGalleryHeaderCollapsed
+        )
+    }
+    LaunchedEffect(persistedHeaderCollapsed) {
+        val stored = persistedHeaderCollapsed ?: return@LaunchedEffect
+        if (!headerChoiceLoaded) {
+            headerChoiceLoaded = true
+            headerState.setCollapsed(stored)
+        }
     }
 
     val albumShortcuts = CollectionShortcuts(
@@ -758,30 +746,6 @@ fun GalleryScreen(
         }
     }
     val lifted by rememberToolbarLift(scrolled)
-    val mediaAtTop by remember(mediaListState, mediaGridState, state.viewMode, state.tab) {
-        derivedStateOf {
-            when {
-                state.tab == GalleryTab.ALBUMS && !state.isAlbumView -> false
-                state.viewMode == ViewMode.LIST ->
-                    mediaListState.firstVisibleItemIndex == 0 &&
-                        mediaListState.firstVisibleItemScrollOffset == 0
-                else ->
-                    mediaGridState.firstVisibleItemIndex == 0 &&
-                        mediaGridState.firstVisibleItemScrollOffset == 0
-            }
-        }
-    }
-    GalleryHeaderShowAtTopEffect(atTop = mediaAtTop, state = headerAutoHide)
-    // Nothing scrollable on screen (empty or still loading) must never
-    // leave the header stuck hidden with no way to bring it back.
-    val headerContentMissing = if (state.tab == GalleryTab.ALBUMS && !state.isAlbumView) {
-        !state.albumsLoaded || state.albums.isEmpty()
-    } else {
-        media.isInitialLoad || !state.loaded || media.itemCount == 0
-    }
-    LaunchedEffect(headerContentMissing) {
-        if (headerContentMissing) headerAutoHide.show()
-    }
 
     Scaffold(
         snackbarHost = {
@@ -1194,20 +1158,30 @@ fun GalleryScreen(
                 .fillMaxSize()
                 .padding(top = padding.calculateTopPadding())
         ) {
-            // vc232 auto-hide header: the tab selector, search field, filter
-            // chips and Advanced filters panel slide away as one stack when
-            // scrolling down through the results, slide back on scroll up,
-            // and are fully shown at the top. The stack stays composed
-            // while hidden, so filter choices and the panel's expanded
-            // state are exactly as he left them when it returns.
-            GalleryAutoHideHeader(
-                visible = headerAutoHide.visible,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .onFocusChanged { focusState ->
-                        headerHasFocus = focusState.hasFocus
-                        if (focusState.hasFocus) headerAutoHide.show()
-                    }
+            // vc233 manual header: the tab selector, search field, filter
+            // chips and Advanced filters panel slide away as one stack
+            // only when he taps "Hide filters and search" on the strip
+            // under them, and slide back only when he taps the strip
+            // again. Scrolling never moves it. The stack stays composed
+            // while collapsed, so filter choices, search text and the
+            // panel's expanded state are exactly as he left them when it
+            // returns. While collapsed, the strip shows "Filters on" if a
+            // search/filter is narrowing the results (on Albums, the
+            // album search text is the only header input that narrows).
+            GalleryCollapsibleHeader(
+                collapsed = if (headerChoiceLoaded) headerState.collapsed else null,
+                onToggle = {
+                    headerChoiceLoaded = true
+                    headerState.toggle()
+                },
+                hasActiveFilters = if (state.tab == GalleryTab.ALBUMS &&
+                    !state.isAlbumView
+                ) {
+                    state.filters.searchQuery.isNotBlank()
+                } else {
+                    state.hasActiveFilters
+                },
+                modifier = Modifier.fillMaxWidth()
             ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                     if (!state.isAlbumView) {
@@ -1447,9 +1421,7 @@ fun GalleryScreen(
                         )
                     },
                     onEndRange = viewModel::endAlbumRangeSelection,
-                    shortcuts = albumShortcuts,
-                    headerAutoHide = headerAutoHide,
-                    headerScrollConnection = headerScrollConnection
+                    shortcuts = albumShortcuts
                     )
                 }
                 return@Column
@@ -1510,7 +1482,6 @@ fun GalleryScreen(
                 onRefresh = viewModel::refresh,
                 modifier = Modifier
                     .fillMaxSize()
-                    .nestedScroll(headerScrollConnection)
                     .collectionCommandShortcuts(
                         focusRequester = mediaCommandFocusRequester,
                         onSelectAll = { viewModel.selectAll(); true },

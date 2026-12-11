@@ -36,6 +36,11 @@ data class UserPreferences(
     val galleryViewMode: ViewMode = ViewMode.GRID,
     val galleryGridSize: Int = 3,
     val albumGridSize: Int = 3,
+    /** vc233: the Gallery header stack (tabs/search/chips/advanced filters)
+     * is put away by his tap on the strip under it and stays away — across
+     * leaving/returning to Gallery and app restarts — until he taps the
+     * strip again. Scrolling never changes it. Default: header shown. */
+    val galleryHeaderCollapsed: Boolean = false,
     val layoutDensity: LayoutDensity = LayoutDensity.COMFORTABLE,
     val showHiddenFiles: Boolean = true,
     val showArchivedFiles: Boolean = true,

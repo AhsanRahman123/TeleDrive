@@ -349,6 +349,27 @@ class GalleryViewModel(
         .distinctUntilChanged()
     private val filters = MutableStateFlow(GalleryFilters())
 
+    /**
+     * vc233: whether he has put the Gallery header stack away with the
+     * strip under it. Persisted like the gallery sort/view mode, so the
+     * choice holds across leaving and returning to Gallery (bottom-bar
+     * navigation pops the Gallery entry, so in-memory state would not)
+     * and across app restarts. Null until the stored value loads — the
+     * screen applies that first value without animating. Only
+     * [setGalleryHeaderCollapsed] (the strip tap) ever changes it;
+     * scrolling, tab switches and content state have no say.
+     */
+    val galleryHeaderCollapsed: StateFlow<Boolean?> = settingsRepository.preferences
+        .map { it.galleryHeaderCollapsed }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun setGalleryHeaderCollapsed(collapsed: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(galleryHeaderCollapsed = collapsed) }
+        }
+    }
+
     // Pinch zoom is a temporary, in-session adjustment only. The persisted Settings values
     // (galleryGridSize / albumGridSize) stay the single source of truth for the column counts:
     // a pinch records an override here instead of rewriting the setting, and any later

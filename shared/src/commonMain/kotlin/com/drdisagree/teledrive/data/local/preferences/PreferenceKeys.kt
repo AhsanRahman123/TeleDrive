@@ -45,6 +45,7 @@ object PreferenceKeys {
     val GALLERY_VIEW_MODE = stringPreferencesKey("gallery_view_mode")
     val GALLERY_GRID_SIZE = intPreferencesKey("gallery_grid_size")
     val ALBUM_GRID_SIZE = intPreferencesKey("album_grid_size")
+    val GALLERY_HEADER_COLLAPSED = booleanPreferencesKey("gallery_header_collapsed")
     val LAYOUT_DENSITY = stringPreferencesKey("layout_density")
     val SHOW_HIDDEN_FILES = booleanPreferencesKey("show_hidden_files")
     val SHOW_ARCHIVED_FILES = booleanPreferencesKey("show_archived_files")

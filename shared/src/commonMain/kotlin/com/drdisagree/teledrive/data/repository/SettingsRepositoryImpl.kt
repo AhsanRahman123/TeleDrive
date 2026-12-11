@@ -121,6 +121,8 @@ class SettingsRepositoryImpl(
                 ?: defaults.galleryGridSize,
             gridSize = this[PreferenceKeys.GRID_SIZE] ?: defaults.gridSize,
             albumGridSize = this[PreferenceKeys.ALBUM_GRID_SIZE] ?: defaults.albumGridSize,
+            galleryHeaderCollapsed = this[PreferenceKeys.GALLERY_HEADER_COLLAPSED]
+                ?: defaults.galleryHeaderCollapsed,
             layoutDensity = enumOrDefault(
                 this[PreferenceKeys.LAYOUT_DENSITY],
                 defaults.layoutDensity
@@ -285,6 +287,7 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.GALLERY_GRID_SIZE] = prefs.galleryGridSize
         this[PreferenceKeys.GRID_SIZE] = prefs.gridSize
         this[PreferenceKeys.ALBUM_GRID_SIZE] = prefs.albumGridSize
+        this[PreferenceKeys.GALLERY_HEADER_COLLAPSED] = prefs.galleryHeaderCollapsed
         this[PreferenceKeys.LAYOUT_DENSITY] = prefs.layoutDensity.name
         this[PreferenceKeys.SHOW_HIDDEN_FILES] = prefs.showHiddenFiles
         this[PreferenceKeys.SHOW_ARCHIVED_FILES] = prefs.showArchivedFiles
