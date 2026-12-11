@@ -118,6 +118,8 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -125,6 +127,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -225,6 +230,7 @@ import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
 import com.drdisagree.teledrive.presentation.theme.space
+import com.drdisagree.teledrive.presentation.common.imeTargetBottomInset
 import com.drdisagree.teledrive.presentation.common.rememberPosition
 
 @Composable
@@ -314,7 +320,9 @@ private fun AlbumGrid(
     onStartRange: () -> Unit,
     onRange: (IntRange, Boolean) -> Unit,
     onEndRange: () -> Unit,
-    shortcuts: CollectionShortcuts
+    shortcuts: CollectionShortcuts,
+    headerAutoHide: GalleryHeaderAutoHideState,
+    headerScrollConnection: NestedScrollConnection
 ) {
     if (albums.isEmpty()) {
         EmptyState(
@@ -346,7 +354,14 @@ private fun AlbumGrid(
             onEnd = onEndRange
         )
         val keyboard = rememberKeyboardCollection(listState)
-        Box(modifier = Modifier.fillMaxSize()) {
+        val albumsAtTop by remember(listState) {
+            derivedStateOf {
+                listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset == 0
+            }
+        }
+        GalleryHeaderShowAtTopEffect(atTop = albumsAtTop, state = headerAutoHide)
+        Box(modifier = Modifier.fillMaxSize().nestedScroll(headerScrollConnection)) {
             LazyColumn(
             state = listState,
             modifier = Modifier
@@ -407,7 +422,14 @@ private fun AlbumGrid(
             onEnd = onEndRange
         )
         val keyboard = rememberKeyboardCollection(gridState, columns)
-        Box(modifier = Modifier.fillMaxSize()) {
+        val albumsAtTop by remember(gridState) {
+            derivedStateOf {
+                gridState.firstVisibleItemIndex == 0 &&
+                    gridState.firstVisibleItemScrollOffset == 0
+            }
+        }
+        GalleryHeaderShowAtTopEffect(atTop = albumsAtTop, state = headerAutoHide)
+        Box(modifier = Modifier.fillMaxSize().nestedScroll(headerScrollConnection)) {
             LazyVerticalGrid(
             state = gridState,
             columns = GridCells.Fixed(columns),
@@ -507,6 +529,20 @@ fun GalleryScreen(
     var showSortMenu by remember { mutableStateOf(false) }
     var confirmDeleteLocal by remember { mutableStateOf(false) }
     var advancedFiltersExpanded by remember { mutableStateOf(false) }
+    // vc232: Gallery header auto-hide (exam-HTML rule). Scrolling down
+    // through the results slides the tabs/search/chips/advanced-filters
+    // stack away; scrolling up or reaching the top brings it back. While
+    // he is typing in the header (focus inside it and, on Android, the
+    // keyboard up) scrolling must not hide it out from under him; on
+    // desktop focus alone blocks, as there is no software keyboard.
+    val headerAutoHide = rememberGalleryHeaderAutoHideState()
+    val headerScrollConnection = rememberGalleryHeaderScrollConnection(headerAutoHide)
+    var headerHasFocus by remember { mutableStateOf(false) }
+    val imeBottomInset = imeTargetBottomInset()
+    SideEffect {
+        headerAutoHide.interactionBlocked =
+            headerHasFocus && (imeBottomInset > 0 || !androidLayout)
+    }
 
     val albumShortcuts = CollectionShortcuts(
         onToggleSelect = { index ->
@@ -722,6 +758,30 @@ fun GalleryScreen(
         }
     }
     val lifted by rememberToolbarLift(scrolled)
+    val mediaAtTop by remember(mediaListState, mediaGridState, state.viewMode, state.tab) {
+        derivedStateOf {
+            when {
+                state.tab == GalleryTab.ALBUMS && !state.isAlbumView -> false
+                state.viewMode == ViewMode.LIST ->
+                    mediaListState.firstVisibleItemIndex == 0 &&
+                        mediaListState.firstVisibleItemScrollOffset == 0
+                else ->
+                    mediaGridState.firstVisibleItemIndex == 0 &&
+                        mediaGridState.firstVisibleItemScrollOffset == 0
+            }
+        }
+    }
+    GalleryHeaderShowAtTopEffect(atTop = mediaAtTop, state = headerAutoHide)
+    // Nothing scrollable on screen (empty or still loading) must never
+    // leave the header stuck hidden with no way to bring it back.
+    val headerContentMissing = if (state.tab == GalleryTab.ALBUMS && !state.isAlbumView) {
+        !state.albumsLoaded || state.albums.isEmpty()
+    } else {
+        media.isInitialLoad || !state.loaded || media.itemCount == 0
+    }
+    LaunchedEffect(headerContentMissing) {
+        if (headerContentMissing) headerAutoHide.show()
+    }
 
     Scaffold(
         snackbarHost = {
@@ -1134,10 +1194,21 @@ fun GalleryScreen(
                 .fillMaxSize()
                 .padding(top = padding.calculateTopPadding())
         ) {
-            // Pinned header: the tab selector, search field and filter chips
-            // stay fixed while only the media grid / albums list below them
-            // scrolls. This block used to hide itself on scroll down and fade
-            // back on scroll up, which made the controls vanish mid-browse.
+            // vc232 auto-hide header: the tab selector, search field, filter
+            // chips and Advanced filters panel slide away as one stack when
+            // scrolling down through the results, slide back on scroll up,
+            // and are fully shown at the top. The stack stays composed
+            // while hidden, so filter choices and the panel's expanded
+            // state are exactly as he left them when it returns.
+            GalleryAutoHideHeader(
+                visible = headerAutoHide.visible,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { focusState ->
+                        headerHasFocus = focusState.hasFocus
+                        if (focusState.hasFocus) headerAutoHide.show()
+                    }
+            ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                     if (!state.isAlbumView) {
                         GalleryTabSelector(
@@ -1327,6 +1398,7 @@ fun GalleryScreen(
                 }
             }
             }
+            }
 
             if (state.tab == GalleryTab.ALBUMS && !state.isAlbumView) {
                 // vc191 Note 6: the Albums tab gates on its own load
@@ -1375,7 +1447,9 @@ fun GalleryScreen(
                         )
                     },
                     onEndRange = viewModel::endAlbumRangeSelection,
-                    shortcuts = albumShortcuts
+                    shortcuts = albumShortcuts,
+                    headerAutoHide = headerAutoHide,
+                    headerScrollConnection = headerScrollConnection
                     )
                 }
                 return@Column
@@ -1436,6 +1510,7 @@ fun GalleryScreen(
                 onRefresh = viewModel::refresh,
                 modifier = Modifier
                     .fillMaxSize()
+                    .nestedScroll(headerScrollConnection)
                     .collectionCommandShortcuts(
                         focusRequester = mediaCommandFocusRequester,
                         onSelectAll = { viewModel.selectAll(); true },
