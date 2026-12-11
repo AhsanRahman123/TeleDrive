@@ -11,7 +11,6 @@ import android.net.Uri
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Toast
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -29,6 +28,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
 import com.drdisagree.teledrive.core.files.HtmlInteropPolicy
+import com.drdisagree.teledrive.presentation.common.LocalShowSnackbarMessage
 import com.drdisagree.teledrive.core.files.HtmlLoadedDocumentTracker
 import com.drdisagree.teledrive.core.files.HtmlLinkDecision
 import com.drdisagree.teledrive.core.files.HtmlLinkRouting
@@ -232,6 +233,10 @@ fun HtmlPreview(
     // Column.placeHelper under MeasuredPage.place). A plain holder
     // cannot invalidate anything, in either direction.
     val loadedDocument = remember { HtmlLoadedDocumentTracker() }
+    // vc231: the link-copy confirmation shows on the host screen's
+    // swipe-dismissable snackbar, not a Toast. Captured updated-state
+    // because the WebView long-click callback outlives recompositions.
+    val showSnackbarMessage = rememberUpdatedState(LocalShowSnackbarMessage.current)
     // SF-3: set when the WebView's renderer dies. The view must NOT be
     // destroyed inside the callback — it is still in composition and a later
     // update could load into the destroyed view. Instead the flag removes
@@ -369,8 +374,8 @@ fun HtmlPreview(
                                 // copying it here gives a working Copy
                                 // for links on builds that never raise
                                 // the ActionMode for the programmatic
-                                // selection above. The toast is the
-                                // visible confirmation the toolbar
+                                // selection above. The message card is
+                                // the visible confirmation the toolbar
                                 // would have provided.
                                 if (HtmlSelectionPolicy.ANCHOR_LONG_PRESS_COPIES_LINK_URL) {
                                     val linkUrl = hit.extra?.trim().orEmpty()
@@ -381,11 +386,7 @@ fun HtmlPreview(
                                         clipboard?.setPrimaryClip(
                                             ClipData.newPlainText("link", linkUrl)
                                         )
-                                        Toast.makeText(
-                                            context,
-                                            "Link copied",
-                                            Toast.LENGTH_SHORT
-                                        ).show()
+                                        showSnackbarMessage.value?.invoke("Link copied")
                                     }
                                 }
                                 true

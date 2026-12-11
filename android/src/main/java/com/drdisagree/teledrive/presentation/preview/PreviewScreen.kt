@@ -85,12 +85,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -133,7 +134,6 @@ import androidx.core.net.toUri
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import android.widget.Toast
 import androidx.media3.common.util.UnstableApi
 import com.drdisagree.teledrive.core.files.MimeTypes
 import com.drdisagree.teledrive.core.telegram.telegramMessageLink
@@ -150,6 +150,8 @@ import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.ThumbnailSize
 import com.drdisagree.teledrive.presentation.common.CollectSnackbarMessages
+import com.drdisagree.teledrive.presentation.common.LocalShowSnackbarMessage
+import com.drdisagree.teledrive.presentation.components.SwipeDismissSnackbarHost
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.common.LinkedText
 import com.drdisagree.teledrive.presentation.common.MarkdownText
@@ -349,6 +351,23 @@ fun PreviewScreen(
     }
 
     CollectSnackbarMessages(viewModel.messages, snackbarHostState)
+    // vc231: plain one-off messages from deep children (HTML link copy,
+    // archive thumbnail generation, copy-link, "Open with…" failure)
+    // show on this screen's swipe-dismissable snackbar instead of an
+    // android.widget.Toast, which could never be swiped away. Same
+    // words, standard short duration, newest replaces whatever is up.
+    val messageScope = rememberCoroutineScope()
+    val showSnackbarMessage: (String) -> Unit = remember(snackbarHostState, messageScope) {
+        { message ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            messageScope.launch {
+                snackbarHostState.showSnackbar(
+                    message = message,
+                    duration = SnackbarDuration.Short
+                )
+            }
+        }
+    }
     LaunchedEffect(Unit) {
         viewModel.deleteConsentRequests.collect { request ->
             deleteConsentLauncher.launch(IntentSenderRequest.Builder(request).build())
@@ -482,12 +501,13 @@ fun PreviewScreen(
             // without this padding the snackbar sits under the system navigation bar and
             // its lower half (and its action) is cut off. Respect the navigation-bar inset
             // so the whole message is visible.
-            SnackbarHost(
+            SwipeDismissSnackbarHost(
                 snackbarHostState,
                 modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
             )
         }
     ) { _ ->
+        CompositionLocalProvider(LocalShowSnackbarMessage provides showSnackbarMessage) {
         Box(modifier = Modifier.fillMaxSize()) {
             HorizontalPager(
                 state = pagerState,
@@ -801,6 +821,7 @@ fun PreviewScreen(
                 )
             }
         }
+        }
     }
 
     renameTarget?.let { file ->
@@ -914,7 +935,9 @@ internal fun PreviewPagerTopBar(
     // vc224 item 5: Copy link plumbing — the link exists only when the
     // current file's stored refs convert to a valid t.me/c link.
     val clipboardManager = LocalClipboardManager.current
-    val context = LocalContext.current
+    // vc231: the copy confirmation shows on the host screen's
+    // swipe-dismissable snackbar, not a Toast.
+    val showSnackbarMessage = LocalShowSnackbarMessage.current
     val linkCopiedMessage = stringResource(Res.string.common_link_copied)
     val currentTelegramLink = telegramMessageLink(currentFile.chatId, currentFile.messageId)
     TopAppBar(
@@ -1032,11 +1055,7 @@ internal fun PreviewPagerTopBar(
                             onClick = {
                                 showOverflow = false
                                 clipboardManager.setText(AnnotatedString(currentTelegramLink))
-                                Toast.makeText(
-                                    context,
-                                    linkCopiedMessage,
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                showSnackbarMessage?.invoke(linkCopiedMessage)
                             }
                         )
                     }
@@ -1615,6 +1634,7 @@ private fun PreviewPage(
             val context = LocalContext.current
             val openWithTitle = stringResource(Res.string.preview_open_with)
             val openFailedMessage = stringResource(Res.string.preview_open_with_failed)
+            val showSnackbarMessage = LocalShowSnackbarMessage.current
             EmptyState(
                 icon = Icons.Outlined.Description,
                 title = stringResource(Res.string.preview_no_preview),
@@ -1632,7 +1652,8 @@ private fun PreviewPage(
                             localPath = localPath,
                             mimeType = file.mimeType,
                             chooserTitle = openWithTitle,
-                            failureMessage = openFailedMessage
+                            failureMessage = openFailedMessage,
+                            onFailureMessage = { showSnackbarMessage?.invoke(it) }
                         )
                     })
                     !file.hasLocalCopy -> onDownload
@@ -2472,7 +2493,9 @@ private fun ArchiveList(
     LaunchedEffect(searchVisible) {
         if (searchVisible) searchFocusRequester.requestFocus()
     }
-    val archiveContext = LocalContext.current
+    // vc231: archive-list messages show on the host screen's
+    // swipe-dismissable snackbar, not a Toast.
+    val showSnackbarMessage = LocalShowSnackbarMessage.current
 
     val filtering = query.isNotBlank()
     // Filtering is purely local over the loaded listing; indices always refer to the
@@ -2595,15 +2618,13 @@ private fun ArchiveList(
             val queued = store.generateBatch(file, refs, ArchiveBatchMode.SELECTION)
             selectedEntries = emptySet()
             selectedFolders = emptySet()
-            Toast.makeText(
-                archiveContext,
+            showSnackbarMessage?.invoke(
                 if (queued > 0) {
                     "Generating $queued missing thumbnails…"
                 } else {
                     "No eligible missing thumbnails were found in the selection."
-                },
-                Toast.LENGTH_LONG
-            ).show()
+                }
+            )
         }
     }
     val requestSelectedGenerate: () -> Unit = {
@@ -2612,11 +2633,9 @@ private fun ArchiveList(
         ).map { it.entryIndex }.toSet()
         val refs = allThumbnailRefs.filter { it.entryIndex in indices }
         if (refs.isEmpty()) {
-            Toast.makeText(
-                archiveContext,
-                "No eligible thumbnails were found in the selection.",
-                Toast.LENGTH_LONG
-            ).show()
+            showSnackbarMessage?.invoke(
+                "No eligible thumbnails were found in the selection."
+            )
         } else {
             // The cost confirmation gate: any partial-class entry (over the
             // 500 MiB whole-entry cap) or a heavy total (>100 MiB of
@@ -2804,14 +2823,12 @@ private fun ArchiveList(
                                                 if (selectionMode) {
                                                     requestSelectedGenerate()
                                                 } else {
-                                                    Toast.makeText(
-                                                        archiveContext,
+                                                    showSnackbarMessage?.invoke(
                                                         "Select entries first — Generate " +
                                                             "thumbnails works on your " +
                                                             "selection, like in Files " +
-                                                            "and Gallery.",
-                                                        Toast.LENGTH_LONG
-                                                    ).show()
+                                                            "and Gallery."
+                                                    )
                                                 }
                                             }
                                         )
@@ -3637,7 +3654,10 @@ internal fun openFileWith(
     localPath: String,
     mimeType: String,
     chooserTitle: String,
-    failureMessage: String
+    failureMessage: String,
+    // vc231: the failure shows on the caller's swipe-dismissable
+    // snackbar, not a Toast.
+    onFailureMessage: (String) -> Unit
 ) {
     runCatching {
         val uri = when {
@@ -3659,7 +3679,7 @@ internal fun openFileWith(
         }
         context.startActivity(Intent.createChooser(intent, chooserTitle))
     }.onFailure {
-        Toast.makeText(context, failureMessage, Toast.LENGTH_LONG).show()
+        onFailureMessage(failureMessage)
     }
 }
 

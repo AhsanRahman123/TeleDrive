@@ -2,7 +2,6 @@ package com.drdisagree.teledrive.presentation.components
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -23,7 +22,7 @@ fun BottomBarSnackbarHost(
     val target = if (applyInset) LocalBottomBarInset.current else 0.dp
     val inset by animateDpAsState(targetValue = target, label = "snackbarInset")
 
-    SnackbarHost(
+    SwipeDismissSnackbarHost(
         hostState = hostState,
         modifier = Modifier
             .padding(bottom = inset)

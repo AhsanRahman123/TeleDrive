@@ -23,9 +23,12 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,7 +49,9 @@ import androidx.media3.common.util.UnstableApi
 import com.drdisagree.teledrive.core.files.MimeTypes
 import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
 import com.drdisagree.teledrive.presentation.theme.space
+import com.drdisagree.teledrive.presentation.common.LocalShowSnackbarMessage
 import com.drdisagree.teledrive.presentation.components.EmptyState
+import com.drdisagree.teledrive.presentation.components.SwipeDismissSnackbarHost
 import com.drdisagree.teledrive.presentation.components.ErrorState
 import com.drdisagree.teledrive.presentation.components.LoadingState
 import com.drdisagree.teledrive.presentation.transfers.MediaViewerPresence
@@ -100,6 +105,21 @@ fun LocalPreviewScreen(
     val localPrefs by settingsRepository.preferences
         .collectAsStateWithLifecycle(initialValue = UserPreferences())
     val localScope = rememberCoroutineScope()
+    // vc231: this route had no message surface at all — its "Link
+    // copied" / "Open with…" failure confirmations were Toasts. It now
+    // owns the same swipe-dismissable snackbar host as PreviewScreen.
+    val snackbarHostState = remember { SnackbarHostState() }
+    val showSnackbarMessage: (String) -> Unit = remember(snackbarHostState, localScope) {
+        { message ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            localScope.launch {
+                snackbarHostState.showSnackbar(
+                    message = message,
+                    duration = SnackbarDuration.Short
+                )
+            }
+        }
+    }
     val context = LocalContext.current
     val playerSession = remember {
         PlayerSession().apply {
@@ -149,6 +169,7 @@ fun LocalPreviewScreen(
         }
     }
 
+    CompositionLocalProvider(LocalShowSnackbarMessage provides showSnackbarMessage) {
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = if (immersive) {
@@ -379,6 +400,13 @@ fun LocalPreviewScreen(
                 }
             )
         }
+        SwipeDismissSnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+        )
+    }
     }
 }
 
@@ -391,6 +419,7 @@ private fun LocalUnsupported(
     val context = LocalContext.current
     val openWithTitle = stringResource(Res.string.preview_open_with)
     val openFailedMessage = stringResource(Res.string.preview_open_with_failed)
+    val showSnackbarMessage = LocalShowSnackbarMessage.current
     EmptyState(
         icon = Icons.Outlined.Description,
         title = stringResource(Res.string.preview_no_preview),
@@ -404,7 +433,8 @@ private fun LocalUnsupported(
                     localPath = localPath,
                     mimeType = MimeTypes.fromFileName(displayName),
                     chooserTitle = openWithTitle,
-                    failureMessage = openFailedMessage
+                    failureMessage = openFailedMessage,
+                    onFailureMessage = { showSnackbarMessage?.invoke(it) }
                 )
             }
         } else {

@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.common
 
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
@@ -32,6 +33,26 @@ import org.jetbrains.compose.resources.stringResource
 val LocalOpenTransfers = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /**
+ * vc231: provided by a screen that owns a snackbar host (the preview
+ * screens) so deep children — the HTML viewer's link-copy confirmation,
+ * the archive list, the "Open with…" failure — can show a plain message
+ * on that screen's swipe-dismissable snackbar instead of an
+ * android.widget.Toast, which can never be swiped away. Same words,
+ * same moment; only the surface changes. Null where no host exists.
+ */
+val LocalShowSnackbarMessage = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+/**
+ * vc231 duration policy, pinned explicitly instead of relying on the
+ * Material3 default: a plain message gets the platform's standard
+ * short duration and never overstays; only a message carrying an
+ * action the user may need (View / View queue) gets the longer
+ * action duration — and even that card can be swiped away.
+ */
+fun snackbarDurationFor(hasAction: Boolean): SnackbarDuration =
+    if (hasAction) SnackbarDuration.Long else SnackbarDuration.Short
+
+/**
  * Replaces whatever is on screen: a queue would leave the newest result waiting behind stale text.
  * Transfer-related messages automatically get a View action when the app navigation is available.
  * Other messages may still expose one contextual action through [actionLabel].
@@ -60,7 +81,8 @@ fun CollectSnackbarMessages(
                 val result = hostState.showSnackbar(
                     message = message.load(),
                     actionLabel = label,
-                    withDismissAction = label != null
+                    withDismissAction = label != null,
+                    duration = snackbarDurationFor(hasAction = label != null)
                 )
                 if (result == SnackbarResult.ActionPerformed) {
                     when {

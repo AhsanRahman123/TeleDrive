@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import com.drdisagree.teledrive.presentation.components.ErrorState
+import com.drdisagree.teledrive.presentation.components.swipeToDismissHorizontal
 import com.drdisagree.teledrive.presentation.components.LoadingState
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.preview_page_number
@@ -1927,6 +1928,7 @@ fun PdfPreview(
                 onNoTextLongPress = {
                     noTextNote = pageIndex to System.currentTimeMillis()
                 },
+                onNoTextNoteDismiss = { noTextNote = null },
                 onJumpToPage = { target ->
                     val lay = currentLayout.value
                     if (lay != null && target in lay.tops.indices) {
@@ -2075,6 +2077,8 @@ private fun PdfPage(
     tileState: PdfPageTileState<PdfTileBitmap>?,
     noTextNoteVisible: Boolean,
     onNoTextLongPress: () -> Unit,
+    // vc231: swipe-dismiss for the no-text pill (presentation only).
+    onNoTextNoteDismiss: () -> Unit = {},
     // vc227: the selection layer needs no wiring from PdfPage —
     // the viewer composes it from renderedPages (see
     // PdfPageSelectionOverlay).
@@ -2337,6 +2341,10 @@ private fun PdfPage(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 8.dp, start = 16.dp, end = 16.dp)
+                    // vc231: the pill can be swiped away like every
+                    // other message card; trigger, words and the
+                    // 2.5 s auto-dismiss are unchanged.
+                    .swipeToDismissHorizontal(onNoTextNoteDismiss)
             ) {
                 Text(
                     text = stringResource(
