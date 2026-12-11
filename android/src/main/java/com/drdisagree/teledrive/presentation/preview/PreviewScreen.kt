@@ -528,6 +528,18 @@ fun PreviewScreen(
                     onDoubleTapSeekSecondsChange = viewModel::setDoubleTapSeekSeconds,
                     dataSourceFactory = dataSourceFactory,
                     onDownload = { viewModel.download(file) },
+                    // vc230 amendment: exactly the overflow menu's
+                    // actions for this page's file — trash goes
+                    // through the same confirm dialog (deleteTarget)
+                    // and moveToTrash (neighbour shows next, viewer
+                    // closes if it was the last file, restorable
+                    // from Trash), info opens the same FileInfoSheet
+                    // via showInfo, favourite toggles via setFavorite.
+                    onMoveToTrash = { deleteTarget = file },
+                    onShowInfo = { viewModel.showInfo(file) },
+                    onToggleFavorite = {
+                        viewModel.setFavorite(file, !file.isFavorite)
+                    },
                     onPreviousFile = {
                         val target = when {
                             page > 0 -> page - 1
@@ -1190,6 +1202,12 @@ private fun PreviewPage(
     onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     dataSourceFactory: TelegramDataSourceFactory,
     onDownload: () -> Unit,
+    // vc230 amendment: the image bottom bar's trash / info /
+    // favourite actions — the host wires the same actions the
+    // overflow menu uses (see the PreviewPage call site).
+    onMoveToTrash: () -> Unit = {},
+    onShowInfo: () -> Unit = {},
+    onToggleFavorite: () -> Unit = {},
     onPreviousFile: () -> Unit,
     onNextFile: () -> Unit,
     hasPreviousFile: Boolean,
@@ -1336,7 +1354,11 @@ private fun PreviewPage(
                 onDownload
             } else {
                 null
-            }
+            },
+            onMoveToTrash = onMoveToTrash,
+            onShowInfo = onShowInfo,
+            isFavorite = file.isFavorite,
+            onToggleFavorite = onToggleFavorite
         )
 
         is PreviewContent.LocalMedia,
@@ -1829,7 +1851,13 @@ internal fun ArchiveEntryPreviewOverlay(
                         // here too (out of the overlay header below),
                         // keeping the header's !downloadBusy gating.
                         onDownload = onDownload,
-                        downloadEnabled = !downloadBusy
+                        downloadEnabled = !downloadBusy,
+                        // vc230 amendment: File info joins this bar
+                        // too — the same entry-info action the overlay
+                        // header carries. Trash/favourite have no
+                        // in-archive action (the ZIP is never
+                        // modified), so they are not invented here.
+                        onShowInfo = onInfo
                     )
 
                     is ArchiveEntryPreview.Audio -> {

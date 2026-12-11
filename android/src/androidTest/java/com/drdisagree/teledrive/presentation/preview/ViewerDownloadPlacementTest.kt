@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.util.concurrent.atomic.AtomicInteger
@@ -58,9 +59,11 @@ class ViewerDownloadPlacementTest {
         composeRule.waitForIdle()
         composeRule.onAllNodesWithContentDescription("Download")
             .assertCountEquals(1)
-        // The bar's pre-existing controls are untouched.
-        composeRule.onNodeWithContentDescription("Zoom in").assertExists()
-        composeRule.onNodeWithContentDescription("Zoom out").assertExists()
+        // vc230: the zoom buttons are gone, replaced by the zoom
+        // slider above the bar; the bar's other controls stay.
+        composeRule.onAllNodesWithContentDescription("Zoom in").assertCountEquals(0)
+        composeRule.onAllNodesWithContentDescription("Zoom out").assertCountEquals(0)
+        composeRule.onNodeWithTag(ZOOM_SLIDER_TAG).assertExists()
         composeRule.onNodeWithContentDescription("Rotate clockwise").assertExists()
         composeRule.onNodeWithContentDescription("Mirror horizontally").assertExists()
         composeRule.onNodeWithContentDescription("Download").performClick()
@@ -81,7 +84,7 @@ class ViewerDownloadPlacementTest {
         composeRule.waitForIdle()
         composeRule.onAllNodesWithContentDescription("Download")
             .assertCountEquals(0)
-        composeRule.onNodeWithContentDescription("Zoom in").assertExists()
+        composeRule.onNodeWithTag(ZOOM_SLIDER_TAG).assertExists()
     }
 
     @Test(timeout = 120_000)
