@@ -54,10 +54,10 @@ class GalleryHeaderManualStateTest {
             initialCollapsed = true,
             onCollapsedChange = { persisted += it }
         )
-        state.setCollapsed(true)
+        state.updateCollapsed(true)
         assertTrue(state.collapsed)
         assertTrue("no redundant persistence write", persisted.isEmpty())
-        state.setCollapsed(false)
+        state.updateCollapsed(false)
         assertFalse(state.collapsed)
         assertEquals(listOf(false), persisted)
     }

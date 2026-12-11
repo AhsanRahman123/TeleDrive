@@ -528,7 +528,7 @@ fun GalleryScreen(
         val stored = persistedHeaderCollapsed ?: return@LaunchedEffect
         if (!headerChoiceLoaded) {
             headerChoiceLoaded = true
-            headerState.setCollapsed(stored)
+            headerState.updateCollapsed(stored)
         }
     }
 

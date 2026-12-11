@@ -47,7 +47,7 @@ import kotlin.math.roundToInt
  * the labelled strip under it, and it stays away until he taps the strip
  * again. This state deliberately has no scroll input at all — scrolling
  * the grid either direction, reaching the top, or switching Gallery tabs
- * cannot move the header; only [toggle] / [setCollapsed] can.
+ * cannot move the header; only [toggle] / [updateCollapsed] can.
  *
  * The header stays composed at all times — only its reported height and
  * placement animate — so filter choices, the advanced panel's expanded
@@ -60,13 +60,13 @@ class GalleryHeaderManualState(
     var collapsed by mutableStateOf(initialCollapsed)
         private set
 
-    fun setCollapsed(value: Boolean) {
+    fun updateCollapsed(value: Boolean) {
         if (collapsed == value) return
         collapsed = value
         onCollapsedChange(value)
     }
 
-    fun toggle() = setCollapsed(!collapsed)
+    fun toggle() = updateCollapsed(!collapsed)
 }
 
 /**
