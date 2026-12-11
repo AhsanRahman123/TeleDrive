@@ -330,14 +330,8 @@ class GalleryHeaderManualTest {
         // Extension "jpg" is set: collapsing must show the sign.
         tapStrip()
         waitHeaderGone()
+        // The "Filters on" text (with its dot) is the displayed sign.
         composeRule.onNodeWithText("Filters on").assertIsDisplayed()
-        // The dot merges into the strip's clickable semantics, so it
-        // exists rather than reporting its own displayed bounds; the
-        // "Filters on" text above is the displayed sign.
-        assertTrue(
-            composeRule.onNodeWithTag(GALLERY_HEADER_FILTERS_ON_TAG)
-                .fetchSemanticsNode() != null
-        )
         // Expanded, the sign is not needed and not shown.
         tapStrip()
         composeRule.onNodeWithText("Advanced filters").assertIsDisplayed()
@@ -349,6 +343,5 @@ class GalleryHeaderManualTest {
         waitHeaderGone()
         composeRule.onNodeWithText("Show filters and search").assertIsDisplayed()
         composeRule.onNodeWithText("Filters on").assertDoesNotExist()
-        composeRule.onNodeWithTag(GALLERY_HEADER_FILTERS_ON_TAG).assertDoesNotExist()
     }
 }

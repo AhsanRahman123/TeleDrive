@@ -167,7 +167,6 @@ private fun GalleryHeaderControlStrip(
                     modifier = Modifier
                         .size(8.dp)
                         .background(MaterialTheme.colorScheme.primary, CircleShape)
-                        .testTag(GALLERY_HEADER_FILTERS_ON_TAG)
                 )
                 Text(
                     text = "Filters on",
@@ -197,7 +196,6 @@ private fun GalleryHeaderControlStrip(
 }
 
 const val GALLERY_HEADER_STRIP_TAG = "gallery-header-strip"
-const val GALLERY_HEADER_FILTERS_ON_TAG = "gallery-header-filters-on"
 
 private val HEADER_STRIP_HEIGHT = 40.dp
 private const val HEADER_SLIDE_DURATION_MS = 250
