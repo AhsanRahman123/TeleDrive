@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -430,7 +431,15 @@ private fun TransferBubble(
     val primary = accentColor(accent)
     val secondary = MaterialTheme.colorScheme.secondary
     val track = MaterialTheme.colorScheme.surfaceVariant
-    Surface(
+    // vc234: the outer Box owns offset/size/gestures and the circular Surface
+    // fills it; the queued-count badge below is a SIBLING of the Surface, not
+    // a child. Inside the Surface it was clipped by CircleShape (a Surface
+    // clips its content to its shape), so at the top-end corner only part of
+    // the badge arc and digit showed — field screenshot 2026-12-12, "99+"
+    // reduced to half a 9. As a sibling inside the same 64 dp bounds it is
+    // never circle-clipped and never leaves the window, even at the right
+    // edge (the layout clamp keeps the whole 64 dp box on screen).
+    Box(
         modifier = Modifier
             .offset {
                 IntOffset(
@@ -441,82 +450,94 @@ private fun TransferBubble(
             .size(TransferBubbleLayout.BUBBLE_SIZE_DP.dp)
             .bubbleGestures(
                 onDragStart, onDragDelta, onDragFinished, onDragCancelled, onClick
-            ),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shadowElevation = 6.dp
+            )
     ) {
-        Box(Modifier.fillMaxSize()) {
-            Canvas(Modifier.fillMaxSize().padding(5.dp)) {
-                val stroke = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
-                drawArc(
-                    color = track,
-                    startAngle = 0f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    style = stroke
-                )
-                drawArc(
-                    color = primary,
-                    startAngle = -90f,
-                    sweepAngle = 360f * summary.overallProgress.coerceIn(0f, 1f),
-                    useCenter = false,
-                    style = stroke
-                )
-            }
-            if (summary.hasUnfinishedWork) {
-                Column(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Row {
-                        Icon(
-                            Icons.Filled.ArrowUpward,
-                            contentDescription = null,
-                            modifier = Modifier.size(11.dp),
-                            tint = primary
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shadowElevation = 6.dp
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                Canvas(Modifier.fillMaxSize().padding(5.dp)) {
+                    val stroke = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
+                    drawArc(
+                        color = track,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        style = stroke
+                    )
+                    drawArc(
+                        color = primary,
+                        startAngle = -90f,
+                        sweepAngle = 360f * summary.overallProgress.coerceIn(0f, 1f),
+                        useCenter = false,
+                        style = stroke
+                    )
+                }
+                if (summary.hasUnfinishedWork) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Row {
+                            Icon(
+                                Icons.Filled.ArrowUpward,
+                                contentDescription = null,
+                                modifier = Modifier.size(11.dp),
+                                tint = primary
+                            )
+                            Icon(
+                                Icons.Filled.ArrowDownward,
+                                contentDescription = null,
+                                modifier = Modifier.size(11.dp),
+                                tint = secondary
+                            )
+                        }
+                        Text(
+                            text = Formatters.percent(summary.overallProgress),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
                         )
-                        Icon(
-                            Icons.Filled.ArrowDownward,
-                            contentDescription = null,
-                            modifier = Modifier.size(11.dp),
-                            tint = secondary
+                        Text(
+                            text = stringResource(Res.string.bubble_overall),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Text(
-                        text = Formatters.percent(summary.overallProgress),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = stringResource(Res.string.bubble_overall),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    Icon(
+                        Icons.Filled.Check,
+                        contentDescription = null,
+                        modifier = Modifier.align(Alignment.Center).size(26.dp),
+                        tint = primary
                     )
                 }
-            } else {
-                Icon(
-                    Icons.Filled.Check,
-                    contentDescription = null,
-                    modifier = Modifier.align(Alignment.Center).size(26.dp),
-                    tint = primary
-                )
             }
-            if (summary.queuedCount > 0) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .size(20.dp)
-                        .background(primary, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = Formatters.badgeCount(summary.queuedCount),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = onAccentColor(accent)
-                    )
-                }
+        }
+        if (summary.queuedCount > 0) {
+            // vc234: a pill, not a fixed 20 dp circle — height stays 20 dp,
+            // width grows with the label (min 20 dp for one digit, horizontal
+            // padding so "99+" fits whole), fully rounded ends, one line,
+            // never wrapped or ellipsized.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .height(20.dp)
+                    .widthIn(min = 20.dp)
+                    .background(primary, RoundedCornerShape(percent = 50))
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = Formatters.badgeCount(summary.queuedCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = onAccentColor(accent),
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
