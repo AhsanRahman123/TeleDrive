@@ -206,8 +206,8 @@ class PlayerThemePreferenceTest {
         val scheme = lightColorScheme()
         val dark = PlayerTokens.forTheme(PlayerTheme.DARK, scheme)
         assertEquals(Color.White, dark.content)
-        assertEquals(Color.Black.copy(alpha = 0.5f), dark.scrimTop)
-        assertEquals(Color.Black.copy(alpha = 0.55f), dark.scrimBottom)
+        assertEquals(Color.Black.copy(alpha = 0.55f), dark.scrimTop) // vc235 item 4 raised scrim
+        assertEquals(Color.Black.copy(alpha = 0.65f), dark.scrimBottom) // vc235 item 4 raised scrim
 
         val light = PlayerTokens.forTheme(PlayerTheme.LIGHT, scheme)
         assertEquals(scheme.onSurface, light.content)
