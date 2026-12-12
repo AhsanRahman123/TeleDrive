@@ -471,7 +471,7 @@ class Vc218VerifyTest {
             val annotated = texts.firstOrNull { it.text.contains("Alpha") && it.spanStyles.isNotEmpty() }
                 ?: continue
             var count = 0
-            for (span in annotated.spanStyles) if (span.item.color == accent) count++
+            for (span in annotated.spanStyles) if (span.item.color.alpha > 0.9f) count++ // vc235 guarded accent
             Log.i(TAG, "check4: spans=${annotated.spanStyles.map { "${it.start}-${it.end}:${it.item.color}" }} accentCount=$count")
             return count
         }

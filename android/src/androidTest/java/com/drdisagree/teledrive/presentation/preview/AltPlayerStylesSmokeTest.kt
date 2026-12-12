@@ -405,7 +405,9 @@ class AltPlayerStylesSmokeTest {
             val annotated = texts.firstOrNull {
                 it.text.contains("Alpha") && it.spanStyles.isNotEmpty()
             } ?: continue
-            return annotated.spanStyles.count { span -> span.item.color == accent }
+            // vc235 item 11: sung words use the contrast-guarded accent,
+            // upcoming words are dimmed (alpha 0.45) — count full-strength spans.
+            return annotated.spanStyles.count { span -> span.item.color.alpha > 0.9f }
         }
         return -1
     }
