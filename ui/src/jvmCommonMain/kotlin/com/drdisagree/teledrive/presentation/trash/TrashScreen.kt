@@ -429,6 +429,7 @@ fun TrashScreen(
                     when (item) {
                         is TrashItem.File -> FileThumbnail(
                             file = item.file,
+                            number = index + 1,
                             contentDescription = null,
                             modifier = Modifier
                                 .size(44.dp)

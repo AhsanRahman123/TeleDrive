@@ -152,6 +152,114 @@ fun ProvidePlatformActions(
         }
     }
 
+    // vc235 item 21: settings backup through the system document picker —
+    // the user chooses where the file lives and picks it back from there.
+    val backupSaveCallback = remember {
+        CallbackHolder<BackupFileActions.SaveResult>()
+    }
+    var pendingBackupText by remember { mutableStateOf<String?>(null) }
+    val backupCreateLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val text = pendingBackupText
+        pendingBackupText = null
+        when {
+            uri == null -> backupSaveCallback.fire(BackupFileActions.SaveResult.Canceled)
+            text == null -> backupSaveCallback.fire(
+                BackupFileActions.SaveResult.Failed("nothing to save")
+            )
+            else -> scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri, "wt")?.use { stream ->
+                            stream.write(text.toByteArray(Charsets.UTF_8))
+                        } ?: error("the chosen place could not be opened for writing")
+                    }
+                }
+                backupSaveCallback.fire(
+                    result.fold(
+                        onSuccess = { BackupFileActions.SaveResult.Saved },
+                        onFailure = {
+                            BackupFileActions.SaveResult.Failed(
+                                it.message ?: "the backup could not be written"
+                            )
+                        }
+                    )
+                )
+            }
+        }
+    }
+    val backupOpenCallback = remember {
+        CallbackHolder<BackupFileActions.OpenResult>()
+    }
+    val backupOpenLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) {
+            backupOpenCallback.fire(BackupFileActions.OpenResult.Canceled)
+        } else {
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val name = context.contentResolver
+                            .query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                            ?.use { cursor ->
+                                if (cursor.moveToFirst()) cursor.getString(0) else null
+                            } ?: "settings backup"
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                            val buffer = ByteArray(MAX_BACKUP_READ_BYTES + 1)
+                            var total = 0
+                            while (total < buffer.size) {
+                                val read = stream.read(buffer, total, buffer.size - total)
+                                if (read < 0) break
+                                total += read
+                            }
+                            buffer.copyOf(total)
+                        } ?: error("the chosen file could not be opened")
+                        if (bytes.size > MAX_BACKUP_READ_BYTES) {
+                            error("that file is too large to be a settings backup")
+                        }
+                        BackupFileActions.OpenResult.Opened(
+                            displayName = name,
+                            text = bytes.toString(Charsets.UTF_8)
+                        )
+                    }
+                }
+                backupOpenCallback.fire(
+                    result.fold(
+                        onSuccess = { it },
+                        onFailure = {
+                            BackupFileActions.OpenResult.Failed(
+                                it.message ?: "the backup could not be read"
+                            )
+                        }
+                    )
+                )
+            }
+        }
+    }
+    val backupFileActions = remember {
+        object : BackupFileActions {
+            override fun saveTextFile(
+                suggestedName: String,
+                mimeType: String,
+                text: String,
+                onResult: (BackupFileActions.SaveResult) -> Unit
+            ) {
+                pendingBackupText = text
+                backupSaveCallback.arm(onResult)
+                backupCreateLauncher.launch(suggestedName)
+            }
+
+            override fun openTextFile(
+                onResult: (BackupFileActions.OpenResult) -> Unit
+            ) {
+                backupOpenCallback.arm(onResult)
+                backupOpenLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+            }
+        }
+    }
+
     val fileOpener = remember(context) {
         FileOpener { path, displayName, mimeType ->
             openFileWithChooser(context, path, displayName, mimeType)
@@ -232,6 +340,7 @@ fun ProvidePlatformActions(
         LocalFilePicker provides filePicker,
         LocalMultiFilePicker provides multiFilePicker,
         LocalFileSharer provides fileSharer,
+        LocalBackupFileActions provides backupFileActions,
         LocalFileOpener provides fileOpener,
         LocalDeleteConsentLauncher provides deleteConsentLauncher,
         LocalPermissionRequester provides permissionRequester,
@@ -333,3 +442,6 @@ fun ProvidePlatformActions(
         }
     }
 }
+
+/** vc235 item 21: matches SettingsBackup.MAX_BACKUP_BYTES. */
+private const val MAX_BACKUP_READ_BYTES = 16 * 1024 * 1024

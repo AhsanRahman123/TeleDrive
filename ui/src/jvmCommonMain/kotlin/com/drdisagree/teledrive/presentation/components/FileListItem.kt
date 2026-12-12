@@ -50,7 +50,9 @@ fun FileListItem(
     location: String? = null,
     onToggleSelection: (() -> Unit)? = null,
     showSelectionCheckbox: Boolean = true,
-    prominentSelectionCheckbox: Boolean = false
+    prominentSelectionCheckbox: Boolean = false,
+    number: Int? = null,
+    locationPath: String? = null
 ) {
     val compact = LocalCompactLayout.current
     val background = if (selected) {
@@ -90,6 +92,7 @@ fun FileListItem(
         Box {
             FileThumbnail(
                 file = file,
+                number = number,
                 contentDescription = null,
                 modifier = Modifier
                     // vc189 Note 40: compact List slot from FileRowSpecs.List

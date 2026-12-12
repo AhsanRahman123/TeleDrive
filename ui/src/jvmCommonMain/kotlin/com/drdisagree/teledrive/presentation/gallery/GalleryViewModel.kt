@@ -41,6 +41,7 @@ import com.drdisagree.teledrive.domain.repository.TransferRepository
 import com.drdisagree.teledrive.domain.repository.TrashRepository
 import com.drdisagree.teledrive.presentation.files.CutItems
 import com.drdisagree.teledrive.presentation.files.FileClipboard
+import com.drdisagree.teledrive.presentation.files.CopyLinksRequest
 import com.drdisagree.teledrive.presentation.files.ShareRequest
 import com.drdisagree.teledrive.domain.usecase.MakeAvailableOfflineUseCase
 import com.drdisagree.teledrive.presentation.common.Formatters
@@ -50,6 +51,8 @@ import com.drdisagree.teledrive.presentation.components.extremesFillIds
 import com.drdisagree.teledrive.presentation.components.MAX_GRID_COLUMNS
 import com.drdisagree.teledrive.presentation.components.MIN_GRID_COLUMNS
 import com.drdisagree.teledrive.presentation.components.SelectionCapabilities
+import com.drdisagree.teledrive.presentation.components.planCopyLinks
+import com.drdisagree.teledrive.presentation.components.planSelectionShare
 import com.drdisagree.teledrive.presentation.components.zoomedIn
 import com.drdisagree.teledrive.presentation.components.zoomedOut
 import com.drdisagree.teledrive.presentation.navigation.Route
@@ -211,6 +214,32 @@ fun mediaCategories(tab: GalleryTab, mediaType: GalleryMediaType): List<FileCate
     }
 }
 
+/**
+ * vc235 item 12: the categories a viewer QUEUE opened from Gallery may walk.
+ * Inside an album folder that is image+audio+video (the listing's ALL base
+ * omits audio, which is how album switching skipped/mis-picked kinds); a
+ * single-type section stays single-type; a media-type chip narrows either.
+ * Never empty for a real section, so the queue scope can never be lost to
+ * the old "empty means everything" fallback.
+ */
+fun galleryQueueCategories(
+    tab: GalleryTab,
+    mediaType: GalleryMediaType,
+    isAlbumView: Boolean
+): List<FileCategory> {
+    if (mediaType != GalleryMediaType.ALL) {
+        return mediaCategories(tab, mediaType)
+            .ifEmpty { listOf(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO) }
+    }
+    return when {
+        isAlbumView -> listOf(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO)
+        tab == GalleryTab.PHOTOS -> listOf(FileCategory.IMAGE)
+        tab == GalleryTab.VIDEOS -> listOf(FileCategory.VIDEO)
+        tab == GalleryTab.AUDIO -> listOf(FileCategory.AUDIO)
+        else -> listOf(FileCategory.IMAGE, FileCategory.VIDEO)
+    }
+}
+
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class GalleryViewModel(
     savedStateHandle: SavedStateHandle,
@@ -229,6 +258,9 @@ class GalleryViewModel(
 
     private val _shareRequests = MutableSharedFlow<ShareRequest>(extraBufferCapacity = 2)
     val shareRequests = _shareRequests.asSharedFlow()
+
+    private val _copyLinksRequests = MutableSharedFlow<CopyLinksRequest>(extraBufferCapacity = 2)
+    val copyLinksRequests = _copyLinksRequests.asSharedFlow()
 
     private val _deleteConsentRequests = MutableSharedFlow<DeleteConsentRequest>(extraBufferCapacity = 1)
     val deleteConsentRequests = _deleteConsentRequests.asSharedFlow()
@@ -510,7 +542,7 @@ class GalleryViewModel(
             folderId = albumFolderId,
             filterByFolder = isAlbumView,
             nameQuery = currentFilters.searchQuery.takeIf { it.isNotBlank() },
-            categories = mediaCategories(current, currentFilters.mediaType),
+            categories = galleryQueueCategories(current, currentFilters.mediaType, isAlbumView),
             favoritesOnly = currentFilters.favoritesOnly,
             availableOfflineOnly = currentFilters.availableOfflineOnly,
             backedUpOnly = currentFilters.backedUpOnly,
@@ -526,7 +558,16 @@ class GalleryViewModel(
             sortField = field,
             sortDirection = dir
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PreviewSequence())
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        // vc235 item 12: never an empty (="everything") initial scope.
+        PreviewSequence(
+            folderId = albumFolderId,
+            filterByFolder = isAlbumView,
+            categories = galleryQueueCategories(tab.value, GalleryMediaType.ALL, isAlbumView)
+        )
+    )
 
     val pagedMedia: Flow<PagingData<GalleryListItem>> = spec
         .flatMapLatest { current ->
@@ -655,7 +696,14 @@ class GalleryViewModel(
      * in random order. Null when the listing is empty.
      */
     suspend fun shuffleAllTarget(): Pair<String, PreviewSequence>? {
-        val ids = fileRepository.fileIds(spec.first())
+        // vc235 item 12: shuffle draws from the queue scope (album = media
+        // kinds incl. audio), not the narrower listing spec.
+        val queueSpec = spec.first().copy(
+            categories = galleryQueueCategories(
+                tab.value, filters.value.mediaType, isAlbumView
+            )
+        )
+        val ids = fileRepository.fileIds(queueSpec)
         if (ids.isEmpty()) return null
         return ids.random() to previewSequence.value.copy(shuffleQueue = true)
     }
@@ -1073,13 +1121,34 @@ class GalleryViewModel(
         viewModelScope.launch {
             val ids = (fileIds + folderIds.flatMap { fileRepository.fileIdsInTree(it) }).distinct()
             val files = fileRepository.getFiles(ids)
-            val paths = files.mapNotNull { it.localPath }
-            if (files.size != ids.size || paths.size != files.size) {
-                _messages.tryEmit(UiText.Resource(Res.string.files_share_needs_local))
+            if (files.isEmpty()) {
+                _messages.tryEmit(UiText.Plain("Nothing to share in that selection."))
                 return@launch
             }
-            val mimeType = files.map { it.mimeType }.distinct().singleOrNull() ?: "*/*"
-            _shareRequests.tryEmit(ShareRequest(paths, mimeType))
+            // vc235 item 1: never refuse the whole selection; local files
+            // share, the rest fall back to copied links, left-outs named.
+            val plan = planSelectionShare(files)
+            if (plan.hasAnything) {
+                _shareRequests.tryEmit(
+                    ShareRequest(
+                        paths = plan.localPaths,
+                        mimeType = plan.localMimeType,
+                        linksText = plan.linksText.takeIf { plan.links.isNotEmpty() }
+                    )
+                )
+            }
+            plan.message()?.let { _messages.tryEmit(UiText.Plain(it)) }
+        }
+    }
+
+    /** vc235 item 1: multi-file/multi-folder/mixed Copy link. */
+    fun copyLinksSelected() {
+        val (fileIds, folderIds) = takeSelection()
+        if (fileIds.isEmpty() && folderIds.isEmpty()) return
+        viewModelScope.launch {
+            val ids = (fileIds + folderIds.flatMap { fileRepository.fileIdsInTree(it) }).distinct()
+            val plan = planCopyLinks(fileRepository.getFiles(ids))
+            _copyLinksRequests.tryEmit(CopyLinksRequest(plan.linksText, plan.message()))
         }
     }
 

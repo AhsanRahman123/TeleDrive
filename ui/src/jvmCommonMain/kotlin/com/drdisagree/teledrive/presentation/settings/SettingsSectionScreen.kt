@@ -28,6 +28,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import com.drdisagree.teledrive.core.media.LyricsSourcePrefs
 import com.drdisagree.teledrive.resources.settings_lyrics_romanization
+import com.drdisagree.teledrive.resources.storage_by_kind_subtitle
+import com.drdisagree.teledrive.resources.storage_by_kind_title
 import com.drdisagree.teledrive.resources.settings_lyrics_romanization_chinese
 import com.drdisagree.teledrive.resources.settings_lyrics_romanization_japanese
 import com.drdisagree.teledrive.resources.settings_lyrics_romanization_korean
@@ -126,6 +128,10 @@ import com.drdisagree.teledrive.resources.rebuild_indexed_files
 import com.drdisagree.teledrive.resources.settings_add_another_folder
 import com.drdisagree.teledrive.resources.settings_app_lock
 import com.drdisagree.teledrive.resources.settings_archived_shortcut
+import com.drdisagree.teledrive.resources.settings_reset_remembered_state
+import com.drdisagree.teledrive.resources.settings_reset_remembered_state_subtitle
+import com.drdisagree.teledrive.resources.settings_thumbnail_pills
+import com.drdisagree.teledrive.resources.settings_thumbnail_pills_subtitle
 import com.drdisagree.teledrive.resources.settings_auto_clear_trash
 import com.drdisagree.teledrive.resources.settings_auto_lock
 import com.drdisagree.teledrive.resources.settings_automatic_backup
@@ -276,6 +282,7 @@ fun SettingsSectionScreen(
     onOpenProxy: () -> Unit,
     onOpenCacheManager: (String) -> Unit,
     onOpenDownloadedFiles: () -> Unit = {},
+    onOpenStorageByKind: () -> Unit = {},
     onLoggedOut: () -> Unit,
     viewModel: SettingsViewModel = koinViewModel()
 ) {
@@ -374,7 +381,8 @@ fun SettingsSectionScreen(
                             state = state,
                             viewModel = viewModel,
                             onOpenCacheManager = onOpenCacheManager,
-                            onOpenDownloadedFiles = onOpenDownloadedFiles
+                            onOpenDownloadedFiles = onOpenDownloadedFiles,
+                            onOpenStorageByKind = onOpenStorageByKind
                         )
 
                         SettingsSectionType.THUMBNAILS -> Unit
@@ -686,7 +694,8 @@ private fun StorageSection(
     state: SettingsUiState,
     viewModel: SettingsViewModel,
     onOpenCacheManager: (String) -> Unit,
-    onOpenDownloadedFiles: () -> Unit = {}
+    onOpenDownloadedFiles: () -> Unit = {},
+    onOpenStorageByKind: () -> Unit = {}
 ) {
     val prefs = state.preferences
     val strandedCopies by viewModel.strandedUploadCopies.collectAsStateWithLifecycle()
@@ -785,6 +794,14 @@ private fun StorageSection(
                     "No uploaded copies are waiting to be removed"
                 },
                 onClick = { onOpenCacheManager("LOCAL_COPIES") }
+            )
+        }
+        add {
+            // vc235 item 22: per-channel space by kind, from the index.
+            SettingsClickRow(
+                title = stringResource(Res.string.storage_by_kind_title),
+                subtitle = stringResource(Res.string.storage_by_kind_subtitle),
+                onClick = { onOpenStorageByKind() }
             )
         }
         add {
@@ -1417,6 +1434,25 @@ private fun AppearanceSection(state: SettingsUiState, viewModel: SettingsViewMod
                 }
             )
         }
+        add {
+            SettingsSwitchRow(
+                title = stringResource(Res.string.settings_thumbnail_pills),
+                subtitle = stringResource(Res.string.settings_thumbnail_pills_subtitle),
+                checked = prefs.showThumbnailPills,
+                onChange = { value ->
+                    viewModel.update { it.copy(showThumbnailPills = value) }
+                }
+            )
+        }
+        add {
+            SettingsClickRow(
+                title = stringResource(Res.string.settings_reset_remembered_state),
+                subtitle = stringResource(
+                    Res.string.settings_reset_remembered_state_subtitle
+                ),
+                onClick = { viewModel.update { it.copy(browsingState = "") } }
+            )
+        }
     }
 }
 
@@ -1941,6 +1977,8 @@ private fun AdvancedSection(
             }
         }
     }
+    // vc235 item 21: settings backup export/share/import.
+    SettingsBackupSection()
 }
 
 private val intervalOptions = listOf(1, 2, 4, 6, 12, 24, 48)

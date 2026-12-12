@@ -4,9 +4,18 @@ data class FileQuerySpec(
     val chatId: Long? = null,
     val folderId: String? = null,
     val filterByFolder: Boolean = false,
+    /**
+     * vc235 item 17: with [filterByFolder], gather the whole subtree under
+     * [folderId] (null = everywhere) instead of only its direct children.
+     */
+    val folderSubtree: Boolean = false,
     val categories: List<FileCategory> = emptyList(),
     val nameQuery: String? = null,
     val extension: String? = null,
+    /** vc235 item 17: any-of dotless extensions (kind filter: pdf/apk/xapk). */
+    val extensions: List<String> = emptyList(),
+    /** vc235 item 17: extensions to exclude (Document minus pdf, Other minus apk). */
+    val excludeExtensions: List<String> = emptyList(),
     val minSizeBytes: Long? = null,
     val maxSizeBytes: Long? = null,
     val modifiedAfter: Long? = null,

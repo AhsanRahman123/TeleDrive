@@ -166,7 +166,22 @@ private fun dragSelect(
     processReleasePosition: Boolean
 ): Modifier {
     val density = LocalDensity.current
-    val maxScrollPx = with(density) { scrollPerFrame.toPx() }
+    // vc235 item 2: Android touch edge auto-scroll was too slow to use
+    // (10dp/frame cap x depth^10 — real speed only at the very edge, under
+    // the bottom bar). Android gets an 18dp cap and a depth^3.5 curve, so
+    // holding near the edge moves at a clearly faster steady pace he can
+    // still read and stop on. Desktop mouse keeps the exact old values.
+    // A caller that explicitly passed a cap keeps it on both platforms.
+    val androidTouch = LocalAndroidLayout.current
+    val effectiveScrollPerFrame =
+        if (androidTouch && scrollPerFrame == SCROLL_PER_FRAME) {
+            ANDROID_SCROLL_PER_FRAME
+        } else {
+            scrollPerFrame
+        }
+    val edgeExponent =
+        if (androidTouch) ANDROID_EDGE_CURVE_EXPONENT else EDGE_CURVE_EXPONENT.toFloat()
+    val maxScrollPx = with(density) { effectiveScrollPerFrame.toPx() }
     var autoScroll by remember { mutableFloatStateOf(0f) }
     var activeAnchor by remember { mutableIntStateOf(-1) }
     var activeAnchorKey by remember { mutableStateOf<Any?>(null) }
@@ -365,7 +380,8 @@ private fun dragSelect(
                     autoScroll = edgeScrollAmount(
                         initialPosition.y,
                         size.height,
-                        maxScrollPx
+                        maxScrollPx,
+                        edgeExponent
                     )
                 }
 
@@ -473,7 +489,7 @@ private fun dragSelect(
                         gestureCompleted = true
                         break
                     }
-                    autoScroll = edgeScrollAmount(change.position.y, size.height, maxScrollPx)
+                    autoScroll = edgeScrollAmount(change.position.y, size.height, maxScrollPx, edgeExponent)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 gestureCancelled = true
@@ -655,15 +671,20 @@ private suspend fun AwaitPointerEventScope.awaitLongPress(down: PointerInputChan
  * range re-application extends the range to whatever item has scrolled under the
  * parked finger.
  */
-internal fun edgeScrollAmount(y: Float, viewportHeight: Int, maxScrollPx: Float): Float {
+internal fun edgeScrollAmount(
+    y: Float,
+    viewportHeight: Int,
+    maxScrollPx: Float,
+    exponent: Float = EDGE_CURVE_EXPONENT.toFloat()
+): Float {
     if (viewportHeight <= 0 || maxScrollPx <= 0f) return 0f
     val zone = viewportHeight * EDGE_ZONE_RATIO
     if (zone <= 0f) return 0f
     return when {
-        y < zone -> -maxScrollPx * ((zone - y) / zone).coerceIn(0f, 1f).pow(EDGE_CURVE_EXPONENT)
+        y < zone -> -maxScrollPx * ((zone - y) / zone).coerceIn(0f, 1f).pow(exponent)
         y > viewportHeight - zone ->
             maxScrollPx * ((y - (viewportHeight - zone)) / zone).coerceIn(0f, 1f)
-                .pow(EDGE_CURVE_EXPONENT)
+                .pow(exponent)
 
         else -> 0f
     }
@@ -902,3 +923,9 @@ internal const val EDGE_CURVE_EXPONENT = 10
 
 /** Maximum edge auto-scroll step per frame; the curve scales this down inside the zone. */
 private val SCROLL_PER_FRAME = 10.dp
+
+/** vc235 item 2: Android touch cap (desktop mouse keeps [SCROLL_PER_FRAME]). */
+internal val ANDROID_SCROLL_PER_FRAME = 18.dp
+
+/** vc235 item 2: Android touch depth curve (desktop keeps [EDGE_CURVE_EXPONENT]). */
+internal const val ANDROID_EDGE_CURVE_EXPONENT = 3.5f

@@ -46,6 +46,10 @@ data class UserPreferences(
     val showArchivedFiles: Boolean = true,
     val showRecentFiles: Boolean = true,
     val linkPreviews: Boolean = true,
+    /** vc235 item 15: number+kind frosted pill on thumbnails. Default on. */
+    val showThumbnailPills: Boolean = true,
+    /** vc235 item 20: universal last-position memory (see BrowsingState). */
+    val browsingState: String = "",
     val textPreviewScale: Float = 1f,
     val previewBackgroundMode: PreviewBackgroundMode = PreviewBackgroundMode.THEME,
     val playerTheme: PlayerTheme = PlayerTheme.DARK,

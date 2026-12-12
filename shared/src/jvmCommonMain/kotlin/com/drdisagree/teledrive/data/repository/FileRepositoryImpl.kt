@@ -53,6 +53,7 @@ import com.drdisagree.teledrive.domain.model.LinkMetadata
 import com.drdisagree.teledrive.domain.model.MediaAlbum
 import com.drdisagree.teledrive.domain.model.SortDirection
 import com.drdisagree.teledrive.domain.model.sortedFolders
+import com.drdisagree.teledrive.domain.model.ChannelKindUsage
 import com.drdisagree.teledrive.domain.model.StorageSlice
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
@@ -287,6 +288,22 @@ class FileRepositoryImpl(
                 .distinctUntilChanged()
                 .map { rows -> rows.map { StorageSlice(it.category, it.fileCount, it.totalBytes) } }
         }
+
+    override fun observeStorageByChannelAndKind(): Flow<List<ChannelKindUsage>> =
+        fileDao.observeUsageByChannelAndCategory()
+            .distinctUntilChanged()
+            .map { rows ->
+                rows.map {
+                    ChannelKindUsage(
+                        chatId = it.chatId,
+                        category = it.category,
+                        fileCount = it.fileCount,
+                        totalBytes = it.totalBytes,
+                        trashedCount = it.trashedCount,
+                        trashedBytes = it.trashedBytes
+                    )
+                }
+            }
 
     override fun observeFolder(id: String): Flow<DriveFolder?> =
         folderDao.observeById(id).map { it?.toDomain() }

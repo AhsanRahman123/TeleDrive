@@ -7,12 +7,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import com.drdisagree.teledrive.desktop.BuildInfo
 import com.drdisagree.teledrive.desktop.files.DesktopFileRevealer
+import com.drdisagree.teledrive.presentation.platform.BackupFileActions
 import com.drdisagree.teledrive.presentation.platform.DeleteConsentLauncher
 import com.drdisagree.teledrive.presentation.platform.DeviceOwnerGate
 import com.drdisagree.teledrive.presentation.platform.FilePicker
 import com.drdisagree.teledrive.presentation.platform.FileSharer
 import com.drdisagree.teledrive.presentation.platform.FolderPicker
 import com.drdisagree.teledrive.presentation.platform.LocalAppIcon
+import com.drdisagree.teledrive.presentation.platform.LocalBackupFileActions
 import com.drdisagree.teledrive.presentation.platform.LocalAppVersion
 import com.drdisagree.teledrive.presentation.platform.LocalDeleteConsentLauncher
 import com.drdisagree.teledrive.presentation.platform.LocalDeviceOwnerGate
@@ -121,6 +123,73 @@ fun ProvideDesktopPlatformActions(content: @Composable () -> Unit) {
     val deviceOwnerGate = remember {
         DeviceOwnerGate { _, _, _, onConfirmed -> onConfirmed() }
     }
+    // vc235 item 21: settings backup save/open through the desktop dialogs.
+    val backupFileActions = remember {
+        object : BackupFileActions {
+            override fun saveTextFile(
+                suggestedName: String,
+                mimeType: String,
+                text: String,
+                onResult: (BackupFileActions.SaveResult) -> Unit
+            ) {
+                thread {
+                    val dialog = FileDialog(null as Frame?, "", FileDialog.SAVE).apply {
+                        file = suggestedName
+                    }
+                    dialog.isVisible = true
+                    val name = dialog.file
+                    if (name == null) {
+                        onResult(BackupFileActions.SaveResult.Canceled)
+                    } else {
+                        val result = runCatching {
+                            File(dialog.directory, name).writeText(text)
+                        }
+                        onResult(
+                            result.fold(
+                                onSuccess = { BackupFileActions.SaveResult.Saved },
+                                onFailure = {
+                                    BackupFileActions.SaveResult.Failed(
+                                        it.message ?: "the backup could not be written"
+                                    )
+                                }
+                            )
+                        )
+                    }
+                }
+            }
+
+            override fun openTextFile(
+                onResult: (BackupFileActions.OpenResult) -> Unit
+            ) {
+                thread {
+                    val dialog = FileDialog(null as Frame?, "", FileDialog.LOAD)
+                    dialog.isVisible = true
+                    val name = dialog.file
+                    if (name == null) {
+                        onResult(BackupFileActions.OpenResult.Canceled)
+                    } else {
+                        val result = runCatching {
+                            val file = File(dialog.directory, name)
+                            require(file.length() <= 16L * 1024 * 1024) {
+                                "that file is too large to be a settings backup"
+                            }
+                            BackupFileActions.OpenResult.Opened(file.name, file.readText())
+                        }
+                        onResult(
+                            result.fold(
+                                onSuccess = { it },
+                                onFailure = {
+                                    BackupFileActions.OpenResult.Failed(
+                                        it.message ?: "the backup could not be read"
+                                    )
+                                }
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     val appIcon: @Composable (Modifier) -> Unit = { modifier ->
         Image(
@@ -138,6 +207,7 @@ fun ProvideDesktopPlatformActions(content: @Composable () -> Unit) {
         LocalFilePicker provides filePicker,
         LocalMultiFilePicker provides multiFilePicker,
         LocalFileSharer provides fileSharer,
+        LocalBackupFileActions provides backupFileActions,
         LocalDeleteConsentLauncher provides deleteConsentLauncher,
         LocalPermissionRequester provides permissionRequester,
         LocalSystemScreens provides systemScreens,

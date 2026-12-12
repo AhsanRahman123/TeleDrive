@@ -51,6 +51,9 @@ import com.drdisagree.teledrive.domain.repository.ExclusionRepository
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.domain.repository.KeyBackupRepository
 import com.drdisagree.teledrive.domain.repository.ProxyRepository
+import com.drdisagree.teledrive.domain.repository.NoOpRecentHistoryRepository
+import com.drdisagree.teledrive.domain.repository.RecentHistoryRepository
+import com.drdisagree.teledrive.domain.repository.SettingsBackupRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.repository.SyncRepository
 import com.drdisagree.teledrive.domain.repository.TelegramAuthRepository
@@ -74,7 +77,9 @@ import com.drdisagree.teledrive.presentation.preview.PreviewContentResolver
 import com.drdisagree.teledrive.presentation.preview.PreviewViewModel
 import com.drdisagree.teledrive.presentation.proxy.ProxyViewModel
 import com.drdisagree.teledrive.presentation.search.SearchViewModel
+import com.drdisagree.teledrive.presentation.recent.RecentViewModel
 import com.drdisagree.teledrive.presentation.settings.ExclusionsViewModel
+import com.drdisagree.teledrive.presentation.settings.StorageByKindViewModel
 import com.drdisagree.teledrive.presentation.settings.SettingsViewModel
 import com.drdisagree.teledrive.presentation.transfers.TransfersViewModel
 import com.drdisagree.teledrive.presentation.trash.TrashViewModel
@@ -183,6 +188,8 @@ class KoinGraphConstructionTest {
         viewModelStore.put("ExclusionsViewModel", koin.get<ExclusionsViewModel>())
         viewModelStore.put("TransfersViewModel", koin.get<TransfersViewModel>())
         viewModelStore.put("TrashViewModel", koin.get<TrashViewModel>())
+        viewModelStore.put("StorageByKindViewModel", koin.get<StorageByKindViewModel>())
+        viewModelStore.put("RecentViewModel", koin.get<RecentViewModel>())
 
         viewModelStore.clear()
         app.close()
@@ -268,6 +275,8 @@ class KoinGraphConstructionTest {
         ) }
         single<AppStoragePaths> { lenient() }
         single<SettingsRepository> { FakeSettingsRepository() }
+        single<RecentHistoryRepository> { NoOpRecentHistoryRepository }
+        single<SettingsBackupRepository> { lenient() }
         // Hand fake for the one method a ViewModel init calls with an
         // exhaustive when over AppResult (NoteEditorViewModel.load): a
         // lenient proxy returns null there, which throws

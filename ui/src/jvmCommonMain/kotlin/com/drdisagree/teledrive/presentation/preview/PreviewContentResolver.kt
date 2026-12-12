@@ -730,8 +730,10 @@ fun previewDispatch(
  *    (DOCUMENT_TEXT_MAX_CHARS / EPUB_TEXT_MAX_CHARS);
  *  - text is read through the bounded [PreviewContentResolver.TEXT_LIMIT]
  *    read and rendered by vc209's chunked large-text renderer;
- *  - an APK preview only extracts its icon (bounded by
- *    ApkIconExtractor's own byte cap).
+ *  - vc235 item 14: APK/XAPK are NOT auto-fetched. Their "preview" is only
+ *    an icon, and fetching a 182 MB package to show that icon huge was the
+ *    reported bug. They show the kind card (item 13) instantly from
+ *    metadata; Download is his explicit tap. A local APK still previews.
  * The fetch itself reports DownloadProgress, so a very large file opens
  * slowly rather than not at all. Types with no viewer (and media, which
  * is streamed or gated by its own earlier route in resolve()) still
@@ -749,7 +751,6 @@ fun isAutoFetchable(
         category == FileCategory.IMAGE ||
         MimeTypes.isText(mimeType) ||
         MimeTypes.isText(MimeTypes.fromFileName(fileName)) ||
-        MimeTypes.isApk(mimeType, fileName) ||
         MimeTypes.isPdf(mimeType) ||
         isDocumentPreviewType(mimeType, fileName)
 

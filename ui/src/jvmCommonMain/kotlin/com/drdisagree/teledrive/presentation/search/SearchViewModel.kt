@@ -6,14 +6,20 @@ import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.presentation.common.UiText
 import com.drdisagree.teledrive.presentation.common.toUiText
 import com.drdisagree.teledrive.presentation.files.CutItems
+import com.drdisagree.teledrive.presentation.components.planCopyLinks
+import com.drdisagree.teledrive.presentation.components.planSelectionShare
+import com.drdisagree.teledrive.presentation.files.CopyLinksRequest
 import com.drdisagree.teledrive.presentation.files.FileClipboard
+import com.drdisagree.teledrive.presentation.files.ShareRequest
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.files_queued_for_download
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
 import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.SortDirection
+import com.drdisagree.teledrive.core.files.BrowsingState
 import com.drdisagree.teledrive.domain.repository.FileRepository
+import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.repository.TransferRepository
 import com.drdisagree.teledrive.domain.repository.TrashRepository
 import com.drdisagree.teledrive.domain.usecase.MakeAvailableOfflineUseCase
@@ -30,6 +36,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -46,11 +53,17 @@ class SearchViewModel(
     private val trashRepository: TrashRepository,
     private val transferRepository: TransferRepository,
     private val makeAvailableOffline: MakeAvailableOfflineUseCase,
-    private val clipboard: FileClipboard
+    private val clipboard: FileClipboard,
+    private val settingsRepository: SettingsRepository
 ) : ViewModel() {
 
     private val _messages = MutableSharedFlow<UiText>(extraBufferCapacity = 4)
     val messages = _messages.asSharedFlow()
+
+    private val _shareRequests = MutableSharedFlow<ShareRequest>(extraBufferCapacity = 2)
+    val shareRequests = _shareRequests.asSharedFlow()
+    private val _copyLinksRequests = MutableSharedFlow<CopyLinksRequest>(extraBufferCapacity = 2)
+    val copyLinksRequests = _copyLinksRequests.asSharedFlow()
 
     private val selection = MutableStateFlow<Set<String>>(emptySet())
     private val _selectionModeEnabled = MutableStateFlow(false)
@@ -59,6 +72,26 @@ class SearchViewModel(
 
     private val query = MutableStateFlow("")
     private val filters = MutableStateFlow(SearchFilters())
+
+    init {
+        // vc235 item 20: the search text survives force stop, written
+        // continuously (debounced) as he types; clear stays two-way.
+        viewModelScope.launch {
+            val saved = BrowsingState.get(
+                settingsRepository.preferences.first().browsingState, "search.query"
+            )
+            if (!saved.isNullOrEmpty() && query.value.isEmpty()) query.value = saved
+            query.debounce(600.milliseconds).distinctUntilChanged().collect { text ->
+                settingsRepository.update { prefs ->
+                    prefs.copy(
+                        browsingState = BrowsingState.put(
+                            prefs.browsingState, "search.query", text.ifEmpty { null }
+                        )
+                    )
+                }
+            }
+        }
+    }
     private val searching = MutableStateFlow(false)
 
     private val results = combine(
@@ -230,6 +263,34 @@ class SearchViewModel(
         _messages.tryEmit(
             UiText.Plain("Cut ${ids.size} item(s). Navigate to Files or a Gallery folder and press Ctrl+V.")
         )
+    }
+
+    /** vc235 item 1: multi-select Share with link fallback. */
+    fun shareSelected() {
+        val ids = selection.value.toList()
+        if (ids.isEmpty()) return
+        clearSelection()
+        viewModelScope.launch {
+            val plan = planSelectionShare(fileRepository.getFiles(ids))
+            if (plan.hasAnything) {
+                _shareRequests.tryEmit(
+                    ShareRequest(plan.localPaths, plan.localMimeType,
+                        plan.linksText.takeIf { plan.links.isNotEmpty() })
+                )
+            }
+            plan.message()?.let { _messages.tryEmit(UiText.Plain(it)) }
+        }
+    }
+
+    /** vc235 item 1: multi-select Copy link. */
+    fun copyLinksSelected() {
+        val ids = selection.value.toList()
+        if (ids.isEmpty()) return
+        clearSelection()
+        viewModelScope.launch {
+            val plan = planCopyLinks(fileRepository.getFiles(ids))
+            _copyLinksRequests.tryEmit(CopyLinksRequest(plan.linksText, plan.message()))
+        }
     }
 
     fun downloadSelected() {

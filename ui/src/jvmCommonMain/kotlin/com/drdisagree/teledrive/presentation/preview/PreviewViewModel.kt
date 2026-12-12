@@ -29,6 +29,7 @@ import com.drdisagree.teledrive.resources.preview_removed_favorites
 import com.drdisagree.teledrive.resources.preview_unarchived
 import com.drdisagree.teledrive.resources.preview_unhidden
 import com.drdisagree.teledrive.core.files.DeleteConsentRequest
+import com.drdisagree.teledrive.core.files.FileKind
 import com.drdisagree.teledrive.core.archive.ArchiveDownloadQueueControl
 import com.drdisagree.teledrive.core.archive.ArchiveDownloadReporter
 import com.drdisagree.teledrive.core.archive.ArchiveErrorKind
@@ -59,6 +60,8 @@ import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
 import com.drdisagree.teledrive.domain.model.SortDirection
 import com.drdisagree.teledrive.domain.repository.FileRepository
+import com.drdisagree.teledrive.domain.repository.NoOpRecentHistoryRepository
+import com.drdisagree.teledrive.domain.repository.RecentHistoryRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.repository.TransferRepository
 import com.drdisagree.teledrive.domain.repository.TrashRepository
@@ -115,7 +118,11 @@ class PreviewViewModel(
     // disabled (no-network) lookup so direct constructions in tests keep
     // their exact pre-S8 behaviour; in production Koin injects the
     // production singleton registered in SharedUiModule.
-    private val onlineLyricsLookup: OnlineLyricsLookup = OnlineLyricsLookup.disabled()
+    private val onlineLyricsLookup: OnlineLyricsLookup = OnlineLyricsLookup.disabled(),
+    // vc235 item 23: opened files feed the Recent section. Defaulted to
+    // the no-op so direct constructions (tests) record nothing; Koin
+    // injects the DataStore-backed store in production.
+    private val recentHistory: RecentHistoryRepository = NoOpRecentHistoryRepository
 ) : ViewModel() {
 
     private val route: Route.Preview = savedStateHandle.toRoute()
@@ -169,6 +176,19 @@ class PreviewViewModel(
         val fileId = _uiState.value.files.getOrNull(page)?.id ?: return
         savedStateHandle[KEY_VIEWER_SETTLED_PAGE] = page
         savedStateHandle[KEY_VIEWER_SETTLED_FILE_ID] = fileId
+        recordRecentOpen(fileId)
+    }
+
+    /** vc235 item 23: the last file this viewer recorded, so settling on
+     * the same page repeatedly writes the history once, not per settle. */
+    private var lastRecordedRecentId: String? = null
+
+    private fun recordRecentOpen(fileId: String) {
+        if (fileId == lastRecordedRecentId) return
+        lastRecordedRecentId = fileId
+        viewModelScope.launch {
+            runCatching { recentHistory.recordOpened(fileId) }
+        }
     }
 
     /**
@@ -216,13 +236,17 @@ class PreviewViewModel(
                 ?.split(CATEGORY_SEPARATOR)
                 ?.mapNotNull { name -> runCatching { FileCategory.valueOf(name) }.getOrNull() }
                 .orEmpty()
+            val queueKind = FileKind.fromName(route.kind)
             val sortField = route.sortField
                 ?.let { name -> runCatching { FileSortField.valueOf(name) }.getOrNull() }
             val spec = when {
                 sortField != null -> FileQuerySpec(
                     folderId = route.folderId,
                     filterByFolder = route.filterByFolder,
-                    categories = categories,
+                    folderSubtree = route.folderSubtree,
+                    categories = queueKind?.categories ?: categories,
+                    extensions = queueKind?.extensions.orEmpty(),
+                    excludeExtensions = queueKind?.excludeExtensions.orEmpty(),
                     nameQuery = route.nameQuery,
                     favoritesOnly = route.favoritesOnly,
                     availableOfflineOnly = route.availableOfflineOnly,
@@ -248,7 +272,7 @@ class PreviewViewModel(
                 )
 
                 route.mediaOnly -> FileQuerySpec(
-                    categories = listOf(FileCategory.IMAGE, FileCategory.VIDEO),
+                    categories = listOf(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO),
                     showHidden = target.isHidden,
                     showArchived = target.isArchived,
                     sortField = prefs.sortField,
@@ -264,8 +288,32 @@ class PreviewViewModel(
                     sortDirection = prefs.sortDirection
                 )
             }
-            val siblings = fileRepository.observeFiles(spec).first()
-            val ordered = if (siblings.any { it.id == target.id }) siblings else listOf(target)
+            // vc235 item 23: an explicit ordered queue (Recent) walks
+            // exactly the ids the listing showed, in that order.
+            val orderedIds = route.orderedFileIds
+                ?.split(ORDERED_ID_SEPARATOR)
+                ?.filter { it.isNotBlank() }
+                .orEmpty()
+            val siblings = if (orderedIds.isNotEmpty()) {
+                val byId = fileRepository.filesByIds(orderedIds).associateBy { it.id }
+                orderedIds.mapNotNull { byId[it] }
+                    .filter { it.trashedAt == null }
+            } else {
+                fileRepository.observeFiles(spec).first()
+            }
+            // vc235 items 12/17: enforce scope at switch time.
+            val scoped = enforceQueueScope(
+                files = siblings,
+                targetId = target.id,
+                kind = queueKind,
+                categories = if (route.mediaOnly) {
+                    listOf(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO)
+                } else {
+                    categories
+                }
+            )
+            val ordered = if (scoped.any { it.id == target.id }) scoped else listOf(target)
+            recordRecentOpen(target.id)
             // Note 37: a shuffle entry point (Gallery audio Shuffle all) marks
             // the route; the queue starts at the opened file, rest shuffled.
             val files = applyShuffleQueue(ordered, target.id, route.shuffleQueue)

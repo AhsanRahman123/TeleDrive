@@ -487,6 +487,14 @@ fun GalleryScreen(
     // rows were the one surface that did not (vc200 Item 10b audit).
     val touchRangeSelection = LocalPlatformCapabilities.current.supportsTouchSelectionActionBar
     val media = viewModel.pagedMedia.collectAsLazyPagingItems()
+    // vc235 item 15: live numbering over media only (day headers unnumbered),
+    // recomputed from the loaded snapshot so sort/filter/move renumber at once.
+    val mediaNumbers = remember(media.itemSnapshotList) {
+        var next = 0
+        media.itemSnapshotList.map { item ->
+            if (item is GalleryListItem.Media) ++next else null
+        }
+    }
     val shuffleScope = rememberCoroutineScope()
     // Note 37: Shuffle-all belongs to the audio contexts — the Audio tab, and
     // an album view filtered to its audio files.
@@ -573,7 +581,21 @@ fun GalleryScreen(
 
     LaunchedEffect(Unit) {
         viewModel.shareRequests.collect { request ->
-            fileSharer.share(request.paths, request.mimeType, shareChooserTitle)
+            request.linksText?.let {
+                clipboardManager.setText(AnnotatedString(it))
+            }
+            if (request.paths.isNotEmpty()) {
+                fileSharer.share(request.paths, request.mimeType, shareChooserTitle)
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.copyLinksRequests.collect { request ->
+            if (request.linksText.isNotEmpty()) {
+                clipboardManager.setText(AnnotatedString(request.linksText))
+            }
+            snackbarHostState.showSnackbar(request.message)
         }
     }
 
@@ -945,21 +967,13 @@ fun GalleryScreen(
                                         icon = Icons.Filled.Share
                                     ) { viewModel.shareSelected() }
                                 )
-                                // vc224 item 5: non-null only for exactly one
-                                // selected file with valid remote refs.
-                                state.capabilities.soleTelegramLink?.let { link ->
-                                    add(
-                                        MenuAction(
-                                            label = stringResource(Res.string.common_copy_link),
-                                            icon = Icons.Filled.Link
-                                        ) {
-                                            clipboardManager.setText(AnnotatedString(link))
-                                            copyLinkScope.launch {
-                                                snackbarHostState.showSnackbar(linkCopiedMessage)
-                                            }
-                                        }
-                                    )
-                                }
+                                // vc235 item 1: Copy link for any selection.
+                                add(
+                                    MenuAction(
+                                        label = stringResource(Res.string.common_copy_link),
+                                        icon = Icons.Filled.Link
+                                    ) { viewModel.copyLinksSelected() }
+                                )
                                 add(
                                     MenuAction(
                                         label = stringResource(Res.string.files_copy),
@@ -1593,6 +1607,7 @@ fun GalleryScreen(
                                     }
                                     FileListItem(
                                         file = file,
+                                        number = mediaNumbers.getOrNull(index),
                                         selected = file.id in state.selection,
                                         selectionMode = selectionMode,
                                         location = folderLocation,
@@ -1625,7 +1640,11 @@ fun GalleryScreen(
                     }
                         DesktopScrollEdgeControls(
                             state = mediaListState,
-                            modifier = Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 8.dp)
+                            modifier = Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 8.dp),
+                            totalItemCount = { media.itemCount },
+                            endOfPaginationReached = {
+                                media.loadState.append.endOfPaginationReached
+                            }
                         )
                         DesktopVerticalScrollbar(
                             state = mediaListState,
@@ -1694,6 +1713,7 @@ fun GalleryScreen(
                                     }
                                     FileGridItem(
                                         file = file,
+                                        number = mediaNumbers.getOrNull(index),
                                         selected = file.id in state.selection,
                                         selectionMode = selectionMode,
                                         compact = true,
@@ -1727,7 +1747,11 @@ fun GalleryScreen(
                     }
                         DesktopScrollEdgeControls(
                             state = mediaGridState,
-                            modifier = Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 8.dp)
+                            modifier = Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 8.dp),
+                            totalItemCount = { media.itemCount },
+                            endOfPaginationReached = {
+                                media.loadState.append.endOfPaginationReached
+                            }
                         )
                         DesktopVerticalScrollbar(
                             state = mediaGridState,

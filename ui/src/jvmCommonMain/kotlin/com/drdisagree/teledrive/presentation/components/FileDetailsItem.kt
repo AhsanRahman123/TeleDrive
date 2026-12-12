@@ -42,7 +42,9 @@ fun FileDetailsItem(
     onLongClick: () -> Unit,
     onToggleSelection: () -> Unit,
     modifier: Modifier = Modifier,
-    prominentSelectionCheckbox: Boolean = false
+    prominentSelectionCheckbox: Boolean = false,
+    number: Int? = null,
+    locationPath: String? = null
 ) {
     val compact = LocalCompactLayout.current
     val details = buildList {
@@ -86,6 +88,7 @@ fun FileDetailsItem(
         }
         FileThumbnail(
             file = file,
+            number = number,
             contentDescription = null,
             modifier = Modifier
                 // vc184 P7: details-view thumbnails get bigger (68dp -> 80dp).
@@ -105,6 +108,15 @@ fun FileDetailsItem(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            locationPath?.takeIf { it.isNotBlank() }?.let { path ->
+                Text(
+                    text = path,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Text(
                 text = details,
                 style = if (compact) MaterialTheme.typography.bodySmall

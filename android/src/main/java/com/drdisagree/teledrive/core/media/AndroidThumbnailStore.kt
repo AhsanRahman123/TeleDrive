@@ -6,7 +6,12 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.pdf.PdfRenderer
+import android.media.MediaDataSource
 import android.media.MediaMetadataRetriever
+import android.os.ParcelFileDescriptor
 import android.media.ThumbnailUtils
 import android.os.Build
 import android.util.Size
@@ -44,6 +49,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.ZipFile
+import kotlinx.coroutines.runBlocking
 
 /**
  * Cache files are sealed when thumbnail encryption is on, so private media never sits readable in
@@ -62,6 +70,11 @@ class AndroidThumbnailStore(
 ) : ThumbnailStore {
 
     private val generationSemaphore = Semaphore(3)
+
+    // vc235 item 18: kinds that cannot produce a thumbnail must not retry a
+    // ranged fetch on every tile bind. Failures rest for an hour in memory;
+    // an explicit generateNow (Thumbnail Manager) always retries.
+    private val recentFailures = ConcurrentHashMap<String, Long>()
     private val jobScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobWakeups = Channel<Unit>(Channel.CONFLATED)
 
@@ -129,6 +142,12 @@ class AndroidThumbnailStore(
         val resolvedPolicy = thumbnailPolicyDao.effectivePolicy(fileId)
             ?.let { runCatching { ThumbnailPolicy.valueOf(it) }.getOrNull() }
         if (resolvedPolicy == ThumbnailPolicy.MANUAL_ONLY) return null
+        val failedAt = recentFailures[fileId]
+        if (failedAt != null &&
+            System.currentTimeMillis() - failedAt < FAILURE_REST_MS
+        ) {
+            return null
+        }
         return generationSemaphore.withPermit { generate(fileId) }
     }
 
@@ -380,10 +399,11 @@ class AndroidThumbnailStore(
             val file = File(path)
             when {
                 !file.exists() -> null
-                MimeTypes.isText(entity.mimeType) -> linkThumbnail(file)
+                MimeTypes.isText(entity.mimeType) ->
+                    linkThumbnail(file) ?: decodeTextPreview(file)
                 else -> decodeThumbnail(file, entity.mimeType)
             }
-        }
+        } ?: remoteRangedBitmap(entity)
 
         val jpegBytes = if (bitmap != null) {
             ByteArrayOutputStream().use { output ->
@@ -398,7 +418,11 @@ class AndroidThumbnailStore(
             } else {
                 fetchRemoteThumbnail(entity)
             }
-        } ?: return null
+        } ?: run {
+            recentFailures[fileId] = System.currentTimeMillis()
+            return null
+        }
+        recentFailures.remove(fileId)
 
         if (cacheResult) {
             val encrypt = settingsRepository.preferences.first().encryptThumbnails
@@ -451,6 +475,13 @@ class AndroidThumbnailStore(
             // a picture is never fabricated.
             MimeTypes.isAudio(mimeType) -> decodeAudioArtwork(file)
             MimeTypes.isApk(mimeType, file.name) -> decodeApkIcon(file)
+            MimeTypes.isPdf(mimeType) ||
+                file.name.endsWith(".pdf", ignoreCase = true) -> decodePdfFirstPage(file)
+            MimeTypes.isArchive(mimeType) ||
+                file.name.endsWith(".cbz", ignoreCase = true) ||
+                file.name.endsWith(".zip", ignoreCase = true) ||
+                file.name.endsWith(".xapk", ignoreCase = true) ->
+                decodeArchiveCover(file)
             else -> null
         }
     }.getOrNull()
@@ -540,6 +571,152 @@ class AndroidThumbnailStore(
             }
         }
 
+    /** vc235 item 18: PDF first page, rendered page-at-a-time, capped. */
+    private fun decodePdfFirstPage(file: File): Bitmap? {
+        val descriptor = ParcelFileDescriptor.open(
+            file, ParcelFileDescriptor.MODE_READ_ONLY
+        )
+        return try {
+            val renderer = PdfRenderer(descriptor)
+            try {
+                if (renderer.pageCount == 0) return null
+                val page = renderer.openPage(0)
+                try {
+                    val scale = MAX_DIMENSION.toFloat() /
+                        maxOf(page.width, page.height).coerceAtLeast(1)
+                    val width = (page.width * scale).toInt().coerceIn(1, MAX_DIMENSION)
+                    val height = (page.height * scale).toInt().coerceIn(1, MAX_DIMENSION)
+                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    bitmap.eraseColor(Color.WHITE)
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    bitmap
+                } finally {
+                    page.close()
+                }
+            } finally {
+                renderer.close()
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { descriptor.close() }
+        }
+    }
+
+    /**
+     * vc235 item 18: archive/CBZ/XAPK cover = first image entry inside,
+     * read from the local file only (entry bytes capped). No cover image
+     * means no thumbnail — never a fabricated picture.
+     */
+    private fun decodeArchiveCover(file: File): Bitmap? = runCatching {
+        ZipFile(file).use { zip ->
+            val entries = zip.entries().toList()
+                .filter { !it.isDirectory }
+                .sortedBy { it.name.lowercase() }
+            val cover = entries.firstOrNull { entry ->
+                val lower = entry.name.lowercase()
+                (lower.endsWith(".jpg") || lower.endsWith(".jpeg") ||
+                    lower.endsWith(".png") || lower.endsWith(".webp")) &&
+                    entry.size in 1..MAX_COVER_BYTES
+            } ?: return@runCatching null
+            val bytes = zip.getInputStream(cover).use { it.readBytes() }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }
+    }.getOrNull()
+
+    /** vc235 item 18: text first-page preview from the head of the file. */
+    private fun decodeTextPreview(file: File): Bitmap? = runCatching {
+        val head = file.inputStream().use { input ->
+            val buffer = ByteArray(TEXT_HEAD_BYTES)
+            val read = input.read(buffer)
+            if (read <= 0) return@runCatching null
+            String(buffer, 0, read, Charsets.UTF_8)
+        }
+        val lines = head.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            .take(TEXT_PREVIEW_LINES)
+        if (lines.isEmpty()) return@runCatching null
+        val bitmap = Bitmap.createBitmap(
+            MAX_DIMENSION, MAX_DIMENSION, Bitmap.Config.ARGB_8888
+        )
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.DKGRAY
+            textSize = 28f
+        }
+        lines.forEachIndexed { index, line ->
+            canvas.drawText(line.take(42), 24f, 52f + index * 38f, paint)
+        }
+        bitmap
+    }.getOrNull()
+
+    /**
+     * vc235 items 14/18: remote video/audio thumbnail from RANGED reads
+     * only (WebM documents have no Telegram thumbnail). The retriever reads
+     * through a byte-budgeted MediaDataSource over TelegramMediaByteSource
+     * with primeFromStart=false, so no whole-file download ever starts;
+     * past the budget reads fail and the tile keeps its placeholder.
+     * Encrypted and split files are skipped (their bytes are not plain).
+     */
+    private fun remoteRangedBitmap(entity: FileEntity): Bitmap? {
+        val remoteFileId = entity.remoteFileId ?: return null
+        if (entity.isEncrypted || entity.partCount > 1) return null
+        val isVideo = MimeTypes.isVideo(entity.mimeType)
+        val isAudio = MimeTypes.isAudio(entity.mimeType)
+        if (!isVideo && !isAudio) return null
+        val source = TelegramMediaByteSource(
+            telegramClient = telegramClient,
+            remoteFileId = remoteFileId,
+            chatId = entity.chatId,
+            messageId = entity.messageId,
+            primeFromStart = false
+        )
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(RangedMediaDataSource(source, entity.sizeBytes))
+            if (isVideo) {
+                retriever.getFrameAtTime(
+                    1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                ) ?: retriever.frameAtTime
+            } else {
+                retriever.embeddedPicture?.let { bytes ->
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /**
+     * Blocking bridge for MediaMetadataRetriever: each readAt is one ranged
+     * Telegram read, counted against [RANGED_THUMBNAIL_BUDGET_BYTES].
+     */
+    private class RangedMediaDataSource(
+        private val source: TelegramMediaByteSource,
+        private val totalSize: Long
+    ) : MediaDataSource() {
+        private var fetchedBytes = 0L
+
+        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+            if (position >= totalSize) return -1
+            if (fetchedBytes + size > RANGED_THUMBNAIL_BUDGET_BYTES) return -1
+            val bytes = runCatching {
+                runBlocking { source.read(position, size) }
+            }.getOrNull() ?: return -1
+            if (bytes.isEmpty()) return -1
+            fetchedBytes += bytes.size
+            bytes.copyInto(buffer, offset, 0, minOf(bytes.size, size))
+            return minOf(bytes.size, size)
+        }
+
+        override fun getSize(): Long = totalSize
+
+        override fun close() = Unit
+    }
+
     private suspend fun fetchIconBytes(entity: FileEntity, iconFileId: String): ByteArray? {
         var readyPath: String? = null
         val rawRemoteFileId = iconFileId.substringBefore(":")
@@ -581,6 +758,12 @@ class AndroidThumbnailStore(
         private const val JOB_INSERT_BATCH_SIZE = 250
         private const val LRU_TOUCH_INTERVAL_MS = 5 * 60 * 1_000L
         private const val TARGET_FILE = "FILE"
+        private const val FAILURE_REST_MS = 60L * 60L * 1000L
+        private const val MAX_COVER_BYTES = 8L * 1024L * 1024L
+        private const val TEXT_HEAD_BYTES = 8192
+        private const val TEXT_PREVIEW_LINES = 12
+        /** Hard cap on ranged bytes for one remote thumbnail (item 14). */
+        private const val RANGED_THUMBNAIL_BUDGET_BYTES = 8L * 1024L * 1024L
 
     }
 }

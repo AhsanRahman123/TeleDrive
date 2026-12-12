@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.StarOutline
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.automirrored.filled.Sort
@@ -83,6 +84,7 @@ import com.drdisagree.teledrive.presentation.components.liftedTopAppBarColors
 import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollection
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
+import com.drdisagree.teledrive.presentation.platform.LocalFileSharer
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.app_backed_up
@@ -98,6 +100,8 @@ import com.drdisagree.teledrive.resources.common_back
 import com.drdisagree.teledrive.resources.common_clear
 import com.drdisagree.teledrive.resources.common_copy_link
 import com.drdisagree.teledrive.resources.common_download
+import com.drdisagree.teledrive.resources.common_share
+import com.drdisagree.teledrive.resources.preview_share_chooser_title
 import com.drdisagree.teledrive.resources.common_link_copied
 import com.drdisagree.teledrive.resources.common_make_available_offline
 import com.drdisagree.teledrive.resources.common_move_trash
@@ -138,6 +142,24 @@ fun SearchScreen(
     val clipboardManager = LocalClipboardManager.current
     val copyLinkScope = rememberCoroutineScope()
     val linkCopiedMessage = stringResource(Res.string.common_link_copied)
+    val fileSharer = LocalFileSharer.current
+    val shareChooserTitle = stringResource(Res.string.preview_share_chooser_title)
+    LaunchedEffect(Unit) {
+        viewModel.shareRequests.collect { request ->
+            request.linksText?.let { clipboardManager.setText(AnnotatedString(it)) }
+            if (request.paths.isNotEmpty()) {
+                fileSharer.share(request.paths, request.mimeType, shareChooserTitle)
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        viewModel.copyLinksRequests.collect { request ->
+            if (request.linksText.isNotEmpty()) {
+                clipboardManager.setText(AnnotatedString(request.linksText))
+            }
+            snackbarHostState.showSnackbar(request.message)
+        }
+    }
 
     val listState = rememberLazyListState()
     val searchFiltersScrollState = rememberScrollState()
@@ -201,12 +223,7 @@ fun SearchScreen(
                     onMenuExpandedChange = { showSelectionMenu = it },
                     viewModel = viewModel,
                     onOpenFolder = onOpenFolder,
-                    onCopyLink = { link ->
-                        clipboardManager.setText(AnnotatedString(link))
-                        copyLinkScope.launch {
-                            snackbarHostState.showSnackbar(linkCopiedMessage)
-                        }
-                    }
+                    onCopyLink = { viewModel.copyLinksSelected() }
                 )
             } else {
                 TopAppBar(
@@ -442,6 +459,7 @@ fun SearchScreen(
                     itemsIndexed(state.results, key = { _, it -> it.id }) { index, file ->
                         FileListItem(
                             file = file,
+                            number = index + 1,
                             selected = file.id in state.selection,
                             selectionMode = selectionMode,
                             onClick = {
@@ -501,7 +519,7 @@ private fun SearchSelectionBar(
     onMenuExpandedChange: (Boolean) -> Unit,
     viewModel: SearchViewModel,
     onOpenFolder: (String, String?) -> Unit,
-    onCopyLink: (String) -> Unit
+    onCopyLink: () -> Unit
 ) {
     val selectedFile = state.selectedFiles.singleOrNull()
     val folderId = selectedFile?.folderId
@@ -525,16 +543,19 @@ private fun SearchSelectionBar(
                 ) { viewModel.downloadSelected() }
             )
         }
-        // vc224 item 5: non-null only for exactly one selected file with
-        // valid remote refs.
-        state.capabilities.soleTelegramLink?.let { link ->
-            add(
-                MenuAction(
-                    label = stringResource(Res.string.common_copy_link),
-                    icon = Icons.Filled.Link
-                ) { onCopyLink(link) }
-            )
-        }
+        // vc235 item 1: Share + Copy link for any selection size.
+        add(
+            MenuAction(
+                label = stringResource(Res.string.common_share),
+                icon = Icons.Filled.Share
+            ) { viewModel.shareSelected() }
+        )
+        add(
+            MenuAction(
+                label = stringResource(Res.string.common_copy_link),
+                icon = Icons.Filled.Link
+            ) { onCopyLink() }
+        )
         add(
             MenuAction(
                 label = stringResource(Res.string.common_add_favorites),

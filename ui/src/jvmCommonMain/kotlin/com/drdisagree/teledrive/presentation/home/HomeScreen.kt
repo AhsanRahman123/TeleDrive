@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Lock
@@ -159,6 +160,8 @@ import com.drdisagree.teledrive.resources.home_scan_now
 import com.drdisagree.teledrive.resources.home_scanning
 import com.drdisagree.teledrive.resources.home_section_favorites
 import com.drdisagree.teledrive.resources.home_section_recent
+import com.drdisagree.teledrive.resources.recent_subtitle
+import com.drdisagree.teledrive.resources.recent_title
 import com.drdisagree.teledrive.resources.home_section_storage
 import com.drdisagree.teledrive.resources.home_session_progress
 import com.drdisagree.teledrive.resources.home_status_connected
@@ -200,6 +203,7 @@ fun HomeScreen(
     onOpenSearch: () -> Unit,
     onOpenSearchCategory: (FileCategory) -> Unit,
     onOpenGallery: (GalleryTab) -> Unit,
+    onOpenRecent: () -> Unit = {},
     viewModel: HomeViewModel = koinViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -503,7 +507,8 @@ fun HomeScreen(
                         showHidden = state.showHiddenSection,
                         offlineBytes = state.offlineBytes,
                         onOpenCollection = onOpenCollection,
-                        onOpenTrash = onOpenTrash
+                        onOpenTrash = onOpenTrash,
+                        onOpenRecent = onOpenRecent
                     )
                 }
             }
@@ -714,9 +719,19 @@ private fun CollectionLinks(
     showHidden: Boolean,
     offlineBytes: Long,
     onOpenCollection: (CollectionType) -> Unit,
-    onOpenTrash: () -> Unit
+    onOpenTrash: () -> Unit,
+    onOpenRecent: () -> Unit = {}
 ) {
     GroupedList(horizontalPadding = 0.dp) {
+        // vc235 item 23: Recent sits with the other collections.
+        add {
+            CollectionRow(
+                icon = Icons.Filled.History,
+                title = stringResource(Res.string.recent_title),
+                subtitle = stringResource(Res.string.recent_subtitle),
+                onClick = onOpenRecent
+            )
+        }
         CollectionType.entries.forEach { collection ->
             val visible = when (collection) {
                 CollectionType.ARCHIVED -> showArchived

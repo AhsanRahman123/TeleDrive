@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -363,14 +364,13 @@ fun FilesScreen(
         val filesOnly = selectedFolderIds.isEmpty()
         val selectedItemCount = selectedCount
 
-        if (filesOnly) {
-            add(
-                MenuAction(
-                    label = stringResource(Res.string.common_share),
-                    icon = Icons.Filled.Share
-                ) { viewModel.shareSelected() }
-            )
-        }
+        // vc235 item 1: Share works for files, folders and mixed selections.
+        add(
+            MenuAction(
+                label = stringResource(Res.string.common_share),
+                icon = Icons.Filled.Share
+            ) { viewModel.shareSelected() }
+        )
         if (state.folderInSelection || state.capabilities.canDownload) {
             add(
                 MenuAction(
@@ -379,20 +379,14 @@ fun FilesScreen(
                 ) { viewModel.downloadSelected() }
             )
         }
-        // vc224 item 5: soleTelegramLink is non-null only for exactly one
-        // selected file with valid remote refs (computed from files only),
-        // so a folder-only selection can never show this.
-        state.capabilities.soleTelegramLink?.let { link ->
+        // vc235 item 1: Copy link for any selection; folders expand and
+        // links copy together, one per line (single-file behaviour kept).
+        if (selectedItemCount > 0) {
             add(
                 MenuAction(
                     label = stringResource(Res.string.common_copy_link),
                     icon = Icons.Filled.Link
-                ) {
-                    clipboardManager.setText(AnnotatedString(link))
-                    selectionScope.launch {
-                        snackbarHostState.showSnackbar(linkCopiedMessage)
-                    }
-                }
+                ) { viewModel.copyLinksSelected() }
             )
         }
         if (selectedItemCount > 0) {
@@ -1346,6 +1340,66 @@ fun FilesScreen(
                             )
                         }
                     }
+                    // vc235 item 17: kind filter chips with counts, behind a
+                    // manual Hide/Show strip (vc233 pattern, never auto-hide).
+                    var showKindChips by remember(state.folderId) { mutableStateOf(true) }
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = space.md),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { showKindChips = !showKindChips }) {
+                            Text(if (showKindChips) "Hide filters" else "Show filters")
+                        }
+                        if (state.kindFilter != null) {
+                            Text(
+                                text = "${state.kindFilter.label} · ${files.itemCount}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (showKindChips) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = space.md, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = state.kindFilter == null,
+                                onClick = { viewModel.setKindFilter(null) },
+                                label = { Text("All ${state.kindTotal}") }
+                            )
+                            state.kindCounts.forEach { (kind, count) ->
+                                FilterChip(
+                                    selected = state.kindFilter == kind,
+                                    onClick = {
+                                        viewModel.setKindFilter(
+                                            if (state.kindFilter == kind) null else kind
+                                        )
+                                    },
+                                    label = { Text("${kind.pluralLabel} $count") }
+                                )
+                            }
+                            FilterChip(
+                                selected = state.includeSubfolders,
+                                onClick = {
+                                    viewModel.setIncludeSubfolders(!state.includeSubfolders)
+                                },
+                                label = {
+                                    Text(
+                                        if (state.includeSubfolders) {
+                                            "Including subfolders"
+                                        } else {
+                                            "This folder"
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    }
                     RefreshableContent(
                         isRefreshing = refreshing,
                         onRefresh = viewModel::refresh,
@@ -1617,7 +1671,21 @@ fun FilesScreen(
     val shareChooserTitle = stringResource(Res.string.preview_share_chooser_title)
     LaunchedEffect(Unit) {
         viewModel.shareRequests.collect { request ->
-            fileSharer.share(request.paths, request.mimeType, shareChooserTitle)
+            request.linksText?.let {
+                clipboardManager.setText(AnnotatedString(it))
+            }
+            if (request.paths.isNotEmpty()) {
+                fileSharer.share(request.paths, request.mimeType, shareChooserTitle)
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.copyLinksRequests.collect { request ->
+            if (request.linksText.isNotEmpty()) {
+                clipboardManager.setText(AnnotatedString(request.linksText))
+            }
+            snackbarHostState.showSnackbar(request.message)
         }
     }
 
@@ -1996,6 +2064,12 @@ private fun FilesContent(
             if (state.viewMode == ViewMode.GRID) {
                 FileGridItem(
                     file = file,
+                    number = index + 1,
+                    location = if (state.kindFilter != null && state.includeSubfolders) {
+                        state.folderPaths[file.folderId]
+                    } else {
+                        null
+                    },
                     selected = selected,
                     selectionMode = selectionMode,
                     prominentSelectionCheckbox = true,
@@ -2011,7 +2085,10 @@ private fun FilesContent(
                                     folderId = state.folderId,
                                     filterByFolder = true,
                                     sortField = state.sortField,
-                                    sortDirection = state.sortDirection
+                                    sortDirection = state.sortDirection,
+                                    kind = state.kindFilter,
+                                    folderSubtree = state.kindFilter != null &&
+                                        state.includeSubfolders
                                 )
                             )
                         }
@@ -2031,6 +2108,12 @@ private fun FilesContent(
             } else if (state.viewMode == ViewMode.LIST) {
                 FileListItem(
                     file = file,
+                    number = index + 1,
+                    location = if (state.kindFilter != null && state.includeSubfolders) {
+                        state.folderPaths[file.folderId]
+                    } else {
+                        null
+                    },
                     selected = selected,
                     prominentSelectionCheckbox = true,
                     selectionMode = selectionMode,
@@ -2049,7 +2132,10 @@ private fun FilesContent(
                                     folderId = state.folderId,
                                     filterByFolder = true,
                                     sortField = state.sortField,
-                                    sortDirection = state.sortDirection
+                                    sortDirection = state.sortDirection,
+                                    kind = state.kindFilter,
+                                    folderSubtree = state.kindFilter != null &&
+                                        state.includeSubfolders
                                 )
                             )
                         }
@@ -2069,6 +2155,14 @@ private fun FilesContent(
             } else {
                 FileDetailsItem(
                     file = file,
+                    number = index + 1,
+                    locationPath = if (state.kindFilter != null &&
+                        state.includeSubfolders
+                    ) {
+                        state.folderPaths[file.folderId]
+                    } else {
+                        null
+                    },
                     selected = selected,
                     prominentSelectionCheckbox = true,
                     selectionMode = selectionMode,
@@ -2084,7 +2178,10 @@ private fun FilesContent(
                                     folderId = state.folderId,
                                     filterByFolder = true,
                                     sortField = state.sortField,
-                                    sortDirection = state.sortDirection
+                                    sortDirection = state.sortDirection,
+                                    kind = state.kindFilter,
+                                    folderSubtree = state.kindFilter != null &&
+                                        state.includeSubfolders
                                 )
                             )
                         }
@@ -2106,7 +2203,9 @@ private fun FilesContent(
         }
         DesktopScrollEdgeControls(
             state = gridState,
-            modifier = Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 8.dp)
+            modifier = Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 8.dp),
+            totalItemCount = { state.folders.size + files.itemCount },
+            endOfPaginationReached = { files.loadState.append.endOfPaginationReached }
         )
         DesktopVerticalScrollbar(
             state = gridState,

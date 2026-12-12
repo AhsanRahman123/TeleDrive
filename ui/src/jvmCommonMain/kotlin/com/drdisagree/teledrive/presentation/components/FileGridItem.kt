@@ -50,7 +50,8 @@ fun FileGridItem(
     showSelectionCheckbox: Boolean = true,
     onToggleSelection: (() -> Unit)? = null,
     prominentSelectionCheckbox: Boolean = false,
-    selectionMode: Boolean = false
+    selectionMode: Boolean = false,
+    number: Int? = null
 ) {
     Column(
         modifier = modifier
@@ -69,6 +70,7 @@ fun FileGridItem(
         Box {
             FileThumbnail(
                 file = file,
+                number = number,
                 contentDescription = if (compact) file.name else null,
                 modifier = Modifier
                     .fillMaxWidth()

@@ -46,6 +46,8 @@ import com.drdisagree.teledrive.core.transfer.TransferErrorMessages
 import com.drdisagree.teledrive.core.transfer.TransferScheduler
 import com.drdisagree.teledrive.core.transfer.transferEngineModule
 import com.drdisagree.teledrive.core.update.UpdateChecker
+import com.drdisagree.teledrive.domain.repository.ExtraSettingsStores
+import com.drdisagree.teledrive.domain.repository.NoOpExtraSettingsStores
 import com.drdisagree.teledrive.data.local.database.MIGRATION_10_11
 import com.drdisagree.teledrive.data.local.database.MIGRATION_11_12
 import com.drdisagree.teledrive.data.local.database.MIGRATION_12_13
@@ -120,6 +122,8 @@ val desktopModule = module {
     // Desktop stays unwired this round BY DESIGN: in-ZIP downloads on PC write no
     // Transfers history, so PreviewViewModel resolves the no-op reporter.
     single<ArchiveDownloadReporter> { NoOpArchiveDownloadReporter }
+    // vc235 item 21: desktop keeps every setting in the one DataStore store.
+    single<ExtraSettingsStores> { NoOpExtraSettingsStores }
     singleOf(::DesktopStoragePaths) bind AppStoragePaths::class
     single<CredentialCipher> {
         val os = System.getProperty("os.name").orEmpty().lowercase()

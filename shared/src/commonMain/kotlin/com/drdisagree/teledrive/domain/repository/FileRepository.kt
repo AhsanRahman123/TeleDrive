@@ -12,6 +12,7 @@ import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.LinkMetadata
 import com.drdisagree.teledrive.domain.model.MediaAlbum
 import com.drdisagree.teledrive.domain.model.SortDirection
+import com.drdisagree.teledrive.domain.model.ChannelKindUsage
 import com.drdisagree.teledrive.domain.model.StorageSlice
 import kotlinx.coroutines.flow.Flow
 
@@ -69,6 +70,13 @@ interface FileRepository {
     ): Flow<List<DriveFolder>>
 
     fun observeStorageByCategory(): Flow<List<StorageSlice>>
+
+    /**
+     * vc235 item 22: raw per-channel, per-kind index aggregates for the
+     * Storage by kind screen. Counts hidden/archived, splits trash out,
+     * downloads nothing.
+     */
+    fun observeStorageByChannelAndKind(): Flow<List<ChannelKindUsage>>
 
     fun observeFolder(id: String): Flow<DriveFolder?>
 

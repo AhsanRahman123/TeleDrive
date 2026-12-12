@@ -16,7 +16,10 @@ import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.files.DeleteConsentRequest
 import com.drdisagree.teledrive.core.files.FileImporter
 import com.drdisagree.teledrive.core.files.ImportSource
+import com.drdisagree.teledrive.core.files.BrowsingState
+import com.drdisagree.teledrive.core.files.FileKind
 import com.drdisagree.teledrive.core.files.MimeTypes
+import com.drdisagree.teledrive.core.files.fileKindCounts
 import com.drdisagree.teledrive.core.files.PendingShare
 import com.drdisagree.teledrive.domain.model.DriveFile
 import com.drdisagree.teledrive.domain.model.DriveFilePath
@@ -38,6 +41,8 @@ import com.drdisagree.teledrive.presentation.common.UiText
 import com.drdisagree.teledrive.presentation.common.toUiText
 import com.drdisagree.teledrive.presentation.components.GridZoomLevel
 import com.drdisagree.teledrive.presentation.components.SelectionCapabilities
+import com.drdisagree.teledrive.presentation.components.planCopyLinks
+import com.drdisagree.teledrive.presentation.components.planSelectionShare
 import com.drdisagree.teledrive.presentation.components.RangeFillTap
 import com.drdisagree.teledrive.presentation.components.extremesFillSelection
 import com.drdisagree.teledrive.presentation.components.rangeFillTapAction
@@ -128,6 +133,15 @@ internal fun keepFilesSelectionMode(
     selectedFolderCount: Int
 ): Boolean = rangeSelectionActive || selectedFileCount > 0 || selectedFolderCount > 0
 
+private data class KindBrowseState(
+    val folders: List<DriveFolder>,
+    val kind: FileKind?,
+    val subtree: Boolean,
+    val counts: List<Pair<FileKind, Int>>,
+    val total: Int,
+    val paths: Map<String, String>
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class FilesViewModel(
     private val savedStateHandle: SavedStateHandle,
@@ -162,6 +176,44 @@ class FilesViewModel(
     private val folderId: String? = savedStateHandle.toRoute<Route.Files>().folderId
 
     val listPosition = ListPosition(savedStateHandle)
+
+    // vc235 item 17: kind filter for this place, remembered per place in
+    // the browsing-state memory (item 20). Subtree gathering is the default.
+    private val placeKey: String = folderId ?: "root"
+    private val kindFilter = MutableStateFlow<FileKind?>(null)
+    private val includeSubfolders = MutableStateFlow(true)
+    private var kindFilterTouched = false
+
+    fun setKindFilter(kind: FileKind?) {
+        kindFilterTouched = true
+        kindFilter.value = kind
+        if (kind != null) folderSelection.value = emptySet()
+        viewModelScope.launch {
+            settingsRepository.update { prefs ->
+                prefs.copy(
+                    browsingState = BrowsingState.put(
+                        prefs.browsingState, "files.kind.$placeKey", kind?.name
+                    )
+                )
+            }
+        }
+    }
+
+    fun setIncludeSubfolders(include: Boolean) {
+        kindFilterTouched = true
+        includeSubfolders.value = include
+        viewModelScope.launch {
+            settingsRepository.update { prefs ->
+                prefs.copy(
+                    browsingState = BrowsingState.put(
+                        prefs.browsingState,
+                        "files.subtree.$placeKey",
+                        include.toString()
+                    )
+                )
+            }
+        }
+    }
 
     private val selection = MutableStateFlow<Set<String>>(emptySet())
     private val folderSelection = MutableStateFlow<Set<String>>(emptySet())
@@ -220,6 +272,9 @@ class FilesViewModel(
     private val _shareRequests = MutableSharedFlow<ShareRequest>(extraBufferCapacity = 2)
     val shareRequests = _shareRequests.asSharedFlow()
 
+    private val _copyLinksRequests = MutableSharedFlow<CopyLinksRequest>(extraBufferCapacity = 2)
+    val copyLinksRequests = _copyLinksRequests.asSharedFlow()
+
     private val _infoTarget = MutableStateFlow<DriveFile?>(null)
     val infoTarget: StateFlow<DriveFile?> = _infoTarget.asStateFlow()
 
@@ -271,16 +326,48 @@ class FilesViewModel(
             ?: MutableStateFlow<DriveFolder?>(null)
 
     private val querySpec: Flow<FileQuerySpec> =
-        combine(settingsRepository.preferences, currentFolder) { prefs, folder ->
+        combine(
+            settingsRepository.preferences,
+            currentFolder,
+            kindFilter,
+            includeSubfolders
+        ) { prefs, folder, kind, subtree ->
             FileQuerySpec(
                 folderId = folderId,
                 filterByFolder = true,
+                folderSubtree = kind != null && subtree,
+                categories = kind?.categories.orEmpty(),
+                extensions = kind?.extensions.orEmpty(),
+                excludeExtensions = kind?.excludeExtensions.orEmpty(),
                 showHidden = folder?.isHidden == true,
                 showArchived = folder?.isArchived == true,
                 sortField = prefs.sortField,
                 sortDirection = prefs.sortDirection
             )
         }.distinctUntilChanged()
+
+    /** vc235 item 17: chip counts for the kinds present in this place. */
+    private val kindCountsFlow: Flow<Pair<List<Pair<FileKind, Int>>, Int>> =
+        combine(currentFolder, includeSubfolders) { folder, subtree -> folder to subtree }
+            .flatMapLatest { (folder, subtree) ->
+                fileRepository.observeFiles(
+                    FileQuerySpec(
+                        folderId = folderId,
+                        filterByFolder = true,
+                        folderSubtree = subtree,
+                        showHidden = folder?.isHidden == true,
+                        showArchived = folder?.isArchived == true
+                    )
+                ).map { files -> fileKindCounts(files) to files.size }
+            }
+
+    private val folderPathsFlow: Flow<Map<String, String>> =
+        fileRepository.observeAllFolders().map { folders ->
+            val byId = folders.associateBy { it.id }
+            folders.mapNotNull { folder ->
+                DriveFilePath.folderPath(folder.id, byId)?.let { folder.id to it }
+            }.toMap()
+        }
 
     private val currentFolders = combine(
         settingsRepository.preferences,
@@ -329,6 +416,17 @@ class FilesViewModel(
 
     init {
         viewModelScope.launch {
+            val prefs = settingsRepository.preferences.first()
+            if (!kindFilterTouched) {
+                kindFilter.value = FileKind.fromName(
+                    BrowsingState.get(prefs.browsingState, "files.kind.$placeKey")
+                )
+                includeSubfolders.value =
+                    BrowsingState.get(prefs.browsingState, "files.subtree.$placeKey")
+                        ?.toBooleanStrictOrNull() ?: true
+            }
+        }
+        viewModelScope.launch {
             settingsRepository.preferences
                 .map { it.gridSize }
                 .distinctUntilChanged()
@@ -349,15 +447,25 @@ class FilesViewModel(
         selectionCapabilities,
         folderSelection,
         currentFolder,
-        currentFolders
-    ) { prefs: UserPreferences, selectionState, selectedFolders, folder, folders ->
+        combine(
+            currentFolders, kindFilter, includeSubfolders, kindCountsFlow, folderPathsFlow
+        ) { folders, kind, subtree, counts, paths ->
+            KindBrowseState(folders, kind, subtree, counts.first, counts.second, paths)
+        }
+    ) { prefs: UserPreferences, selectionState, selectedFolders, folder, browse ->
         val (selected, capabilities) = selectionState
         FilesUiState(
             folderId = folderId,
             folderName = folder?.name?.let(UiText::Plain)
                 ?: UiText.Resource(Res.string.files_root_name),
             breadcrumbs = breadcrumbsFor(folder),
-            folders = folders,
+            // Filtering is a view of files only; folders return on All.
+            folders = if (browse.kind == null) browse.folders else emptyList(),
+            kindFilter = browse.kind,
+            includeSubfolders = browse.subtree,
+            kindCounts = browse.counts,
+            kindTotal = browse.total,
+            folderPaths = browse.paths,
             selection = selected,
             folderSelection = selectedFolders,
             viewMode = prefs.viewMode,
@@ -1430,22 +1538,44 @@ class FilesViewModel(
         }
     }
 
+    /** vc235 item 1: expand folders, dedupe, local share + link fallback. */
+    private suspend fun expandedSelectionFiles(): List<DriveFile> {
+        val ids = (selection.value.toList() +
+            folderSelection.value.flatMap { fileRepository.fileIdsInTree(it) }).distinct()
+        return fileRepository.getFiles(ids)
+    }
+
     fun shareSelected() {
-        val ids = selection.value.toList()
-        if (ids.isEmpty()) return
-        clearSelection()
+        if (selection.value.isEmpty() && folderSelection.value.isEmpty()) return
         viewModelScope.launch {
-            val files = fileRepository.getFiles(ids)
-            val paths = files.mapNotNull { it.localPath }
-            if (paths.isEmpty()) {
-                _messages.tryEmit(UiText.Resource(Res.string.files_share_needs_local))
+            val files = expandedSelectionFiles()
+            clearSelection()
+            if (files.isEmpty()) {
+                _messages.tryEmit(UiText.Plain("Nothing to share in that selection."))
                 return@launch
             }
-            val mimeType = files.map { it.mimeType }.distinct().singleOrNull() ?: "*/*"
-            _shareRequests.tryEmit(ShareRequest(paths, mimeType))
-            if (paths.size < files.size) {
-                _messages.tryEmit(UiText.Resource(Res.string.files_share_needs_local))
+            val plan = planSelectionShare(files)
+            if (plan.hasAnything) {
+                _shareRequests.tryEmit(
+                    ShareRequest(
+                        paths = plan.localPaths,
+                        mimeType = plan.localMimeType,
+                        linksText = plan.linksText.takeIf { plan.links.isNotEmpty() }
+                    )
+                )
             }
+            plan.message()?.let { _messages.tryEmit(UiText.Plain(it)) }
+        }
+    }
+
+    /** vc235 item 1: multi-file/multi-folder/mixed Copy link. */
+    fun copyLinksSelected() {
+        if (selection.value.isEmpty() && folderSelection.value.isEmpty()) return
+        viewModelScope.launch {
+            val files = expandedSelectionFiles()
+            clearSelection()
+            val plan = planCopyLinks(files)
+            _copyLinksRequests.tryEmit(CopyLinksRequest(plan.linksText, plan.message()))
         }
     }
 

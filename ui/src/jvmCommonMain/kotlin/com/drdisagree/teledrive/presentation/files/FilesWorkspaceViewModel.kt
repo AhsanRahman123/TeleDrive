@@ -2,11 +2,20 @@ package com.drdisagree.teledrive.presentation.files
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
+import com.drdisagree.teledrive.core.files.BrowsingState
+import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.presentation.navigation.Route
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlin.time.Duration.Companion.milliseconds
 
 data class FilesTabState(
     val id: Int,
@@ -24,8 +33,10 @@ data class FilesTabState(
  * when a single screen swapped folders in place. SavedStateHandle persistence keeps them
  * across process death, as before.
  */
+@OptIn(FlowPreview::class)
 class FilesWorkspaceViewModel(
-    private val savedStateHandle: SavedStateHandle
+    private val savedStateHandle: SavedStateHandle,
+    private val settingsRepository: SettingsRepository
 ) : ViewModel() {
 
     private val initialFolderId: String? = savedStateHandle.toRoute<Route.Files>().folderId
@@ -71,6 +82,84 @@ class FilesWorkspaceViewModel(
             .toMutableMap()
 
     private val fileListPositions = restoreFileListPositions()
+
+    // vc235 item 20: tabs + scroll also live in the browsing-state memory,
+    // written continuously (scroll debounced), so force stop loses nothing.
+    private val persistRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+    init {
+        viewModelScope.launch {
+            persistRequests.debounce(600.milliseconds).collect { writeBrowsingState() }
+        }
+        viewModelScope.launch {
+            // Restore after force stop when saved-state had nothing (fresh
+            // process): only into a pristine single root tab, never over a
+            // live workspace.
+            val prefs = settingsRepository.preferences.first()
+            val raw = prefs.browsingState
+            val tabs = decodeTabs(BrowsingState.get(raw, "files.tabs"))
+            if (tabs.isNotEmpty() &&
+                _workspaceTabs.value.size == 1 &&
+                _workspaceTabs.value.first().folderId == initialFolderId &&
+                restoreWorkspaceTabs().isEmpty()
+            ) {
+                _workspaceTabs.value = tabs
+                _selectedWorkspaceTabId.value =
+                    BrowsingState.get(raw, "files.selectedTab")?.toIntOrNull()
+                        ?.takeIf { id -> tabs.any { it.id == id } }
+                        ?: tabs.first().id
+                nextWorkspaceTabId = maxOf(
+                    nextWorkspaceTabId, (tabs.maxOfOrNull { it.id } ?: 0) + 1
+                )
+                decodePositions(BrowsingState.get(raw, "files.scrolls"))
+                    .forEach { (key, pos) -> fileListPositions.putIfAbsent(key, pos) }
+                persistWorkspaceTabs()
+                persistFileListPositions()
+            }
+        }
+    }
+
+    private fun encodeTabs(): String = _workspaceTabs.value.joinToString(";") { tab ->
+        "${tab.id},${tab.folderId.orEmpty()},${tab.label.replace(",", " ").replace(";", " ")}"
+    }
+
+    private fun decodeTabs(raw: String?): List<FilesTabState> =
+        raw?.split(";")?.mapNotNull { entry ->
+            val fields = entry.split(",", limit = 3)
+            if (fields.size != 3) return@mapNotNull null
+            val id = fields[0].toIntOrNull() ?: return@mapNotNull null
+            FilesTabState(id, fields[1].ifEmpty { null }, fields[2].ifEmpty { "Files" })
+        }?.distinctBy { it.id }.orEmpty()
+
+    private fun encodePositions(): String =
+        fileListPositions.entries.joinToString(";") { (key, pos) ->
+            "${key.first},${key.second.orEmpty()},${pos.first},${pos.second}"
+        }
+
+    private fun decodePositions(raw: String?): Map<Pair<Int, String?>, Pair<Int, Int>> =
+        raw?.split(";")?.mapNotNull { entry ->
+            val f = entry.split(",")
+            if (f.size != 4) return@mapNotNull null
+            val tabId = f[0].toIntOrNull() ?: return@mapNotNull null
+            val index = f[2].toIntOrNull() ?: return@mapNotNull null
+            val offset = f[3].toIntOrNull() ?: return@mapNotNull null
+            (tabId to f[1].ifEmpty { null }) to (index to offset)
+        }?.toMap().orEmpty()
+
+    private suspend fun writeBrowsingState() {
+        val tabs = encodeTabs()
+        val selected = _selectedWorkspaceTabId.value.toString()
+        val scrolls = encodePositions()
+        val folder = _workspaceTabs.value
+            .firstOrNull { it.id == _selectedWorkspaceTabId.value }?.folderId
+        settingsRepository.update { prefs ->
+            var state = BrowsingState.put(prefs.browsingState, "files.tabs", tabs)
+            state = BrowsingState.put(state, "files.selectedTab", selected)
+            state = BrowsingState.put(state, "files.scrolls", scrolls)
+            state = BrowsingState.put(state, "nav.filesFolder", folder)
+            prefs.copy(browsingState = state)
+        }
+    }
 
     private fun persistFileListPositions() {
         savedStateHandle[KEY_FILE_LIST_POSITIONS] = ArrayList(
@@ -118,6 +207,7 @@ class FilesWorkspaceViewModel(
         )
         savedStateHandle[KEY_SELECTED_WORKSPACE_TAB_ID] = _selectedWorkspaceTabId.value
         savedStateHandle[KEY_NEXT_WORKSPACE_TAB_ID] = nextWorkspaceTabId
+        persistRequests.tryEmit(Unit)
     }
 
     /** Records which tab is selected. The caller navigates to that tab's folder. */

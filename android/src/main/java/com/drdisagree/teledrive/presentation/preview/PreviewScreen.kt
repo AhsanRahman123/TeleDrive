@@ -165,6 +165,7 @@ import com.drdisagree.teledrive.presentation.components.DOWNLOADED_CONTENT_DESCR
 import com.drdisagree.teledrive.presentation.components.ConfirmDialog
 import com.drdisagree.teledrive.presentation.files.FolderPickerHost
 import com.drdisagree.teledrive.presentation.components.EmptyState
+import com.drdisagree.teledrive.presentation.components.KindPlaceholder
 import com.drdisagree.teledrive.presentation.components.ErrorState
 import com.drdisagree.teledrive.presentation.components.FileInfoSheet
 import com.drdisagree.teledrive.presentation.components.LoadingState
@@ -1618,9 +1619,10 @@ private fun PreviewPage(
             registerBackStep = onRegisterArchiveBackStep,
             isActivePage = isActivePage
         )
-        is PreviewContent.RequiresDownload -> EmptyState(
-            icon = Icons.Filled.Download,
-            title = stringResource(Res.string.preview_download_view),
+        // vc235 items 13/14: kind card from metadata, nothing downloaded
+        // by opening; Download is his explicit tap.
+        is PreviewContent.RequiresDownload -> KindPlaceholder(
+            file = file,
             description = stringResource(
                 Res.string.preview_requires_download,
                 Formatters.bytes(content.sizeBytes)
@@ -1635,9 +1637,8 @@ private fun PreviewPage(
             val openWithTitle = stringResource(Res.string.preview_open_with)
             val openFailedMessage = stringResource(Res.string.preview_open_with_failed)
             val showSnackbarMessage = LocalShowSnackbarMessage.current
-            EmptyState(
-                icon = Icons.Outlined.Description,
-                title = stringResource(Res.string.preview_no_preview),
+            KindPlaceholder(
+                file = file,
                 description = stringResource(content.reasonRes),
                 actionLabel = when {
                     localPath != null -> openWithTitle

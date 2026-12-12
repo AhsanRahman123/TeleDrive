@@ -2,6 +2,7 @@ package com.drdisagree.teledrive.presentation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.drdisagree.teledrive.core.files.BrowsingState
 import com.drdisagree.teledrive.core.security.AppLockManager
 import com.drdisagree.teledrive.core.telegram.TelegramAuthState
 import com.drdisagree.teledrive.domain.model.BackupTrigger
@@ -71,9 +72,24 @@ class AppViewModel(
             accentColor = prefs.accentColor,
             accentLevel = prefs.accentLevel,
             compactLayout = prefs.layoutDensity == LayoutDensity.COMPACT,
+            showThumbnailPills = prefs.showThumbnailPills,
+            lastSection = BrowsingState.get(prefs.browsingState, "nav.section"),
+            lastFilesFolderId = BrowsingState.get(prefs.browsingState, "nav.filesFolder"),
             locked = locked
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, AppUiState())
+
+    /** vc235 item 20: remember the section continuously, force-stop proof. */
+    fun rememberSection(name: String) {
+        if (uiState.value.lastSection == name) return
+        viewModelScope.launch {
+            settingsRepository.update { prefs ->
+                prefs.copy(
+                    browsingState = BrowsingState.put(prefs.browsingState, "nav.section", name)
+                )
+            }
+        }
+    }
 
     init {
         viewModelScope.launch {

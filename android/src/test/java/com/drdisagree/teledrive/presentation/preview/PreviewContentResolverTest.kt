@@ -100,23 +100,24 @@ class PreviewContentResolverTest {
     // ---- Text and APK ----
 
     @Test
-    fun `text and apk fetch on open at any size`() {
+    fun `text fetches on open at any size, apk never auto-fetches for its icon`() {
         assertTrue(
             isAutoFetchable("text/plain", FileCategory.DOCUMENT, "notes.txt", 11 * MIB)
         )
         assertTrue(
             isAutoFetchable("text/plain", FileCategory.DOCUMENT, "notes.txt", 2 * GIB)
         )
-        assertTrue(
+        // vc235 item 14: never download a whole package just to show its icon.
+        assertFalse(
             isAutoFetchable(
                 "application/vnd.android.package-archive",
                 FileCategory.OTHER, "app.apk", 11 * MIB
             )
         )
-        assertTrue(
+        assertFalse(
             isAutoFetchable(
-                "application/vnd.android.package-archive",
-                FileCategory.OTHER, "app.apk", 900 * MIB
+                "application/octet-stream",
+                FileCategory.OTHER, "app.xapk", 182 * MIB
             )
         )
     }

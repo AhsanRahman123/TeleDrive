@@ -1,49 +1,74 @@
 package com.drdisagree.teledrive.presentation.components
 
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Small, consistent jump controls for long desktop content lists.
- * The arrows jump to the first or last item, not just one viewport.
+ * Jump controls for long lists. vc235 item 16: one tap reaches the TRUE
+ * first/last item, paged or not. In a paged list the loaded count is only
+ * the last loaded page, so the down arrow keeps scrolling to the new last
+ * item as pages land until pagination ends (or the count stops growing),
+ * showing a spinner in the pill while it works. Callers with paging pass
+ * [totalItemCount]/[endOfPaginationReached] from their LazyPagingItems;
+ * plain lists keep the old single-scroll behaviour.
  */
 @Composable
 fun DesktopScrollEdgeControls(
     state: LazyListState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    totalItemCount: () -> Int = { state.layoutInfo.totalItemsCount },
+    endOfPaginationReached: () -> Boolean = { true }
 ) {
     val scope = rememberCoroutineScope()
+    var jumping by remember { mutableStateOf(false) }
     ScrollEdgeControlRow(
         modifier = modifier,
+        jumping = jumping,
         onTop = {
             scope.launch {
-                if (state.layoutInfo.totalItemsCount > 0) state.animateScrollToItem(0)
+                if (totalItemCount() > 0) state.scrollToItem(0)
             }
         },
         onBottom = {
-            scope.launch {
-                val last = state.layoutInfo.totalItemsCount - 1
-                if (last >= 0) state.animateScrollToItem(last)
+            if (!jumping) scope.launch {
+                jumping = true
+                try {
+                    jumpToTrueEnd(
+                        totalItemCount = totalItemCount,
+                        endOfPaginationReached = endOfPaginationReached,
+                        scrollToItem = { state.scrollToItem(it) }
+                    )
+                } finally {
+                    jumping = false
+                }
             }
         }
     )
@@ -52,20 +77,32 @@ fun DesktopScrollEdgeControls(
 @Composable
 fun DesktopScrollEdgeControls(
     state: LazyGridState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    totalItemCount: () -> Int = { state.layoutInfo.totalItemsCount },
+    endOfPaginationReached: () -> Boolean = { true }
 ) {
     val scope = rememberCoroutineScope()
+    var jumping by remember { mutableStateOf(false) }
     ScrollEdgeControlRow(
         modifier = modifier,
+        jumping = jumping,
         onTop = {
             scope.launch {
-                if (state.layoutInfo.totalItemsCount > 0) state.animateScrollToItem(0)
+                if (totalItemCount() > 0) state.scrollToItem(0)
             }
         },
         onBottom = {
-            scope.launch {
-                val last = state.layoutInfo.totalItemsCount - 1
-                if (last >= 0) state.animateScrollToItem(last)
+            if (!jumping) scope.launch {
+                jumping = true
+                try {
+                    jumpToTrueEnd(
+                        totalItemCount = totalItemCount,
+                        endOfPaginationReached = endOfPaginationReached,
+                        scrollToItem = { state.scrollToItem(it) }
+                    )
+                } finally {
+                    jumping = false
+                }
             }
         }
     )
@@ -79,14 +116,56 @@ fun DesktopScrollEdgeControls(
     val scope = rememberCoroutineScope()
     ScrollEdgeControlRow(
         modifier = modifier,
+        jumping = false,
         onTop = { scope.launch { state.animateScrollTo(0) } },
         onBottom = { scope.launch { state.animateScrollTo(state.maxValue) } }
     )
 }
 
+/**
+ * Scroll to the last loaded item, wait for the next page, repeat until
+ * pagination ends. Stops when the count stops growing (a stalled page must
+ * not spin forever) and is capped so a pathological list cannot loop.
+ * Returns the final index landed on, or -1 for an empty list. Pure enough
+ * to unit-test with fakes via [waitForPage].
+ */
+internal suspend fun jumpToTrueEnd(
+    totalItemCount: () -> Int,
+    endOfPaginationReached: () -> Boolean,
+    scrollToItem: suspend (Int) -> Unit,
+    waitForPage: suspend () -> Unit = { delay(JUMP_PAGE_WAIT_MS) }
+): Int {
+    var lastCount = totalItemCount()
+    if (lastCount <= 0) return -1
+    scrollToItem(lastCount - 1)
+    var rounds = 0
+    while (!endOfPaginationReached() && rounds < JUMP_MAX_ROUNDS) {
+        rounds++
+        waitForPage()
+        val count = totalItemCount()
+        if (count <= lastCount) {
+            // One more wait: a slow page is not a finished list.
+            waitForPage()
+            val recount = totalItemCount()
+            if (recount <= lastCount) break
+            lastCount = recount
+        } else {
+            lastCount = count
+        }
+        scrollToItem(lastCount - 1)
+    }
+    // Final exact landing on the true last item, fully visible.
+    scrollToItem(lastCount - 1)
+    return lastCount - 1
+}
+
+private const val JUMP_PAGE_WAIT_MS = 350L
+private const val JUMP_MAX_ROUNDS = 200
+
 @Composable
 private fun ScrollEdgeControlRow(
     modifier: Modifier,
+    jumping: Boolean,
     onTop: () -> Unit,
     onBottom: () -> Unit
 ) {
@@ -95,15 +174,6 @@ private fun ScrollEdgeControlRow(
             .zIndex(2f)
             .clip(RoundedCornerShape(24.dp))
             // vc189 Note 15: genuinely translucent glass, not a white veil.
-            // The old surface at 0.94 alpha whited-out whatever sat beneath
-            // the pill (e.g. the end of the blue "Clear all cache" button).
-            // At 0.45 alpha the content underneath stays visible and
-            // readable through the pill in both themes (the surface colour
-            // follows the theme, so dark mode gets dark glass, not a white
-            // patch); a faint outline keeps the pill's edge recognisable
-            // and the arrows use the full-strength onSurface colour so
-            // they stay readable over any background. Size, tap targets
-            // and jump behaviour are unchanged.
             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f))
             .border(
                 width = 1.dp,
@@ -120,7 +190,14 @@ private fun ScrollEdgeControlRow(
                 tint = MaterialTheme.colorScheme.onSurface
             )
         }
-        IconButton(onClick = onBottom) {
+        if (jumping) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp).padding(end = 4.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        IconButton(onClick = onBottom, enabled = !jumping) {
             Icon(
                 imageVector = Icons.Filled.KeyboardArrowDown,
                 contentDescription = "Go to last item",

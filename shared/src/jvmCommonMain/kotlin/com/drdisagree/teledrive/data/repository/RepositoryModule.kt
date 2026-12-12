@@ -13,6 +13,8 @@ import com.drdisagree.teledrive.domain.repository.DuplicateManagerRepository
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.domain.repository.KeyBackupRepository
 import com.drdisagree.teledrive.domain.repository.ProxyRepository
+import com.drdisagree.teledrive.domain.repository.RecentHistoryRepository
+import com.drdisagree.teledrive.domain.repository.SettingsBackupRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.repository.SyncRepository
 import com.drdisagree.teledrive.domain.repository.TelegramAuthRepository
@@ -38,6 +40,11 @@ val repositoryModule = module {
     singleOf(::IndexSnapshot)
     singleOf(::FolderStateSynchronizer)
     singleOf(::SettingsRepositoryImpl) bind SettingsRepository::class
+    // vc235 items 21/23. SettingsBackupRepositoryImpl also needs the
+    // platform ExtraSettingsStores binding (Android: SharedPreferences
+    // stores; desktop: NoOp) from the platform module.
+    singleOf(::SettingsBackupRepositoryImpl) bind SettingsBackupRepository::class
+    singleOf(::RecentHistoryRepositoryImpl) bind RecentHistoryRepository::class
     singleOf(::FileRepositoryImpl) bind FileRepository::class
     singleOf(::TrashRepositoryImpl) bind TrashRepository::class
     singleOf(::TransferRepositoryImpl) bind TransferRepository::class

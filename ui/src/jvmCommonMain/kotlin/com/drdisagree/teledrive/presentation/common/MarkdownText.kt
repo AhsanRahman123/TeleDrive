@@ -24,7 +24,9 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.core.files.TextLinkRange
 import com.drdisagree.teledrive.core.files.Urls
@@ -297,8 +299,47 @@ private inline fun AnnotatedString.Builder.withStyle(
     pop(index)
 }
 
-fun TextStyle.scaledBy(scale: Float): TextStyle =
-    if (scale == 1f) this else copy(fontSize = fontSize * scale, lineHeight = lineHeight * scale)
+/**
+ * vc235 item 19: zoom changes size only, never the breathing-room ratio.
+ * Line height is ALWAYS explicit and proportional to the scaled font size
+ * (an unspecified line height used to fall back to platform leading, whose
+ * ratio drifts with size), and leading is never trimmed — the default trim
+ * ate the gap at small zooms, which is why 105% felt compact while 132%
+ * had a visible gap. Ratio preserved from the style when it has one.
+ */
+fun TextStyle.scaledBy(scale: Float): TextStyle {
+    val ratio = if (fontSize.isSpecified && lineHeight.isSpecified && fontSize.value > 0f) {
+        lineHeight.value / fontSize.value
+    } else {
+        TEXT_LINE_HEIGHT_RATIO
+    }
+    val scaledFontSize = if (fontSize.isSpecified) fontSize * scale else fontSize
+    return copy(
+        fontSize = scaledFontSize,
+        lineHeight = if (scaledFontSize.isSpecified) {
+            scaledFontSize * ratio
+        } else {
+            lineHeight
+        },
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.None
+        )
+    )
+}
+
+/** Fallback line-height ratio when a style carries no explicit line height. */
+const val TEXT_LINE_HEIGHT_RATIO: Float = 1.5f
+
+/** Pure ratio helper for tests: line height at [scale] for a base size. */
+fun textLineHeightSp(baseFontSizeSp: Float, baseLineHeightSp: Float?, scale: Float): Float {
+    val ratio = if (baseLineHeightSp != null && baseFontSizeSp > 0f) {
+        baseLineHeightSp / baseFontSizeSp
+    } else {
+        TEXT_LINE_HEIGHT_RATIO
+    }
+    return baseFontSizeSp * scale * ratio
+}
 
 private const val MAX_BLOCK_DEPTH = 6
 private val NESTED_INDENT = 16.dp

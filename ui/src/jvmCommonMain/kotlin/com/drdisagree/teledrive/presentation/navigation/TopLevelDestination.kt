@@ -6,6 +6,7 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.OfflinePin
 import androidx.compose.material.icons.filled.Photo
@@ -27,6 +28,7 @@ import com.drdisagree.teledrive.resources.nav_gallery
 import com.drdisagree.teledrive.resources.nav_home
 import com.drdisagree.teledrive.resources.nav_offline
 import com.drdisagree.teledrive.resources.nav_settings
+import com.drdisagree.teledrive.resources.recent_title
 import com.drdisagree.teledrive.resources.trash
 import com.drdisagree.teledrive.resources.transfers
 
@@ -54,6 +56,12 @@ enum class TopLevelDestination(
         Icons.AutoMirrored.Outlined.InsertDriveFile,
         Icons.AutoMirrored.Filled.InsertDriveFile,
         showInBottomBar = true
+    ),
+    RECENT(
+        Route.Recent,
+        Res.string.recent_title,
+        Icons.Filled.History,
+        Icons.Filled.History
     ),
     FAVORITES(
         Route.Collection(CollectionType.FAVORITES.name),

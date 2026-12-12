@@ -35,7 +35,9 @@ import com.drdisagree.teledrive.presentation.settings.ExclusionsScreen
 import com.drdisagree.teledrive.presentation.settings.CacheManagerScreen
 import com.drdisagree.teledrive.presentation.settings.DownloadedFilesScreen
 import com.drdisagree.teledrive.presentation.settings.ThumbnailQueueScreen
+import com.drdisagree.teledrive.presentation.recent.RecentScreen
 import com.drdisagree.teledrive.presentation.settings.SettingsScreen
+import com.drdisagree.teledrive.presentation.settings.StorageByKindScreen
 import com.drdisagree.teledrive.presentation.settings.SettingsSectionScreen
 import com.drdisagree.teledrive.presentation.settings.SettingsSectionType
 import com.drdisagree.teledrive.presentation.transfers.TransfersScreen
@@ -110,6 +112,7 @@ fun AppNavHost(
                     onOpenSearchCategory = { category ->
                         navController.navigateOnce(Route.Search(category.name))
                     },
+                    onOpenRecent = { navController.navigateOnce(Route.Recent) },
                     onOpenGallery = { tab ->
                         // vc190 Note 2: carry the tile's tab in the route.
                         // navigateOnce sets no launchSingleTop, so this
@@ -293,6 +296,7 @@ fun AppNavHost(
                 onOpenProxy = { navController.navigateOnce(Route.Proxy) },
                 onOpenCacheManager = { filter -> navController.navigateOnce(Route.CacheManager(filter)) },
                 onOpenDownloadedFiles = { navController.navigateOnce(Route.DownloadedFiles) },
+                onOpenStorageByKind = { navController.navigateOnce(Route.StorageByKind) },
                 onLoggedOut = {
                     navController.navigateOnce(Route.Onboarding) {
                         popUpTo(0) { inclusive = true }
@@ -312,6 +316,17 @@ fun AppNavHost(
         }
         composable<Route.DownloadedFiles> {
             DownloadedFilesScreen(onBack = { navController.popBackStackOnce() })
+        }
+        composable<Route.StorageByKind> {
+            StorageByKindScreen(onBack = { navController.popBackStackOnce() })
+        }
+        composable<Route.Recent> {
+            RecentScreen(
+                onBack = { navController.popBackStackOnce() },
+                onOpenFile = { id, sequence ->
+                    navController.navigateOnce(sequence.routeFor(id))
+                }
+            )
         }
         composable<Route.Exclusions> {
             ExclusionsScreen(onBack = { navController.popBackStackOnce() })

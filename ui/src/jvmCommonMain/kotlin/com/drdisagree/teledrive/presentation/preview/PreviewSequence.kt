@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import com.drdisagree.teledrive.core.files.FileKind
 import com.drdisagree.teledrive.domain.model.DriveFile
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileSortField
@@ -28,7 +29,18 @@ data class PreviewSequence(
     val sortField: FileSortField = FileSortField.NAME,
     val sortDirection: SortDirection = SortDirection.ASCENDING,
     /** Note 37: play this sequence shuffled, starting from the opened file. */
-    val shuffleQueue: Boolean = false
+    val shuffleQueue: Boolean = false,
+    /** vc235 items 12/17: explicit queue scope. When set, switching can
+     * never land outside this kind, whatever the query returned. */
+    val kind: FileKind? = null,
+    /** vc235 item 17: queue gathers the folder subtree (kind filter). */
+    val folderSubtree: Boolean = false,
+    /**
+     * vc235 item 23: an explicit ordered queue (Recent) — the exact file
+     * ids the listing showed, in listing order. Paging stays inside this
+     * list; no query is re-derived. Empty for every query sequence.
+     */
+    val orderedFileIds: List<String> = emptyList()
 ) {
 
     fun routeFor(fileId: String): Route.Preview = Route.Preview(
@@ -53,7 +65,11 @@ data class PreviewSequence(
         archivedOnly = archivedOnly,
         sortField = sortField.name,
         sortDescending = sortDirection == SortDirection.DESCENDING,
-        shuffleQueue = shuffleQueue
+        shuffleQueue = shuffleQueue,
+        kind = kind?.name,
+        folderSubtree = folderSubtree,
+        orderedFileIds = orderedFileIds.takeIf { it.isNotEmpty() }
+            ?.joinToString(ORDERED_ID_SEPARATOR)
     )
 }
 
@@ -75,6 +91,9 @@ internal fun applyShuffleQueue(
 }
 
 const val CATEGORY_SEPARATOR = ","
+
+/** Newline: file ids never contain one, unlike commas in imported names. */
+const val ORDERED_ID_SEPARATOR = "\n"
 
 
 /** The viewer destination after a successful move, kept pure so the navigation rule is testable. */
@@ -116,4 +135,27 @@ internal fun previewAfterMove(
     }
 
     return PreviewMoveResult(nextFiles, nextIndex, closeViewer = false)
+}
+
+
+/**
+ * vc235 items 12/17: enforce the queue scope at switch time. [categories]
+ * empty historically meant "every kind", which is how a Gallery audio queue
+ * could land on an HTML file when the sequence scope was lost. Now: an
+ * explicit [kind] wins; otherwise a non-empty [categories] list binds; the
+ * opened [targetId] is always kept (it is what he tapped), everything else
+ * outside scope is dropped from the queue entirely — next/previous, shuffle,
+ * auto-advance and the queue sheet all walk this one filtered list.
+ */
+internal fun enforceQueueScope(
+    files: List<DriveFile>,
+    targetId: String,
+    kind: FileKind?,
+    categories: List<FileCategory>
+): List<DriveFile> {
+    if (kind == null && categories.isEmpty()) return files
+    return files.filter { file ->
+        file.id == targetId ||
+            (kind?.matches(file) ?: (file.category in categories))
+    }
 }

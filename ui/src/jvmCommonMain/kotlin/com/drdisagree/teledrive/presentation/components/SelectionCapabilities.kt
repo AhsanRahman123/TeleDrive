@@ -17,7 +17,9 @@ data class SelectionCapabilities(
      * unless exactly one file is selected and it has valid remote refs.
      * Computed from files only, so a folder-only selection never gets one.
      */
-    val soleTelegramLink: String? = null
+    val soleTelegramLink: String? = null,
+    /** vc235 item 1: every selected file's link, deduped (folders expand in VM). */
+    val telegramLinks: List<String> = emptyList()
 ) {
     companion object {
         fun of(files: List<DriveFile>): SelectionCapabilities = SelectionCapabilities(
@@ -31,7 +33,9 @@ data class SelectionCapabilities(
             anyUnfavorited = files.any { !it.isFavorite },
             canEditNote = files.singleOrNull()?.let { MimeTypes.isText(it.mimeType) } == true,
             soleLocalPath = files.singleOrNull()?.localPath,
-            soleTelegramLink = files.singleOrNull()?.telegramMessageLink()
+            soleTelegramLink = files.singleOrNull()?.telegramMessageLink(),
+            telegramLinks = files.distinctBy { it.id }
+                .mapNotNull { it.telegramMessageLink() }.distinct()
         )
     }
 }

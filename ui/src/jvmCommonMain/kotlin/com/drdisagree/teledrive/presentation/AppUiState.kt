@@ -14,5 +14,8 @@ data class AppUiState(
     val accentColor: AccentColor = AccentColor.BLUE,
     val accentLevel: AccentLevel = AccentLevel.MEDIUM,
     val compactLayout: Boolean = false,
+    val showThumbnailPills: Boolean = true,
+    val lastSection: String? = null,
+    val lastFilesFolderId: String? = null,
     val locked: Boolean = false
 )

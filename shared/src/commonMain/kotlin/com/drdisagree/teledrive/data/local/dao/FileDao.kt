@@ -49,6 +49,26 @@ interface FileDao {
     fun observeUsageByCategory(chatId: Long?): Flow<List<CategoryUsage>>
 
     /**
+     * vc235 item 22: every channel's space by kind in one index aggregate —
+     * no channel scan, no download. Hidden/archived count (they occupy the
+     * channel); trashed files are split out so the screen can show them as
+     * their own line instead of inflating the kept library. chatId NULL
+     * rows are local-only files belonging to no channel.
+     */
+    @Query(
+        """SELECT chatId AS chatId, category AS category,
+                  SUM(CASE WHEN trashedAt IS NULL THEN 1 ELSE 0 END) AS fileCount,
+                  COALESCE(SUM(CASE WHEN trashedAt IS NULL THEN sizeBytes END), 0)
+                      AS totalBytes,
+                  SUM(CASE WHEN trashedAt IS NOT NULL THEN 1 ELSE 0 END) AS trashedCount,
+                  COALESCE(SUM(CASE WHEN trashedAt IS NOT NULL THEN sizeBytes END), 0)
+                      AS trashedBytes
+             FROM files
+            GROUP BY chatId, category"""
+    )
+    fun observeUsageByChannelAndCategory(): Flow<List<ChannelCategoryUsage>>
+
+    /**
      * A fresh user edit is a new publish attempt: any dead-letter state from an
      * earlier, different change is reset so the row is at full priority again.
      * vc199: a fresh edit also lifts a durable park — the publish payload the

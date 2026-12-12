@@ -132,6 +132,9 @@ class SettingsRepositoryImpl(
                 ?: defaults.showArchivedFiles,
             showRecentFiles = this[PreferenceKeys.SHOW_RECENT_FILES] ?: defaults.showRecentFiles,
             linkPreviews = this[PreferenceKeys.LINK_PREVIEWS] ?: defaults.linkPreviews,
+            showThumbnailPills = this[PreferenceKeys.SHOW_THUMBNAIL_PILLS]
+                ?: defaults.showThumbnailPills,
+            browsingState = this[PreferenceKeys.BROWSING_STATE] ?: defaults.browsingState,
             updateCheckEnabled = this[PreferenceKeys.UPDATE_CHECK_ENABLED]
                 ?: defaults.updateCheckEnabled,
             lastUpdateCheckAt = this[PreferenceKeys.LAST_UPDATE_CHECK_AT]
@@ -293,6 +296,8 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.SHOW_ARCHIVED_FILES] = prefs.showArchivedFiles
         this[PreferenceKeys.SHOW_RECENT_FILES] = prefs.showRecentFiles
         this[PreferenceKeys.LINK_PREVIEWS] = prefs.linkPreviews
+        this[PreferenceKeys.SHOW_THUMBNAIL_PILLS] = prefs.showThumbnailPills
+        this[PreferenceKeys.BROWSING_STATE] = prefs.browsingState
         this[PreferenceKeys.UPDATE_CHECK_ENABLED] = prefs.updateCheckEnabled
         this[PreferenceKeys.LAST_UPDATE_CHECK_AT] = prefs.lastUpdateCheckAt
         this[PreferenceKeys.NOTIFIED_UPDATE_VERSION] = prefs.notifiedUpdateVersion

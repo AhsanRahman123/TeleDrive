@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.files
 
+import com.drdisagree.teledrive.core.files.FileKind
 import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.SortDirection
@@ -20,7 +21,14 @@ data class FilesUiState(
     val sortDirection: SortDirection = SortDirection.ASCENDING,
     val showHidden: Boolean = false,
     val loaded: Boolean = false,
-    val capabilities: SelectionCapabilities = SelectionCapabilities()
+    val capabilities: SelectionCapabilities = SelectionCapabilities(),
+    /** vc235 item 17: chosen kind chip, null = All. */
+    val kindFilter: FileKind? = null,
+    val includeSubfolders: Boolean = true,
+    val kindCounts: List<Pair<FileKind, Int>> = emptyList(),
+    val kindTotal: Int = 0,
+    /** folderId -> display path, for subtree-filter captions. */
+    val folderPaths: Map<String, String> = emptyMap()
 ) {
     val selectionMode: Boolean get() = selection.isNotEmpty() || folderSelection.isNotEmpty()
     val selectionCount: Int get() = selection.size + folderSelection.size

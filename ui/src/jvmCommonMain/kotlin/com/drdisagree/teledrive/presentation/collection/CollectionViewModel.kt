@@ -16,7 +16,11 @@ import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.presentation.common.UiText
 import com.drdisagree.teledrive.presentation.common.toUiText
 import com.drdisagree.teledrive.presentation.files.CutItems
+import com.drdisagree.teledrive.presentation.components.planCopyLinks
+import com.drdisagree.teledrive.presentation.components.planSelectionShare
+import com.drdisagree.teledrive.presentation.files.CopyLinksRequest
 import com.drdisagree.teledrive.presentation.files.FileClipboard
+import com.drdisagree.teledrive.presentation.files.ShareRequest
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.files_queued_for_download
 import com.drdisagree.teledrive.domain.repository.FileRepository
@@ -54,6 +58,11 @@ class CollectionViewModel(
 
     private val _messages = MutableSharedFlow<UiText>(extraBufferCapacity = 4)
     val messages = _messages.asSharedFlow()
+
+    private val _shareRequests = MutableSharedFlow<ShareRequest>(extraBufferCapacity = 2)
+    val shareRequests = _shareRequests.asSharedFlow()
+    private val _copyLinksRequests = MutableSharedFlow<CopyLinksRequest>(extraBufferCapacity = 2)
+    val copyLinksRequests = _copyLinksRequests.asSharedFlow()
 
     private val _selection = MutableStateFlow<Set<String>>(emptySet())
     val selection: StateFlow<Set<String>> = _selection.asStateFlow()
@@ -278,6 +287,42 @@ class CollectionViewModel(
                     is AppResult.Failure -> _messages.tryEmit(result.error.toUiText())
                 }
             }
+        }
+    }
+
+    /** vc235 item 1: folders expand, local share + link fallback. */
+    fun shareSelected() {
+        val fileIds = _selection.value.toList()
+        val folderIds = _folderSelection.value.toList()
+        if (fileIds.isEmpty() && folderIds.isEmpty()) return
+        clearSelection()
+        viewModelScope.launch {
+            val ids = (fileIds + folderIds.flatMap {
+                fileRepository.fileIdsInTree(it)
+            }).distinct()
+            val plan = planSelectionShare(fileRepository.getFiles(ids))
+            if (plan.hasAnything) {
+                _shareRequests.tryEmit(
+                    ShareRequest(plan.localPaths, plan.localMimeType,
+                        plan.linksText.takeIf { plan.links.isNotEmpty() })
+                )
+            }
+            plan.message()?.let { _messages.tryEmit(UiText.Plain(it)) }
+        }
+    }
+
+    /** vc235 item 1: multi-select Copy link, folders expanded. */
+    fun copyLinksSelected() {
+        val fileIds = _selection.value.toList()
+        val folderIds = _folderSelection.value.toList()
+        if (fileIds.isEmpty() && folderIds.isEmpty()) return
+        clearSelection()
+        viewModelScope.launch {
+            val ids = (fileIds + folderIds.flatMap {
+                fileRepository.fileIdsInTree(it)
+            }).distinct()
+            val plan = planCopyLinks(fileRepository.getFiles(ids))
+            _copyLinksRequests.tryEmit(CopyLinksRequest(plan.linksText, plan.message()))
         }
     }
 

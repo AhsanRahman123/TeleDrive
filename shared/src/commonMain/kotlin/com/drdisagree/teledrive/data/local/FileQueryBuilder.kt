@@ -35,6 +35,7 @@ object FileQueryBuilder {
         val where = StringBuilder("trashedAt IS NULL")
         val args = mutableListOf<Any>()
         val trees = mutableListOf<String>()
+        var subtreeRootId: String? = null
 
         val chatId = spec.chatId
         if (chatId != null) {
@@ -43,7 +44,19 @@ object FileQueryBuilder {
         }
 
         val folderId = spec.folderId
-        if (spec.filterByFolder) {
+        if (spec.filterByFolder && spec.folderSubtree && folderId != null) {
+            // vc235 item 17: the kind filter gathers the whole subtree.
+            trees += "subtree_folders(id) AS (" +
+                    "SELECT id FROM folders WHERE id = ? " +
+                    "UNION " +
+                    "SELECT folders.id FROM folders " +
+                    "JOIN subtree_folders ON folders.parentId = subtree_folders.id)"
+            // CTE arguments bind before WHERE arguments in SQLite, so this
+            // arg must be inserted at the head once all trees are known;
+            // remember it and prepend below.
+            subtreeRootId = folderId
+            where.append(" AND folderId IN (SELECT id FROM subtree_folders)")
+        } else if (spec.filterByFolder && !spec.folderSubtree) {
             if (folderId == null) {
                 where.append(" AND folderId IS NULL")
             } else {
@@ -51,6 +64,8 @@ object FileQueryBuilder {
                 args.add(folderId)
             }
         }
+        // filterByFolder + subtree + null folder = the whole library: no
+        // folder clause at all.
         if (spec.categories.isNotEmpty()) {
             where.append(" AND category IN (${spec.categories.joinToString(",") { "?" }})")
             args.addAll(spec.categories.map { it.name })
@@ -61,6 +76,19 @@ object FileQueryBuilder {
         }
         spec.extension?.takeIf { it.isNotBlank() }?.let {
             where.append(" AND name LIKE ? ESCAPE '\\'")
+            args.add("%.${escapeLike(it)}")
+        }
+        val anyExtensions = spec.extensions.filter { it.isNotBlank() }
+        if (anyExtensions.isNotEmpty()) {
+            where.append(
+                " AND (" + anyExtensions.joinToString(" OR ") {
+                    "name LIKE ? ESCAPE '\\'"
+                } + ")"
+            )
+            anyExtensions.forEach { args.add("%.${escapeLike(it)}") }
+        }
+        spec.excludeExtensions.filter { it.isNotBlank() }.forEach {
+            where.append(" AND name NOT LIKE ? ESCAPE '\\'")
             args.add("%.${escapeLike(it)}")
         }
         spec.minSizeBytes?.let {
@@ -126,6 +154,7 @@ object FileQueryBuilder {
             SortDirection.DESCENDING -> "DESC"
         }
 
+        subtreeRootId?.let { args.add(0, it) }
         val prefix = if (trees.isEmpty()) "" else "WITH RECURSIVE ${trees.joinToString(", ")} "
         val sql = prefix + "SELECT $projection FROM files WHERE $where " +
                 "ORDER BY $orderColumn $direction, id ASC"

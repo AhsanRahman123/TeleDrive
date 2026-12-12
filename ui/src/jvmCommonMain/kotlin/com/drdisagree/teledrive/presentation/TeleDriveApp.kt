@@ -82,6 +82,7 @@ import com.drdisagree.teledrive.domain.model.AppTheme
 import com.drdisagree.teledrive.presentation.applock.LockScreen
 import com.drdisagree.teledrive.presentation.components.LoadingState
 import com.drdisagree.teledrive.presentation.components.LocalCompactLayout
+import com.drdisagree.teledrive.presentation.components.LocalShowThumbnailPills
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
 import com.drdisagree.teledrive.presentation.components.SessionBrokenDialog
 import com.drdisagree.teledrive.presentation.components.UpdateDialog
@@ -171,7 +172,8 @@ fun TeleDriveApp(
     ) {
         CompositionLocalProvider(
             (LocalLocaleList as ProvidableCompositionLocal<LocaleList>) provides targetLocaleList,
-            LocalCompactLayout provides state.compactLayout
+            LocalCompactLayout provides state.compactLayout,
+            LocalShowThumbnailPills provides state.showThumbnailPills
         ) {
             when {
                 state.loading -> LoadingState()
@@ -179,6 +181,9 @@ fun TeleDriveApp(
                 else -> MainScaffold(
                     pendingShare = pendingShare,
                     onboardingComplete = state.onboardingComplete,
+                    lastSection = state.lastSection,
+                    lastFilesFolderId = state.lastFilesFolderId,
+                    onSectionChanged = viewModel::rememberSection,
                     notificationDestination = notificationDestination,
                     onDestinationHandled = onDestinationHandled,
                     onUpdateRequested = { viewModel.checkForUpdate(force = true) },
@@ -208,6 +213,9 @@ fun TeleDriveApp(
 private fun MainScaffold(
     pendingShare: PendingShare,
     onboardingComplete: Boolean,
+    lastSection: String?,
+    lastFilesFolderId: String?,
+    onSectionChanged: (String) -> Unit,
     notificationDestination: String?,
     onDestinationHandled: () -> Unit,
     onUpdateRequested: () -> Unit,
@@ -229,7 +237,27 @@ private fun MainScaffold(
                 WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND
             )
 
-    val startDestination: Route = if (onboardingComplete) Route.Home else Route.Onboarding
+    // vc235 item 20: reopen where he left off (section + Files folder),
+    // read once from the first loaded preferences; later changes are
+    // written back continuously below and never move the live stack.
+    val startDestination: Route = remember {
+        if (!onboardingComplete) {
+            Route.Onboarding
+        } else {
+            when (lastSection) {
+                "FILES" -> Route.Files(folderId = lastFilesFolderId)
+                "GALLERY" -> Route.Gallery()
+                else -> TopLevelDestination.entries
+                    .firstOrNull { it.name == lastSection }?.route ?: Route.Home
+            }
+        }
+    }
+
+    LaunchedEffect(backStackEntry) {
+        TopLevelDestination.entries
+            .firstOrNull { it.matches(backStackEntry) }
+            ?.let { onSectionChanged(it.name) }
+    }
 
     LaunchedEffect(Unit) {
         driveMissing.collect {

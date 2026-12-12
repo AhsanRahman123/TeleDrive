@@ -60,7 +60,18 @@ sealed interface Route {
         val sortDescending: Boolean = false,
         /** Note 37: start with the sequence shuffled (target first) — the
          * Gallery audio section's Shuffle-all entry point. */
-        val shuffleQueue: Boolean = false
+        val shuffleQueue: Boolean = false,
+        /** vc235 items 12/17: queue scope kind name (FileKind), enforced at switch. */
+        val kind: String? = null,
+        /** vc235 item 17: the queue gathers the folder subtree. */
+        val folderSubtree: Boolean = false,
+        /**
+         * vc235 item 23: an explicit ordered queue — newline-joined file
+         * ids exactly as the opening listing showed them (Recent). When
+         * set, paging walks these files in this order and nothing else,
+         * instead of re-deriving a query. Null for every query sequence.
+         */
+        val orderedFileIds: String? = null
     ) : Route
 
     /** In-app preview of a saved local file that has no drive file row (vc181 Transfers rows). */
@@ -107,6 +118,14 @@ sealed interface Route {
 
     @Serializable
     data object DownloadedFiles : Route
+
+    /** vc235 item 22: per-channel space by file kind, from the index. */
+    @Serializable
+    data object StorageByKind : Route
+
+    /** vc235 item 23: recently opened/added files across sections. */
+    @Serializable
+    data object Recent : Route
 
     @Serializable
     data object ThumbnailQueue : Route
