@@ -1353,7 +1353,7 @@ fun FilesScreen(
                         }
                         if (state.kindFilter != null) {
                             Text(
-                                text = "${state.kindFilter.label} · ${files.itemCount}",
+                                text = "${state.kindFilter?.label} · ${files.itemCount}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

@@ -1551,7 +1551,7 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
     // transparency form is the pill option below (mode x pill). The old
     // TRANSPARENT value is migrated by the repository to Dark + pill ON.
     val playerThemeOptions = listOf(
-        PlayerTheme.AUTO to stringResource(Res.string.settings_player_theme_auto),
+        PlayerTheme.AUTO to "Auto (follows app theme)",
         PlayerTheme.DARK to stringResource(Res.string.settings_player_theme_dark),
         PlayerTheme.LIGHT to stringResource(Res.string.settings_player_theme_light)
     )
@@ -1641,7 +1641,7 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
             SettingsClickRow(
                 title = stringResource(Res.string.settings_player_theme),
                 subtitle = when (prefs.playerTheme) {
-                    PlayerTheme.AUTO -> stringResource(Res.string.settings_player_theme_auto)
+                    PlayerTheme.AUTO -> "Auto (follows app theme)"
                     PlayerTheme.DARK -> stringResource(Res.string.settings_player_theme_dark)
                     PlayerTheme.LIGHT -> stringResource(Res.string.settings_player_theme_light)
                     // Unreachable after the repository migration; kept for exhaustiveness.

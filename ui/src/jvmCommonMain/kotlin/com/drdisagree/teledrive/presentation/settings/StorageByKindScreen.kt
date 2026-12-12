@@ -167,7 +167,7 @@ private fun ChannelStorageCard(usage: ChannelStorageUsage) {
         Column(modifier = Modifier.padding(20.dp)) {
             val title = when {
                 usage.isLocalOnly -> stringResource(Res.string.storage_by_kind_local_only)
-                usage.channel != null -> usage.channel.displayName
+                usage.channel != null -> usage.channel!!.displayName
                 else -> stringResource(
                     Res.string.storage_by_kind_unknown_channel,
                     usage.chatId ?: 0L
