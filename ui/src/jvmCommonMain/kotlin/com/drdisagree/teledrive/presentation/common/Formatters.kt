@@ -23,8 +23,10 @@ object Formatters {
         }
     }
 
-    fun badgeCount(count: Int): String =
-        if (count > MAX_BADGE_COUNT) "$MAX_BADGE_COUNT+" else count.toString()
+    // vc234: the actual number, uncapped — Pranto's order 2026-12-12:
+    // show the real queued count even when it is 1234, never "99+".
+    // The bubble badge pill auto-widens to fit it. Sole caller is that badge.
+    fun badgeCount(count: Int): String = count.toString()
 
     fun speed(bytesPerSecond: Long): String = "${bytes(bytesPerSecond)}/s"
 
@@ -76,7 +78,6 @@ object Formatters {
         else -> "${seconds / 3600}h ${(seconds % 3600) / 60}m"
     }
 
-    private const val MAX_BADGE_COUNT = 99
     private const val DAY_MILLIS = 24L * 60 * 60 * 1000
 
     fun relativeAge(epochMillis: Long, now: Long = System.currentTimeMillis()): AgeBucket {

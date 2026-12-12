@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -435,10 +436,11 @@ private fun TransferBubble(
     // fills it; the queued-count badge below is a SIBLING of the Surface, not
     // a child. Inside the Surface it was clipped by CircleShape (a Surface
     // clips its content to its shape), so at the top-end corner only part of
-    // the badge arc and digit showed — field screenshot 2026-12-12, "99+"
-    // reduced to half a 9. As a sibling inside the same 64 dp bounds it is
-    // never circle-clipped and never leaves the window, even at the right
-    // edge (the layout clamp keeps the whole 64 dp box on screen).
+    // the badge arc and digit showed — field screenshot 2026-12-12, the
+    // queued count reduced to half a 9. As a sibling it is never
+    // circle-clipped; aligned TopEnd its right edge stays at the bubble's
+    // right edge (the layout clamp keeps the 64 dp box on screen), and a
+    // wide pill extends leftward instead of off the right screen edge.
     Box(
         modifier = Modifier
             .offset {
@@ -519,11 +521,16 @@ private fun TransferBubble(
         if (summary.queuedCount > 0) {
             // vc234: a pill, not a fixed 20 dp circle — height stays 20 dp,
             // width grows with the label (min 20 dp for one digit, horizontal
-            // padding so "99+" fits whole), fully rounded ends, one line,
-            // never wrapped or ellipsized.
+            // padding so the full actual number fits whole: 9, 57, 107,
+            // 1234, larger), fully rounded ends, one line, never wrapped or
+            // ellipsized. wrapContentWidth(unbounded = true) lets a long
+            // number widen the pill past the 64 dp bubble bounds leftward
+            // (TopEnd keeps the right edge anchored) instead of being
+            // constrained or clipped by them.
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .wrapContentWidth(unbounded = true)
                     .height(20.dp)
                     .widthIn(min = 20.dp)
                     .background(primary, RoundedCornerShape(percent = 50))
