@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -437,7 +439,16 @@ private fun TransferBubble(
     val primary = accentColor(accent)
     val secondary = MaterialTheme.colorScheme.secondary
     val track = MaterialTheme.colorScheme.surfaceVariant
-    Surface(
+    // vc234: the outer Box owns offset/size/gestures and the circular Surface
+    // fills it; the queued-count badge below is a SIBLING of the Surface, not
+    // a child. Inside the Surface it was clipped by CircleShape (a Surface
+    // clips its content to its shape), so at the top-end corner only part of
+    // the badge arc and digit showed — field screenshot 2026-12-12, the
+    // queued count reduced to half a 9. As a sibling it is never
+    // circle-clipped; aligned TopEnd its right edge stays at the bubble's
+    // right edge (the layout clamp keeps the 64 dp box on screen), and a
+    // wide pill extends leftward instead of off the right screen edge.
+    Box(
         modifier = Modifier
             .offset {
                 IntOffset(
@@ -448,165 +459,182 @@ private fun TransferBubble(
             .size(TransferBubbleLayout.BUBBLE_SIZE_DP.dp)
             .bubbleGestures(
                 onDragStart, onDragDelta, onDragFinished, onDragCancelled, onClick
-            ),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shadowElevation = 6.dp
+            )
     ) {
-        Box(Modifier.fillMaxSize()) {
-            Canvas(Modifier.fillMaxSize().padding(5.dp)) {
-                val stroke = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
-                drawArc(
-                    color = track,
-                    startAngle = 0f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    style = stroke
-                )
-                drawArc(
-                    color = primary,
-                    startAngle = -90f,
-                    sweepAngle = 360f * summary.overallProgress.coerceIn(0f, 1f),
-                    useCenter = false,
-                    style = stroke
-                )
-            }
-            if (summary.hasUnfinishedWork) {
-                // vc234: the bubble says true batch counts, not a bare
-                // percent. The old centre read "0% overall" through most
-                // of a large batch (finished items left both sides of the
-                // byte ratio behind it). One direction running: arrow +
-                // "12 of 131", with "119 left · 9%" under it — the percent
-                // derived from those same counts, beside them. Both
-                // directions: one compact count line each, summed percent
-                // under them. Shape, size and placement are unchanged.
-                val uploading = summary.counts.uploading
-                val downloading = summary.counts.downloading
-                Column(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    if (uploading.hasWork && downloading.hasWork) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Filled.ArrowUpward,
-                                contentDescription = null,
-                                modifier = Modifier.size(11.dp),
-                                tint = primary
-                            )
-                            Text(
-                                text = stringResource(
-                                    Res.string.bubble_counts_of,
-                                    uploading.done,
-                                    uploading.total
-                                ),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                Icons.Filled.ArrowDownward,
-                                contentDescription = null,
-                                modifier = Modifier.size(11.dp),
-                                tint = secondary
-                            )
-                            Text(
-                                text = stringResource(
-                                    Res.string.bubble_counts_of,
-                                    downloading.done,
-                                    downloading.total
-                                ),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
-                        Text(
-                            text = Formatters.percent(summary.overallProgress),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                    } else if (!uploading.hasWork && !downloading.hasWork) {
-                        // Work exists but the first counts emission has not
-                        // landed yet: show the direction arrows only rather
-                        // than an invented number.
-                        Row {
-                            Icon(
-                                Icons.Filled.ArrowUpward,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
-                                tint = primary
-                            )
-                            Icon(
-                                Icons.Filled.ArrowDownward,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
-                                tint = secondary
-                            )
-                        }
-                    } else {
-                        val direction =
-                            if (uploading.hasWork) uploading else downloading
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                if (uploading.hasWork) {
-                                    Icons.Filled.ArrowUpward
-                                } else {
-                                    Icons.Filled.ArrowDownward
-                                },
-                                contentDescription = null,
-                                modifier = Modifier.size(12.dp),
-                                tint = if (uploading.hasWork) primary else secondary
-                            )
-                            Text(
-                                text = stringResource(
-                                    Res.string.bubble_counts_of,
-                                    direction.done,
-                                    direction.total
-                                ),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
-                        Text(
-                            text = stringResource(
-                                Res.string.bubble_counts_left_percent,
-                                direction.left,
-                                Formatters.percent(direction.progress)
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                    }
-                }
-            } else {
-                Icon(
-                    Icons.Filled.Check,
-                    contentDescription = null,
-                    modifier = Modifier.align(Alignment.Center).size(26.dp),
-                    tint = primary
-                )
-            }
-            if (summary.queuedCount > 0) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .size(20.dp)
-                        .background(primary, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = Formatters.badgeCount(summary.queuedCount),
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = onAccentColor(accent)
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            shadowElevation = 6.dp
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                Canvas(Modifier.fillMaxSize().padding(5.dp)) {
+                    val stroke = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
+                    drawArc(
+                        color = track,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        style = stroke
+                    )
+                    drawArc(
+                        color = primary,
+                        startAngle = -90f,
+                        sweepAngle = 360f * summary.overallProgress.coerceIn(0f, 1f),
+                        useCenter = false,
+                        style = stroke
                     )
                 }
+                if (summary.hasUnfinishedWork) {
+                    // vc234: the bubble says true batch counts, not a bare
+                    // percent. The old centre read "0% overall" through most
+                    // of a large batch (finished items left both sides of the
+                    // byte ratio behind it). One direction running: arrow +
+                    // "12 of 131", with "119 left · 9%" under it — the percent
+                    // derived from those same counts, beside them. Both
+                    // directions: one compact count line each, summed percent
+                    // under them. Shape, size and placement are unchanged.
+                    val uploading = summary.counts.uploading
+                    val downloading = summary.counts.downloading
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (uploading.hasWork && downloading.hasWork) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Filled.ArrowUpward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(11.dp),
+                                    tint = primary
+                                )
+                                Text(
+                                    text = stringResource(
+                                        Res.string.bubble_counts_of,
+                                        uploading.done,
+                                        uploading.total
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Filled.ArrowDownward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(11.dp),
+                                    tint = secondary
+                                )
+                                Text(
+                                    text = stringResource(
+                                        Res.string.bubble_counts_of,
+                                        downloading.done,
+                                        downloading.total
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                            Text(
+                                text = Formatters.percent(summary.overallProgress),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        } else if (!uploading.hasWork && !downloading.hasWork) {
+                            // Work exists but the first counts emission has not
+                            // landed yet: show the direction arrows only rather
+                            // than an invented number.
+                            Row {
+                                Icon(
+                                    Icons.Filled.ArrowUpward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                    tint = primary
+                                )
+                                Icon(
+                                    Icons.Filled.ArrowDownward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp),
+                                    tint = secondary
+                                )
+                            }
+                        } else {
+                            val direction =
+                                if (uploading.hasWork) uploading else downloading
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    if (uploading.hasWork) {
+                                        Icons.Filled.ArrowUpward
+                                    } else {
+                                        Icons.Filled.ArrowDownward
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(12.dp),
+                                    tint = if (uploading.hasWork) primary else secondary
+                                )
+                                Text(
+                                    text = stringResource(
+                                        Res.string.bubble_counts_of,
+                                        direction.done,
+                                        direction.total
+                                    ),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                            Text(
+                                text = stringResource(
+                                    Res.string.bubble_counts_left_percent,
+                                    direction.left,
+                                    Formatters.percent(direction.progress)
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                } else {
+                    Icon(
+                        Icons.Filled.Check,
+                        contentDescription = null,
+                        modifier = Modifier.align(Alignment.Center).size(26.dp),
+                        tint = primary
+                    )
+                }
+            }
+        }
+        if (summary.queuedCount > 0) {
+            // vc234: a pill, not a fixed 20 dp circle — height stays 20 dp,
+            // width grows with the label (min 20 dp for one digit, horizontal
+            // padding so the full actual number fits whole: 9, 57, 107,
+            // 1234, larger), fully rounded ends, one line, never wrapped or
+            // ellipsized. wrapContentWidth(unbounded = true) lets a long
+            // number widen the pill past the 64 dp bubble bounds leftward
+            // (TopEnd keeps the right edge anchored) instead of being
+            // constrained or clipped by them.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .wrapContentWidth(unbounded = true)
+                    .height(20.dp)
+                    .widthIn(min = 20.dp)
+                    .background(primary, RoundedCornerShape(percent = 50))
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = Formatters.badgeCount(summary.queuedCount),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = onAccentColor(accent),
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
