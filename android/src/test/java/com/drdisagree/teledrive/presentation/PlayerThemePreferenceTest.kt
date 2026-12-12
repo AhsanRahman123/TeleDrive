@@ -211,7 +211,7 @@ class PlayerThemePreferenceTest {
 
         val light = PlayerTokens.forTheme(PlayerTheme.LIGHT, scheme)
         assertEquals(scheme.onSurface, light.content)
-        assertEquals(scheme.onSurfaceVariant, light.secondary)
+        assertEquals(scheme.onSurface.copy(alpha = 0.85f), light.secondary) // vc235 item 4/11 readable secondary
         assertEquals(scheme.surfaceContainerHigh, light.surface)
     }
 
