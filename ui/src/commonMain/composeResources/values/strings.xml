@@ -545,6 +545,12 @@
     <string name="bubble_downloading">Downloading</string>
     <string name="bubble_overall">overall</string>
     <string name="bubble_transferred_of">%1$s of %2$s · %3$d%%</string>
+    <string name="bubble_counts_uploaded">%1$d of %2$d uploaded · %3$d left</string>
+    <string name="bubble_counts_downloaded">%1$d of %2$d downloaded · %3$d left</string>
+    <string name="bubble_counts_done">%1$d of %2$d done · %3$d left</string>
+    <string name="bubble_counts_of">%1$d of %2$d</string>
+    <string name="bubble_counts_left_percent">%1$d left · %2$s</string>
+    <string name="bubble_counts_both">%1$d of %2$d up · %3$d of %4$d down</string>
     <string name="bubble_file_active">%1$d file active</string>
     <string name="bubble_files_active">%1$d files active</string>
     <string name="bubble_queue_waiting">Queue · %1$d waiting</string>

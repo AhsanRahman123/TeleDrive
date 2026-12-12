@@ -124,8 +124,10 @@ class TransferBubbleLogicTest {
         assertTrue(summary.anyRunning)
         assertTrue(summary.anyQueued)
         assertTrue(summary.anyCancellable)
-        // Unfinished: 200+300+100+100 active + 100 paused = 800 total, 250 transferred.
-        assertEquals(250f / 800f, summary.overallProgress, 0.0001f)
+        // vc234: overall progress is the batch count fraction, not the old
+        // unfinished-only byte ratio (250/800 here) that sat at 0% through
+        // most of a large batch. No counts were supplied, so it is 0.
+        assertEquals(0f, summary.overallProgress, 0.0001f)
     }
 
     @Test
@@ -159,8 +161,9 @@ class TransferBubbleLogicTest {
         assertEquals(200L, summary.uploadingTotalBytes)
         assertEquals(900L, summary.downloadedTotalBytes)
         assertEquals(500L, summary.uploadedTotalBytes)
-        // Overall progress is direction-neutral and unchanged by the re-bucket.
-        assertEquals(150f / 600f, summary.overallProgress, 0.0001f)
+        // vc234: overall progress derives from batch counts (none supplied
+        // here), not the old unfinished-only byte ratio (150/600).
+        assertEquals(0f, summary.overallProgress, 0.0001f)
     }
 
     @Test

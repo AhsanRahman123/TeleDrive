@@ -19,8 +19,28 @@ import kotlinx.coroutines.launch
 
 class TransfersViewModel(
     private val transferRepository: TransferRepository,
-    private val settingsRepository: SettingsRepository
+    private val settingsRepository: SettingsRepository,
+    // vc234: shared batch-count session (Koin single in production, so the
+    // bubble/panel/strip and this screen always show the same counts; the
+    // default keeps direct constructions in tests working).
+    private val progressSession: TransferProgressSession = TransferProgressSession()
 ) : ViewModel() {
+
+    /**
+     * vc234: live batch counts per direction ("12 of 131 uploaded · 119
+     * left"), fed from the same DB aggregate that feeds [uiState]. Every
+     * ViewModel instance feeds the shared session; feeding identical
+     * totals twice is a no-op.
+     */
+    val progressCounts: StateFlow<TransferProgressCounts> = progressSession.counts
+
+    init {
+        viewModelScope.launch {
+            transferRepository.observeUnfinishedTotals().collect { totals ->
+                progressSession.update(totals)
+            }
+        }
+    }
 
     val transferConcurrency: StateFlow<Int> = settingsRepository.preferences
         .map { it.transferConcurrency.coerceIn(1, 6) }

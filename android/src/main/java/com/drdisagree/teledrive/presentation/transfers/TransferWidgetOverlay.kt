@@ -76,6 +76,12 @@ import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.bubble_active_count
 import com.drdisagree.teledrive.resources.bubble_cancel_all
+import com.drdisagree.teledrive.resources.bubble_counts_both
+import com.drdisagree.teledrive.resources.bubble_counts_done
+import com.drdisagree.teledrive.resources.bubble_counts_downloaded
+import com.drdisagree.teledrive.resources.bubble_counts_left_percent
+import com.drdisagree.teledrive.resources.bubble_counts_of
+import com.drdisagree.teledrive.resources.bubble_counts_uploaded
 import com.drdisagree.teledrive.resources.bubble_downloading
 import com.drdisagree.teledrive.resources.bubble_file_active
 import com.drdisagree.teledrive.resources.bubble_files_active
@@ -83,10 +89,8 @@ import com.drdisagree.teledrive.resources.bubble_hide
 import com.drdisagree.teledrive.resources.bubble_more
 import com.drdisagree.teledrive.resources.bubble_no_active
 import com.drdisagree.teledrive.resources.bubble_open_transfers
-import com.drdisagree.teledrive.resources.bubble_overall
 import com.drdisagree.teledrive.resources.bubble_queue_waiting
 import com.drdisagree.teledrive.resources.bubble_show_transfers
-import com.drdisagree.teledrive.resources.bubble_transferred_of
 import com.drdisagree.teledrive.resources.bubble_uploading
 import com.drdisagree.teledrive.resources.common_backup_queued
 import com.drdisagree.teledrive.resources.common_cancel
@@ -142,7 +146,10 @@ fun TransferWidgetOverlay(
     // MediaViewerPresence claim while it is composed; both shells hide
     // completely for exactly that span and return on exit to the file lists.
     val mediaViewerOpen by MediaViewerPresence.isOpen.collectAsState()
-    val summary = summarizeTransfers(state, nowMillis)
+    // vc234: live batch counts ("12 of 131 uploaded · 119 left") from the
+    // shared session; every percent/ring/bar below derives from them.
+    val progressCounts by viewModel.progressCounts.collectAsStateWithLifecycle()
+    val summary = summarizeTransfers(state, nowMillis, progressCounts)
     val actions = remember(viewModel) {
         TransferWidgetActions(
             onPause = viewModel::pause,
@@ -465,34 +472,117 @@ private fun TransferBubble(
                 )
             }
             if (summary.hasUnfinishedWork) {
+                // vc234: the bubble says true batch counts, not a bare
+                // percent. The old centre read "0% overall" through most
+                // of a large batch (finished items left both sides of the
+                // byte ratio behind it). One direction running: arrow +
+                // "12 of 131", with "119 left · 9%" under it — the percent
+                // derived from those same counts, beside them. Both
+                // directions: one compact count line each, summed percent
+                // under them. Shape, size and placement are unchanged.
+                val uploading = summary.counts.uploading
+                val downloading = summary.counts.downloading
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Row {
-                        Icon(
-                            Icons.Filled.ArrowUpward,
-                            contentDescription = null,
-                            modifier = Modifier.size(11.dp),
-                            tint = primary
+                    if (uploading.hasWork && downloading.hasWork) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Filled.ArrowUpward,
+                                contentDescription = null,
+                                modifier = Modifier.size(11.dp),
+                                tint = primary
+                            )
+                            Text(
+                                text = stringResource(
+                                    Res.string.bubble_counts_of,
+                                    uploading.done,
+                                    uploading.total
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Filled.ArrowDownward,
+                                contentDescription = null,
+                                modifier = Modifier.size(11.dp),
+                                tint = secondary
+                            )
+                            Text(
+                                text = stringResource(
+                                    Res.string.bubble_counts_of,
+                                    downloading.done,
+                                    downloading.total
+                                ),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                        Text(
+                            text = Formatters.percent(summary.overallProgress),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
                         )
-                        Icon(
-                            Icons.Filled.ArrowDownward,
-                            contentDescription = null,
-                            modifier = Modifier.size(11.dp),
-                            tint = secondary
+                    } else if (!uploading.hasWork && !downloading.hasWork) {
+                        // Work exists but the first counts emission has not
+                        // landed yet: show the direction arrows only rather
+                        // than an invented number.
+                        Row {
+                            Icon(
+                                Icons.Filled.ArrowUpward,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = primary
+                            )
+                            Icon(
+                                Icons.Filled.ArrowDownward,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = secondary
+                            )
+                        }
+                    } else {
+                        val direction =
+                            if (uploading.hasWork) uploading else downloading
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                if (uploading.hasWork) {
+                                    Icons.Filled.ArrowUpward
+                                } else {
+                                    Icons.Filled.ArrowDownward
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(12.dp),
+                                tint = if (uploading.hasWork) primary else secondary
+                            )
+                            Text(
+                                text = stringResource(
+                                    Res.string.bubble_counts_of,
+                                    direction.done,
+                                    direction.total
+                                ),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                        Text(
+                            text = stringResource(
+                                Res.string.bubble_counts_left_percent,
+                                direction.left,
+                                Formatters.percent(direction.progress)
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
                         )
                     }
-                    Text(
-                        text = Formatters.percent(summary.overallProgress),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = stringResource(Res.string.bubble_overall),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             } else {
                 Icon(
@@ -772,18 +862,14 @@ private fun TransferBubblePanel(
                 uploading = true,
                 activeCount = summary.uploadingActive,
                 speedBytesPerSecond = summary.uploadingSpeedBytesPerSecond,
-                transferredBytes = summary.uploadingTransferredBytes,
-                totalBytes = summary.uploadingTotalBytes,
-                progress = summary.uploadingProgress
+                counts = summary.counts.uploading
             )
             Spacer(Modifier.height(12.dp))
             BubbleDirectionRow(
                 uploading = false,
                 activeCount = summary.downloadingActive,
                 speedBytesPerSecond = summary.downloadingSpeedBytesPerSecond,
-                transferredBytes = summary.downloadingTransferredBytes,
-                totalBytes = summary.downloadingTotalBytes,
-                progress = summary.downloadingProgress
+                counts = summary.counts.downloading
             )
             HorizontalDivider(Modifier.padding(vertical = space.md))
             // vc212: the queue line is ONE Row on ONE line — a weighted
@@ -936,9 +1022,7 @@ private fun BubbleDirectionRow(
     uploading: Boolean,
     activeCount: Int,
     speedBytesPerSecond: Long,
-    transferredBytes: Long,
-    totalBytes: Long,
-    progress: Float
+    counts: TransferDirectionCounts
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
@@ -994,13 +1078,25 @@ private fun BubbleDirectionRow(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // vc234: true batch counts ("12 of 131 uploaded · 119
+                // left") instead of the unfinished-only byte line whose
+                // percent sat at 0% through most of a large batch. The bar
+                // below is the same counts' fraction.
                 Text(
-                    text = stringResource(
-                        Res.string.bubble_transferred_of,
-                        Formatters.bytes(transferredBytes),
-                        Formatters.bytes(totalBytes),
-                        (progress * 100).roundToInt()
-                    ),
+                    text = if (counts.hasWork) {
+                        stringResource(
+                            if (uploading) {
+                                Res.string.bubble_counts_uploaded
+                            } else {
+                                Res.string.bubble_counts_downloaded
+                            },
+                            counts.done,
+                            counts.total,
+                            counts.left
+                        )
+                    } else {
+                        stringResource(Res.string.bubble_no_active)
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     // vc191 S11: one line — wrapping here changed the panel's
@@ -1029,7 +1125,7 @@ private fun BubbleDirectionRow(
             }
             Spacer(Modifier.height(space.xs))
             LinearProgressIndicator(
-                progress = { progress },
+                progress = { counts.progress },
                 modifier = Modifier.fillMaxWidth().height(6.dp),
                 trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
@@ -1425,9 +1521,29 @@ private fun StripShell(
                     color = accentCol,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
+                // vc234: batch counts instead of the unfinished-only byte
+                // totals (whose numerator reset as each file finished).
+                // Both directions running: one compact count pair each;
+                // otherwise the summed "done of total · left".
                 Text(
-                    text = "${Formatters.bytes(summary.uploadingTransferredBytes + summary.downloadingTransferredBytes)}" +
-                        " / ${Formatters.bytes(summary.uploadingTotalBytes + summary.downloadingTotalBytes)}",
+                    text = when {
+                        summary.counts.uploading.hasWork &&
+                            summary.counts.downloading.hasWork ->
+                            stringResource(
+                                Res.string.bubble_counts_both,
+                                summary.counts.uploading.done,
+                                summary.counts.uploading.total,
+                                summary.counts.downloading.done,
+                                summary.counts.downloading.total
+                            )
+                        summary.counts.hasWork -> stringResource(
+                            Res.string.bubble_counts_done,
+                            summary.counts.overall.done,
+                            summary.counts.overall.total,
+                            summary.counts.overall.left
+                        )
+                        else -> stringResource(Res.string.bubble_no_active)
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

@@ -473,7 +473,11 @@ class TransferNote17RegressionTest {
         val summary = summarizeTransfers(state, nowMillis = 0)
         assertEquals(12_500L, summary.uploadingTransferredBytes)
         assertEquals(25_000L, summary.uploadingTotalBytes)
-        assertEquals(0.5f, summary.overallProgress, 0.0001f)
+        // vc234: byte totals still come from the DB aggregate (above), but
+        // overall progress is the batch count fraction — the unfinished-
+        // only byte ratio (0.5f here) sat at 0% through most of a large
+        // batch. No counts supplied, so overall progress is 0.
+        assertEquals(0f, summary.overallProgress, 0.0001f)
     }
 }
 
