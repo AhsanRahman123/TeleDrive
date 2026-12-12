@@ -61,6 +61,16 @@ data class UserPreferences(
     val playerPillEnabled: Boolean = true,
     /** vc189 Note 32: explicit player control glyph colour; THEME_DEFAULT keeps the theme's colour. */
     val playerIconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
+    /** vc235 item 8: glass backing strength behind player controls. */
+    val playerBackingStrength: PlayerBackingStrength = PlayerBackingStrength.SOFT,
+    /** vc235 item 8: custom player colours (PlayerCustomColorsCodec string; "" = theme defaults). */
+    val playerCustomColors: String = "",
+    /** vc235 items 7/8: pinned top-row buttons in order (PlayerTopRowCodec; "" = item 7 default set). */
+    val playerTopRowButtons: String = "",
+    /** vc235 item 9: pinch zoom on the video stage. */
+    val playerPinchZoomEnabled: Boolean = true,
+    /** vc235 item 9: ON = zoom stays open after letting go; OFF = springs back on release. */
+    val playerPinchZoomKeepOpen: Boolean = true,
     /** vc189 Note 24: double-tap seek interval in seconds (>=1, no ceiling). */
     val doubleTapSeekSeconds: Int = 10,
 

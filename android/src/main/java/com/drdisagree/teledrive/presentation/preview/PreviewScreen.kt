@@ -146,6 +146,7 @@ import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.SortDirection
 import com.drdisagree.teledrive.domain.model.LinkMetadata
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
+import com.drdisagree.teledrive.domain.model.PlayerBackingStrength
 import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.ThumbnailSize
@@ -300,6 +301,11 @@ fun PreviewScreen(
     val playerPillEnabled by viewModel.playerPillEnabled.collectAsStateWithLifecycle()
     val playerIconColor by viewModel.playerIconColor.collectAsStateWithLifecycle()
     val doubleTapSeekSeconds by viewModel.doubleTapSeekSeconds.collectAsStateWithLifecycle()
+    val playerBackingStrength by viewModel.playerBackingStrength.collectAsStateWithLifecycle()
+    val playerCustomColors by viewModel.playerCustomColors.collectAsStateWithLifecycle()
+    val playerTopRowButtons by viewModel.playerTopRowButtons.collectAsStateWithLifecycle()
+    val playerPinchZoomEnabled by viewModel.playerPinchZoomEnabled.collectAsStateWithLifecycle()
+    val playerPinchZoomKeepOpen by viewModel.playerPinchZoomKeepOpen.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val shareChooserTitle = stringResource(Res.string.preview_share_chooser_title)
@@ -545,6 +551,11 @@ fun PreviewScreen(
                     playerStyle = playerStyle,
                     playerPillEnabled = playerPillEnabled,
                     playerIconColor = playerIconColor,
+                    playerBackingStrength = playerBackingStrength,
+                    playerCustomColors = playerCustomColors,
+                    playerTopRowButtons = playerTopRowButtons,
+                    playerPinchZoomEnabled = playerPinchZoomEnabled,
+                    playerPinchZoomKeepOpen = playerPinchZoomKeepOpen,
                     doubleTapSeekSeconds = doubleTapSeekSeconds,
                     onDoubleTapSeekSecondsChange = viewModel::setDoubleTapSeekSeconds,
                     dataSourceFactory = dataSourceFactory,
@@ -755,6 +766,11 @@ fun PreviewScreen(
                     playerTheme = playerTheme,
                     playerPillEnabled = playerPillEnabled,
                     playerIconColor = playerIconColor,
+                    playerBackingStrength = playerBackingStrength,
+                    playerCustomColors = playerCustomColors,
+                    playerTopRowButtons = playerTopRowButtons,
+                    playerPinchZoomEnabled = playerPinchZoomEnabled,
+                    playerPinchZoomKeepOpen = playerPinchZoomKeepOpen,
                     doubleTapSeekSeconds = doubleTapSeekSeconds,
                     onDoubleTapSeekSecondsChange = viewModel::setDoubleTapSeekSeconds,
                     dataSourceFactory = dataSourceFactory,
@@ -1218,6 +1234,11 @@ private fun PreviewPage(
     playerStyle: String = PlayerStyle.STOCK,
     playerPillEnabled: Boolean = true,
     playerIconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
+    playerBackingStrength: PlayerBackingStrength = PlayerBackingStrength.SOFT,
+    playerCustomColors: String = "",
+    playerTopRowButtons: String = "",
+    playerPinchZoomEnabled: Boolean = true,
+    playerPinchZoomKeepOpen: Boolean = true,
     doubleTapSeekSeconds: Int = 10,
     onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     dataSourceFactory: TelegramDataSourceFactory,
@@ -1422,6 +1443,12 @@ private fun PreviewPage(
                     onBack = onBack,
                     playerTheme = playerTheme,
                     playerPillEnabled = playerPillEnabled,
+                    playerBackingStrength = playerBackingStrength,
+                    playerCustomColors = playerCustomColors,
+                    doubleTapSeekSeconds = doubleTapSeekSeconds,
+                    onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
+                    onLyricsVisibleChange = onLyricsVisibleChange,
+                    onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                     session = playerSession,
                     lyricsState = lyricsState,
                     lyricsVisible = lyricsVisible,
@@ -1454,6 +1481,11 @@ private fun PreviewPage(
                     playerTheme = playerTheme,
                     playerPillEnabled = playerPillEnabled,
                     playerIconColor = playerIconColor,
+                    playerBackingStrength = playerBackingStrength,
+                    playerCustomColors = playerCustomColors,
+                    playerTopRowButtons = playerTopRowButtons,
+                    playerPinchZoomEnabled = playerPinchZoomEnabled,
+                    playerPinchZoomKeepOpen = playerPinchZoomKeepOpen,
                     preferredAudioLanguage = preferredAudioLanguage,
                     preferredSubtitleLanguage = preferredSubtitleLanguage,
                     onPreferredAudioLanguage = onPreferredAudioLanguage,
@@ -1702,6 +1734,11 @@ internal fun ArchiveEntryPreviewOverlay(
     playerTheme: PlayerTheme = PlayerTheme.DARK,
     playerPillEnabled: Boolean = true,
     playerIconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
+    playerBackingStrength: PlayerBackingStrength = PlayerBackingStrength.SOFT,
+    playerCustomColors: String = "",
+    playerTopRowButtons: String = "",
+    playerPinchZoomEnabled: Boolean = true,
+    playerPinchZoomKeepOpen: Boolean = true,
     doubleTapSeekSeconds: Int = 10,
     onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     dataSourceFactory: TelegramDataSourceFactory,
@@ -1957,6 +1994,12 @@ internal fun ArchiveEntryPreviewOverlay(
                                 onBack = onDismiss,
                                 playerTheme = playerTheme,
                                 playerPillEnabled = playerPillEnabled,
+                                playerBackingStrength = playerBackingStrength,
+                                playerCustomColors = playerCustomColors,
+                                doubleTapSeekSeconds = doubleTapSeekSeconds,
+                                onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
+                                onLyricsVisibleChange = onLyricsVisibleChange,
+                                onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                                 session = overlaySession,
                                 lyricsState = lyricsState,
                                 lyricsVisible = lyricsVisible,
@@ -1981,6 +2024,11 @@ internal fun ArchiveEntryPreviewOverlay(
                             playerTheme = playerTheme,
                             playerPillEnabled = playerPillEnabled,
                             playerIconColor = playerIconColor,
+                            playerBackingStrength = playerBackingStrength,
+                            playerCustomColors = playerCustomColors,
+                            playerTopRowButtons = playerTopRowButtons,
+                            playerPinchZoomEnabled = playerPinchZoomEnabled,
+                            playerPinchZoomKeepOpen = playerPinchZoomKeepOpen,
                             doubleTapSeekSeconds = doubleTapSeekSeconds,
                             onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
                             onDownload = onDownload,
@@ -2040,6 +2088,11 @@ internal fun ArchiveEntryPreviewOverlay(
                         playerTheme = playerTheme,
                         playerPillEnabled = playerPillEnabled,
                         playerIconColor = playerIconColor,
+                        playerBackingStrength = playerBackingStrength,
+                        playerCustomColors = playerCustomColors,
+                        playerTopRowButtons = playerTopRowButtons,
+                        playerPinchZoomEnabled = playerPinchZoomEnabled,
+                        playerPinchZoomKeepOpen = playerPinchZoomKeepOpen,
                         doubleTapSeekSeconds = doubleTapSeekSeconds,
                         onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
                         onDownload = onDownload,

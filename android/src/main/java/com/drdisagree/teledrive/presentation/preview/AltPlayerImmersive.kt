@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Lyrics
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -93,9 +94,10 @@ internal fun AltPlayerImmersive(
     var view by remember { mutableStateOf(AltView.Player) }
     var showTimerSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
+    var showMoreSheet by remember { mutableStateOf(false) }
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
     val white = Color.White
-    val whiteSecondary = Color.White.copy(alpha = 0.7f)
+    val whiteSecondary = Color.White.copy(alpha = 0.88f)
     val darkTokens = playerTokens(PlayerTheme.DARK, true)
     val darkActions = actions.copy(playerTheme = PlayerTheme.DARK, tokens = darkTokens)
     val sleepRemaining = rememberSleepRemainingText(state.sleepDeadlineMs)
@@ -146,7 +148,10 @@ internal fun AltPlayerImmersive(
                 when (view) {
                     AltView.Player -> {
                         // Edge-to-edge artwork melting downward.
-                        Box(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().fillMaxHeight(0.92f)
+                                .altDoubleTapSeek(state, actions)
+                        ) {
                             if (state.artwork != null) {
                                 Image(
                                     bitmap = state.artwork,
@@ -196,13 +201,21 @@ internal fun AltPlayerImmersive(
                         }
                     }
 
-                    AltView.Lyrics -> AltLyricsBody(
-                        state = state,
-                        actions = darkActions,
-                        contentColor = white,
-                        secondaryColor = whiteSecondary,
-                        sideInset = 32.dp
-                    )
+                    AltView.Lyrics -> Box(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)
+                            .altGlassCard(darkTokens.surface, darkTokens.border)
+                            .padding(8.dp)
+                    ) {
+                        AltLyricsBody(
+                            state = state,
+                            actions = darkActions,
+                            contentColor = white,
+                            secondaryColor = whiteSecondary,
+                            sideInset = 16.dp,
+                            surfaceColor = darkTokens.surface,
+                            accentColor = state.accent
+                        )
+                    }
 
                     AltView.Queue -> Column(modifier = Modifier.fillMaxSize()) {
                         Row(
@@ -217,18 +230,14 @@ internal fun AltPlayerImmersive(
                                 onClick = { actions.onToggleShuffle() }
                             )
                             ImmersivePill(
-                                label = if (state.repeatOne) "Repeat one" else "Repeat",
-                                active = state.repeatAll || state.repeatOne,
-                                onClick = {
-                                    when {
-                                        state.repeatOne -> actions.onToggleRepeatOne()
-                                        state.repeatAll -> {
-                                            actions.onToggleRepeatAll()
-                                            actions.onToggleRepeatOne()
-                                        }
-                                        else -> actions.onToggleRepeatAll()
-                                    }
-                                }
+                                label = "Repeat all",
+                                active = state.repeatAll,
+                                onClick = { actions.onToggleRepeatAll() }
+                            )
+                            ImmersivePill(
+                                label = "Repeat one",
+                                active = state.repeatOne,
+                                onClick = { actions.onToggleRepeatOne() }
                             )
                         }
                         AltQueueBody(
@@ -367,22 +376,22 @@ internal fun AltPlayerImmersive(
                             Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(22.dp))
                         }
                         ImmersiveGlyphButton(
-                            active = state.repeatAll || state.repeatOne,
-                            onClick = {
-                                when {
-                                    state.repeatOne -> actions.onToggleRepeatOne()
-                                    state.repeatAll -> {
-                                        actions.onToggleRepeatAll()
-                                        actions.onToggleRepeatOne()
-                                    }
-                                    else -> actions.onToggleRepeatAll()
-                                }
-                            }
+                            active = state.repeatAll,
+                            onClick = { actions.onToggleRepeatAll() }
                         ) {
-                            Icon(
-                                if (state.repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                                null, modifier = Modifier.size(22.dp)
-                            )
+                            Icon(Icons.Filled.Repeat, "Repeat all", modifier = Modifier.size(22.dp))
+                        }
+                        ImmersiveGlyphButton(
+                            active = state.repeatOne,
+                            onClick = { actions.onToggleRepeatOne() }
+                        ) {
+                            Icon(Icons.Filled.RepeatOne, "Repeat one", modifier = Modifier.size(22.dp))
+                        }
+                        ImmersiveGlyphButton(
+                            active = false,
+                            onClick = { showMoreSheet = true }
+                        ) {
+                            Icon(Icons.Filled.MoreVert, "More controls", modifier = Modifier.size(22.dp))
                         }
                         ImmersiveGlyphButton(
                             active = state.backgroundPlayback,
@@ -475,6 +484,9 @@ internal fun AltPlayerImmersive(
         if (showSpeedSheet) {
             AltSpeedSheet(state, actions) { showSpeedSheet = false }
         }
+        if (showMoreSheet) {
+            AltMoreSheet(state, actions) { showMoreSheet = false }
+        }
     }
 }
 
@@ -488,35 +500,49 @@ private fun ImmersiveTransport(
     val white = Color.White
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(58.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        AltSkipButton(
+            forward = false,
+            seconds = state.seekStepSeconds,
+            tokens = actions.tokens,
+            onClick = { actions.onSeekBy(-state.seekStepSeconds.toLong() * 1_000L) },
+            modifier = Modifier.size(48.dp)
+        )
         Box(
-            modifier = Modifier.size(56.dp)
+            modifier = Modifier.size(48.dp)
                 .alpha(if (state.hasPrevious) 1f else 0.45f)
                 .clickable(enabled = state.hasPrevious) { actions.onPrevious() },
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Filled.SkipPrevious, null, tint = white, modifier = Modifier.size(46.dp))
+            Icon(Icons.Filled.SkipPrevious, null, tint = white, modifier = Modifier.size(40.dp))
         }
         Box(
-            modifier = Modifier.size(76.dp)
+            modifier = Modifier.size(68.dp)
                 .clickable { actions.onPlayPause() },
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                null, tint = white, modifier = Modifier.size(66.dp)
+                null, tint = white, modifier = Modifier.size(58.dp)
             )
         }
         Box(
-            modifier = Modifier.size(56.dp)
+            modifier = Modifier.size(48.dp)
                 .alpha(if (state.hasNext) 1f else 0.45f)
                 .clickable(enabled = state.hasNext) { actions.onNext() },
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Filled.SkipNext, null, tint = white, modifier = Modifier.size(46.dp))
+            Icon(Icons.Filled.SkipNext, null, tint = white, modifier = Modifier.size(40.dp))
         }
+        AltSkipButton(
+            forward = true,
+            seconds = state.seekStepSeconds,
+            tokens = actions.tokens,
+            onClick = { actions.onSeekBy(state.seekStepSeconds.toLong() * 1_000L) },
+            modifier = Modifier.size(48.dp)
+        )
     }
 }
 
@@ -529,12 +555,17 @@ internal fun ImmersiveGlyphButton(
     Box(
         modifier = Modifier
             .size(40.dp)
+            .clip(CircleShape)
+            .background(
+                if (active) Color.White.copy(alpha = 0.88f)
+                else Color.Black.copy(alpha = 0.38f)
+            )
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
         androidx.compose.runtime.CompositionLocalProvider(
             androidx.compose.material3.LocalContentColor provides
-                if (active) Color.White else Color.White.copy(alpha = 0.45f)
+                if (active) Color.Black else Color.White
         ) { content() }
     }
 }

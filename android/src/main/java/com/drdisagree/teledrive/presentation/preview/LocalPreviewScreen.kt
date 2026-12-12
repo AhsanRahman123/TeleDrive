@@ -215,6 +215,28 @@ fun LocalPreviewScreen(
                         },
                         playerTheme = localPrefs.playerTheme,
                         playerPillEnabled = localPrefs.playerPillEnabled,
+                        playerBackingStrength = localPrefs.playerBackingStrength,
+                        playerCustomColors = localPrefs.playerCustomColors,
+                        doubleTapSeekSeconds = localPrefs.doubleTapSeekSeconds,
+                        onDoubleTapSeekSecondsChange = { seconds ->
+                            localScope.launch {
+                                settingsRepository.update {
+                                    it.copy(doubleTapSeekSeconds = seconds.coerceAtLeast(1))
+                                }
+                            }
+                        },
+                        onLyricsVisibleChange = { enabled ->
+                            localScope.launch {
+                                settingsRepository.update { it.copy(showLyrics = enabled) }
+                            }
+                        },
+                        onLyricsSyncOffsetChange = { offset ->
+                            localScope.launch {
+                                settingsRepository.update {
+                                    it.copy(lyricsSyncOffsetMs = offset)
+                                }
+                            }
+                        },
                         lyricsVisible = localPrefs.showLyrics,
                         lyricsSyncOffsetMs = localPrefs.lyricsSyncOffsetMs,
                         session = playerSession
@@ -230,6 +252,11 @@ fun LocalPreviewScreen(
                     playerTheme = localPrefs.playerTheme,
                     playerPillEnabled = localPrefs.playerPillEnabled,
                     playerIconColor = localPrefs.playerIconColor,
+                    playerBackingStrength = localPrefs.playerBackingStrength,
+                    playerCustomColors = localPrefs.playerCustomColors,
+                    playerTopRowButtons = localPrefs.playerTopRowButtons,
+                    playerPinchZoomEnabled = localPrefs.playerPinchZoomEnabled,
+                    playerPinchZoomKeepOpen = localPrefs.playerPinchZoomKeepOpen,
                     doubleTapSeekSeconds = localPrefs.doubleTapSeekSeconds,
                     onDoubleTapSeekSecondsChange = { seconds ->
                         localScope.launch {

@@ -66,6 +66,11 @@ object PreferenceKeys {
     val PLAYER_PILL_ENABLED = booleanPreferencesKey("player_pill_enabled")
     val PLAYER_ICON_COLOR = stringPreferencesKey("player_icon_color")
     val DOUBLE_TAP_SEEK_SECONDS = intPreferencesKey("double_tap_seek_seconds")
+    val PLAYER_BACKING_STRENGTH = stringPreferencesKey("player_backing_strength")
+    val PLAYER_CUSTOM_COLORS = stringPreferencesKey("player_custom_colors")
+    val PLAYER_TOP_ROW_BUTTONS = stringPreferencesKey("player_top_row_buttons")
+    val PLAYER_PINCH_ZOOM_ENABLED = booleanPreferencesKey("player_pinch_zoom_enabled")
+    val PLAYER_PINCH_ZOOM_KEEP_OPEN = booleanPreferencesKey("player_pinch_zoom_keep_open")
 
     val SORT_FIELD = stringPreferencesKey("sort_field")
     val SORT_DIRECTION = stringPreferencesKey("sort_direction")

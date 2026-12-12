@@ -11,6 +11,7 @@ import com.drdisagree.teledrive.domain.model.AlbumSortField
 import com.drdisagree.teledrive.domain.model.AppLanguage
 import com.drdisagree.teledrive.domain.model.UserPreferences
 import com.drdisagree.teledrive.domain.model.PdfEngine
+import com.drdisagree.teledrive.domain.model.PlayerBackingStrength
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
@@ -175,6 +176,18 @@ class SettingsRepositoryImpl(
             ),
             doubleTapSeekSeconds = (this[PreferenceKeys.DOUBLE_TAP_SEEK_SECONDS]
                 ?: defaults.doubleTapSeekSeconds).coerceAtLeast(1),
+            playerBackingStrength = enumOrDefault(
+                this[PreferenceKeys.PLAYER_BACKING_STRENGTH],
+                defaults.playerBackingStrength
+            ),
+            playerCustomColors = this[PreferenceKeys.PLAYER_CUSTOM_COLORS]
+                ?: defaults.playerCustomColors,
+            playerTopRowButtons = this[PreferenceKeys.PLAYER_TOP_ROW_BUTTONS]
+                ?: defaults.playerTopRowButtons,
+            playerPinchZoomEnabled = this[PreferenceKeys.PLAYER_PINCH_ZOOM_ENABLED]
+                ?: defaults.playerPinchZoomEnabled,
+            playerPinchZoomKeepOpen = this[PreferenceKeys.PLAYER_PINCH_ZOOM_KEEP_OPEN]
+                ?: defaults.playerPinchZoomKeepOpen,
             sortField = enumOrDefault(this[PreferenceKeys.SORT_FIELD], defaults.sortField),
             sortDirection = enumOrDefault(
                 this[PreferenceKeys.SORT_DIRECTION],
@@ -311,6 +324,11 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.PLAYER_PILL_ENABLED] = prefs.playerPillEnabled
         this[PreferenceKeys.PLAYER_ICON_COLOR] = prefs.playerIconColor.name
         this[PreferenceKeys.DOUBLE_TAP_SEEK_SECONDS] = prefs.doubleTapSeekSeconds.coerceAtLeast(1)
+        this[PreferenceKeys.PLAYER_BACKING_STRENGTH] = prefs.playerBackingStrength.name
+        this[PreferenceKeys.PLAYER_CUSTOM_COLORS] = prefs.playerCustomColors
+        this[PreferenceKeys.PLAYER_TOP_ROW_BUTTONS] = prefs.playerTopRowButtons
+        this[PreferenceKeys.PLAYER_PINCH_ZOOM_ENABLED] = prefs.playerPinchZoomEnabled
+        this[PreferenceKeys.PLAYER_PINCH_ZOOM_KEEP_OPEN] = prefs.playerPinchZoomKeepOpen
         this[PreferenceKeys.SORT_FIELD] = prefs.sortField.name
         this[PreferenceKeys.SORT_DIRECTION] = prefs.sortDirection.name
         this[PreferenceKeys.GALLERY_SORT_FIELD] = prefs.gallerySortField.name

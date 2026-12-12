@@ -64,19 +64,54 @@ fun speedLabel(speed: Float): String =
     if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x"
 
 /**
+ * Outcome of one speed commit: what was asked, what the player actually
+ * reports afterwards, and whether they agree. vc235 item 5: a commit that
+ * cannot reach the player must say so — the label may never show a speed
+ * that is not playing.
+ */
+data class SpeedCommitResult(
+    val requested: Float,
+    val actual: Float,
+    val applied: Boolean
+)
+
+/**
  * The single speed commit path. [writeSession] and [writePlayer] are the
- * two sides of the postcondition `session.speed == player speed`; both are
- * written synchronously in [commit], so a committed speed is in effect
- * immediately (no restart, no track change).
+ * two sides of the postcondition `session.speed == player speed`;
+ * [writePlayer] writes to the CURRENT player instance (resolved by the
+ * caller at commit time, never a captured stale one) and returns the
+ * player's read-back speed. The commit is verified against that
+ * read-back: on mismatch it retries once, then reverts the session to
+ * the speed actually playing and reports [SpeedCommitResult.applied]
+ * false instead of silently showing a speed that is not playing.
+ * [log] receives one line per commit (requested -> actual) for the
+ * exported app log.
  */
 class SpeedCommitter(
     private val writeSession: (Float) -> Unit,
-    private val writePlayer: (Float) -> Unit
+    private val writePlayer: (Float) -> Float,
+    private val log: (String) -> Unit = {}
 ) {
-    fun commit(rawValue: Float): Float {
+    fun commit(rawValue: Float): SpeedCommitResult {
         val value = clampSpeed(rawValue)
         writeSession(value)
-        writePlayer(value)
-        return value
+        var actual = writePlayer(value)
+        if (!speedsAgree(value, actual)) {
+            // One retry: a player mid-rebuild can drop the first write.
+            actual = writePlayer(value)
+        }
+        val applied = speedsAgree(value, actual)
+        if (!applied) {
+            // Truthful display: the session goes back to what is playing.
+            writeSession(clampSpeed(actual))
+        }
+        log(
+            "speed commit requested=${speedLabel(value)} actual=${speedLabel(actual)} " +
+                "applied=$applied"
+        )
+        return SpeedCommitResult(requested = value, actual = actual, applied = applied)
     }
 }
+
+/** Float-tolerant speed equality (playbackParameters round-trips). */
+fun speedsAgree(first: Float, second: Float): Boolean = abs(first - second) < 0.001f

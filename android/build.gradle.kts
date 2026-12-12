@@ -141,6 +141,9 @@ dependencies {
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.media3.session)
     implementation(libs.androidx.media3.datasource)
+    // vc235 item 3: bundled FFmpeg software video/audio decoders (NextLib),
+    // hardware-first with software fallback — Main 10 HEVC included.
+    implementation(libs.nextlib.media3ext)
     if (providers.gradleProperty("withFfmpegDecoder").isPresent) {
         implementation(libs.androidx.media3.decoder.ffmpeg)
     }

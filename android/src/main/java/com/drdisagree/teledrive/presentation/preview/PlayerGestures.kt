@@ -80,6 +80,15 @@ fun PlayerGestureArea(
     subtitlePosition: Float = DEFAULT_SUBTITLE_VERTICAL_POSITION,
     subtitleHitWidthFraction: Float = DEFAULT_SUBTITLE_HIT_WIDTH_FRACTION,
     onSubtitlePositionChange: (Float) -> Unit = {},
+    /** vc235 item 9: pinch zoom. Two fingers zoom from their centroid;
+     * while zoomed, one-finger drag pans instead of adjusting
+     * brightness/volume. All other gestures keep working. */
+    pinchZoomEnabled: Boolean = false,
+    isZoomed: Boolean = false,
+    onPinchZoom: (centroidX: Float, centroidY: Float, panX: Float, panY: Float, zoomChange: Float) -> Unit =
+        { _, _, _, _, _ -> },
+    onZoomPan: (panX: Float, panY: Float) -> Unit = { _, _ -> },
+    onZoomGestureEnd: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -92,6 +101,10 @@ fun PlayerGestureArea(
     val currentSubtitlePosition by rememberUpdatedState(subtitlePosition)
     val currentSubtitleHitWidth by rememberUpdatedState(subtitleHitWidthFraction)
     val updateSubtitlePosition by rememberUpdatedState(onSubtitlePositionChange)
+    val pinchZoom by rememberUpdatedState(onPinchZoom)
+    val zoomPan by rememberUpdatedState(onZoomPan)
+    val zoomGestureEnd by rememberUpdatedState(onZoomGestureEnd)
+    val zoomedNow by rememberUpdatedState(isZoomed)
     var subtitleDragging by remember { mutableStateOf(false) }
 
     val audioManager = remember(context) { context.getSystemService(AudioManager::class.java) }
@@ -125,6 +138,107 @@ fun PlayerGestureArea(
         Box(
             modifier = Modifier
                 .matchParentSize()
+                // vc235 item 9: pinch zoom + zoomed pan, Initial pass so a
+                // two-finger gesture (or a pan while zoomed) is claimed
+                // before tap/long-press/vertical-drag can misread it.
+                // Single-finger touches while NOT zoomed are never claimed:
+                // tap, double-tap seek, hold-to-boost and brightness/
+                // volume swipes behave exactly as before. Pointer changes
+                // re-anchor centroid/span (the studied settle() pattern),
+                // so lifting one finger mid-pinch never jumps.
+                .pointerInput(pinchZoomEnabled) {
+                    if (!pinchZoomEnabled) return@pointerInput
+                    awaitEachGesture {
+                        val first = awaitFirstDown(
+                            requireUnconsumed = false,
+                            pass = PointerEventPass.Initial
+                        )
+                        var pinchActive = false
+                        var panActive = false
+                        var zoomGestureHappened = false
+                        var lastCentroidX = first.position.x
+                        var lastCentroidY = first.position.y
+                        var lastSpan = 0f
+                        var lastX = first.position.x
+                        var lastY = first.position.y
+                        val slop = viewConfiguration.touchSlop
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) break
+                                if (pressed.size >= 2) {
+                                    val centroidX = pressed.map { it.position.x }.average().toFloat()
+                                    val centroidY = pressed.map { it.position.y }.average().toFloat()
+                                    val span = pressed.maxOf { a ->
+                                        pressed.maxOf { b ->
+                                            kotlin.math.hypot(
+                                                a.position.x - b.position.x,
+                                                a.position.y - b.position.y
+                                            )
+                                        }
+                                    }
+                                    if (!pinchActive) {
+                                        pinchActive = true
+                                        zoomGestureHappened = true
+                                        panActive = false
+                                        lastCentroidX = centroidX
+                                        lastCentroidY = centroidY
+                                        lastSpan = span
+                                    } else {
+                                        val zoomChange = if (lastSpan > 0f && span > 0f) {
+                                            span / lastSpan
+                                        } else {
+                                            1f
+                                        }
+                                        pinchZoom(
+                                            centroidX - size.width / 2f,
+                                            centroidY - size.height / 2f,
+                                            centroidX - lastCentroidX,
+                                            centroidY - lastCentroidY,
+                                            zoomChange
+                                        )
+                                        lastCentroidX = centroidX
+                                        lastCentroidY = centroidY
+                                        lastSpan = span
+                                    }
+                                    pressed.forEach { it.consume() }
+                                } else if (pinchActive) {
+                                    // One finger lifted mid-pinch: re-anchor
+                                    // the pan origin, claim nothing yet.
+                                    pinchActive = false
+                                    lastX = pressed[0].position.x
+                                    lastY = pressed[0].position.y
+                                    pressed.forEach { it.consume() }
+                                } else if (zoomedNow) {
+                                    val change = pressed[0]
+                                    val dx = change.position.x - lastX
+                                    val dy = change.position.y - lastY
+                                    if (!panActive &&
+                                        kotlin.math.hypot(
+                                            change.position.x - first.position.x,
+                                            change.position.y - first.position.y
+                                        ) > slop
+                                    ) {
+                                        panActive = true
+                                        zoomGestureHappened = true
+                                    }
+                                    if (panActive) {
+                                        zoomPan(dx, dy)
+                                        change.consume()
+                                    }
+                                    lastX = change.position.x
+                                    lastY = change.position.y
+                                } else {
+                                    lastX = pressed[0].position.x
+                                    lastY = pressed[0].position.y
+                                }
+                            }
+                        } finally {
+                            if (zoomGestureHappened) zoomGestureEnd()
+                        }
+                    }
+                }
                 // This runs in the Initial pass, ahead of the general tap/long-press detector.
                 // Only a touch on the visible subtitle band is claimed; all other touches continue
                 // to the regular player gestures, including the 2x long-press speed boost.

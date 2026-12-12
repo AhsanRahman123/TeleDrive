@@ -3,9 +3,14 @@ package com.drdisagree.teledrive.presentation.preview
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,14 +21,24 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -42,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
@@ -505,11 +521,12 @@ internal fun AltSpeedSheet(
     }
 }
 
-/** vc218 D26: the alternate styles' own "more" sheet — the stock
- * capabilities that have no slot in a style's own rows: volume (a live
- * slider on the same player volume the stock adjustments sheet drives)
- * and the background-playback toggle (the same persisted setting the
- * stock chips row flips). */
+/** vc218 D26 + vc235 item 10: the alternate styles' own "more" sheet —
+ * FULL stock parity. Every stock audio More control is reachable here:
+ * speed, audio track, double-tap seek interval, sleep timer, volume,
+ * background playback, shuffle, repeat all, repeat one (separate,
+ * mutually exclusive), lyrics show/hide and lyrics sync offset. Rows use
+ * the item-6 stacked label/value placement so nothing overlaps. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AltMoreSheet(
@@ -517,10 +534,17 @@ internal fun AltMoreSheet(
     actions: AltPlayerActions,
     onDismiss: () -> Unit
 ) {
+    var showSpeed by remember { mutableStateOf(false) }
+    var showSleep by remember { mutableStateOf(false) }
+    var showTracks by remember { mutableStateOf(false) }
+    var showSeekSteps by remember { mutableStateOf(false) }
+    var showSyncOffset by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 16.dp)
         ) {
@@ -529,11 +553,96 @@ internal fun AltMoreSheet(
                 style = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.padding(vertical = 8.dp)
             )
+            AltMoreRow("Playback speed", altSpeedLabel(state.speed)) { showSpeed = true }
+            AltMoreRow(
+                "Audio track",
+                state.audioTracks.firstOrNull { it.selected }?.label
+                    ?: if (state.audioTracks.isEmpty()) "No audio tracks" else "Default",
+                enabled = state.audioTracks.isNotEmpty()
+            ) { showTracks = true }
+            if (showTracks) {
+                state.audioTracks.forEach { track ->
+                    TextButton(
+                        onClick = {
+                            actions.onSelectAudioTrack(track)
+                            showTracks = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (track.selected) "▶  ${track.label}" else track.label,
+                            modifier = Modifier.fillMaxWidth(),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+            AltMoreRow(
+                "Double-tap seek interval",
+                "${state.seekStepSeconds} seconds"
+            ) { showSeekSteps = !showSeekSteps }
+            if (showSeekSteps) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    DOUBLE_TAP_SEEK_PRESETS.forEach { option ->
+                        TextButton(onClick = { actions.onSetSeekStepSeconds(option) }) {
+                            Text(
+                                text = if (option == state.seekStepSeconds) {
+                                    "▶  $option seconds"
+                                } else {
+                                    "$option seconds"
+                                }
+                            )
+                        }
+                    }
+                }
+                var customText by remember { mutableStateOf("") }
+                var customError by remember { mutableStateOf(false) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = customText,
+                        onValueChange = { customText = it; customError = false },
+                        label = { Text("Custom seconds (1 or more)") },
+                        isError = customError,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            val parsed = parseDoubleTapSeekSeconds(customText)
+                            if (parsed == null) {
+                                customError = true
+                            } else {
+                                actions.onSetSeekStepSeconds(parsed)
+                                showSeekSteps = false
+                            }
+                        },
+                        modifier = Modifier.padding(start = 8.dp)
+                    ) { Text("Apply") }
+                }
+                if (customError) {
+                    Text(
+                        text = "Enter a whole number of seconds, 1 or more",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+            AltMoreRow(
+                "Sleep timer",
+                rememberSleepRemainingText(state.sleepDeadlineMs) ?: "Off"
+            ) { showSleep = true }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
             ) {
-                androidx.compose.material3.Icon(
+                Icon(
                     Icons.AutoMirrored.Filled.VolumeDown, null,
                     modifier = Modifier.padding(end = 8.dp)
                 )
@@ -543,28 +652,198 @@ internal fun AltMoreSheet(
                     valueRange = 0f..1f,
                     modifier = Modifier.weight(1f)
                 )
-                androidx.compose.material3.Icon(
+                Icon(
                     Icons.AutoMirrored.Filled.VolumeUp, null,
                     modifier = Modifier.padding(start = 8.dp)
                 )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-            ) {
-                Text(
-                    text = "Background playback",
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.weight(1f)
-                )
-                Switch(
-                    checked = state.backgroundPlayback,
-                    onCheckedChange = { actions.onToggleBackgroundPlayback() }
-                )
+            AltMoreToggleRow("Background playback", state.backgroundPlayback) {
+                actions.onToggleBackgroundPlayback()
+            }
+            AltMoreToggleRow("Shuffle", state.shuffle) { actions.onToggleShuffle() }
+            AltMoreToggleRow("Repeat all", state.repeatAll) { actions.onToggleRepeatAll() }
+            AltMoreToggleRow("Repeat one", state.repeatOne) { actions.onToggleRepeatOne() }
+            AltMoreToggleRow("Show lyrics", state.lyricsVisibleEnabled) {
+                actions.onSetLyricsVisible(!state.lyricsVisibleEnabled)
+            }
+            AltMoreRow(
+                "Lyrics sync offset",
+                lyricsSyncOffsetLabel(state.lyricsSyncOffsetMs)
+            ) { showSyncOffset = !showSyncOffset }
+            if (showSyncOffset) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    TextButton(onClick = {
+                        actions.onSetLyricsSyncOffsetMs(
+                            clampLyricsSyncOffsetMs(state.lyricsSyncOffsetMs - 500L)
+                        )
+                    }) { Text("-0.5s") }
+                    TextButton(onClick = {
+                        actions.onSetLyricsSyncOffsetMs(
+                            clampLyricsSyncOffsetMs(
+                                state.lyricsSyncOffsetMs - LYRICS_SYNC_OFFSET_STEP_MS
+                            )
+                        )
+                    }) { Text("-0.1s") }
+                    Text(
+                        text = lyricsSyncOffsetLabel(state.lyricsSyncOffsetMs),
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = {
+                        actions.onSetLyricsSyncOffsetMs(
+                            clampLyricsSyncOffsetMs(
+                                state.lyricsSyncOffsetMs + LYRICS_SYNC_OFFSET_STEP_MS
+                            )
+                        )
+                    }) { Text("+0.1s") }
+                    TextButton(onClick = {
+                        actions.onSetLyricsSyncOffsetMs(
+                            clampLyricsSyncOffsetMs(state.lyricsSyncOffsetMs + 500L)
+                        )
+                    }) { Text("+0.5s") }
+                }
+                if (state.lyricsSyncOffsetMs != 0L) {
+                    TextButton(
+                        onClick = { actions.onSetLyricsSyncOffsetMs(0L) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Reset offset") }
+                }
             }
         }
     }
+    if (showSpeed) {
+        AltSpeedSheet(state, actions) { showSpeed = false }
+    }
+    if (showSleep) {
+        AltSleepTimerSheet(state, actions) { showSleep = false }
+    }
 }
+
+@Composable
+private fun AltMoreRow(
+    label: String,
+    value: String?,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled) { onClick() }
+            .padding(vertical = 10.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (enabled) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+            },
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (!value.isNullOrBlank()) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun AltMoreToggleRow(label: String, checked: Boolean, onToggle: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Switch(checked = checked, onCheckedChange = { onToggle() })
+    }
+}
+
+/** vc235 item 10: labelled skip back/forward button for every alternate
+ * style's transport — glass disc (item 11) with the interval printed on
+ * it, so the button says exactly how far it jumps. */
+@Composable
+internal fun AltSkipButton(
+    forward: Boolean,
+    seconds: Int,
+    tokens: PlayerTokens,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.size(52.dp),
+        shape = CircleShape,
+        color = tokens.discSurface,
+        contentColor = tokens.content,
+        border = BorderStroke(1.dp, tokens.border)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = if (forward) Icons.Filled.FastForward else Icons.Filled.FastRewind,
+                contentDescription = if (forward) {
+                    "Forward $seconds seconds"
+                } else {
+                    "Back $seconds seconds"
+                },
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = "${seconds}s",
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/** vc235 item 10: double-tap the artwork/stage — left side skips back,
+ * right side skips forward by the chosen interval; the centre does
+ * nothing (existing controls keep their behaviour). */
+internal fun Modifier.altDoubleTapSeek(
+    state: AltPlayerState,
+    actions: AltPlayerActions
+): Modifier = this.pointerInput(state.seekStepSeconds) {
+    detectTapGestures(
+        onDoubleTap = { offset ->
+            val fraction = if (size.width > 0) offset.x / size.width else 0.5f
+            val stepMs = state.seekStepSeconds.toLong() * 1_000L
+            when {
+                fraction < 0.4f -> actions.onSeekBy(-stepMs)
+                fraction > 0.6f -> actions.onSeekBy(stepMs)
+            }
+        }
+    )
+}
+
+/** vc235 item 11: frosted-glass card backing for alternate-style lyrics
+ * and queue regions — tinted translucency with an edge, never a plain
+ * opaque container that can strand white text on white. */
+internal fun Modifier.altGlassCard(surface: Color, border: Color): Modifier = this
+    .clip(RoundedCornerShape(20.dp))
+    .background(surface)
+    .border(1.dp, border, RoundedCornerShape(20.dp))
 
 /** The lyrics body for the alternate views: identical state handling and
  * vc211 source-picker behaviour to the stock player's LyricsSheetContent,
@@ -580,7 +859,11 @@ internal fun AltLyricsBody(
     contentColor: Color,
     secondaryColor: Color,
     modifier: Modifier = Modifier,
-    sideInset: Dp = 0.dp
+    sideInset: Dp = 0.dp,
+    /** vc235 item 11: the surface these lyrics sit on, so the active-line
+     * accent is guarded against it instead of assumed. */
+    surfaceColor: Color = Color.Unspecified,
+    accentColor: Color = Color.Unspecified
 ) {
     val lyricsState = state.lyricsState
     var showSourcePicker by remember(lyricsState) { mutableStateOf(false) }
@@ -699,7 +982,11 @@ internal fun AltLyricsBody(
                 } else {
                     null
                 },
-                romanizationLanguages = actions.lyricsRomanizationLanguages
+                romanizationLanguages = actions.lyricsRomanizationLanguages,
+                contentColorOverride = contentColor,
+                secondaryColorOverride = secondaryColor,
+                accentColorOverride = accentColor.takeIf { it != Color.Unspecified },
+                surfaceColor = surfaceColor.takeIf { it != Color.Unspecified }
             )
         }
     }
@@ -751,7 +1038,7 @@ internal fun AltQueueBody(
                 Text(
                     text = if (current) "▶  $name" else name,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = if (current) MaterialTheme.colorScheme.primary else contentColor,
+                    color = if (current) guardedGlyphColor(MaterialTheme.colorScheme.primary, actions.tokens.discSurface, contentColor) else contentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier

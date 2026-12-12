@@ -25,25 +25,26 @@ class PlayerTransparentThemeTest {
     @Test fun transparentTokensAreTranslucent() {
         val scheme = lightColorScheme()
         val t = PlayerTokens.forTheme(PlayerTheme.TRANSPARENT, scheme)
-        assertTrue(t.scrimTop.alpha < PlayerTokens.forTheme(PlayerTheme.DARK, scheme).scrimTop.alpha)
-        assertTrue(t.surface.alpha < 0.35f)
+        // vc235 item 4: glass is surface-backed strongly enough to read
+        // on white and black scenes, while staying translucent.
+        assertTrue(t.surface.alpha in 0.5f..0.9f)
         assertEquals(Color.White, t.content)
         // Protected: Dark/Light byte-identical values.
         val dark = PlayerTokens.forTheme(PlayerTheme.DARK, scheme)
-        assertEquals(Color.Black.copy(alpha = 0.5f), dark.scrimTop)
-        assertEquals(Color.Black.copy(alpha = 0.55f), dark.scrimBottom)
+        assertEquals(Color.Black.copy(alpha = 0.55f), dark.scrimTop)
+        assertEquals(Color.Black.copy(alpha = 0.65f), dark.scrimBottom)
         assertEquals(scheme.surfaceContainerHigh, PlayerTokens.forTheme(PlayerTheme.LIGHT, scheme).surface)
     }
 
-    /** Dark glass pinned exactly: these values are DARK + pill ON now. */
+    /** Dark glass pinned exactly (vc235 item 4 alphas): DARK + pill ON. */
     @Test fun darkGlassValuesPinnedUnderMatrixHome() {
         val scheme = lightColorScheme()
         val glass = PlayerTokens.forModeAndPill(PlayerTheme.DARK, pillEnabled = true, scheme)
-        assertEquals(Color.Black.copy(alpha = 0.18f), glass.scrimTop)
-        assertEquals(Color.Black.copy(alpha = 0.22f), glass.scrimBottom)
-        assertEquals(Color.Black.copy(alpha = 0.14f), glass.surface)
+        assertEquals(Color.Black.copy(alpha = 0.55f), glass.scrimTop)
+        assertEquals(Color.Black.copy(alpha = 0.60f), glass.scrimBottom)
+        assertEquals(Color.Black.copy(alpha = 0.58f), glass.surface)
         assertEquals(Color.White, glass.content)
-        assertEquals(Color.White.copy(alpha = 0.75f), glass.secondary)
+        assertEquals(Color.White.copy(alpha = 0.85f), glass.secondary)
         assertEquals(scheme.surfaceContainerLow.copy(alpha = 0.55f), glass.stageBackground)
         // And identical to the legacy TRANSPARENT resolution.
         assertEquals(PlayerTokens.forTheme(PlayerTheme.TRANSPARENT, scheme), glass)
@@ -60,9 +61,9 @@ class PlayerTransparentThemeTest {
         assertEquals(darkGlass.secondary.alpha, lightGlass.secondary.alpha, 0.001f)
         assertEquals(darkGlass.stageBackground.alpha, lightGlass.stageBackground.alpha, 0.001f)
         // Light surfaces, dark content — the full counterpart, not a lesser variant.
-        assertEquals(Color.White.copy(alpha = 0.14f), lightGlass.surface)
+        assertEquals(Color.White.copy(alpha = 0.58f), lightGlass.surface)
         assertEquals(Color.Black, lightGlass.content)
-        assertEquals(Color.Black.copy(alpha = 0.75f), lightGlass.secondary)
+        assertEquals(Color.Black.copy(alpha = 0.85f), lightGlass.secondary)
         assertEquals(darkGlass.accent, lightGlass.accent)
         assertEquals(darkGlass.sheetContainer, lightGlass.sheetContainer)
     }

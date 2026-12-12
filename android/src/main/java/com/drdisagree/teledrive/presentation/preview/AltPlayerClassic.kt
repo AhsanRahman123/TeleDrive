@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -165,6 +167,7 @@ internal fun AltPlayerClassic(
                     AltView.Player -> Box(
                         modifier = Modifier
                             .fillMaxSize()
+                            .altDoubleTapSeek(state, actions)
                             .padding(horizontal = 26.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -197,20 +200,36 @@ internal fun AltPlayerClassic(
                         }
                     }
 
-                    AltView.Lyrics -> AltLyricsBody(
-                        state = state,
-                        actions = actions,
-                        contentColor = contentColor,
-                        secondaryColor = secondaryColor
-                    )
+                    AltView.Lyrics -> Box(
+                        modifier = Modifier.fillMaxSize().altGlassCard(
+                            scheme.surfaceContainer.copy(alpha = 0.78f),
+                            scheme.onSurface.copy(alpha = 0.18f)
+                        ).padding(8.dp)
+                    ) {
+                        AltLyricsBody(
+                            state = state,
+                            actions = actions,
+                            contentColor = contentColor,
+                            secondaryColor = secondaryColor,
+                            surfaceColor = scheme.surfaceContainer,
+                            accentColor = state.accent
+                        )
+                    }
 
-                    AltView.Queue -> AltQueueBody(
-                        state = state,
-                        actions = actions,
-                        contentColor = contentColor,
-                        secondaryColor = secondaryColor,
-                        onPicked = { view = AltView.Player }
-                    )
+                    AltView.Queue -> Box(
+                        modifier = Modifier.fillMaxSize().altGlassCard(
+                            scheme.surfaceContainer.copy(alpha = 0.78f),
+                            scheme.onSurface.copy(alpha = 0.18f)
+                        ).padding(8.dp)
+                    ) {
+                        AltQueueBody(
+                            state = state,
+                            actions = actions,
+                            contentColor = contentColor,
+                            secondaryColor = secondaryColor,
+                            onPicked = { view = AltView.Player }
+                        )
+                    }
                 }
             }
 
@@ -296,47 +315,64 @@ internal fun AltPlayerClassic(
                 Spacer(Modifier.height(8.dp))
                 // Transport: three filled pills in the cover's colour —
                 // equal weight, as the benchmark's are (D20).
+                val onAccent = guardedGlyphColor(Color.White, state.accent, Color.Black)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    AltSkipButton(
+                        forward = false,
+                        seconds = state.seekStepSeconds,
+                        tokens = actions.tokens,
+                        onClick = { actions.onSeekBy(-state.seekStepSeconds.toLong() * 1_000L) },
+                        modifier = Modifier.size(42.dp)
+                    )
                     AltPill(
                         enabled = state.hasPrevious,
-                        width = 80,
-                        height = 64,
+                        width = 52,
+                        height = 56,
                         color = state.accent,
                         onClick = { actions.onPrevious() }
                     ) {
-                        Icon(Icons.Filled.SkipPrevious, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                        Icon(Icons.Filled.SkipPrevious, null, tint = onAccent, modifier = Modifier.size(28.dp))
                     }
                     AltPill(
                         enabled = true,
-                        width = 120,
-                        height = 80,
+                        width = 92,
+                        height = 72,
                         color = state.accent,
                         onClick = { actions.onPlayPause() }
                     ) {
                         Icon(
                             if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            null, tint = Color.White, modifier = Modifier.size(42.dp)
+                            null, tint = onAccent, modifier = Modifier.size(38.dp)
                         )
                     }
                     AltPill(
                         enabled = state.hasNext,
-                        width = 80,
-                        height = 64,
+                        width = 52,
+                        height = 56,
                         color = state.accent,
                         onClick = { actions.onNext() }
                     ) {
-                        Icon(Icons.Filled.SkipNext, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                        Icon(Icons.Filled.SkipNext, null, tint = onAccent, modifier = Modifier.size(28.dp))
                     }
+                    AltSkipButton(
+                        forward = true,
+                        seconds = state.seekStepSeconds,
+                        tokens = actions.tokens,
+                        onClick = { actions.onSeekBy(state.seekStepSeconds.toLong() * 1_000L) },
+                        modifier = Modifier.size(42.dp)
+                    )
                 }
                 Spacer(Modifier.height(20.dp))
                 // Utility squares + the filled speed circle (benchmark's
                 // six-slot bottom row).
                 Row(
-                    modifier = Modifier.fillMaxWidth().testTag(ALT_BOTTOM_ROW_TAG),
+                    modifier = Modifier.fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .testTag(ALT_BOTTOM_ROW_TAG),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     AltSquare(
@@ -356,22 +392,17 @@ internal fun AltPlayerClassic(
                     }
                     Spacer(Modifier.width(10.dp))
                     AltSquare(
-                        active = state.repeatAll || state.repeatOne,
-                        onClick = {
-                            when {
-                                state.repeatOne -> actions.onToggleRepeatOne()
-                                state.repeatAll -> {
-                                    actions.onToggleRepeatAll()
-                                    actions.onToggleRepeatOne()
-                                }
-                                else -> actions.onToggleRepeatAll()
-                            }
-                        }
+                        active = state.repeatAll,
+                        onClick = { actions.onToggleRepeatAll() }
                     ) {
-                        Icon(
-                            if (state.repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                            null, modifier = Modifier.size(22.dp)
-                        )
+                        Icon(Icons.Filled.Repeat, "Repeat all", modifier = Modifier.size(22.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    AltSquare(
+                        active = state.repeatOne,
+                        onClick = { actions.onToggleRepeatOne() }
+                    ) {
+                        Icon(Icons.Filled.RepeatOne, "Repeat one", modifier = Modifier.size(22.dp))
                     }
                     Spacer(Modifier.width(10.dp))
                     AltSquare(
@@ -413,7 +444,7 @@ internal fun AltPlayerClassic(
                         Text(
                             text = altSpeedLabel(state.speed),
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color.White
+                            color = guardedGlyphColor(Color.White, state.accent, Color.Black)
                         )
                     }
                 }
@@ -466,6 +497,10 @@ internal fun AltSquare(
         modifier = modifier
             .size(44.dp)
             .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (active) scheme.primaryContainer.copy(alpha = 0.72f)
+                else scheme.surfaceContainerHigh.copy(alpha = 0.55f)
+            )
             .border(
                 1.dp,
                 if (active) scheme.primary else scheme.onSurface.copy(alpha = 0.3f),

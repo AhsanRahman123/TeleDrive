@@ -242,6 +242,7 @@ import com.drdisagree.teledrive.resources.trash_clear_labels
 import com.drdisagree.teledrive.core.telegram.TelegramConnectionState
 import com.drdisagree.teledrive.domain.model.AppTheme
 import com.drdisagree.teledrive.domain.model.PlayerIconColor
+import com.drdisagree.teledrive.domain.model.PlayerBackingStrength
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.PdfEngine
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
@@ -1550,6 +1551,7 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
     // transparency form is the pill option below (mode x pill). The old
     // TRANSPARENT value is migrated by the repository to Dark + pill ON.
     val playerThemeOptions = listOf(
+        PlayerTheme.AUTO to stringResource(Res.string.settings_player_theme_auto),
         PlayerTheme.DARK to stringResource(Res.string.settings_player_theme_dark),
         PlayerTheme.LIGHT to stringResource(Res.string.settings_player_theme_light)
     )
@@ -1563,6 +1565,43 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                 viewModel.update { it.copy(playerTheme = theme) }
             },
             onDismiss = { showPlayerThemeDialog = false }
+        )
+    }
+    // vc235 item 8: backing strength, colours, top-row picker.
+    var showPlayerBackingDialog by remember { mutableStateOf(false) }
+    if (showPlayerBackingDialog) {
+        ChoiceDialog(
+            title = "Player control backing",
+            options = listOf(
+                PlayerBackingStrength.SOFT to "Soft glass",
+                PlayerBackingStrength.STRONG to "Strong glass"
+            ),
+            selected = prefs.playerBackingStrength,
+            onSelect = { strength ->
+                showPlayerBackingDialog = false
+                viewModel.update { it.copy(playerBackingStrength = strength) }
+            },
+            onDismiss = { showPlayerBackingDialog = false }
+        )
+    }
+    var showPlayerColorsDialog by remember { mutableStateOf(false) }
+    if (showPlayerColorsDialog) {
+        PlayerColorsDialog(
+            stored = prefs.playerCustomColors,
+            onChange = { value ->
+                viewModel.update { it.copy(playerCustomColors = value) }
+            },
+            onDismiss = { showPlayerColorsDialog = false }
+        )
+    }
+    var showPlayerTopRowDialog by remember { mutableStateOf(false) }
+    if (showPlayerTopRowDialog) {
+        PlayerTopRowPickerDialog(
+            stored = prefs.playerTopRowButtons,
+            onChange = { value ->
+                viewModel.update { it.copy(playerTopRowButtons = value) }
+            },
+            onDismiss = { showPlayerTopRowDialog = false }
         )
     }
     SettingsGroup {
@@ -1602,6 +1641,7 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
             SettingsClickRow(
                 title = stringResource(Res.string.settings_player_theme),
                 subtitle = when (prefs.playerTheme) {
+                    PlayerTheme.AUTO -> stringResource(Res.string.settings_player_theme_auto)
                     PlayerTheme.DARK -> stringResource(Res.string.settings_player_theme_dark)
                     PlayerTheme.LIGHT -> stringResource(Res.string.settings_player_theme_light)
                     // Unreachable after the repository migration; kept for exhaustiveness.
@@ -1628,6 +1668,55 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                 checked = prefs.playerPillEnabled,
                 onChange = { value ->
                     viewModel.update { it.copy(playerPillEnabled = value) }
+                }
+            )
+        }
+        add(visible = isAndroid) {
+            SettingsClickRow(
+                title = "Player control backing",
+                subtitle = when (prefs.playerBackingStrength) {
+                    PlayerBackingStrength.SOFT -> "Soft glass"
+                    PlayerBackingStrength.STRONG -> "Strong glass"
+                },
+                onClick = { showPlayerBackingDialog = true }
+            )
+        }
+        add(visible = isAndroid) {
+            SettingsClickRow(
+                title = "Player colours",
+                subtitle = if (prefs.playerCustomColors.isBlank()) {
+                    "Theme colours"
+                } else {
+                    "Custom colours"
+                },
+                onClick = { showPlayerColorsDialog = true }
+            )
+        }
+        add(visible = isAndroid) {
+            SettingsClickRow(
+                title = "Player top row buttons",
+                subtitle = "Pin, unpin and reorder the video top row",
+                onClick = { showPlayerTopRowDialog = true }
+            )
+        }
+        add(visible = isAndroid) {
+            SettingsSwitchRow(
+                title = "Pinch to zoom video",
+                subtitle = "Pinch the video to zoom in, drag to look around",
+                checked = prefs.playerPinchZoomEnabled,
+                onChange = { value ->
+                    viewModel.update { it.copy(playerPinchZoomEnabled = value) }
+                }
+            )
+        }
+        add(visible = isAndroid) {
+            SettingsSwitchRow(
+                title = "Keep zoom open",
+                subtitle = "Zoom stays until you pinch back, double-tap or press Back. " +
+                    "Off: it springs back when you let go",
+                checked = prefs.playerPinchZoomKeepOpen,
+                onChange = { value ->
+                    viewModel.update { it.copy(playerPinchZoomKeepOpen = value) }
                 }
             )
         }

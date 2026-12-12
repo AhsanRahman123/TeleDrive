@@ -126,12 +126,21 @@ const val FIRST_FRAME_WATCHDOG_MS = 8_000L
 // advertised Main 10 but rendered no frame is not trusted again.
 // ---------------------------------------------------------------------------
 
-enum class HevcPlaybackRoute { DEFAULT, HARDWARE_MAIN10, SOFTWARE_MAIN10, NO_MAIN10_DECODER }
+enum class HevcPlaybackRoute {
+    DEFAULT, HARDWARE_MAIN10, SOFTWARE_MAIN10,
+
+    /** vc235 item 3: no platform decoder verifies Main 10, but the bundled
+     * NextLib FFmpeg extension renderer does — it must get its chance
+     * before any honest-error surface. */
+    SOFTWARE_EXTENSION_MAIN10,
+    NO_MAIN10_DECODER
+}
 
 fun decideHevcRoute(
     isMain10: Boolean,
     candidates: List<DecoderCandidate>,
-    forceSoftware: Boolean = false
+    forceSoftware: Boolean = false,
+    softwareExtensionAvailable: Boolean = false
 ): HevcPlaybackRoute {
     if (!isMain10) return HevcPlaybackRoute.DEFAULT
     val softwareMain10 = candidates.firstOrNull { it.isSoftware && it.supportsMain10 }
@@ -141,14 +150,24 @@ fun decideHevcRoute(
         }
     }
     if (softwareMain10 != null) return HevcPlaybackRoute.SOFTWARE_MAIN10
-    if (forceSoftware && candidates.any { !it.isSoftware && it.supportsMain10 }) {
-        // Forced-software was requested but no software Main-10 decoder
-        // exists; hardware is exhausted by definition of the force, so this
-        // is the honest end of the line.
-        return HevcPlaybackRoute.NO_MAIN10_DECODER
-    }
+    // vc235 item 3: the bundled NextLib FFmpeg renderer is a real Main-10
+    // decoder even though it never appears in the MediaCodec inventory.
+    // It outranks the honest error in every case, forced or not.
+    if (softwareExtensionAvailable) return HevcPlaybackRoute.SOFTWARE_EXTENSION_MAIN10
     return HevcPlaybackRoute.NO_MAIN10_DECODER
 }
+
+/**
+ * vc235 item 3 runtime recovery (NextLib does not recover by itself): a
+ * decoder-class failure, or a first frame that never arrives, rebuilds
+ * ONCE with the extension renderer preferred, position preserved by the
+ * caller. A second failure is the honest error — never a rebuild loop.
+ */
+enum class DecoderRecoveryAction { REBUILD_PREFER_EXTENSION, SHOW_CODEC_ERROR }
+
+fun decoderRecoveryAction(alreadyRecovered: Boolean): DecoderRecoveryAction =
+    if (alreadyRecovered) DecoderRecoveryAction.SHOW_CODEC_ERROR
+    else DecoderRecoveryAction.REBUILD_PREFER_EXTENSION
 
 /** The one decoder a non-DEFAULT [route] selects, or null for DEFAULT/NO_*. */
 fun selectedDecoderForRoute(

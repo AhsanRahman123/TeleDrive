@@ -29,3 +29,8 @@
 # optional class-presence warnings during R8 shrinking.
 -dontwarn com.github.luben.zstd.ZstdInputStream
 -dontwarn org.brotli.dec.BrotliInputStream
+
+# vc235 item 3: NextLib extension renderers are reached reflectively
+# (package moved between releases) and through JNI.
+-keep class io.github.anilbeesetti.** { *; }
+-dontwarn io.github.anilbeesetti.**

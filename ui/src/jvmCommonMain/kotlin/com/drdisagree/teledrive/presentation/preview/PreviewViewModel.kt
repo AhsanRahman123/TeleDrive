@@ -55,6 +55,7 @@ import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.LinkMetadata
+import com.drdisagree.teledrive.domain.model.PlayerBackingStrength
 import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
@@ -782,6 +783,27 @@ class PreviewViewModel(
     val doubleTapSeekSeconds: StateFlow<Int> = settingsRepository.preferences
         .map { it.doubleTapSeekSeconds.coerceAtLeast(1) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 10)
+
+    /** vc235 items 4/7/8/9: player customisation preferences. */
+    val playerBackingStrength: StateFlow<PlayerBackingStrength> = settingsRepository.preferences
+        .map { it.playerBackingStrength }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PlayerBackingStrength.SOFT)
+
+    val playerCustomColors: StateFlow<String> = settingsRepository.preferences
+        .map { it.playerCustomColors }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
+
+    val playerTopRowButtons: StateFlow<String> = settingsRepository.preferences
+        .map { it.playerTopRowButtons }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
+
+    val playerPinchZoomEnabled: StateFlow<Boolean> = settingsRepository.preferences
+        .map { it.playerPinchZoomEnabled }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    val playerPinchZoomKeepOpen: StateFlow<Boolean> = settingsRepository.preferences
+        .map { it.playerPinchZoomKeepOpen }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
     fun setDoubleTapSeekSeconds(seconds: Int) {
         viewModelScope.launch {

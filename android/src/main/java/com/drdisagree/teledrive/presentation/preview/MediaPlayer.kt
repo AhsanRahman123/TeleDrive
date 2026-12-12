@@ -78,7 +78,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
@@ -95,6 +94,7 @@ import com.drdisagree.teledrive.core.media.PipPlaybackAction
 import com.drdisagree.teledrive.core.media.PipSeek
 import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
 import com.drdisagree.teledrive.domain.model.PreviewBackgroundMode
+import com.drdisagree.teledrive.domain.model.PlayerBackingStrength
 import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import androidx.compose.ui.graphics.Brush
@@ -108,6 +108,7 @@ import com.drdisagree.teledrive.resources.player_playback_failed
 import com.drdisagree.teledrive.resources.player_unlock_controls
 import java.io.File
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import kotlin.time.Duration.Companion.milliseconds
@@ -145,6 +146,12 @@ fun MediaPlayer(
     playerTheme: PlayerTheme = PlayerTheme.DARK,
     playerPillEnabled: Boolean = true,
     playerIconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
+    /** vc235 items 4/7/8/9: backing, custom colours, top row, pinch zoom. */
+    playerBackingStrength: PlayerBackingStrength = PlayerBackingStrength.SOFT,
+    playerCustomColors: String = "",
+    playerTopRowButtons: String = "",
+    playerPinchZoomEnabled: Boolean = true,
+    playerPinchZoomKeepOpen: Boolean = true,
     preferredAudioLanguage: String = "",
     preferredSubtitleLanguage: String = "",
     onPreferredAudioLanguage: (String) -> Unit = {},
@@ -193,6 +200,9 @@ fun MediaPlayer(
     var hevcInventory by remember(content) { mutableStateOf<List<DecoderCandidate>>(emptyList()) }
     var noMain10Decoder by remember(content) { mutableStateOf(false) }
     var forceSoftwareMain10 by remember(content) { mutableStateOf(false) }
+    // vc235 item 3: NextLib extension preference + one-shot runtime recovery.
+    var preferExtensionRenderer by remember(content) { mutableStateOf(false) }
+    var extensionRecovered by remember(content) { mutableStateOf(false) }
     val subtitleAppearance = session.subtitleAppearance
     var resumeReady by remember(player) { mutableStateOf(player?.playbackState == Player.STATE_READY) }
     val resumeReadyForListener by rememberUpdatedState(resumeReady)
@@ -230,10 +240,17 @@ fun MediaPlayer(
             // Watchdog rebuild: the previously trusted decoder rendered no
             // frame, so the route is re-decided with software forced.
             forceSoftwareMain10 -> decideHevcRoute(
-                isMain10 = true, candidates = inventory, forceSoftware = true
+                isMain10 = true, candidates = inventory, forceSoftware = true,
+                softwareExtensionAvailable = nextLibExtensionAvailable()
             )
-            useSoftwareSelector -> decideHevcRoute(isMain10 = true, candidates = inventory)
-            probedMain10 -> decideHevcRoute(isMain10 = true, candidates = inventory)
+            useSoftwareSelector -> decideHevcRoute(
+                isMain10 = true, candidates = inventory,
+                softwareExtensionAvailable = nextLibExtensionAvailable()
+            )
+            probedMain10 -> decideHevcRoute(
+                isMain10 = true, candidates = inventory,
+                softwareExtensionAvailable = nextLibExtensionAvailable()
+            )
             else -> hevcRoute
         }
         hevcRoute = route
@@ -271,9 +288,12 @@ fun MediaPlayer(
             return@LaunchedEffect
         }
         val inventoryByName = inventory.associateBy { it.name }
-        val renderers = DefaultRenderersFactory(context)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-            .setEnableDecoderFallback(true)
+        // vc235 item 3: hardware-first (MODE_ON) for everything; the FFmpeg
+        // extension is preferred only for Main 10 with no verified platform
+        // decoder, or after a runtime failure forced the recovery rebuild.
+        val preferExtension = preferExtensionRenderer ||
+            route == HevcPlaybackRoute.SOFTWARE_EXTENSION_MAIN10
+        val renderers = nextLibRenderersFactory(context, preferExtension)
             .setMediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
                 val infos = MediaCodecSelector.DEFAULT
                     .getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
@@ -448,11 +468,13 @@ fun MediaPlayer(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val tokens = playerTokens(playerTheme, playerPillEnabled)
+    val tokens = playerTokens(playerTheme, playerPillEnabled, playerBackingStrength, playerCustomColors)
     // vc189 Note 32: the explicit icon-colour choice wins for MediaPlayer's
     // own over-video badges/buttons too (PlayerControls applies the same
     // precedence to the control glyphs).
-    val glyphContentColor = playerIconColor.glyphColorOrNull() ?: tokens.content
+    val glyphContentColor = guardedGlyphColor(
+        playerIconColor.glyphColorOrNull(), tokens.discSurface, tokens.content
+    )
     val audioOnly = when (content) {
         is PreviewContent.LocalMedia -> content.isAudio
         is PreviewContent.StreamedMedia -> content.isAudio
@@ -478,7 +500,28 @@ fun MediaPlayer(
     var lockHintVisible by remember(content) { mutableStateOf(false) }
     val visibleControls by rememberUpdatedState(controlsVisible)
     var resizeMode by session::resizeMode
-    LaunchedEffect(player) { player?.setPlaybackSpeed(session.speed) }
+    // vc235 item 9: pinch zoom state (per file; reset below).
+    var pinchZoom by remember(content) { mutableStateOf(PinchZoomState.Identity) }
+    val zoomScope = androidx.compose.runtime.rememberCoroutineScope()
+    fun resetPinchZoom() { pinchZoom = PinchZoomState.Identity }
+    LaunchedEffect(fileId, resizeMode) { resetPinchZoom() }
+    androidx.activity.compose.BackHandler(enabled = pinchZoom.isZoomed && !locked) {
+        resetPinchZoom()
+    }
+    LaunchedEffect(player) {
+        // vc235 item 5: every (re)built player receives the session speed,
+        // logged with its identity so a stale-instance write is visible
+        // in the exported log instead of silent.
+        player?.let { active ->
+            active.setPlaybackSpeed(session.speed)
+            SafeLog.w(
+                "PlayerSpeed",
+                "apply on player=${System.identityHashCode(active)} " +
+                    "session=${speedLabel(session.speed)} " +
+                    "readBack=${speedLabel(active.playbackParameters.speed)}"
+            )
+        }
+    }
     // vc189 Note 24: the persisted Settings value is the session's interval —
     // the double-tap gesture below reads ONLY session.seekStepSeconds, so
     // syncing here is what makes the chosen value apply everywhere.
@@ -504,6 +547,9 @@ fun MediaPlayer(
         mutableStateOf(player?.videoSize?.displaySize(videoRotationDegrees) ?: IntSize.Zero)
     }
     var stageSize by remember { mutableStateOf(IntSize.Zero) }
+    // vc235 item 9: rotation resets pinch zoom exactly to fit.
+    val stageIsLandscape = stageSize.width > stageSize.height
+    LaunchedEffect(stageIsLandscape) { if (stageSize != IntSize.Zero) resetPinchZoom() }
     // vc202 W7: the stage's window bounds, offered to PipController as
     // the PiP sourceRectHint (transition polish only; never a publish
     // trigger, so layout churn cannot reset the PiP window).
@@ -523,9 +569,6 @@ fun MediaPlayer(
     var playbackErrorDetails by remember(player) { mutableStateOf<String?>(null) }
     var seekFeedback by remember(player) { mutableStateOf<String?>(null) }
     var speedBoostActive by remember(player) { mutableStateOf(false) }
-    // The user's selected speed, captured when a long-press boost starts so the
-    // boost can hand it back on release instead of resetting to 1x (C2).
-    var speedBeforeBoost by remember(player) { mutableFloatStateOf(1f) }
     var hasActiveSubtitles by remember(player) {
         mutableStateOf(
             player?.currentCues?.cues?.any { !it.text.isNullOrBlank() } == true
@@ -555,6 +598,26 @@ fun MediaPlayer(
                 playing = isPlaying
                 if (!isPlaying && resumeReadyForListener) {
                     PlaybackResumeStore.save(context, fileId, player.currentPosition, player.duration)
+                }
+            }
+
+            override fun onPlaybackParametersChanged(
+                playbackParameters: androidx.media3.common.PlaybackParameters
+            ) {
+                // vc235 item 5: the displayed speed must always be the
+                // playing speed. An external change (anything but the
+                // hold-to-boost, which never writes the session) syncs
+                // the session to reality and is logged.
+                if (!speedBoostActive &&
+                    !speedsAgree(playbackParameters.speed, session.speed)
+                ) {
+                    SafeLog.w(
+                        "PlayerSpeed",
+                        "external speed change player=${System.identityHashCode(player)} " +
+                            "session=${speedLabel(session.speed)} " +
+                            "actual=${speedLabel(playbackParameters.speed)}; syncing session"
+                    )
+                    session.speed = clampSpeed(playbackParameters.speed)
                 }
             }
 
@@ -661,10 +724,33 @@ fun MediaPlayer(
                     PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
                     PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED -> {
                         val decoder = error.failedDecoderName()
-                        if (decoder != null && failedDecoders.add(decoder)) {
+                        if (decoder != null && failedDecoders.add(decoder) &&
+                            !preferExtensionRenderer
+                        ) {
                             Log.w("TeleDriveMediaPlayer", "Retrying with decoder fallback; excluded $decoder")
                             player.prepare()
+                        } else if (!audioOnly &&
+                            decoderRecoveryAction(extensionRecovered) ==
+                            DecoderRecoveryAction.REBUILD_PREFER_EXTENSION
+                        ) {
+                            // vc235 item 3: NextLib does not recover by
+                            // itself — rebuild once preferring the FFmpeg
+                            // extension, position preserved.
+                            SafeLog.w(
+                                PlayerPlaybackLog.TAG,
+                                "decoder error recovery: rebuilding once preferring " +
+                                    "the NextLib FFmpeg extension, position preserved"
+                            )
+                            extensionRecovered = true
+                            preferExtensionRenderer = true
+                            PlaybackResumeStore.save(
+                                context, fileId, player.currentPosition, player.duration
+                            )
+                            player.release()
+                            holder.value = null
+                            rebuildTick++
                         } else {
+                            if (main10Detected) main10Failed = true
                             decoderFailed = true
                         }
                     }
@@ -712,7 +798,10 @@ fun MediaPlayer(
         // decoder exists — never turn "unknown" into the honest-error path.
         if (hevcInventory.isEmpty()) return@LaunchedEffect
         val decoderName = currentVideoDecoder ?: return@LaunchedEffect
-        val decision = decideHevcRoute(isMain10 = true, candidates = hevcInventory)
+        val decision = decideHevcRoute(
+            isMain10 = true, candidates = hevcInventory,
+            softwareExtensionAvailable = nextLibExtensionAvailable()
+        )
         when (decision) {
             HevcPlaybackRoute.NO_MAIN10_DECODER -> {
                 SafeLog.e(
@@ -725,6 +814,26 @@ fun MediaPlayer(
                 main10Failed = true
                 decoderFailed = true
                 activePlayer.pause()
+            }
+            HevcPlaybackRoute.SOFTWARE_EXTENSION_MAIN10 -> {
+                // vc235 item 3: streamed Main 10, no verified platform
+                // decoder — rebuild once with the FFmpeg extension
+                // preferred, position preserved, instead of pre-empting
+                // to the honest error or trusting an 8-bit decoder.
+                SafeLog.w(
+                    PlayerPlaybackLog.TAG,
+                    "route enforcement: streamed Main 10 decoder=$decoderName has no " +
+                        "verified Main-10 platform decoder; rebuilding preferring " +
+                        "the NextLib FFmpeg extension"
+                )
+                hevcRoute = decision
+                preferExtensionRenderer = true
+                PlaybackResumeStore.save(
+                    context, fileId, activePlayer.currentPosition, activePlayer.duration
+                )
+                activePlayer.release()
+                holder.value = null
+                rebuildTick++
             }
             else -> {
                 val selected = selectedDecoderForRoute(decision, hevcInventory)
@@ -755,26 +864,33 @@ fun MediaPlayer(
         }
     }
 
-    // vc189 Note 3: first-frame watchdog — armed only for a Main-10 HEVC track
-    // while playback is wanted and no first frame has rendered. One trip
-    // rebuilds once with the software-preferring selector; a second trip
-    // lands on the codec-unsupported surface (never a silent black screen).
-    LaunchedEffect(player, main10Detected, playing) {
+    // vc189 Note 3 + vc235 item 3: first-frame watchdog — armed for any
+    // video track while playback is wanted and no first frame has
+    // rendered. Main 10 keeps its original arming; other formats arm only
+    // once the player is READY, so a slow stream buffering for 8s is never
+    // mistaken for a dead decoder. One trip rebuilds once preferring the
+    // NextLib FFmpeg extension (position preserved); a second trip lands
+    // on the codec-unsupported surface (never a silent black screen).
+    LaunchedEffect(player, main10Detected, playing, resumeReady) {
         val activePlayer = player ?: return@LaunchedEffect
-        if (!main10Detected || audioOnly) return@LaunchedEffect
+        if (audioOnly) return@LaunchedEffect
+        if (!main10Detected && !resumeReady) return@LaunchedEffect
         if (firstFrameWatchdog.firstFrameRendered) return@LaunchedEffect
         if (!activePlayer.playWhenReady) return@LaunchedEffect
         delay(FIRST_FRAME_WATCHDOG_MS)
         if (firstFrameWatchdog.firstFrameRendered) return@LaunchedEffect
         if (!activePlayer.playWhenReady) return@LaunchedEffect // user paused: disarmed
+        if (!main10Detected &&
+            activePlayer.playbackState != Player.STATE_READY
+        ) return@LaunchedEffect // still buffering: not a decoder verdict
         when (firstFrameWatchdog.onTimeout()) {
             WatchdogAction.REBUILD_SOFTWARE -> {
                 currentVideoDecoder?.let { failedDecoders.add(it) }
-                Log.w("TeleDriveMediaPlayer", "Main-10 first-frame watchdog tripped; rebuilding with software-preferring selector")
                 SafeLog.w(
                     PlayerPlaybackLog.TAG,
-                    "watchdog: no first frame from decoder=${currentVideoDecoder ?: "unknown"}; " +
-                        "rebuilding with the verified software Main-10 decoder forced"
+                    "watchdog: no first frame from decoder=${currentVideoDecoder ?: "unknown"} " +
+                        "main10=$main10Detected; rebuilding once preferring the " +
+                        "NextLib FFmpeg extension, position preserved"
                 )
                 // Save the position BEFORE release: the creation effect seeks
                 // to the stored resume position, so the rebuilt player resumes here.
@@ -783,15 +899,17 @@ fun MediaPlayer(
                 holder.value = null
                 useSoftwareSelector = true
                 forceSoftwareMain10 = true
+                preferExtensionRenderer = true
+                extensionRecovered = true
                 rebuildTick++
             }
             WatchdogAction.SHOW_CODEC_ERROR -> {
                 SafeLog.e(
                     PlayerPlaybackLog.TAG,
-                    "watchdog: still no first frame after the software Main-10 rebuild; " +
+                    "watchdog: still no first frame after the extension rebuild; " +
                         "decoder=${currentVideoDecoder ?: "unknown"} — codec-unsupported surface"
                 )
-                main10Failed = true
+                if (main10Detected) main10Failed = true
                 decoderFailed = true
             }
             WatchdogAction.NONE -> Unit
@@ -999,8 +1117,16 @@ fun MediaPlayer(
                 update = { view ->
                     view.player = player
                     view.subtitleView?.let { subtitleView ->
+                        // vc235 item 9: subtitles counter the pinch zoom so
+                        // they stay readable at their normal size/place
+                        // instead of blowing up off-screen with the picture.
+                        val zoom = pinchZoom.scale.coerceAtLeast(1f)
+                        subtitleView.scaleX = 1f / zoom
+                        subtitleView.scaleY = 1f / zoom
+                        subtitleView.translationX = -pinchZoom.offsetX / zoom
                         subtitleView.translationY =
-                            (subtitleAppearance.verticalPosition - DEFAULT_SUBTITLE_VERTICAL_POSITION) * view.height
+                            (subtitleAppearance.verticalPosition - DEFAULT_SUBTITLE_VERTICAL_POSITION) * view.height -
+                                pinchZoom.offsetY / zoom
                         applySubtitleAppearance(subtitleView, view.context, subtitleAppearance)
                     }
                     if (view.applyResizeMode(resizeMode)) {
@@ -1025,8 +1151,13 @@ fun MediaPlayer(
                             videoHeight = videoDisplaySize.height,
                             resizeMode = resizeMode
                         )
-                        scaleX = factorX
-                        scaleY = factorY
+                        // vc235 item 9: pinch zoom composes with the preset
+                        // factors on the same GPU transform; decoding and
+                        // streaming are untouched.
+                        scaleX = factorX * pinchZoom.scale
+                        scaleY = factorY * pinchZoom.scale
+                        translationX = pinchZoom.offsetX
+                        translationY = pinchZoom.offsetY
                     }
             )
         }
@@ -1131,9 +1262,11 @@ fun MediaPlayer(
                 onLongPressStart = {
                     val activePlayer = player
                     if (!locked && activePlayer != null) {
-                        if (!speedBoostActive) speedBeforeBoost = session.speed
                         speedBoostActive = true
-                        session.speed = 2f
+                        // vc235 item 5: boost drives ONLY the player. The
+                        // session keeps the user's chosen speed, so a
+                        // boost release can never overwrite a speed picked
+                        // in the sheet (the old restore race).
                         activePlayer.setPlaybackSpeed(2f)
                         interactionTick++
                     }
@@ -1141,14 +1274,18 @@ fun MediaPlayer(
                 onLongPressEnd = {
                     if (speedBoostActive) {
                         speedBoostActive = false
-                        session.speed = speedBeforeBoost
-                        player?.setPlaybackSpeed(speedBeforeBoost)
+                        player?.setPlaybackSpeed(session.speed)
                         interactionTick++
                     }
                 },
                 onDoubleTap = { zone ->
                     val activePlayer = player
-                    if (!locked && activePlayer != null) {
+                    if (!locked && pinchZoom.isZoomed) {
+                        // vc235 item 9: double-tap resets zoom exactly to
+                        // fit instead of seeking while zoomed.
+                        resetPinchZoom()
+                        interactionTick++
+                    } else if (!locked && activePlayer != null) {
                         // vc189 Note 25: centre = pause/play toggle; sides = seek
                         // by the Note 24 interval (sanitised >=1, NO 5..10 clamp —
                         // the old coerceIn(5,10) silently ignored custom values).
@@ -1174,7 +1311,72 @@ fun MediaPlayer(
                     }
                 },
                 onAdjustStart = { if (visibleControls) notifyControls(false) },
-                dragEnabled = !locked && !audioOnly,
+                dragEnabled = !locked && !audioOnly && !pinchZoom.isZoomed,
+                pinchZoomEnabled = playerPinchZoomEnabled && !locked && !audioOnly && !inPipMode,
+                isZoomed = pinchZoom.isZoomed,
+                onPinchZoom = { centroidX, centroidY, panX, panY, zoomChange ->
+                    val (contentW, contentH) = displayedContentSize(
+                        stageWidth = stageSize.width.toFloat(),
+                        stageHeight = stageSize.height.toFloat(),
+                        videoWidth = videoDisplaySize.width,
+                        videoHeight = videoDisplaySize.height,
+                        resizeMode = resizeMode
+                    )
+                    pinchZoom = pinchZoomTransform(
+                        state = pinchZoom,
+                        centroidX = centroidX,
+                        centroidY = centroidY,
+                        panX = panX,
+                        panY = panY,
+                        zoomChange = zoomChange,
+                        stageWidth = stageSize.width.toFloat(),
+                        stageHeight = stageSize.height.toFloat(),
+                        contentWidth = contentW,
+                        contentHeight = contentH
+                    )
+                    interactionTick++
+                },
+                onZoomPan = { panX, panY ->
+                    val (contentW, contentH) = displayedContentSize(
+                        stageWidth = stageSize.width.toFloat(),
+                        stageHeight = stageSize.height.toFloat(),
+                        videoWidth = videoDisplaySize.width,
+                        videoHeight = videoDisplaySize.height,
+                        resizeMode = resizeMode
+                    )
+                    pinchZoom = pinchZoomPan(
+                        state = pinchZoom,
+                        panX = panX,
+                        panY = panY,
+                        stageWidth = stageSize.width.toFloat(),
+                        stageHeight = stageSize.height.toFloat(),
+                        contentWidth = contentW,
+                        contentHeight = contentH
+                    )
+                    interactionTick++
+                },
+                onZoomGestureEnd = {
+                    // vc235 item 9 keep-open OFF: spring back on release.
+                    // ON: zoom stays until pinch-back, double-tap or Back.
+                    if (!playerPinchZoomKeepOpen && pinchZoom.isZoomed) {
+                        val from = pinchZoom
+                        zoomScope.launch {
+                            val start = System.currentTimeMillis()
+                            while (true) {
+                                val fraction = ((System.currentTimeMillis() - start) / 220f)
+                                    .coerceIn(0f, 1f)
+                                pinchZoom = PinchZoomState(
+                                    scale = from.scale + (1f - from.scale) * fraction,
+                                    offsetX = from.offsetX * (1f - fraction),
+                                    offsetY = from.offsetY * (1f - fraction)
+                                )
+                                if (fraction >= 1f) break
+                                delay(16L)
+                            }
+                            resetPinchZoom()
+                        }
+                    }
+                },
                 chromeVisible = controlsVisible,
                 subtitleDragEnabled = hasActiveSubtitles && !locked && !audioOnly && !inPipMode,
                 subtitlePosition = subtitleAppearance.verticalPosition,
@@ -1189,7 +1391,7 @@ fun MediaPlayer(
             Surface(
                 modifier = Modifier.align(Alignment.Center),
                 shape = MaterialTheme.shapes.extraLarge,
-                color = tokens.surface.copy(alpha = 0.78f),
+                color = tokens.discSurface,
                 contentColor = glyphContentColor
             ) {
                 Text(
@@ -1208,7 +1410,7 @@ fun MediaPlayer(
             ) {
                 Surface(
                     shape = MaterialTheme.shapes.extraLarge,
-                    color = tokens.surface.copy(alpha = 0.78f),
+                    color = tokens.discSurface,
                     contentColor = glyphContentColor
                 ) {
                     Text(
@@ -1259,6 +1461,9 @@ fun MediaPlayer(
                 playerTheme = playerTheme,
                 pillEnabled = playerPillEnabled,
                 iconColor = playerIconColor,
+                backingStrength = playerBackingStrength,
+                customColors = playerCustomColors,
+                topRowButtons = playerTopRowButtons,
                 onSeekStepSecondsChange = onDoubleTapSeekSecondsChange,
                 lyricsState = lyricsState,
                 backgroundPlayback = allowBackgroundPlayback,
@@ -1292,7 +1497,7 @@ fun MediaPlayer(
                         notifyControls(true)
                     },
                     colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = tokens.surface.copy(alpha = LOCK_ALPHA),
+                        containerColor = tokens.discSurface,
                         contentColor = glyphContentColor
                     )
                 ) {
@@ -1583,7 +1788,6 @@ private fun VideoSize.displaySize(rotationDegrees: Int): IntSize {
 }
 
 private const val CONTROLLER_TIMEOUT_MS = 3_000L
-private const val LOCK_ALPHA = 0.7f
 
 private val AUDIO_ICON_SIZE = 96.dp
 

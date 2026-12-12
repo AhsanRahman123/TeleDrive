@@ -4,7 +4,9 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -80,6 +82,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -95,11 +98,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -150,10 +156,15 @@ import com.drdisagree.teledrive.resources.player_lyrics_unsynced
 import com.drdisagree.teledrive.resources.preview_playback_speed
 import com.drdisagree.teledrive.resources.settings_background_playback
 import com.drdisagree.teledrive.resources.settings_picture_in_picture
+import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.core.media.LyricsContent
 import com.drdisagree.teledrive.core.media.activeLyricIndex
+import com.drdisagree.teledrive.domain.model.PlayerBackingStrength
+import com.drdisagree.teledrive.domain.model.PlayerCustomColorsCodec
 import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
+import com.drdisagree.teledrive.domain.model.PlayerTopRowButton
+import com.drdisagree.teledrive.domain.model.PlayerTopRowCodec
 import com.drdisagree.teledrive.presentation.common.Formatters
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -189,6 +200,10 @@ fun PlayerControls(
     playerTheme: PlayerTheme = PlayerTheme.DARK,
     pillEnabled: Boolean = true,
     iconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
+    /** vc235 items 4/8: glass backing strength + custom colours + top row. */
+    backingStrength: PlayerBackingStrength = PlayerBackingStrength.SOFT,
+    customColors: String = "",
+    topRowButtons: String = "",
     onSeekStepSecondsChange: (Int) -> Unit = {},
     /** Note 37: embedded-lyrics state for the audio surface. vc204: on the
      * audio surface a null state (or the lyrics master switch being off)
@@ -227,7 +242,8 @@ fun PlayerControls(
     onAudioControlsBandChanged: (Dp) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val tokens = playerTokens(playerTheme, pillEnabled)
+    val tokens = playerTokens(playerTheme, pillEnabled, backingStrength, customColors)
+    val customColorMap = remember(customColors) { PlayerCustomColorsCodec.parse(customColors) }
     // vc189 Note 7: landscape compact scale — one slim header line, slimmer ink.
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var playing by remember(player) { mutableStateOf(player.isPlaying) }
@@ -264,11 +280,57 @@ fun PlayerControls(
     var showSubtitleSettings by remember { mutableStateOf(false) }
     var showVideoScale by remember { mutableStateOf(false) }
     var subtitleAppearance by session::subtitleAppearance
-    // Slice 10d: the ONE speed commit path (session + player together).
-    val speedCommitter = remember(player, session) {
-        SpeedCommitter(writeSession = { session.speed = it }, writePlayer = { player.setPlaybackSpeed(it) })
+    // Slice 10d + vc235 item 5: the ONE speed commit path. It resolves the
+    // CURRENT player at commit time (never a captured instance that a
+    // next/previous, track change or error rebuild may have replaced),
+    // verifies the player's read-back speed, logs requested -> actual
+    // with the player identity, and surfaces a failure instead of
+    // silently showing a speed that is not playing.
+    val currentPlayer by rememberUpdatedState(player)
+    var speedCommitError by remember { mutableStateOf<String?>(null) }
+    val speedCommitter = remember(session) {
+        SpeedCommitter(
+            writeSession = { session.speed = it },
+            writePlayer = { value ->
+                val target = currentPlayer
+                target.setPlaybackSpeed(value)
+                SafeLog.w(
+                    "PlayerSpeed",
+                    "commit player=${System.identityHashCode(target)} " +
+                        "requested=${speedLabel(value)} " +
+                        "readBack=${speedLabel(target.playbackParameters.speed)}"
+                )
+                target.playbackParameters.speed
+            },
+            log = { line -> SafeLog.w("PlayerSpeed", line) }
+        )
+    }
+    fun commitSpeed(value: Float) {
+        val result = speedCommitter.commit(value)
+        speedCommitError = if (result.applied) {
+            null
+        } else {
+            "Speed could not be applied — still playing at ${speedLabel(result.actual)}"
+        }
+        onInteraction()
     }
     var videoScale by session::videoScale
+
+    // vc235 item 7: repeat-all and repeat-one are mutually exclusive in
+    // every place they appear (top row, More list, audio chips) — turning
+    // one on turns the other off; tapping the active one turns it off.
+    fun setRepeatAll(enabled: Boolean) {
+        repeatAll = enabled
+        if (enabled && repeatOne) {
+            repeatOne = false
+            player.repeatMode = Player.REPEAT_MODE_OFF
+        }
+    }
+    fun setRepeatOne(enabled: Boolean) {
+        repeatOne = enabled
+        if (enabled) repeatAll = false
+        player.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
 
     // While ANY option sheet is open the controls auto-hide is suspended (reported to
     // MediaPlayer, which owns the timer): an open menu never closes on its own — it
@@ -405,6 +467,140 @@ fun PlayerControls(
         }
     }
 
+    // vc235 items 7/8: one pinned top-row button. Every button also stays
+    // in the More list (item 6 unchanged) and both places write the same
+    // state, so they always agree. Toggles are two-way doors.
+    @Composable
+    fun TopRowButton(button: PlayerTopRowButton) {
+        when (button) {
+            PlayerTopRowButton.SPEED -> ControlButton(
+                tokens = tokens, playerTheme = playerTheme, button = button,
+                icon = Icons.Filled.SlowMotionVideo,
+                description = stringResource(Res.string.preview_playback_speed),
+                label = speedLabel(speed),
+                active = speed != 1f,
+                onClick = { onInteraction(); showSpeeds = true }
+            )
+            PlayerTopRowButton.AUDIO_TRACK -> ControlButton(
+                tokens = tokens, playerTheme = playerTheme, button = button,
+                icon = Icons.Filled.Audiotrack,
+                description = stringResource(Res.string.player_audio_track),
+                enabled = audioTracks.isNotEmpty(),
+                onClick = { onInteraction(); showAudioTracks = true }
+            )
+            PlayerTopRowButton.SUBTITLES -> ControlButton(
+                tokens = tokens, playerTheme = playerTheme, button = button,
+                icon = if (subtitlesOn) Icons.Filled.Subtitles else Icons.Filled.SubtitlesOff,
+                description = if (subtitlesOn) {
+                    stringResource(Res.string.player_hide_subtitles)
+                } else {
+                    stringResource(Res.string.player_show_subtitles)
+                },
+                active = subtitlesOn,
+                onClick = { onInteraction(); showTextTracks = true }
+            )
+            PlayerTopRowButton.FIT -> AspectButton(
+                tokens = tokens, playerTheme = playerTheme, mode = resizeMode,
+                button = button,
+                onClick = {
+                    onInteraction()
+                    onCycleResizeMode()
+                    showResizeHint = true
+                }
+            )
+            PlayerTopRowButton.SHUFFLE -> ControlButton(
+                tokens = tokens, playerTheme = playerTheme, button = button,
+                icon = Icons.Filled.Shuffle, description = "Shuffle",
+                active = shuffle,
+                onClick = { onInteraction(); shuffle = !shuffle }
+            )
+            PlayerTopRowButton.REPEAT_ALL -> ControlButton(
+                tokens = tokens, playerTheme = playerTheme, button = button,
+                icon = Icons.Filled.Repeat, description = "Repeat all",
+                active = repeatAll,
+                onClick = { onInteraction(); setRepeatAll(!repeatAll) }
+            )
+            PlayerTopRowButton.REPEAT_ONE -> ControlButton(
+                tokens = tokens, playerTheme = playerTheme, button = button,
+                icon = Icons.Filled.RepeatOne, description = "Repeat one",
+                active = repeatOne,
+                onClick = { onInteraction(); setRepeatOne(!repeatOne) }
+            )
+            PlayerTopRowButton.SLEEP_TIMER -> ControlButton(
+                tokens = tokens, playerTheme = playerTheme, button = button,
+                icon = Icons.Filled.Timer, description = "Sleep timer",
+                label = sleepTimerRemainingText,
+                active = sleepTimerDeadlineMillis > 0L,
+                onClick = { onInteraction(); showSleepTimer = true }
+            )
+            PlayerTopRowButton.PIP -> if (onEnterPip != null) {
+                ControlButton(
+                    tokens = tokens, playerTheme = playerTheme, button = button,
+                    icon = Icons.Filled.PictureInPictureAlt,
+                    description = stringResource(Res.string.player_picture_in_picture),
+                    onClick = { onInteraction(); onEnterPip() }
+                )
+            }
+            PlayerTopRowButton.LOCK -> ControlButton(
+                tokens = tokens, playerTheme = playerTheme, button = button,
+                icon = Icons.Filled.Lock,
+                description = stringResource(Res.string.player_lock_controls),
+                onClick = { onInteraction(); onLock() }
+            )
+            PlayerTopRowButton.MORE -> ControlButton(
+                tokens = tokens, playerTheme = playerTheme, button = button,
+                icon = Icons.Filled.MoreVert,
+                description = stringResource(Res.string.player_more_controls),
+                onClick = { onInteraction(); showMore = true }
+            )
+            PlayerTopRowButton.VIDEO_SCALE -> ControlButton(
+                tokens = tokens, playerTheme = playerTheme, button = button,
+                icon = Icons.Filled.AspectRatio, description = "Video scale",
+                label = videoScale.label,
+                onClick = { onInteraction(); showVideoScale = true }
+            )
+            PlayerTopRowButton.VOLUME_BRIGHTNESS -> ControlButton(
+                tokens = tokens, playerTheme = playerTheme, button = button,
+                icon = Icons.Filled.Tune, description = "Volume and brightness",
+                onClick = { onInteraction(); showAdjustments = true }
+            )
+            PlayerTopRowButton.SEEK_INTERVAL -> ControlButton(
+                tokens = tokens, playerTheme = playerTheme, button = button,
+                icon = Icons.Filled.Forward10, description = "Double-tap seek interval",
+                label = "${seekStepSeconds}s",
+                onClick = { onInteraction(); showSeekSteps = true }
+            )
+            PlayerTopRowButton.BACKGROUND -> ControlButton(
+                tokens = tokens, playerTheme = playerTheme, button = button,
+                icon = Icons.Filled.Audiotrack,
+                description = stringResource(Res.string.settings_background_playback),
+                active = backgroundPlayback,
+                onClick = {
+                    onInteraction()
+                    onBackgroundPlaybackChange(!backgroundPlayback)
+                }
+            )
+            PlayerTopRowButton.QUEUE -> if (queueItems.isNotEmpty()) {
+                ControlButton(
+                    tokens = tokens, playerTheme = playerTheme, button = button,
+                    icon = Icons.Filled.QueueMusic, description = "Preview queue",
+                    label = "${currentQueueIndex + 1}/${queueItems.size}",
+                    onClick = { onInteraction(); showQueue = true }
+                )
+            }
+            PlayerTopRowButton.ROTATION -> ControlButton(
+                tokens = tokens, playerTheme = playerTheme, button = button,
+                icon = rotation.icon, description = "Screen rotation",
+                active = rotation != PlayerRotation.AUTO,
+                onClick = {
+                    onInteraction()
+                    rotation = rotation.next()
+                    activity?.requestedOrientation = rotation.orientation
+                }
+            )
+        }
+    }
+
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(),
@@ -413,7 +609,8 @@ fun PlayerControls(
     ) {
       CompositionLocalProvider(
           LocalOverVideo provides !audioOnly,
-          LocalPlayerIconColor provides iconColor
+          LocalPlayerIconColor provides iconColor,
+          LocalPlayerCustomColors provides customColorMap
       ) {
         Box(
             modifier = Modifier.fillMaxSize().windowInsetsPadding(
@@ -439,73 +636,62 @@ fun PlayerControls(
                         )
                     )
             )
-            Row(
+            // vc235 item 7: the most-used controls on ONE scrollable row,
+            // full button size in both orientations, most-used first so
+            // portrait shows them before any scrolling. Scroll position
+            // survives rotation and sheet open/close (saveable state);
+            // edge fades hint at buttons off-screen. The audio player
+            // keeps its approved chips-row order — its top row stays
+            // PiP + More exactly as before.
+            val topRowScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
+                    .align(Alignment.TopCenter)
                     .statusBarsPadding()
-                    .padding(top = TOP_BAR_HEIGHT, start = 12.dp, end = 12.dp)
+                    .padding(top = TOP_BAR_HEIGHT)
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically
             ) {
-                if (!audioOnly) {
-                    AspectButton(
-                        tokens = tokens,
-                        playerTheme = playerTheme,
-                        mode = resizeMode,
-                        onClick = {
-                            onInteraction()
-                            onCycleResizeMode()
-                            showResizeHint = true
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(topRowScroll)
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (audioOnly) {
+                        TopRowButton(PlayerTopRowButton.PIP)
+                        TopRowButton(PlayerTopRowButton.MORE)
+                    } else {
+                        PlayerTopRowCodec.parse(topRowButtons).forEach { button ->
+                            TopRowButton(button)
                         }
-                    )
-                    ControlButton(tokens = tokens, playerTheme = playerTheme,
-                        icon = if (subtitlesOn) {
-                            Icons.Filled.Subtitles
-                        } else {
-                            Icons.Filled.SubtitlesOff
-                        },
-                        description = if (subtitlesOn) {
-                            stringResource(Res.string.player_hide_subtitles)
-                        } else {
-                            stringResource(Res.string.player_show_subtitles)
-                        },
-                        active = subtitlesOn,
-                        onClick = {
-                            onInteraction()
-                            showTextTracks = true
-                        }
-                    )
-                }
-                if (onEnterPip != null) {
-                    ControlButton(tokens = tokens, playerTheme = playerTheme,
-                        icon = Icons.Filled.PictureInPictureAlt,
-                        description = stringResource(Res.string.player_picture_in_picture),
-                        onClick = {
-                            onInteraction()
-                            onEnterPip()
-                        }
-                    )
-                }
-                if (!audioOnly) {
-                    ControlButton(tokens = tokens, playerTheme = playerTheme,
-                        icon = Icons.Filled.Lock,
-                        description = stringResource(Res.string.player_lock_controls),
-                        onClick = {
-                            onInteraction()
-                            onLock()
-                        }
-                    )
-                }
-                ControlButton(tokens = tokens, playerTheme = playerTheme,
-                    icon = Icons.Filled.MoreVert,
-                    description = stringResource(Res.string.player_more_controls),
-                    onClick = {
-                        onInteraction()
-                        showMore = true
                     }
-                )
+                }
+                if (topRowScroll.canScrollBackward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .size(width = 28.dp, height = 48.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(tokens.scrimTop, tokens.scrimTop.copy(alpha = 0f))
+                                )
+                            )
+                    )
+                }
+                if (topRowScroll.canScrollForward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .size(width = 28.dp, height = 48.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(tokens.scrimTop.copy(alpha = 0f), tokens.scrimTop)
+                                )
+                            )
+                    )
+                }
             }
 
             if (showResizeHint) {
@@ -641,16 +827,11 @@ fun PlayerControls(
                         },
                         onRepeatAllToggle = {
                             onInteraction()
-                            repeatAll = !repeatAll
+                            setRepeatAll(!repeatAll)
                         },
                         onRepeatOneToggle = {
                             onInteraction()
-                            repeatOne = !repeatOne
-                            player.repeatMode = if (repeatOne) {
-                                Player.REPEAT_MODE_ONE
-                            } else {
-                                Player.REPEAT_MODE_OFF
-                            }
+                            setRepeatOne(!repeatOne)
                         },
                         onSpeed = { onInteraction(); showSpeeds = true },
                         onVolume = { onInteraction(); showAdjustments = true },
@@ -859,7 +1040,7 @@ fun PlayerControls(
                         label = "Repeat all",
                         checked = repeatAll,
                         onCheckedChange = {
-                            repeatAll = it
+                            setRepeatAll(it)
                             onInteraction()
                         }
                     )
@@ -870,12 +1051,7 @@ fun PlayerControls(
                         label = "Repeat one",
                         checked = repeatOne,
                         onCheckedChange = { enabled ->
-                            repeatOne = enabled
-                            player.repeatMode = if (enabled) {
-                                Player.REPEAT_MODE_ONE
-                            } else {
-                                Player.REPEAT_MODE_OFF
-                            }
+                            setRepeatOne(enabled)
                             onInteraction()
                         }
                     )
@@ -1067,7 +1243,7 @@ fun PlayerControls(
                     label = "Repeat all",
                     checked = repeatAll,
                     onCheckedChange = {
-                        repeatAll = it
+                        setRepeatAll(it)
                         onInteraction()
                     }
                 )
@@ -1076,12 +1252,7 @@ fun PlayerControls(
                     label = "Repeat one",
                     checked = repeatOne,
                     onCheckedChange = { enabled ->
-                        repeatOne = enabled
-                        player.repeatMode = if (enabled) {
-                            Player.REPEAT_MODE_ONE
-                        } else {
-                            Player.REPEAT_MODE_OFF
-                        }
+                        setRepeatOne(enabled)
                         onInteraction()
                     }
                 )
@@ -1390,44 +1561,51 @@ fun PlayerControls(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 560.dp)
+                    // vc235 item 5: landscape title was clipped at the top —
+                    // cap by the real screen height and pad below the
+                    // sheet's drag handle in both orientations.
+                    .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.85f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 24.dp)
+                    .navigationBarsPadding()
             ) {
                 Text(
                     text = stringResource(Res.string.preview_playback_speed),
                     style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(bottom = 8.dp)
+                    modifier = Modifier.padding(top = 8.dp, bottom = 8.dp)
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    TextButton(onClick = {
-                        speedCommitter.commit(steppedSpeed(speed, -1))
-                        onInteraction()
-                    }) { Text("−") }
+                    TextButton(onClick = { commitSpeed(steppedSpeed(speed, -1)) }) { Text("−") }
                     Slider(
                         value = sliderSpeed.coerceIn(PLAYER_SPEEDS.first(), PLAYER_SPEEDS.last()),
                         onValueChange = { sliderSpeed = it },
                         onValueChangeFinished = {
-                            speedCommitter.commit(nearestListedSpeed(sliderSpeed))
-                            onInteraction()
+                            commitSpeed(nearestListedSpeed(sliderSpeed))
                         },
                         valueRange = PLAYER_SPEEDS.first()..PLAYER_SPEEDS.last(),
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = {
-                        speedCommitter.commit(steppedSpeed(speed, +1))
-                        onInteraction()
-                    }) { Text("+") }
+                    TextButton(onClick = { commitSpeed(steppedSpeed(speed, +1)) }) { Text("+") }
                 }
                 Text(
-                    text = speedLabel(speed),
+                    // While dragging, the label follows the slider so the
+                    // control visibly responds before the release commit.
+                    text = speedLabel(nearestListedSpeed(sliderSpeed)),
                     style = MaterialTheme.typography.titleMedium,
                     color = tokens.accent,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
+                speedCommitError?.let { error ->
+                    Text(
+                        text = error,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1436,10 +1614,7 @@ fun PlayerControls(
                     PLAYER_SPEEDS.forEach { option ->
                         FilterChip(
                             selected = speed == option,
-                            onClick = {
-                                speedCommitter.commit(option)
-                                onInteraction()
-                            },
+                            onClick = { commitSpeed(option) },
                             label = { Text(speedLabel(option)) },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -1471,8 +1646,7 @@ fun PlayerControls(
                             if (parsed == null) {
                                 customSpeedError = true
                             } else {
-                                speedCommitter.commit(parsed)
-                                onInteraction()
+                                commitSpeed(parsed)
                             }
                         },
                         modifier = Modifier.padding(start = 8.dp)
@@ -1721,9 +1895,26 @@ private fun SeekControlsRow(
     onRotate: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+    // vc235 item 4: the seek row sits on its own glass band — times, track
+    // and icons never float bare over the scene, so they read on a pure
+    // white scene and a pure black scene alike.
+    Surface(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.extraLarge,
+        color = playerSurfaceColor(tokens, playerTheme),
+        contentColor = playerContentColor(tokens, playerTheme),
+        border = BorderStroke(1.dp, tokens.border)
+    ) {
+    Row(
+        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         IconButton(
             onClick = onMuteToggle,
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = tokens.discSurface,
+                contentColor = playerContentColor(tokens, playerTheme)
+            ),
             modifier = Modifier.size(40.dp)
         ) {
             Icon(
@@ -1736,27 +1927,31 @@ private fun SeekControlsRow(
                     stringResource(Res.string.player_unmute)
                 } else {
                     stringResource(Res.string.player_mute)
-                },
-                tint = playerContentColor(tokens, playerTheme)
+                }
             )
         }
         Text(
             text = Formatters.duration(scrubTarget?.toLong() ?: position),
             style = MaterialTheme.typography.labelLarge,
             color = playerContentColor(tokens, playerTheme),
-            modifier = Modifier.padding(start = 4.dp)
+            modifier = Modifier.padding(start = 6.dp)
         )
         Slider(
             value = scrubTarget ?: position.toFloat(),
             onValueChange = onScrubChange,
             onValueChangeFinished = onScrubFinished,
             valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+            colors = SliderDefaults.colors(
+                thumbColor = tokens.seekThumb,
+                activeTrackColor = tokens.accent,
+                inactiveTrackColor = tokens.seekTrack
+            ),
             thumb = {
                 Box(
                     modifier = Modifier
                         .size(width = THUMB_WIDTH, height = THUMB_HEIGHT)
                         .background(
-                            color = tokens.accent,
+                            color = tokens.seekThumb,
                             shape = CircleShape
                         )
                 )
@@ -1779,23 +1974,32 @@ private fun SeekControlsRow(
             color = playerSecondaryColor(tokens, playerTheme)
         )
         if (!audioOnly) {
+            val rotationActive = rotation != PlayerRotation.AUTO
             IconButton(
                 onClick = onRotate,
-                modifier = Modifier
-                    .size(40.dp)
-                    .padding(start = 4.dp)
-            ) {
-                Icon(
-                    imageVector = rotation.icon,
-                    contentDescription = rotation.description,
-                    tint = if (rotation != PlayerRotation.AUTO) {
-                        MaterialTheme.colorScheme.primary
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = if (rotationActive) {
+                        tokens.activeSurface
+                    } else {
+                        tokens.discSurface
+                    },
+                    contentColor = if (rotationActive) {
+                        tokens.onAccent
                     } else {
                         playerContentColor(tokens, playerTheme)
                     }
+                ),
+                modifier = Modifier
+                    .size(40.dp)
+                    .padding(start = 6.dp)
+            ) {
+                Icon(
+                    imageVector = rotation.icon,
+                    contentDescription = rotation.description
                 )
             }
         }
+    }
     }
 }
 
@@ -1951,8 +2155,9 @@ private fun AudioToggleButton(
         modifier = modifier,
         onClick = onClick,
         shape = MaterialTheme.shapes.extraLarge,
-        color = playerSurfaceColor(tokens, playerTheme).copy(alpha = SURFACE_ALPHA),
-        contentColor = if (active) tokens.accent else playerContentColor(tokens, playerTheme)
+        color = if (active) tokens.activeSurface else tokens.discSurface,
+        contentColor = if (active) tokens.onAccent else playerContentColor(tokens, playerTheme),
+        border = BorderStroke(1.dp, tokens.border)
     ) {
         Icon(
             imageVector = icon,
@@ -1980,8 +2185,9 @@ private fun AudioActionButton(
         onClick = onClick,
         enabled = enabled,
         shape = MaterialTheme.shapes.extraLarge,
-        color = playerSurfaceColor(tokens, playerTheme).copy(alpha = SURFACE_ALPHA),
-        contentColor = playerContentColor(tokens, playerTheme)
+        color = tokens.discSurface,
+        contentColor = playerContentColor(tokens, playerTheme),
+        border = BorderStroke(1.dp, tokens.border)
     ) {
         Row(
             // vc190 Note 6: chip padding/spacing/icon restored to the vc188
@@ -2054,11 +2260,10 @@ private fun TransportRow(
     // so on a translucent pill the buttons rendered as near-opaque black
     // discs fighting the glass (Note 31's original observation). Floating,
     // the discs are fully transparent — glyphs only over the scrim.
-    val buttonContainer = if (pillEnabled) {
-        playerSurfaceColor(tokens, playerTheme)
-    } else {
-        Color.Transparent
-    }
+    // vc235 item 4: discs carry their own glass backing in BOTH pill
+    // states — pill OFF no longer floats bare glyphs over the scene.
+    // The pill choice now only adds/removes the shared slab behind them.
+    val buttonContainer = tokens.discSurface
     val cluster: @Composable () -> Unit = {
     Row(
         // vc190 Note 6: row padding/spacing restored to the vc188 values
@@ -2168,7 +2373,8 @@ private fun TransportRow(
             modifier = modifier,
             shape = MaterialTheme.shapes.extraLarge,
             color = tokens.surface,
-            contentColor = playerContentColor(tokens, playerTheme)
+            contentColor = playerContentColor(tokens, playerTheme),
+            border = BorderStroke(1.dp, tokens.border)
         ) { cluster() }
     } else {
         Box(modifier = modifier) { cluster() }
@@ -2181,13 +2387,18 @@ private fun AspectButton(
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
     mode: PlayerResizeMode,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    button: PlayerTopRowButton? = null
 ) {
+    val disc = buttonDiscColor(tokens, button, active = false)
     Surface(
         onClick = onClick,
         shape = MaterialTheme.shapes.extraLarge,
-        color = playerSurfaceColor(tokens, playerTheme).copy(alpha = SURFACE_ALPHA),
-        contentColor = playerContentColor(tokens, playerTheme)
+        color = disc,
+        contentColor = guardedGlyphColor(
+            LocalPlayerIconColor.current.glyphColorOrNull(), disc, tokens.content
+        ),
+        border = BorderStroke(1.dp, tokens.border)
     ) {
         Row(
             // vc190 Note 6: chip padding/spacing/icon restored to the vc188
@@ -2206,7 +2417,14 @@ private fun AspectButton(
     }
 }
 
-/** One labelled row in the "More" sheet: icon + name + current value, tap to open its picker. */
+/**
+ * One labelled row in the "More" sheet: icon + name + current value, tap
+ * to open its picker. vc235 item 6 (text placement ONLY — list, contents
+ * and order unchanged): label and value stack in one column, the value
+ * under its label, so a long value (audio track, subtitle track, queue
+ * position) can never wrap over the label again. The full value stays
+ * reachable in the row's own picker sheet.
+ */
 @Composable
 private fun MoreRow(
     icon: ImageVector,
@@ -2219,7 +2437,7 @@ private fun MoreRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = 13.dp),
+            .padding(horizontal = 24.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -2232,28 +2450,37 @@ private fun MoreRow(
             },
             modifier = Modifier.size(22.dp)
         )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = if (enabled) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
-            },
-            modifier = Modifier.padding(start = 16.dp)
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        if (value != null) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 16.dp)
+        ) {
             Text(
-                text = value,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                },
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
             )
+            if (value != null) {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
         }
     }
 }
 
-/** One labelled toggle row in the "More" sheet. */
+/** One labelled toggle row in the "More" sheet (item 6 placement). */
 @Composable
 private fun MoreToggleRow(
     icon: ImageVector,
@@ -2265,7 +2492,7 @@ private fun MoreToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 24.dp, vertical = 7.dp),
+            .padding(horizontal = 24.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
@@ -2277,13 +2504,23 @@ private fun MoreToggleRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.padding(start = 16.dp)
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = 16.dp, end = 12.dp)
         )
-        Spacer(modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
+/**
+ * One top-row control (vc235 items 4/7/8): a glass disc (or labelled chip
+ * for speed/sleep/queue) with a visible edge, an active state on the
+ * near-opaque accent surface with a guaranteed-readable glyph, and
+ * optional per-button custom disc/active colours — every colour passes
+ * the readable-glyph guard, so no pick can recreate the trap.
+ */
 @Composable
 private fun ControlButton(
     tokens: PlayerTokens,
@@ -2292,23 +2529,78 @@ private fun ControlButton(
     description: String,
     onClick: () -> Unit,
     active: Boolean = false,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    button: PlayerTopRowButton? = null,
+    label: String? = null
 ) {
-    IconButton(
-        onClick = onClick,
-        enabled = enabled,
-        colors = IconButtonDefaults.filledTonalIconButtonColors(
-            containerColor = if (active) {
-                tokens.accent.copy(alpha = SURFACE_ALPHA)
-            } else {
-                playerSurfaceColor(tokens, playerTheme).copy(alpha = SURFACE_ALPHA)
-            },
-            contentColor = playerContentColor(tokens, playerTheme)
-        )
-    ) {
-        // vc189 Note 7: slimmer glyph; the IconButton touch area stays 48dp.
-        Icon(imageVector = icon, contentDescription = description, modifier = Modifier.size(20.dp))
+    val disc = buttonDiscColor(tokens, button, active)
+    val glyph = guardedGlyphColor(
+        LocalPlayerIconColor.current.glyphColorOrNull(),
+        disc,
+        if (active) tokens.onAccent else tokens.content
+    )
+    if (label != null) {
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            shape = MaterialTheme.shapes.extraLarge,
+            color = disc,
+            contentColor = glyph,
+            border = BorderStroke(1.dp, tokens.border)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(imageVector = icon, contentDescription = description, modifier = Modifier.size(18.dp))
+                Text(text = label, style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    } else {
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            shape = CircleShape,
+            color = disc,
+            contentColor = glyph,
+            border = BorderStroke(1.dp, tokens.border),
+            modifier = Modifier.size(48.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = description,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
     }
+}
+
+/**
+ * The disc colour for [button]: its per-button custom colour when set
+ * (alpha floored at the disc backing so the glass guarantee holds),
+ * the active accent surface while active, else the token disc.
+ */
+@Composable
+private fun buttonDiscColor(
+    tokens: PlayerTokens,
+    button: PlayerTopRowButton?,
+    active: Boolean
+): Color {
+    val custom = button?.let {
+        LocalPlayerCustomColors.current[
+            PlayerCustomColorsCodec.buttonKey(it, active)
+        ]
+    }
+    if (custom != null) {
+        val picked = Color(custom)
+        return picked.copy(
+            alpha = picked.alpha.coerceIn(tokens.discSurface.alpha, 0.92f)
+        )
+    }
+    return if (active) tokens.activeSurface else tokens.discSurface
 }
 
 private val LocalOverVideo = compositionLocalOf { true }
@@ -2316,16 +2608,19 @@ private val LocalOverVideo = compositionLocalOf { true }
 /** vc189 Note 32: the user's explicit icon-colour choice, provided once at the controls root. */
 private val LocalPlayerIconColor = compositionLocalOf { PlayerIconColor.THEME_DEFAULT }
 
+/** vc235 item 8: parsed custom player colours, provided once at the controls root. */
+private val LocalPlayerCustomColors = compositionLocalOf<Map<String, Long>> { emptyMap() }
+
 /**
- * Slice 10a / spec R1: the branch point is unchanged — over video the
- * resolved [PlayerTokens] drive the chrome; on the audio page the DARK
- * variant returns exactly the theme colours these helpers returned before
- * tokens existed, and only the LIGHT variant swaps in the token values
- * (whose content/secondary are the same scheme colours, per §3.6).
+ * Over video the resolved [PlayerTokens] drive the chrome; on the audio
+ * page the dark form keeps the app scheme colours (its stage is the app
+ * surface, not a video scene), the light form uses its tokens. vc235:
+ * AUTO resolves through tokens.lightForm, and the explicit icon colour
+ * is applied only where it reads on the disc backing (item 4 guard).
  */
 @Composable
 private fun playerSurfaceColor(tokens: PlayerTokens, playerTheme: PlayerTheme): Color =
-    if (LocalOverVideo.current || playerTheme == PlayerTheme.LIGHT || playerTheme == PlayerTheme.TRANSPARENT) {
+    if (LocalOverVideo.current || tokens.lightForm || playerTheme == PlayerTheme.TRANSPARENT) {
         tokens.surface
     } else {
         MaterialTheme.colorScheme.surface
@@ -2333,34 +2628,31 @@ private fun playerSurfaceColor(tokens: PlayerTokens, playerTheme: PlayerTheme): 
 
 @Composable
 private fun playerContentColor(tokens: PlayerTokens, playerTheme: PlayerTheme): Color {
-    // vc189 Note 32: an explicit Black/White icon-colour choice wins for
-    // glyph (content) colour over the theme — on both routes, with or
-    // without the pill, in every theme.
-    LocalPlayerIconColor.current.glyphColorOrNull()?.let { return it }
-    return if (LocalOverVideo.current || playerTheme == PlayerTheme.LIGHT || playerTheme == PlayerTheme.TRANSPARENT) {
+    val base = if (LocalOverVideo.current || tokens.lightForm ||
+        playerTheme == PlayerTheme.TRANSPARENT
+    ) {
         tokens.content
     } else {
         MaterialTheme.colorScheme.onSurface
     }
+    return guardedGlyphColor(
+        LocalPlayerIconColor.current.glyphColorOrNull(),
+        tokens.discSurface,
+        base
+    )
 }
 
 @Composable
 private fun playerSecondaryColor(tokens: PlayerTokens, playerTheme: PlayerTheme): Color =
-    if (LocalOverVideo.current || playerTheme == PlayerTheme.LIGHT || playerTheme == PlayerTheme.TRANSPARENT) {
+    if (LocalOverVideo.current || tokens.lightForm || playerTheme == PlayerTheme.TRANSPARENT) {
         tokens.secondary
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
-// vc203 Note 12 addendum: the old fixed SEEK_STEP_MS = 10_000L is
-// gone — the transport seek step is the player's double-tap seek
-// interval setting (seekStepMillis in PlayerDoubleTap.kt).
+
 private const val PROGRESS_INTERVAL_MS = 250L
 private const val SEEK_TOLERANCE_MS = 500L
-// Scrim/secondary alphas now live in PlayerTokens (Slice 10a); SURFACE_ALPHA
-// remains as the call-site alpha applied over the token surface, exactly as
-// before. (vc189 Note 31 removed TRANSPORT_ALPHA: the transport discs now
-// take the pill surface colour directly, or transparent when floating.)
-private const val SURFACE_ALPHA = 0.35f
+
 /**
  * Note 37: the embedded-lyrics sheet. Synced lyrics (real timestamps only)
  * highlight the line being sung and auto-scroll to it, driven by the
@@ -2381,6 +2673,11 @@ private fun LyricsSheetContent(
     /** vc215: romanization language toggles for the sheet's readings. */
     romanizationLanguages: Set<String> = emptySet()
 ) {
+    // vc235 item 11: this sheet sits on the scheme sheet container, not
+    // over video — its text takes scheme colours, never the dark-stage
+    // token white that vanished on light surfaces.
+    val lyricsContent = MaterialTheme.colorScheme.onSurface
+    val lyricsSecondary = MaterialTheme.colorScheme.onSurfaceVariant
     // vc211: the picker is a mode of THIS sheet (no nested sheet, no new
     // surface): tapping the source label swaps the body for the source
     // list, a pick swaps back and refetches. Keyed on [state] so any
@@ -2412,7 +2709,7 @@ private fun LyricsSheetContent(
                 }
             ),
             style = MaterialTheme.typography.titleMedium,
-            color = playerContentColor(tokens, playerTheme),
+            color = lyricsContent,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
         )
         if (showSourcePicker && pickerAvailable) {
@@ -2435,7 +2732,7 @@ private fun LyricsSheetContent(
                             color = if (label == currentSourceLabel) {
                                 MaterialTheme.colorScheme.primary
                             } else {
-                                playerContentColor(tokens, playerTheme)
+                                lyricsContent
                             }
                         )
                     }
@@ -2445,7 +2742,7 @@ private fun LyricsSheetContent(
             LyricsState.Idle, LyricsState.Loading -> Text(
                 text = stringResource(Res.string.player_lyrics_loading),
                 style = MaterialTheme.typography.bodyMedium,
-                color = playerSecondaryColor(tokens, playerTheme),
+                color = lyricsSecondary,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
             )
 
@@ -2453,7 +2750,7 @@ private fun LyricsSheetContent(
                 Text(
                     text = stringResource(Res.string.player_lyrics_none),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = playerSecondaryColor(tokens, playerTheme),
+                    color = lyricsSecondary,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
                 )
                 // vc211: the automatic lookup found nothing — the user
@@ -2471,7 +2768,7 @@ private fun LyricsSheetContent(
             LyricsState.Unavailable -> Text(
                 text = stringResource(Res.string.player_lyrics_unavailable),
                 style = MaterialTheme.typography.bodyMedium,
-                color = playerSecondaryColor(tokens, playerTheme),
+                color = lyricsSecondary,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
             )
 
@@ -2489,7 +2786,7 @@ private fun LyricsSheetContent(
                         state.sourceLabel
                     ),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = playerSecondaryColor(tokens, playerTheme),
+                    color = lyricsSecondary,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
                 )
                 if (pickerAvailable) {
@@ -2514,7 +2811,11 @@ private fun LyricsSheetContent(
                     { showSourcePicker = true }
                 } else {
                     null
-                }
+                },
+                contentColorOverride = lyricsContent,
+                secondaryColorOverride = lyricsSecondary,
+                accentColorOverride = MaterialTheme.colorScheme.primary,
+                surfaceColor = tokens.sheetContainer
             )
         }
     }
@@ -2546,8 +2847,29 @@ internal fun LyricsLines(
     /** vc215: the user's romanization language toggles (Settings →
      * Playback). Synced lines in an enabled script get a Latin-script
      * reading under the line. Display-only; empty = off. */
-    romanizationLanguages: Set<String> = emptySet()
+    romanizationLanguages: Set<String> = emptySet(),
+    /** vc235 item 11: colours readable on the surface the lyrics actually
+     * sit on (sheet container / alt-style card). Null = token colours.
+     * This is what kills white-on-light lyrics: the caller names its
+     * surface colours instead of the dark-stage token defaults. */
+    contentColorOverride: Color? = null,
+    secondaryColorOverride: Color? = null,
+    accentColorOverride: Color? = null,
+    surfaceColor: Color? = null
 ) {
+    val lyricsContent = contentColorOverride ?: playerContentColor(tokens, playerTheme)
+    val lyricsSecondary = secondaryColorOverride ?: playerSecondaryColor(tokens, playerTheme)
+    val lyricsAccent = if (accentColorOverride != null && surfaceColor != null) {
+        Color(
+            com.drdisagree.teledrive.domain.model.ensureReadableArgb(
+                accentColorOverride.toArgbLong(),
+                surfaceColor.toArgbLong(),
+                minRatio = 3.0
+            )
+        )
+    } else {
+        accentColorOverride ?: tokens.accent
+    }
     // vc212 (vc211 Note 5 tweak): UNSYNCED lyrics leave this shared
     // composable here and render through their own extracted path
     // (UnsyncedLyricsLines below) — one selectable, freely scrollable
@@ -2561,7 +2883,9 @@ internal fun LyricsLines(
             playerTheme = playerTheme,
             sourceLabel = sourceLabel,
             modifier = modifier,
-            onSourceLabelClick = onSourceLabelClick
+            onSourceLabelClick = onSourceLabelClick,
+            contentColorOverride = lyricsContent,
+            secondaryColorOverride = lyricsSecondary
         )
         return
     }
@@ -2633,12 +2957,12 @@ internal fun LyricsLines(
                         Text(
                             text = sourceLabel,
                             style = MaterialTheme.typography.labelMedium,
-                            color = playerSecondaryColor(tokens, playerTheme)
+                            color = lyricsSecondary
                         )
                         Icon(
                             imageVector = Icons.Filled.ArrowDropDown,
                             contentDescription = null,
-                            tint = playerSecondaryColor(tokens, playerTheme),
+                            tint = lyricsSecondary,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -2646,7 +2970,7 @@ internal fun LyricsLines(
                     Text(
                         text = sourceLabel,
                         style = MaterialTheme.typography.labelMedium,
-                        color = playerSecondaryColor(tokens, playerTheme),
+                        color = lyricsSecondary,
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
                     )
                 }
@@ -2655,7 +2979,7 @@ internal fun LyricsLines(
                 Text(
                     text = stringResource(Res.string.player_lyrics_unsynced),
                     style = MaterialTheme.typography.labelMedium,
-                    color = playerSecondaryColor(tokens, playerTheme),
+                    color = lyricsSecondary,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
                 )
             }
@@ -2711,14 +3035,14 @@ internal fun LyricsLines(
                             // timings are the source's own, never
                             // derived from line timings.
                             val upcomingColor =
-                                playerContentColor(tokens, playerTheme).copy(alpha = 0.45f)
+                                lyricsContent.copy(alpha = 0.45f)
                             Text(
                                 text = buildAnnotatedString {
                                     for (word in words) {
                                         withStyle(
                                             SpanStyle(
                                                 color = if (positionMs >= word.startMs) {
-                                                    tokens.accent
+                                                    lyricsAccent
                                                 } else {
                                                     upcomingColor
                                                 }
@@ -2727,16 +3051,16 @@ internal fun LyricsLines(
                                     }
                                 },
                                 style = lineStyle,
-                                color = playerContentColor(tokens, playerTheme)
+                                color = lyricsContent
                             )
                         } else {
                             Text(
                                 text = line.text,
                                 style = lineStyle,
                                 color = if (active) {
-                                    tokens.accent
+                                    lyricsAccent
                                 } else {
-                                    playerContentColor(tokens, playerTheme)
+                                    lyricsContent
                                 }
                             )
                         }
@@ -2745,7 +3069,7 @@ internal fun LyricsLines(
                             Text(
                                 text = reading,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = playerSecondaryColor(tokens, playerTheme),
+                                color = lyricsSecondary,
                                 modifier = Modifier.padding(top = 2.dp)
                             )
                         }
@@ -2760,7 +3084,7 @@ internal fun LyricsLines(
                         Text(
                             text = credit,
                             style = MaterialTheme.typography.labelMedium,
-                            color = playerSecondaryColor(tokens, playerTheme),
+                            color = lyricsSecondary,
                             modifier = Modifier.padding(top = 12.dp)
                         )
                     }
@@ -2774,7 +3098,7 @@ internal fun LyricsLines(
                 onClick = { follow = lyricsFollowOnReturnToCurrentLine(follow) },
                 shape = MaterialTheme.shapes.extraLarge,
                 color = playerSurfaceColor(tokens, playerTheme),
-                contentColor = playerContentColor(tokens, playerTheme),
+                contentColor = lyricsContent,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 12.dp)
@@ -2834,8 +3158,12 @@ private fun UnsyncedLyricsLines(
     playerTheme: PlayerTheme,
     sourceLabel: String? = null,
     modifier: Modifier = Modifier,
-    onSourceLabelClick: (() -> Unit)? = null
+    onSourceLabelClick: (() -> Unit)? = null,
+    contentColorOverride: Color? = null,
+    secondaryColorOverride: Color? = null
 ) {
+    val lyricsContent = contentColorOverride ?: playerContentColor(tokens, playerTheme)
+    val lyricsSecondary = secondaryColorOverride ?: playerSecondaryColor(tokens, playerTheme)
     val interaction = unsyncedLyricsInteraction(content) ?: return
     val scrollState = rememberScrollState()
     Column(modifier = modifier.fillMaxSize()) {
@@ -2850,12 +3178,12 @@ private fun UnsyncedLyricsLines(
                     Text(
                         text = sourceLabel,
                         style = MaterialTheme.typography.labelMedium,
-                        color = playerSecondaryColor(tokens, playerTheme)
+                        color = lyricsSecondary
                     )
                     Icon(
                         imageVector = Icons.Filled.ArrowDropDown,
                         contentDescription = null,
-                        tint = playerSecondaryColor(tokens, playerTheme),
+                        tint = lyricsSecondary,
                         modifier = Modifier.size(16.dp)
                     )
                 }
@@ -2863,7 +3191,7 @@ private fun UnsyncedLyricsLines(
                 Text(
                     text = sourceLabel,
                     style = MaterialTheme.typography.labelMedium,
-                    color = playerSecondaryColor(tokens, playerTheme),
+                    color = lyricsSecondary,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
                 )
             }
@@ -2871,7 +3199,7 @@ private fun UnsyncedLyricsLines(
         Text(
             text = stringResource(Res.string.player_lyrics_unsynced),
             style = MaterialTheme.typography.labelMedium,
-            color = playerSecondaryColor(tokens, playerTheme),
+            color = lyricsSecondary,
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
         )
         SelectionContainer(
@@ -2882,7 +3210,7 @@ private fun UnsyncedLyricsLines(
             Text(
                 text = interaction.selectableText,
                 style = MaterialTheme.typography.bodyLarge,
-                color = playerContentColor(tokens, playerTheme),
+                color = lyricsContent,
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
@@ -2904,7 +3232,7 @@ private fun UnsyncedLyricsLines(
             Text(
                 text = credit,
                 style = MaterialTheme.typography.labelMedium,
-                color = playerSecondaryColor(tokens, playerTheme),
+                color = lyricsSecondary,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp)
             )
         }
@@ -2916,3 +3244,6 @@ private val THUMB_HEIGHT = 26.dp
 private val PLAY_BUTTON_SIZE = 64.dp
 private val PLAY_ICON_SIZE = 32.dp
 private val TOP_BAR_HEIGHT = 64.dp
+
+/** ARGB Long form for the shared contrast helpers. */
+internal fun Color.toArgbLong(): Long = toArgb().toLong() and 0xFFFFFFFFL

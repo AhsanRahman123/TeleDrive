@@ -26,6 +26,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
+import com.drdisagree.teledrive.domain.model.PlayerBackingStrength
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.presentation.preview.LyricsState
 import java.io.File
@@ -78,7 +79,10 @@ internal data class AltPlayerState(
     val lyricsState: LyricsState?,
     val lyricsPositionMs: Long,
     val lyricsSyncOffsetMs: Long,
-    val lyricsVisibleEnabled: Boolean
+    val lyricsVisibleEnabled: Boolean,
+    /** vc235 item 10: parity fields (defaults keep old constructions). */
+    val audioTracks: List<PlayerTrack> = emptyList(),
+    val seekStepSeconds: Int = 10
 )
 
 internal data class AltPlayerActions(
@@ -107,7 +111,12 @@ internal data class AltPlayerActions(
      * LyricsLines exactly as the stock player's sheet feeds them. */
     val lyricsRomanizationLanguages: Set<String>,
     val playerTheme: PlayerTheme,
-    val tokens: PlayerTokens
+    val tokens: PlayerTokens,
+    /** vc235 item 10: parity actions. */
+    val onSelectAudioTrack: (PlayerTrack) -> Unit = {},
+    val onSetSeekStepSeconds: (Int) -> Unit = {},
+    val onSetLyricsVisible: (Boolean) -> Unit = {},
+    val onSetLyricsSyncOffsetMs: (Long) -> Unit = {}
 )
 
 @OptIn(UnstableApi::class)
@@ -132,6 +141,13 @@ internal fun AltAudioPlayer(
     onBack: () -> Unit = {},
     playerTheme: PlayerTheme = PlayerTheme.DARK,
     playerPillEnabled: Boolean = true,
+    playerBackingStrength: PlayerBackingStrength = PlayerBackingStrength.SOFT,
+    playerCustomColors: String = "",
+    doubleTapSeekSeconds: Int = 10,
+    onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
+    onLyricsVisibleChange: (Boolean) -> Unit = {},
+    onLyricsSyncOffsetChange: (Long) -> Unit = {},
+    onPreferredAudioLanguage: (String) -> Unit = {},
     session: PlayerSession = remember { PlayerSession() },
     lyricsState: LyricsState? = null,
     lyricsVisible: Boolean = true,
@@ -159,7 +175,7 @@ internal fun AltAudioPlayer(
             return@LaunchedEffect
         }
         backgroundController.noteFullPlayerStarted(fileId)
-        holder.value = ExoPlayer.Builder(context).build().apply {
+        holder.value = ExoPlayer.Builder(context, nextLibRenderersFactory(context, preferExtension = false)).build().apply {
             when (content) {
                 is PreviewContent.LocalMedia ->
                     setMediaItem(MediaItem.fromUri(Uri.fromFile(File(content.path))))
@@ -247,6 +263,12 @@ internal fun AltAudioPlayer(
     }
 
     LaunchedEffect(player) { player?.setPlaybackSpeed(session.speed) }
+    // vc235 item 10: the persisted interval is the session's interval in
+    // the alternate styles too (skip buttons + double-tap read it).
+    LaunchedEffect(doubleTapSeekSeconds) {
+        session.seekStepSeconds = sanitizeDoubleTapSeekSeconds(doubleTapSeekSeconds)
+    }
+    var tracks by remember(player) { mutableStateOf(player?.currentTracks) }
 
     // ---- polled player state (PlayerControls' pattern: listener + 250 ms poll)
     var playing by remember(player) { mutableStateOf(player?.isPlaying == true) }
@@ -303,6 +325,10 @@ internal fun AltAudioPlayer(
 
             override fun onVolumeChanged(newVolume: Float) {
                 volume = newVolume
+            }
+
+            override fun onTracksChanged(newTracks: androidx.media3.common.Tracks) {
+                tracks = newTracks
             }
         }
         player.addListener(listener)
@@ -377,7 +403,7 @@ internal fun AltAudioPlayer(
     val displayAlbum = metadata?.albumTitle?.toString().orEmpty()
         .takeIf { it.isNotBlank() && it != displayTitle }.orEmpty()
 
-    val tokens = playerTokens(playerTheme, playerPillEnabled)
+    val tokens = playerTokens(playerTheme, playerPillEnabled, playerBackingStrength, playerCustomColors)
     val state = AltPlayerState(
         isPlaying = glyphPlaying,
         ended = ended,
@@ -405,7 +431,11 @@ internal fun AltAudioPlayer(
         lyricsState = lyricsState,
         lyricsPositionMs = lyricsDisplayPositionMs(positionMs, lyricsSyncOffsetMs),
         lyricsSyncOffsetMs = lyricsSyncOffsetMs,
-        lyricsVisibleEnabled = lyricsVisible
+        lyricsVisibleEnabled = lyricsVisible,
+        audioTracks = tracks?.playerTracks(
+            androidx.media3.common.C.TRACK_TYPE_AUDIO, "Track"
+        ) ?: emptyList(),
+        seekStepSeconds = session.seekStepSeconds
     )
     val actions = AltPlayerActions(
         onPlayPause = {
@@ -439,19 +469,29 @@ internal fun AltAudioPlayer(
             }
         },
         onToggleShuffle = { session.shuffle = !session.shuffle },
-        onToggleRepeatAll = { session.repeatAll = !session.repeatAll },
+        onToggleRepeatAll = {
+            session.repeatAll = !session.repeatAll
+            if (session.repeatAll && repeatOne) {
+                repeatOne = false
+                player?.repeatMode = Player.REPEAT_MODE_OFF
+            }
+        },
         onToggleRepeatOne = {
             player?.let {
                 val next = it.repeatMode != Player.REPEAT_MODE_ONE
                 it.repeatMode = if (next) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                 repeatOne = next
+                if (next) session.repeatAll = false
             }
         },
         onSetSpeed = { value ->
             player?.let {
                 SpeedCommitter(
                     writeSession = { v -> session.speed = v },
-                    writePlayer = { v -> it.setPlaybackSpeed(v) }
+                    writePlayer = { v ->
+                        it.setPlaybackSpeed(v)
+                        it.playbackParameters.speed
+                    }
                 ).commit(value)
             }
         },
@@ -470,7 +510,30 @@ internal fun AltAudioPlayer(
         lyricsSourceOptions = lyricsSourceOptions,
         lyricsRomanizationLanguages = lyricsRomanizationLanguages,
         playerTheme = playerTheme,
-        tokens = tokens
+        tokens = tokens,
+        onSelectAudioTrack = { track ->
+            player?.let { active ->
+                active.trackSelectionParameters = active.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_AUDIO, false)
+                    .clearOverridesOfType(androidx.media3.common.C.TRACK_TYPE_AUDIO)
+                    .setOverrideForType(
+                        androidx.media3.common.TrackSelectionOverride(
+                            track.group.mediaTrackGroup, track.index
+                        )
+                    )
+                    .setPreferredAudioLanguage(track.language.ifEmpty { null })
+                    .build()
+                onPreferredAudioLanguage(track.language)
+            }
+        },
+        onSetSeekStepSeconds = { seconds ->
+            val sanitized = sanitizeDoubleTapSeekSeconds(seconds)
+            session.seekStepSeconds = sanitized
+            onDoubleTapSeekSecondsChange(sanitized)
+        },
+        onSetLyricsVisible = onLyricsVisibleChange,
+        onSetLyricsSyncOffsetMs = onLyricsSyncOffsetChange
     )
 
     when (style) {

@@ -159,6 +159,7 @@ internal fun AltPlayerExpressive(
                     modifier = Modifier
                         .fillMaxHeight()
                         .aspectRatio(1f)
+                        .altDoubleTapSeek(state, actions)
                         .clip(RoundedCornerShape(28.dp))
                         .background(scheme.surfaceContainer),
                     contentAlignment = Alignment.Center
@@ -271,10 +272,19 @@ internal fun AltPlayerExpressive(
 
             // Connected transport group — all three segments carry the
             // cover accent, equal weight (D20).
+            val onAccent = guardedGlyphColor(Color.White, state.accent, Color.Black)
             Row(
                 modifier = Modifier.fillMaxWidth().height(68.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                AltSkipButton(
+                    forward = false,
+                    seconds = state.seekStepSeconds,
+                    tokens = actions.tokens,
+                    onClick = { actions.onSeekBy(-state.seekStepSeconds.toLong() * 1_000L) },
+                    modifier = Modifier.size(48.dp)
+                )
                 Box(
                     modifier = Modifier.weight(0.55f).fillMaxSize()
                         .alpha(if (state.hasPrevious) 1f else 0.45f)
@@ -283,7 +293,7 @@ internal fun AltPlayerExpressive(
                         .clickable(enabled = state.hasPrevious) { actions.onPrevious() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.SkipPrevious, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                    Icon(Icons.Filled.SkipPrevious, null, tint = onAccent, modifier = Modifier.size(32.dp))
                 }
                 Box(
                     modifier = Modifier.weight(1.2f).fillMaxSize()
@@ -294,7 +304,7 @@ internal fun AltPlayerExpressive(
                 ) {
                     Icon(
                         if (state.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        null, tint = Color.White, modifier = Modifier.size(34.dp)
+                        null, tint = onAccent, modifier = Modifier.size(34.dp)
                     )
                 }
                 Box(
@@ -305,8 +315,15 @@ internal fun AltPlayerExpressive(
                         .clickable(enabled = state.hasNext) { actions.onNext() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.SkipNext, null, tint = Color.White, modifier = Modifier.size(32.dp))
+                    Icon(Icons.Filled.SkipNext, null, tint = onAccent, modifier = Modifier.size(32.dp))
                 }
+                AltSkipButton(
+                    forward = true,
+                    seconds = state.seekStepSeconds,
+                    tokens = actions.tokens,
+                    onClick = { actions.onSeekBy(state.seekStepSeconds.toLong() * 1_000L) },
+                    modifier = Modifier.size(48.dp)
+                )
             }
             Spacer(Modifier.height(12.dp))
 
@@ -362,23 +379,25 @@ internal fun AltPlayerExpressive(
                     Icon(Icons.Filled.Shuffle, null, tint = contentColor, modifier = Modifier.size(20.dp))
                 }
                 ExpressiveSlot(
-                    active = state.repeatAll || state.repeatOne,
+                    active = state.repeatAll,
                     first = false, last = false,
                     modifier = Modifier.weight(1f),
-                    onClick = {
-                        when {
-                            state.repeatOne -> actions.onToggleRepeatOne()
-                            state.repeatAll -> {
-                                actions.onToggleRepeatAll()
-                                actions.onToggleRepeatOne()
-                            }
-                            else -> actions.onToggleRepeatAll()
-                        }
-                    }
+                    onClick = { actions.onToggleRepeatAll() }
                 ) {
                     Icon(
-                        if (state.repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                        null, tint = contentColor, modifier = Modifier.size(20.dp)
+                        Icons.Filled.Repeat, "Repeat all",
+                        tint = contentColor, modifier = Modifier.size(20.dp)
+                    )
+                }
+                ExpressiveSlot(
+                    active = state.repeatOne,
+                    first = false, last = false,
+                    modifier = Modifier.weight(1f),
+                    onClick = { actions.onToggleRepeatOne() }
+                ) {
+                    Icon(
+                        Icons.Filled.RepeatOne, "Repeat one",
+                        tint = contentColor, modifier = Modifier.size(20.dp)
                     )
                 }
                 ExpressiveSlot(
@@ -406,8 +425,10 @@ internal fun AltPlayerExpressive(
                         .fillMaxWidth()
                         .weight(1f)
                         .testTag(ALT_BOTTOM_ROW_TAG)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(scheme.surfaceContainer)
+                        .altGlassCard(
+                            scheme.surfaceContainer.copy(alpha = 0.82f),
+                            scheme.onSurface.copy(alpha = 0.18f)
+                        )
                         .padding(15.dp)
                 ) {
                     if (card == AltView.Queue) {
@@ -424,7 +445,9 @@ internal fun AltPlayerExpressive(
                                 state = state,
                                 actions = actions,
                                 contentColor = contentColor,
-                                secondaryColor = secondaryColor
+                                secondaryColor = secondaryColor,
+                                surfaceColor = scheme.surfaceContainer,
+                                accentColor = state.accent
                             )
 
                             AltView.Queue -> AltQueueBody(
@@ -475,7 +498,7 @@ internal fun ExpressiveSlot(
         modifier = modifier
             .fillMaxSize()
             .clip(shape)
-            .background(if (active) scheme.primaryContainer else scheme.surfaceContainerHigh)
+            .background(if (active) scheme.primaryContainer.copy(alpha = 0.82f) else scheme.surfaceContainerHigh.copy(alpha = 0.72f))
             .clickable { onClick() },
         contentAlignment = Alignment.Center
     ) { content() }
