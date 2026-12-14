@@ -298,6 +298,7 @@ fun PreviewScreen(
     val previewBackgroundMode by viewModel.previewBackgroundMode.collectAsStateWithLifecycle()
     val playerTheme by viewModel.playerTheme.collectAsStateWithLifecycle()
     val playerStyle by viewModel.playerStyle.collectAsStateWithLifecycle()
+    val videoPlayerStyle by viewModel.videoPlayerStyle.collectAsStateWithLifecycle()
     val playerPillEnabled by viewModel.playerPillEnabled.collectAsStateWithLifecycle()
     val playerIconColor by viewModel.playerIconColor.collectAsStateWithLifecycle()
     val doubleTapSeekSeconds by viewModel.doubleTapSeekSeconds.collectAsStateWithLifecycle()
@@ -549,6 +550,7 @@ fun PreviewScreen(
                     previewBackgroundMode = previewBackgroundMode,
                     playerTheme = playerTheme,
                     playerStyle = playerStyle,
+                    videoPlayerStyle = videoPlayerStyle,
                     playerPillEnabled = playerPillEnabled,
                     playerIconColor = playerIconColor,
                     playerBackingStrength = playerBackingStrength,
@@ -568,6 +570,11 @@ fun PreviewScreen(
                     // from Trash), info opens the same FileInfoSheet
                     // via showInfo, favourite toggles via setFavorite.
                     onMoveToTrash = { deleteTarget = file },
+                    // vc235 Arc: share / rename reach the Arc layouts
+                    // through the same host actions the overflow menu
+                    // uses (shareFile chooser, RenameDialog target).
+                    onShare = { shareFile(context, file, shareChooserTitle) },
+                    onRename = { renameTarget = file },
                     onShowInfo = { viewModel.showInfo(file) },
                     onToggleFavorite = {
                         viewModel.setFavorite(file, !file.isFavorite)
@@ -670,7 +677,10 @@ fun PreviewScreen(
             // test §4.1); the TopAppBar pair below stays on those pages —
             // it is Drive navigation. Viewer pages are unchanged.
             ViewerSideArrows(
-                visible = sideArrowsVisible(sideArrowsPageKind(settledContent), chromeShown),
+                // vc235: Arc video carries its own prev/next in its
+                // pill transport — the edge arrows would overlap it.
+                visible = sideArrowsVisible(sideArrowsPageKind(settledContent), chromeShown) &&
+                    !arcVideoOwnsChrome(settledContent, videoPlayerStyle),
                 hasPrevious = viewerHasPreviousFile(pagerState.currentPage),
                 hasNext = viewerHasNextFile(pagerState.currentPage, state.files.size),
                 onPrevious = { stepViewerPage(-1) },
@@ -683,7 +693,8 @@ fun PreviewScreen(
             // altPlayerOwnsChrome gate — stock audio and every other
             // content type keep this bar byte-for-byte).
             AnimatedVisibility(
-                visible = chromeShown && !altPlayerOwnsChrome(settledContent, playerStyle),
+                visible = chromeShown && !altPlayerOwnsChrome(settledContent, playerStyle) &&
+                    !arcVideoOwnsChrome(settledContent, videoPlayerStyle),
                 enter = slideInVertically { height -> -height } + fadeIn(),
                 exit = slideOutVertically { height -> -height } + fadeOut(),
                 modifier = Modifier.align(Alignment.TopCenter)
@@ -791,6 +802,7 @@ fun PreviewScreen(
                     // at the pager's own indices) as the alt player's
                     // queue labels.
                     playerStyle = playerStyle,
+                    videoPlayerStyle = videoPlayerStyle,
                     queueItems = archiveQueueItems(
                         listingNames = state.archivePreviewFileId
                             ?.let { fileId -> state.archiveListings[fileId] }
@@ -1232,6 +1244,8 @@ private fun PreviewPage(
     previewBackgroundMode: PreviewBackgroundMode,
     playerTheme: PlayerTheme = PlayerTheme.DARK,
     playerStyle: String = PlayerStyle.STOCK,
+    /** vc235: the Settings video-player theme ("" = stock, "ARC"). */
+    videoPlayerStyle: String = "",
     playerPillEnabled: Boolean = true,
     playerIconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
     playerBackingStrength: PlayerBackingStrength = PlayerBackingStrength.SOFT,
@@ -1249,6 +1263,9 @@ private fun PreviewPage(
     onMoveToTrash: () -> Unit = {},
     onShowInfo: () -> Unit = {},
     onToggleFavorite: () -> Unit = {},
+    /** vc235 Arc host actions; null hides the Arc control. */
+    onShare: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
     onPreviousFile: () -> Unit,
     onNextFile: () -> Unit,
     hasPreviousFile: Boolean,
@@ -1441,6 +1458,14 @@ private fun PreviewPage(
                     allowBackgroundPlayback = allowBackgroundPlayback,
                     onBackgroundPlaybackChange = onBackgroundPlaybackChange,
                     onBack = onBack,
+                    // vc235 Arc host actions (Files route): the same
+                    // overflow-menu actions the header offers.
+                    isFavourite = file.isFavorite,
+                    onToggleFavourite = onToggleFavorite,
+                    onShare = onShare,
+                    onShowInfo = onShowInfo,
+                    onRename = onRename,
+                    onDelete = onMoveToTrash,
                     playerTheme = playerTheme,
                     playerPillEnabled = playerPillEnabled,
                     playerBackingStrength = playerBackingStrength,
@@ -1494,6 +1519,16 @@ private fun PreviewPage(
                     doubleTapSeekSeconds = doubleTapSeekSeconds,
                     onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
                     onDownload = onDownload,
+                    // vc235 Arc video theme + host actions (Files
+                    // route); stock ignores the callbacks.
+                    videoPlayerStyle = videoPlayerStyle,
+                    onBack = onBack,
+                    isFavourite = file.isFavorite,
+                    onToggleFavourite = onToggleFavorite,
+                    onShare = onShare,
+                    onShowInfo = onShowInfo,
+                    onRename = onRename,
+                    onDelete = onMoveToTrash,
                     session = playerSession,
                     lyricsState = if (isAudioContent) lyricsState else null,
                     lyricsVisible = lyricsVisible,
@@ -1748,6 +1783,8 @@ internal fun ArchiveEntryPreviewOverlay(
      * player the Files and local routes render when a style is picked
      * (archiveEntryUsesAltPlayer decides; stock stays the default). */
     playerStyle: String = PlayerStyle.STOCK,
+    /** vc235: the Settings video-player theme ("" = stock, "ARC"). */
+    videoPlayerStyle: String = "",
     queueItems: List<String> = emptyList(),
     /** vc200 Item 8: the same background-playback preference the main
      * viewer passes — the in-zip player previously got the default
@@ -1992,6 +2029,11 @@ internal fun ArchiveEntryPreviewOverlay(
                                 allowBackgroundPlayback = allowBackgroundPlayback,
                                 onBackgroundPlaybackChange = onBackgroundPlaybackChange,
                                 onBack = onDismiss,
+                                // vc235 Arc: archive entries have no
+                                // favourite/share/rename/delete record;
+                                // info is the one host action that
+                                // exists here (ArchiveEntryInfoSheet).
+                                onShowInfo = onInfo,
                                 playerTheme = playerTheme,
                                 playerPillEnabled = playerPillEnabled,
                                 playerBackingStrength = playerBackingStrength,
@@ -2032,6 +2074,9 @@ internal fun ArchiveEntryPreviewOverlay(
                             doubleTapSeekSeconds = doubleTapSeekSeconds,
                             onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
                             onDownload = onDownload,
+                            videoPlayerStyle = videoPlayerStyle,
+                            onBack = onDismiss,
+                            onShowInfo = onInfo,
                             session = overlaySession,
                             lyricsState = lyricsState,
                             lyricsVisible = lyricsVisible,
@@ -2096,6 +2141,12 @@ internal fun ArchiveEntryPreviewOverlay(
                         doubleTapSeekSeconds = doubleTapSeekSeconds,
                         onDoubleTapSeekSecondsChange = onDoubleTapSeekSecondsChange,
                         onDownload = onDownload,
+                        // vc235 Arc video theme; host actions stay
+                        // null on this route except info (see the
+                        // audio branch above).
+                        videoPlayerStyle = videoPlayerStyle,
+                        onBack = onDismiss,
+                        onShowInfo = onInfo,
                         session = overlaySession
                     )
 
@@ -2283,10 +2334,12 @@ internal fun ArchiveEntryPreviewOverlay(
         // pages live in the Files pager underneath, never in this
         // overlay, and are gated there (sideArrowsPageKind).
         ViewerSideArrows(
+            // vc235: Arc video carries its own prev/next — no edge
+            // arrows over it (the Files-route rule, archive twin).
             visible = sideArrowsVisible(
                 SideArrowsPageKind.ARCHIVE_ENTRY,
                 archiveOverlayHeaderVisible(preview, overlayControlsVisible)
-            ),
+            ) && !archiveEntryUsesArcVideo(preview, videoPlayerStyle),
             hasPrevious = viewerHasPreviousFile(pagerPosition),
             hasNext = viewerHasNextFile(pagerPosition, pagerCount),
             onPrevious = {
@@ -2322,7 +2375,8 @@ internal fun ArchiveEntryPreviewOverlay(
         // archiveEntryUsesAltPlayer call that picks the player branch.
         AnimatedVisibility(
             visible = archiveOverlayHeaderVisible(preview, overlayControlsVisible) &&
-                !archiveEntryUsesAltPlayer(preview, playerStyle),
+                !archiveEntryUsesAltPlayer(preview, playerStyle) &&
+                !archiveEntryUsesArcVideo(preview, videoPlayerStyle),
             enter = slideInVertically { height -> -height } + fadeIn(),
             exit = slideOutVertically { height -> -height } + fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)

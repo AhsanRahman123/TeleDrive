@@ -625,6 +625,15 @@ object TransferPanelLayout {
  */
 data class TransferBubbleSummary(
     val hasUnfinishedWork: Boolean,
+    /**
+     * vc234: batch item counts per direction ("12 of 131 uploaded · 119
+     * left") from [TransferProgressSession]. Every percent/ring/bar in the
+     * widget derives from these counts. The old overall percent divided
+     * unfinished transferred bytes by unfinished total bytes; finished
+     * items left both sides of that ratio, so it sat at 0% through most of
+     * a large batch while uploads visibly completed.
+     */
+    val counts: TransferProgressCounts,
     val overallProgress: Float,
     val uploadingActive: Int,
     val uploadingSpeedBytesPerSecond: Long,
@@ -654,17 +663,20 @@ data class TransferBubbleSummary(
     val hasOverallProgress: Boolean
         get() = hasUnfinishedWork
 
+    /** vc234: count fraction of the uploading batch (done / total). */
     val uploadingProgress: Float
-        get() = directionProgress(uploadingTransferredBytes, uploadingTotalBytes)
+        get() = counts.uploading.progress
 
+    /** vc234: count fraction of the downloading batch (done / total). */
     val downloadingProgress: Float
-        get() = directionProgress(downloadingTransferredBytes, downloadingTotalBytes)
-
-    private fun directionProgress(transferred: Long, total: Long): Float =
-        if (total > 0) (transferred.toFloat() / total).coerceIn(0f, 1f) else 0f
+        get() = counts.downloading.progress
 }
 
-fun summarizeTransfers(state: TransfersUiState, nowMillis: Long): TransferBubbleSummary {
+fun summarizeTransfers(
+    state: TransfersUiState,
+    nowMillis: Long,
+    counts: TransferProgressCounts = TransferProgressCounts()
+): TransferBubbleSummary {
     val unfinished = state.active + state.paused
     val uploading = unfinished.filter { !it.type.isIncoming && !it.type.isReportOnly }
     val downloading = unfinished.filter { it.type.isIncoming || it.type.isReportOnly }
@@ -680,21 +692,19 @@ fun summarizeTransfers(state: TransfersUiState, nowMillis: Long): TransferBubble
     // Counts and speeds still derive from the visible rows (they are state
     // counts, exact for what is shown); only byte totals switch source.
     val totals = state.unfinishedTotals
-    val totalBytes = totals?.totalBytes ?: unfinished.sumOf { it.sizeBytes }
-    val transferredBytes = totals?.transferredBytes ?: unfinished.sumOf { it.transferredBytes }
 
     return TransferBubbleSummary(
         hasUnfinishedWork = unfinished.isNotEmpty() || (totals != null && totals.totalBytes > 0),
-        // vc212: idle is 0, not 1. The old branches reported an empty queue
-        // as 100% complete, which the panel header rendered as a stale
-        // "100%" over "0 files active" and the strip/bubble progress rings
-        // as full. With nothing unfinished there is no progress to report:
-        // 0f, and the header hides the percentage entirely
-        // ([TransferBubbleSummary.hasOverallProgress]).
-        overallProgress = when {
-            totalBytes > 0L -> (transferredBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
-            else -> 0f
-        },
+        counts = counts,
+        // vc234: overall progress is the batch count fraction (done /
+        // total across both directions), shown beside those counts. The
+        // old unfinished-only byte ratio sat at 0% through most of a large
+        // batch because finished items left both sides of it. vc212 still
+        // holds: idle is 0, not 1 — with nothing unfinished there is no
+        // progress to report and the header hides the percentage entirely
+        // ([TransferBubbleSummary.hasOverallProgress]); the counts session
+        // also resets to empty at idle, so this is 0f there by construction.
+        overallProgress = counts.overall.progress,
         uploadingActive = uploading.running().size,
         uploadingSpeedBytesPerSecond = uploading.speed(),
         uploadingTransferredBytes = totals?.uploadingTransferredBytes

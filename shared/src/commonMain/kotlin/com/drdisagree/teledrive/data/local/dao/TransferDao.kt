@@ -309,14 +309,24 @@ interface TransferDao {
      * the UI's 200-row-capped section lists. Direction follows the widget
      * convention: UPLOAD/BACKUP are outgoing; DOWNLOAD/RESTORE plus the
      * report-only ARCHIVE_DOWNLOAD are incoming.
+     *
+     * vc234: the same aggregate also returns exact per-direction item
+     * counts — unfinished and completed — so progress surfaces can report
+     * true counts ("12 of 131 uploaded · 119 left") instead of the old
+     * unfinished-only byte ratio, which sat at 0% through most of a large
+     * batch because finished items left both sides of the ratio.
      */
     @Query(
         """SELECT
-           COALESCE(SUM(CASE WHEN type IN ('UPLOAD', 'BACKUP') THEN transferredBytes ELSE 0 END), 0) AS uploadingTransferredBytes,
-           COALESCE(SUM(CASE WHEN type IN ('UPLOAD', 'BACKUP') THEN sizeBytes ELSE 0 END), 0) AS uploadingTotalBytes,
-           COALESCE(SUM(CASE WHEN type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN transferredBytes ELSE 0 END), 0) AS downloadingTransferredBytes,
-           COALESCE(SUM(CASE WHEN type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN sizeBytes ELSE 0 END), 0) AS downloadingTotalBytes
-           FROM transfers WHERE state IN ('QUEUED', 'RUNNING', 'PAUSED')"""
+           COALESCE(SUM(CASE WHEN state IN ('QUEUED', 'RUNNING', 'PAUSED') AND type IN ('UPLOAD', 'BACKUP') THEN transferredBytes ELSE 0 END), 0) AS uploadingTransferredBytes,
+           COALESCE(SUM(CASE WHEN state IN ('QUEUED', 'RUNNING', 'PAUSED') AND type IN ('UPLOAD', 'BACKUP') THEN sizeBytes ELSE 0 END), 0) AS uploadingTotalBytes,
+           COALESCE(SUM(CASE WHEN state IN ('QUEUED', 'RUNNING', 'PAUSED') AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN transferredBytes ELSE 0 END), 0) AS downloadingTransferredBytes,
+           COALESCE(SUM(CASE WHEN state IN ('QUEUED', 'RUNNING', 'PAUSED') AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN sizeBytes ELSE 0 END), 0) AS downloadingTotalBytes,
+           COALESCE(SUM(CASE WHEN state IN ('QUEUED', 'RUNNING', 'PAUSED') AND type IN ('UPLOAD', 'BACKUP') THEN 1 ELSE 0 END), 0) AS uploadingUnfinishedCount,
+           COALESCE(SUM(CASE WHEN state IN ('QUEUED', 'RUNNING', 'PAUSED') AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN 1 ELSE 0 END), 0) AS downloadingUnfinishedCount,
+           COALESCE(SUM(CASE WHEN state = 'COMPLETED' AND type IN ('UPLOAD', 'BACKUP') THEN 1 ELSE 0 END), 0) AS uploadingCompletedCount,
+           COALESCE(SUM(CASE WHEN state = 'COMPLETED' AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN 1 ELSE 0 END), 0) AS downloadingCompletedCount
+           FROM transfers WHERE state IN ('QUEUED', 'RUNNING', 'PAUSED', 'COMPLETED')"""
     )
     fun observeUnfinishedTotals(): Flow<UnfinishedTransferTotals>
 }
@@ -326,5 +336,9 @@ data class UnfinishedTransferTotals(
     val uploadingTransferredBytes: Long,
     val uploadingTotalBytes: Long,
     val downloadingTransferredBytes: Long,
-    val downloadingTotalBytes: Long
+    val downloadingTotalBytes: Long,
+    val uploadingUnfinishedCount: Int = 0,
+    val downloadingUnfinishedCount: Int = 0,
+    val uploadingCompletedCount: Int = 0,
+    val downloadingCompletedCount: Int = 0
 )

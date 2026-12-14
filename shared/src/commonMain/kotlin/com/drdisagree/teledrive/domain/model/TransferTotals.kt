@@ -8,12 +8,24 @@ package com.drdisagree.teledrive.domain.model
  * the view model caps at 200 rows per section — with a larger queue the
  * strip's totals silently disagreed with reality. These aggregates never
  * materialize rows, so they stay exact at any queue size.
+ *
+ * vc234: the aggregate also carries exact per-direction item counts —
+ * unfinished (QUEUED / RUNNING / PAUSED) and completed — because progress
+ * is reported as true counts ("12 of 131 uploaded · 119 left"). The old
+ * overall percent divided unfinished transferred bytes by unfinished total
+ * bytes; finished items left both sides of that ratio, so it sat at 0%
+ * through most of a large batch. Counts default to 0 for constructions
+ * that predate them.
  */
 data class TransferTotals(
     val uploadingTransferredBytes: Long,
     val uploadingTotalBytes: Long,
     val downloadingTransferredBytes: Long,
-    val downloadingTotalBytes: Long
+    val downloadingTotalBytes: Long,
+    val uploadingUnfinishedCount: Int = 0,
+    val downloadingUnfinishedCount: Int = 0,
+    val uploadingCompletedCount: Int = 0,
+    val downloadingCompletedCount: Int = 0
 ) {
     val transferredBytes: Long get() = uploadingTransferredBytes + downloadingTransferredBytes
     val totalBytes: Long get() = uploadingTotalBytes + downloadingTotalBytes

@@ -26,6 +26,7 @@ import com.drdisagree.teledrive.presentation.recent.RecentViewModel
 import com.drdisagree.teledrive.presentation.settings.ExclusionsViewModel
 import com.drdisagree.teledrive.presentation.settings.StorageByKindViewModel
 import com.drdisagree.teledrive.presentation.settings.SettingsViewModel
+import com.drdisagree.teledrive.presentation.transfers.TransferProgressSession
 import com.drdisagree.teledrive.presentation.transfers.TransfersViewModel
 import com.drdisagree.teledrive.presentation.trash.TrashViewModel
 import org.koin.core.module.dsl.singleOf
@@ -84,6 +85,9 @@ val sharedUiModule = module {
         )
     }
     singleOf(::FileClipboard)
+    // vc234: one batch-count session for every transfer surface (bubble,
+    // panel, strip, Transfers screen) so their counts always agree.
+    singleOf(::TransferProgressSession)
     viewModelOf(::AppViewModel)
     viewModelOf(::PreviewViewModel)
     viewModelOf(::ChannelsViewModel)

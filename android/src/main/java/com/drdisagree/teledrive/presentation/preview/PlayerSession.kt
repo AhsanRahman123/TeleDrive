@@ -21,6 +21,16 @@ class PlayerSession {
     var repeatAll by mutableStateOf(false)
     var sleepTimerDeadlineMillis by mutableLongStateOf(0L)
 
+    // vc235 Arc video player: session-held like the fields above. Mirror
+    // flips the picture horizontally, nightDim is the black-overlay alpha
+    // (0..0.8), the AB points are positions in ms (-1 = unset), and
+    // endOfVideoTimer stops at the end instead of advancing the queue.
+    var mirror by mutableStateOf(false)
+    var nightDim by mutableFloatStateOf(0f)
+    var abRepeatA by mutableLongStateOf(-1L)
+    var abRepeatB by mutableLongStateOf(-1L)
+    var endOfVideoTimer by mutableStateOf(false)
+
     // VLC-style manual scale preset: an exact picture size calculated from the stage,
     // picked from a list — the replacement for the removed pinch zoom. Session-held
     // like the resize mode; reset to Best fit on track change.

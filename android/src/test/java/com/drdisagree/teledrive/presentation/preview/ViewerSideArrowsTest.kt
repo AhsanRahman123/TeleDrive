@@ -188,6 +188,54 @@ class ViewerSideArrowsTest {
         assertFalse(altPlayerOwnsChrome(null, PlayerStyle.CLASSIC))
     }
 
+    // ---- vc235: the Arc video player owns its pages' chrome ----
+
+    @Test
+    fun `arc video owns chrome only on arc-style video pages`() {
+        val videoLocal = PreviewContent.LocalMedia(path = "/tmp/a.mp4", isAudio = false)
+        val videoStreamed = PreviewContent.StreamedMedia(remoteFileId = "2", isAudio = false)
+        val audioLocal = PreviewContent.LocalMedia(path = "/tmp/a.mp3", isAudio = true)
+        val audioStreamed = PreviewContent.StreamedMedia(remoteFileId = "1", isAudio = true)
+
+        assertTrue(arcVideoOwnsChrome(videoLocal, PlayerStyle.VIDEO_ARC))
+        assertTrue(arcVideoOwnsChrome(videoStreamed, PlayerStyle.VIDEO_ARC))
+        // Audio pages are never Arc video, whatever the video theme.
+        assertFalse(arcVideoOwnsChrome(audioLocal, PlayerStyle.VIDEO_ARC))
+        assertFalse(arcVideoOwnsChrome(audioStreamed, PlayerStyle.VIDEO_ARC))
+        assertFalse(arcVideoOwnsChrome(PreviewContent.Loading, PlayerStyle.VIDEO_ARC))
+        assertFalse(arcVideoOwnsChrome(PreviewContent.Image(model = "cover.jpg"), PlayerStyle.VIDEO_ARC))
+        assertFalse(arcVideoOwnsChrome(PreviewContent.Pdf(path = "/tmp/a.pdf"), PlayerStyle.VIDEO_ARC))
+        assertFalse(arcVideoOwnsChrome(null, PlayerStyle.VIDEO_ARC))
+        // Stock (and any unknown value) never hands chrome over.
+        for (style in listOf(PlayerStyle.VIDEO_STOCK, PlayerStyle.CLASSIC, "arc")) {
+            assertFalse(arcVideoOwnsChrome(videoLocal, style))
+            assertFalse(arcVideoOwnsChrome(videoStreamed, style))
+        }
+    }
+
+    @Test
+    fun `archive arc video only for video entries under the arc theme`() {
+        val video = ArchiveEntryPreview.Video("a.mp4", "/tmp/a.mp4", 2)
+        assertTrue(archiveEntryUsesArcVideo(video, PlayerStyle.VIDEO_ARC))
+        assertFalse(archiveEntryUsesArcVideo(video, PlayerStyle.VIDEO_STOCK))
+        // The placeholder is a loading state with no player yet — its
+        // header stays even under Arc.
+        assertFalse(
+            archiveEntryUsesArcVideo(
+                ArchiveEntryPreview.VideoPlaceholder("b.mp4", 3, 4096L),
+                PlayerStyle.VIDEO_ARC
+            )
+        )
+        for (preview in listOf(
+            ArchiveEntryPreview.Image("a.jpg", "/tmp/a.jpg", 0),
+            ArchiveEntryPreview.Audio("a.mp3", "/tmp/a.mp3", 1),
+            ArchiveEntryPreview.Text("a.txt", "hello", 4),
+            ArchiveEntryPreview.Pdf("a.pdf", "/tmp/a.pdf", 5)
+        )) {
+            assertFalse(archiveEntryUsesArcVideo(preview, PlayerStyle.VIDEO_ARC))
+        }
+    }
+
     // ---- vc209 ITEM 3: ONE pair on archive entry pages ----
 
     @Test

@@ -2,11 +2,20 @@ package com.drdisagree.teledrive.presentation.preview
 
 import androidx.compose.material3.Button
 import com.drdisagree.teledrive.resources.common_retry
+import android.content.ContentValues
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.util.Rational
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import android.util.Log
+import android.view.PixelCopy
+import android.view.SurfaceView
+import android.widget.Toast
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.OptIn
@@ -107,6 +116,9 @@ import com.drdisagree.teledrive.resources.player_main10_unsupported_details
 import com.drdisagree.teledrive.resources.player_playback_failed
 import com.drdisagree.teledrive.resources.player_unlock_controls
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
@@ -175,6 +187,18 @@ fun MediaPlayer(
     onLyricsSourcePick: (String) -> Unit = {},
     /** vc215: romanization language toggles for the lyrics sheet. */
     lyricsRomanizationLanguages: Set<String> = emptySet(),
+    /** vc235 Arc video player: "ARC" selects the Arc chrome for video;
+     * anything else (default) keeps the stock chrome byte-identical. */
+    videoPlayerStyle: String = "",
+    /** vc235 Arc: host actions the Arc header/more-grid expose. Null
+     * hides the cell (archive/local routes pass null). */
+    onBack: () -> Unit = {},
+    isFavourite: Boolean? = null,
+    onToggleFavourite: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
+    onShowInfo: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -480,6 +504,14 @@ fun MediaPlayer(
         is PreviewContent.StreamedMedia -> content.isAudio
         else -> false
     }
+    // vc235 Arc video chrome: only for video, only when selected. The
+    // mirror/night-dim session values are read here (composition scope)
+    // so toggling them in the Arc chrome recomposes the stage transform
+    // and overlay; both stay inert in stock mode.
+    val arcVideo = videoPlayerStyle == "ARC" && !audioOnly
+    val arcMirror = arcVideo && session.mirror
+    val arcNightDim = if (arcVideo) session.nightDim.coerceIn(0f, 0.8f) else 0f
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
     var interactionTick by remember { mutableIntStateOf(0) }
 
@@ -585,7 +617,12 @@ fun MediaPlayer(
                 if (playbackState == Player.STATE_READY) resumeReady = true
                 if (playbackState == Player.STATE_ENDED) {
                     PlaybackResumeStore.clear(context, fileId)
-                    if (session.repeatAll && queueItems.size == 1) {
+                    if (session.endOfVideoTimer) {
+                        // vc235 Arc timer "End of the video": stop here,
+                        // never advance the queue.
+                        session.endOfVideoTimer = false
+                        player.pause()
+                    } else if (session.repeatAll && queueItems.size == 1) {
                         player.seekTo(0)
                         player.play()
                     } else {
@@ -1065,6 +1102,54 @@ fun MediaPlayer(
         else -> ComposeColor.Black
     }
 
+    // vc235 Arc screenshot: PixelCopy of the PlayerView surface, saved to
+    // Pictures/Screenshot. A protected (FLAG_SECURE) or genuinely black
+    // frame copies as all-black; that is reported honestly instead of
+    // saving a black picture and claiming success.
+    val captureArcScreenshot: () -> Unit = {
+        val surfaceView = playerViewRef?.videoSurfaceView as? SurfaceView
+        if (surfaceView == null || surfaceView.width <= 0 || surfaceView.height <= 0) {
+            Toast.makeText(
+                context,
+                "Screenshot could not be captured",
+                Toast.LENGTH_LONG
+            ).show()
+        } else {
+            val bitmap = Bitmap.createBitmap(
+                surfaceView.width, surfaceView.height, Bitmap.Config.ARGB_8888
+            )
+            PixelCopy.request(
+                surfaceView,
+                bitmap,
+                { result ->
+                    when {
+                        result != PixelCopy.SUCCESS -> Toast.makeText(
+                            context,
+                            "Screenshot could not be captured",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        isBitmapAllBlack(bitmap) -> Toast.makeText(
+                            context,
+                            "Screenshot could not be captured: the frame is black or protected",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        saveScreenshotToPictures(context, bitmap) -> Toast.makeText(
+                            context,
+                            "Screenshot has been saved to Pictures/Screenshot",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        else -> Toast.makeText(
+                            context,
+                            "Screenshot could not be saved to Pictures/Screenshot",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                },
+                Handler(Looper.getMainLooper())
+            )
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1116,12 +1201,16 @@ fun MediaPlayer(
                 },
                 update = { view ->
                     view.player = player
+                    playerViewRef = view
                     view.subtitleView?.let { subtitleView ->
                         // vc235 item 9: subtitles counter the pinch zoom so
                         // they stay readable at their normal size/place
                         // instead of blowing up off-screen with the picture.
+                        // vc235 Arc mirror flips the whole PlayerView; the
+                        // subtitle view is its child, so counter-flip it or
+                        // captions would read mirrored. Both compose.
                         val zoom = pinchZoom.scale.coerceAtLeast(1f)
-                        subtitleView.scaleX = 1f / zoom
+                        subtitleView.scaleX = (if (arcMirror) -1f else 1f) / zoom
                         subtitleView.scaleY = 1f / zoom
                         subtitleView.translationX = -pinchZoom.offsetX / zoom
                         subtitleView.translationY =
@@ -1153,8 +1242,9 @@ fun MediaPlayer(
                         )
                         // vc235 item 9: pinch zoom composes with the preset
                         // factors on the same GPU transform; decoding and
-                        // streaming are untouched.
-                        scaleX = factorX * pinchZoom.scale
+                        // streaming are untouched. Arc mirror flips X on
+                        // the same transform.
+                        scaleX = factorX * pinchZoom.scale * if (arcMirror) -1f else 1f
                         scaleY = factorY * pinchZoom.scale
                         translationX = pinchZoom.offsetX
                         translationY = pinchZoom.offsetY
@@ -1174,6 +1264,15 @@ fun MediaPlayer(
                     modifier = Modifier.fillMaxSize()
                 )
             }
+        }
+        if (arcNightDim > 0f) {
+            // vc235 Arc Night Mode: black dim over the picture, under the
+            // chrome. No pointer input, so gestures pass through.
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(ComposeColor.Black.copy(alpha = arcNightDim))
+            )
         }
         if (decoderFailed || playbackFailed || noMain10Decoder) {
             Column(
@@ -1421,7 +1520,58 @@ fun MediaPlayer(
                 }
             }
         }
-        if (player != null) {
+        if (player != null && arcVideo) {
+            ArcVideoControls(
+                player = player,
+                session = session,
+                onPreviousFile = onPreviousFile,
+                onNextFile = onNextFile,
+                hasPreviousFile = hasPreviousFile,
+                hasNextFile = hasNextFile,
+                queueItems = queueItems,
+                currentQueueIndex = currentQueueIndex,
+                onSelectQueueItem = onSelectQueueItem,
+                visible = controlsVisible &&
+                        !locked &&
+                        !inPipMode &&
+                        !decoderFailed &&
+                        !noMain10Decoder &&
+                        !playbackFailed,
+                resizeMode = resizeMode,
+                onCycleResizeMode = {
+                    resizeMode = resizeMode.next()
+                },
+                onInteraction = { interactionTick++ },
+                onSheetOpenChanged = { sheetOpen = it },
+                onEnterPip = activity
+                    ?.takeIf { pipAvailable }
+                    ?.let { host -> { pipController.enter(host) } },
+                onLock = {
+                    locked = true
+                    lockHintVisible = true
+                    notifyControls(false)
+                },
+                onPreferredAudioLanguage = onPreferredAudioLanguage,
+                onPreferredSubtitleLanguage = onPreferredSubtitleLanguage,
+                playerTheme = playerTheme,
+                pillEnabled = playerPillEnabled,
+                iconColor = playerIconColor,
+                backgroundPlayback = allowBackgroundPlayback,
+                onBackgroundPlaybackChange = onBackgroundPlaybackChange,
+                pictureInPicture = allowPictureInPicture,
+                onPictureInPictureChange = onPictureInPictureChange,
+                onBack = onBack,
+                title = title,
+                isFavourite = isFavourite,
+                onToggleFavourite = onToggleFavourite,
+                onShare = onShare,
+                onShowInfo = onShowInfo,
+                onRename = onRename,
+                onDelete = onDelete,
+                onScreenshotRequest = captureArcScreenshot
+            )
+        }
+        if (player != null && !arcVideo) {
             PlayerControls(
                 player = player,
                 session = session,
@@ -1888,3 +2038,67 @@ private fun PlaybackException.failedDecoderName(): String? =
                 else -> null
             }
         }
+
+/**
+ * vc235 Arc screenshot: sampled all-black check. PixelCopy of a
+ * FLAG_SECURE surface yields black, as does a genuinely black frame;
+ * either way saving it would be a lie, so the caller reports failure.
+ */
+private fun isBitmapAllBlack(bitmap: Bitmap): Boolean {
+    val stepX = (bitmap.width / 32).coerceAtLeast(1)
+    val stepY = (bitmap.height / 32).coerceAtLeast(1)
+    var y = 0
+    while (y < bitmap.height) {
+        var x = 0
+        while (x < bitmap.width) {
+            val pixel = bitmap.getPixel(x, y)
+            if (Color.red(pixel) > 4 || Color.green(pixel) > 4 || Color.blue(pixel) > 4) {
+                return false
+            }
+            x += stepX
+        }
+        y += stepY
+    }
+    return true
+}
+
+/** vc235 Arc screenshot: PNG into Pictures/Screenshot via MediaStore. */
+private fun saveScreenshotToPictures(
+    context: android.content.Context,
+    bitmap: Bitmap
+): Boolean {
+    val name = "Screenshot_" +
+        SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".png"
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, name)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(
+                MediaStore.Images.Media.RELATIVE_PATH,
+                Environment.DIRECTORY_PICTURES + "/Screenshot"
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            put(
+                MediaStore.Images.Media.DATA,
+                File(
+                    Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_PICTURES
+                    ),
+                    "Screenshot/$name"
+                ).absolutePath
+            )
+        }
+    }
+    val uri = context.contentResolver.insert(
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
+    ) ?: return false
+    return try {
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        } ?: false
+    } catch (_: Exception) {
+        runCatching { context.contentResolver.delete(uri, null, null) }
+        false
+    }
+}

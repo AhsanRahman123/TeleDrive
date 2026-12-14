@@ -213,6 +213,7 @@ fun LocalPreviewScreen(
                                 }
                             }
                         },
+                        onBack = onBack,
                         playerTheme = localPrefs.playerTheme,
                         playerPillEnabled = localPrefs.playerPillEnabled,
                         playerBackingStrength = localPrefs.playerBackingStrength,
@@ -308,6 +309,11 @@ fun LocalPreviewScreen(
                             }
                         }
                     },
+                    // vc235 Arc video theme; host file actions stay
+                    // null on this route (no DriveFile record), back
+                    // is this screen's own close action.
+                    videoPlayerStyle = localPrefs.videoPlayerStyle,
+                    onBack = onBack,
                     session = playerSession
                 )
 
@@ -403,7 +409,10 @@ fun LocalPreviewScreen(
         // (PreviewScreen's AnimatedVisibility TopAppBar), driven by the
         // same controlsVisible state as the player controls below it.
         AnimatedVisibility(
-            visible = headerShown,
+            // vc235: Arc video renders its own header on this route
+            // too, so the stock bar stands down for it only.
+            visible = headerShown &&
+                !arcVideoOwnsChrome(content, localPrefs.videoPlayerStyle),
             enter = slideInVertically { height -> -height } + fadeIn(),
             exit = slideOutVertically { height -> -height } + fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)

@@ -765,6 +765,11 @@ class PreviewViewModel(
         .map { it.playerStyle }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
+    /** vc235: the selectable video-player UI ("" = stock player). */
+    val videoPlayerStyle: StateFlow<String> = settingsRepository.preferences
+        .map { it.videoPlayerStyle }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
+
     /** vc189 Note 31: persisted transport-pill on/off for the unified player. */
     val playerPillEnabled: StateFlow<Boolean> = settingsRepository.preferences
         .map { it.playerPillEnabled }

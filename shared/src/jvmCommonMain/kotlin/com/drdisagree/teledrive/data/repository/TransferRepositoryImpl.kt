@@ -141,7 +141,11 @@ class TransferRepositoryImpl(
                     uploadingTransferredBytes = it.uploadingTransferredBytes,
                     uploadingTotalBytes = it.uploadingTotalBytes,
                     downloadingTransferredBytes = it.downloadingTransferredBytes,
-                    downloadingTotalBytes = it.downloadingTotalBytes
+                    downloadingTotalBytes = it.downloadingTotalBytes,
+                    uploadingUnfinishedCount = it.uploadingUnfinishedCount,
+                    downloadingUnfinishedCount = it.downloadingUnfinishedCount,
+                    uploadingCompletedCount = it.uploadingCompletedCount,
+                    downloadingCompletedCount = it.downloadingCompletedCount
                 )
             }
             .distinctUntilChanged()

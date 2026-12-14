@@ -82,7 +82,16 @@ internal data class AltPlayerState(
     val lyricsVisibleEnabled: Boolean,
     /** vc235 item 10: parity fields (defaults keep old constructions). */
     val audioTracks: List<PlayerTrack> = emptyList(),
-    val seekStepSeconds: Int = 10
+    val seekStepSeconds: Int = 10,
+    /** vc235 Arc: host favourite state; null = route has no favourite
+     * record (archive/local), so Arc hides the heart. */
+    val isFavourite: Boolean? = null,
+    /** vc235 Arc: the live ExoPlayer audio session, for the equalizer
+     * sheet's platform effects; 0 until the player exists. */
+    val audioSessionId: Int = 0,
+    /** vc235 Arc: the timer sheet's "End of the song" is armed — playback
+     * pauses at the end of this track instead of advancing. */
+    val endOfSongTimer: Boolean = false
 )
 
 internal data class AltPlayerActions(
@@ -116,7 +125,16 @@ internal data class AltPlayerActions(
     val onSelectAudioTrack: (PlayerTrack) -> Unit = {},
     val onSetSeekStepSeconds: (Int) -> Unit = {},
     val onSetLyricsVisible: (Boolean) -> Unit = {},
-    val onSetLyricsSyncOffsetMs: (Long) -> Unit = {}
+    val onSetLyricsSyncOffsetMs: (Long) -> Unit = {},
+    /** vc235 Arc host file actions; null = not available on this route,
+     * and the Arc layout hides the matching control. */
+    val onToggleFavourite: (() -> Unit)? = null,
+    val onShare: (() -> Unit)? = null,
+    val onShowInfo: (() -> Unit)? = null,
+    val onRename: (() -> Unit)? = null,
+    val onDelete: (() -> Unit)? = null,
+    /** vc235 Arc: arm/disarm the "End of the song" timer. */
+    val onSetEndOfSongTimer: (Boolean) -> Unit = {}
 )
 
 @OptIn(UnstableApi::class)
@@ -155,7 +173,15 @@ internal fun AltAudioPlayer(
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
     lyricsRomanizationLanguages: Set<String> = emptySet(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** vc235 Arc host file actions (see [AltPlayerActions]); the
+     * integration slice wires these from the host routes. */
+    isFavourite: Boolean? = null,
+    onToggleFavourite: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
+    onShowInfo: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val backgroundAllowed by rememberUpdatedState(allowBackgroundPlayback)
@@ -291,6 +317,11 @@ internal fun AltAudioPlayer(
     LaunchedEffect(playing, buffering) {
         if (!buffering) glyphPlaying = playing
     }
+    // vc235 Arc "End of the song" timer: shell-held, per file. The player
+    // listener below reads this holder directly (it outlives recompositions
+    // of the state snapshot), so arming it never needs a listener rebind.
+    val endOfSongTimerState = remember(fileId) { mutableStateOf(false) }
+    val endOfSongTimer by endOfSongTimerState
 
     DisposableEffect(player) {
         if (player == null) return@DisposableEffect onDispose { }
@@ -301,7 +332,13 @@ internal fun AltAudioPlayer(
                 ended = playbackState == Player.STATE_ENDED
                 if (playbackState == Player.STATE_ENDED) {
                     PlaybackResumeStore.clear(context, fileId)
-                    if (session.repeatAll && queueItems.size == 1) {
+                    if (endOfSongTimerState.value) {
+                        // vc235 Arc end-of-song timer: pause here, clear
+                        // the flag, and do NOT advance to the next file
+                        // (nor replay a single-item repeat-all queue).
+                        endOfSongTimerState.value = false
+                        player.pause()
+                    } else if (session.repeatAll && queueItems.size == 1) {
                         player.seekTo(0)
                         player.play()
                     } else {
@@ -435,7 +472,10 @@ internal fun AltAudioPlayer(
         audioTracks = tracks?.playerTracks(
             androidx.media3.common.C.TRACK_TYPE_AUDIO, "Track"
         ) ?: emptyList(),
-        seekStepSeconds = session.seekStepSeconds
+        seekStepSeconds = session.seekStepSeconds,
+        isFavourite = isFavourite,
+        audioSessionId = player?.audioSessionId ?: 0,
+        endOfSongTimer = endOfSongTimer
     )
     val actions = AltPlayerActions(
         onPlayPause = {
@@ -533,12 +573,20 @@ internal fun AltAudioPlayer(
             onDoubleTapSeekSecondsChange(sanitized)
         },
         onSetLyricsVisible = onLyricsVisibleChange,
-        onSetLyricsSyncOffsetMs = onLyricsSyncOffsetChange
+        onSetLyricsSyncOffsetMs = onLyricsSyncOffsetChange,
+        onToggleFavourite = onToggleFavourite,
+        onShare = onShare,
+        onShowInfo = onShowInfo,
+        onRename = onRename,
+        onDelete = onDelete,
+        onSetEndOfSongTimer = { armed -> endOfSongTimerState.value = armed }
     )
 
     when (style) {
         PlayerStyle.M3_EXPRESSIVE -> AltPlayerExpressive(state, actions, modifier)
         PlayerStyle.IMMERSIVE -> AltPlayerImmersive(state, actions, modifier)
+        // vc235 Arc layout; literal until PlayerStyle.ARC lands (other slice).
+        "ARC" -> ArcAudioPlayerLayout(state, actions, modifier)
         else -> AltPlayerClassic(state, actions, modifier)
     }
 }
