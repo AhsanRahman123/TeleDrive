@@ -39,6 +39,37 @@ fun archiveEntryUsesAltPlayer(preview: ArchiveEntryPreview, playerStyle: String)
     preview is ArchiveEntryPreview.Audio && PlayerStyle.isAlternate(playerStyle)
 
 /**
+ * vc235 — whether the Arc VIDEO player owns the chrome of a settled
+ * Files-pager page: true only when the page is VIDEO (not audio) and
+ * the Arc video theme is selected. The video twin of
+ * [altPlayerOwnsChrome]: Arc renders its own header (back / queue /
+ * filename / file actions), so PreviewScreen suppresses its stock
+ * TopAppBar and the side arrows (Arc carries its own prev/next) on
+ * those pages only. Stock video, audio under any style, and every
+ * other content type return false and keep today's chrome exactly.
+ * Pure, so the scoping is unit-pinned — this one function decides
+ * BOTH the layout branch's chrome ownership and the host suppression,
+ * so the two can never disagree (the vc218 rule).
+ */
+fun arcVideoOwnsChrome(content: PreviewContent?, videoPlayerStyle: String): Boolean {
+    if (!PlayerStyle.isArcVideo(videoPlayerStyle)) return false
+    return when (content) {
+        is PreviewContent.LocalMedia -> !content.isAudio
+        is PreviewContent.StreamedMedia -> !content.isAudio
+        else -> false
+    }
+}
+
+/**
+ * vc235 — the archive twin of [arcVideoOwnsChrome]: true only for a
+ * settled in-zip VIDEO entry under the Arc video theme. The overlay
+ * header and side arrows stand down on those entries only; the
+ * VideoPlaceholder loading state keeps its header (no player yet).
+ */
+fun archiveEntryUsesArcVideo(preview: ArchiveEntryPreview, videoPlayerStyle: String): Boolean =
+    preview is ArchiveEntryPreview.Video && PlayerStyle.isArcVideo(videoPlayerStyle)
+
+/**
  * vc219 — the in-zip alt player's Previous step over the overlay
  * sequence: one entry back, wrapping to the last entry only under
  * repeat-all — the Files pager's onPreviousFile rule (PreviewScreen)

@@ -1,0 +1,295 @@
+package com.drdisagree.teledrive.presentation.preview
+
+import android.content.ContentValues
+import android.graphics.Bitmap
+import android.provider.MediaStore
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.platform.app.InstrumentationRegistry
+import com.drdisagree.teledrive.domain.model.PlayerTheme
+import java.io.File
+import java.io.FileOutputStream
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+/**
+ * vc235: composition-level proof for the Arc player themes, modelled on
+ * [AltPlayerStylesSmokeTest]. The Arc audio layout is a pure renderer
+ * over AltPlayerState/Actions (the same seam as the Limusic styles),
+ * so it composes without a player; taps are asserted through the
+ * actions counters and the sheets through their test tags.
+ *
+ * The Arc video chrome takes a live media3 Player, not a state
+ * snapshot — there is no FakePlayer / media3-test-utils in this
+ * project — so the video leg composes [ArcVideoControls] over a real
+ * idle ExoPlayer, exactly the precedent AudioPlayerLayoutSmokeTest
+ * set for the stock chrome. No media item is loaded; the assertions
+ * cover the chrome's tags and the more-controls panel opening, which
+ * need no playback. Routing (which pages Arc owns) is pinned by the
+ * ViewerSideArrowsTest unit tests for arcVideoOwnsChrome /
+ * archiveEntryUsesArcVideo.
+ *
+ * Evidence screenshots land in the app external cache under
+ * vc235-evidence and are exported to Pictures/vc235-evidence (the
+ * vc225 pattern), so CI / a phone run leaves arc-audio.png and
+ * arc-audio-timer.png behind.
+ */
+class ArcPlayerStylesSmokeTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    private class Counter {
+        var playPause = 0
+        var timerMinutes = mutableListOf<Int>()
+        var speeds = mutableListOf<Float>()
+    }
+
+    private fun state(): AltPlayerState = AltPlayerState(
+        isPlaying = true,
+        ended = false,
+        buffering = false,
+        positionMs = 30_000L,
+        durationMs = 180_000L,
+        bufferedMs = 60_000L,
+        title = "Test Song",
+        artist = "Test Artist",
+        album = "Test Album",
+        artwork = null,
+        accent = Color(0xFFB33A3A),
+        accentDark = Color(0xFF4A1F1F),
+        shuffle = false,
+        repeatAll = false,
+        repeatOne = false,
+        speed = 1f,
+        volume = 0.8f,
+        sleepDeadlineMs = 0L,
+        backgroundPlayback = false,
+        queueItems = listOf("Test Song.mp3", "Second Song.mp3"),
+        currentQueueIndex = 0,
+        hasPrevious = true,
+        hasNext = true,
+        lyricsState = null,
+        lyricsPositionMs = 30_000L,
+        lyricsSyncOffsetMs = 0L,
+        lyricsVisibleEnabled = true,
+        isFavourite = false
+    )
+
+    private fun actions(counter: Counter, tokens: PlayerTokens): AltPlayerActions =
+        AltPlayerActions(
+            onPlayPause = { counter.playPause++ },
+            onNext = { },
+            onPrevious = { },
+            onSeekTo = { },
+            onSeekBy = { },
+            onToggleShuffle = { },
+            onToggleRepeatAll = { },
+            onToggleRepeatOne = { },
+            onSetSpeed = { counter.speeds += it },
+            onSetVolume = { },
+            onSetSleepTimerMinutes = { counter.timerMinutes += it },
+            onClearSleepTimer = { },
+            onToggleBackgroundPlayback = { },
+            onBack = { },
+            onSelectQueueItem = { },
+            onLyricsSourcePick = { },
+            lyricsSourceOptions = emptyList(),
+            lyricsRomanizationLanguages = emptySet(),
+            playerTheme = PlayerTheme.DARK,
+            tokens = tokens,
+            onToggleFavourite = { },
+            onShare = { },
+            onShowInfo = { },
+            onRename = { },
+            onDelete = { }
+        )
+
+    private fun composeArcAudio(counter: Counter, glass: Boolean = false) {
+        composeRule.setContent {
+            MaterialTheme {
+                val tokens = if (glass) {
+                    playerTokens(PlayerTokenVariant.TRANSPARENT)
+                } else {
+                    playerTokens(PlayerTheme.DARK, true)
+                }
+                ArcAudioPlayerLayout(state(), actions(counter, tokens))
+            }
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun arcAudioRendersPillTimerSpeedQueueAndPlayFires() {
+        val counter = Counter()
+        composeArcAudio(counter)
+
+        composeRule.onNodeWithTag("arc-audio-root").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("arc-audio-pill").assertCountEquals(1)
+        composeRule.onAllNodesWithTag("arc-audio-timer").assertCountEquals(1)
+        composeRule.onAllNodesWithTag("arc-audio-speed").assertCountEquals(1)
+        composeRule.onAllNodesWithTag("arc-audio-queue-btn").assertCountEquals(1)
+        composeRule.onNodeWithText("Test Song").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("arc-audio-play").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, counter.playPause)
+
+        saveEvidenceScreenshot("arc-audio.png", fromRoot = true)
+    }
+
+    @Test
+    fun arcAudioTimerTapOpensTimerSheet() {
+        val counter = Counter()
+        composeArcAudio(counter)
+
+        composeRule.onNodeWithTag("arc-audio-timer").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(ARC_TIMER_SHEET_TAG).assertIsDisplayed()
+
+        // The sheet is a separate window, so the evidence shot is a
+        // whole-screen capture rather than onRoot().captureToImage().
+        saveEvidenceScreenshot("arc-audio-timer.png", fromRoot = false)
+    }
+
+    @Test
+    fun arcAudioSpeedTapOpensSpeedSheet() {
+        val counter = Counter()
+        composeArcAudio(counter)
+
+        composeRule.onNodeWithTag("arc-audio-speed").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(ARC_SPEED_SHEET_TAG).assertIsDisplayed()
+    }
+
+    @Test
+    fun arcAudioRendersWithGlassTokens() {
+        val counter = Counter()
+        // The TRANSPARENT (dark glass) token variant: Arc consumes
+        // PlayerTokens like every other layout, so the glass matrix
+        // must compose unchanged — root + pill on screen is the proof.
+        composeArcAudio(counter, glass = true)
+
+        composeRule.onNodeWithTag("arc-audio-root").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("arc-audio-pill").assertCountEquals(1)
+        composeRule.onNodeWithTag("arc-audio-play").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, counter.playPause)
+    }
+
+    @Test
+    fun arcVideoControlsRenderAndMorePanelOpens() {
+        composeRule.setContent {
+            MaterialTheme {
+                val context = LocalContext.current
+                val player = remember { ExoPlayer.Builder(context).build() }
+                DisposableEffect(player) {
+                    onDispose { player.release() }
+                }
+                val session = remember { PlayerSession() }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    ArcVideoControls(
+                        player = player,
+                        session = session,
+                        hasPreviousFile = true,
+                        hasNextFile = true,
+                        queueItems = listOf("movie.mp4", "second.mp4"),
+                        currentQueueIndex = 0,
+                        visible = true,
+                        resizeMode = PlayerResizeMode.FIT,
+                        onCycleResizeMode = { },
+                        onInteraction = { },
+                        title = "movie.mp4",
+                        isFavourite = false,
+                        onToggleFavourite = { },
+                        onShare = { },
+                        onShowInfo = { },
+                        onRename = { },
+                        onDelete = { }
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("arc-video-root").assertIsDisplayed()
+        composeRule.onAllNodesWithTag("arc-video-pill").assertCountEquals(1)
+        composeRule.onAllNodesWithTag("arc-video-queue-btn").assertCountEquals(1)
+        composeRule.onAllNodesWithTag("arc-video-more").assertCountEquals(1)
+
+        composeRule.onNodeWithTag("arc-video-more").performClick()
+        composeRule.waitForIdle()
+        // The more-controls panel's own cells.
+        composeRule.onNodeWithText("Equalizer").assertIsDisplayed()
+        composeRule.onNodeWithText("AB Repeat").assertIsDisplayed()
+    }
+
+    /**
+     * vc225 evidence pattern: write the PNG into the app external
+     * cache under vc235-evidence, then export a copy to
+     * Pictures/vc235-evidence via MediaStore so it survives outside
+     * the app sandbox (CI pulls that folder).
+     */
+    private fun saveEvidenceScreenshot(name: String, fromRoot: Boolean) {
+        val bitmap: Bitmap = if (fromRoot) {
+            composeRule.onRoot().captureToImage().asAndroidBitmap()
+        } else {
+            InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
+        }
+        assertTrue("evidence $name captured", bitmap.width > 0 && bitmap.height > 0)
+
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = File(context.externalCacheDir, "vc235-evidence")
+        dir.mkdirs()
+        val file = File(dir, name)
+        FileOutputStream(file).use { stream ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+        }
+        assertTrue(
+            "evidence saved: ${file.absolutePath}",
+            file.exists() && file.length() > 0
+        )
+        println("ArcPlayerStyles[screenshot] $name path=${file.absolutePath}")
+
+        runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/vc235-evidence")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                values
+            )!!
+            resolver.openOutputStream(uri)!!.use { out ->
+                file.inputStream().use { it.copyTo(out) }
+            }
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            println("ArcPlayerStyles[screenshot] $name exported: $uri")
+        }
+    }
+}
