@@ -315,7 +315,7 @@ class ArcPlayerStylesSmokeTest {
         // The slider merges its semantics, so the thumb tag only
         // exists in the unmerged tree.
         val thumb = composeRule
-            .onNodeWithTag("arc-audio-seek-thumb", useUnmergedNode = true)
+            .onNodeWithTag("arc-audio-seek-thumb", useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot
         val widthDp = thumb.width / density
         val heightDp = thumb.height / density
