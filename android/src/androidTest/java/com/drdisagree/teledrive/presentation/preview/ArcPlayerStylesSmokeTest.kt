@@ -312,7 +312,10 @@ class ArcPlayerStylesSmokeTest {
     /** The seek thumb is Arc's 20 dp round knob, never the tall bar. */
     private fun assertSeekThumbBounded() {
         val density = composeRule.density.density
-        val thumb = composeRule.onNodeWithTag("arc-audio-seek-thumb")
+        // The slider merges its semantics, so the thumb tag only
+        // exists in the unmerged tree.
+        val thumb = composeRule
+            .onNodeWithTag("arc-audio-seek-thumb", useUnmergedNode = true)
             .fetchSemanticsNode().boundsInRoot
         val widthDp = thumb.width / density
         val heightDp = thumb.height / density
