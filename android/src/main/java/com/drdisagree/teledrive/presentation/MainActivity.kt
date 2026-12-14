@@ -10,19 +10,28 @@ import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Forward5
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay5
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -39,10 +48,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
+import kotlin.math.roundToInt
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
 import com.drdisagree.teledrive.resources.Res
+import com.drdisagree.teledrive.resources.common_expand
 import com.drdisagree.teledrive.resources.player_pause
 import com.drdisagree.teledrive.resources.player_play
 import com.drdisagree.teledrive.resources.player_stop_background_playback
@@ -254,6 +275,23 @@ class MainActivity : FragmentActivity() {
                         .collectAsStateWithLifecycle(
                             initialValue = com.drdisagree.teledrive.domain.model.UserPreferences()
                         )
+                    // vc235 Arc floating player (blueprint PiP smart
+                    // corners): a parked VIDEO under the Arc video
+                    // theme floats as a draggable corner window over
+                    // the app instead of the mini-player bar. Audio,
+                    // stock video, or a parked handle that is not an
+                    // ExoPlayer keep MiniPlayerBar exactly as before.
+                    val parkedPlayback = backgroundPlaybackController.parked
+                    val arcFloatingPlayer =
+                        if (backgroundPlaybackController.miniPlayerVisible(
+                                toggleOn = appPrefs.backgroundPlayback
+                            ) && parkedPlayback != null && !parkedPlayback.isAudio &&
+                            appPrefs.videoPlayerStyle == "ARC"
+                        ) {
+                            parkedPlayback.player as? ExoPlayer
+                        } else {
+                            null
+                        }
                     Column(modifier = Modifier.fillMaxSize()) {
                         Box(modifier = Modifier.weight(1f)) {
                             TeleDriveApp(
@@ -262,8 +300,22 @@ class MainActivity : FragmentActivity() {
                                     destination.collectAsStateWithLifecycle().value,
                                 onDestinationHandled = { destination.value = null }
                             )
+                            if (parkedPlayback != null && arcFloatingPlayer != null) {
+                                ArcFloatingPlayer(
+                                    controller = backgroundPlaybackController,
+                                    parked = parkedPlayback,
+                                    player = arcFloatingPlayer,
+                                    onOpen = { fileId ->
+                                        destination.value =
+                                            com.drdisagree.teledrive.core.common
+                                                .NotificationDestinations.preview(fileId)
+                                    },
+                                    modifier = Modifier.align(Alignment.BottomEnd)
+                                )
+                            }
                         }
-                        if (backgroundPlaybackController.miniPlayerVisible(
+                        if (arcFloatingPlayer == null &&
+                            backgroundPlaybackController.miniPlayerVisible(
                                 toggleOn = appPrefs.backgroundPlayback
                             )
                         ) {
@@ -354,6 +406,180 @@ private fun MiniPlayerBar(
                     contentDescription = stringResource(Res.string.player_stop_background_playback)
                 )
             }
+        }
+    }
+}
+
+/**
+ * vc235 Arc floating player — the blueprint's PiP smart corners as an
+ * in-app overlay for a parked VIDEO under the Arc video theme (the
+ * system PiP window keeps its own three RemoteActions; this replaces
+ * only the mini-player bar while the app is in front). A 252dp 16:9
+ * rounded window parked bottom-end above the navigation bar,
+ * draggable anywhere (loosely clamped so it can never be lost
+ * off-screen), with gradient scrims and four corner buttons —
+ * expand (top-left, reopens the full player and reclaims this same
+ * player), close (top-right, stop + release), −5s / +5s (bottom
+ * corners) — and a centre play/pause toggle polling the parked
+ * state exactly like [MiniPlayerBar]. The PlayerView binds the
+ * parked ExoPlayer with no controller of its own and detaches on
+ * dispose, so reclaiming or closing never leaves a dead surface
+ * attached.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun ArcFloatingPlayer(
+    controller: com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController,
+    parked: com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController.ParkedPlayback,
+    player: ExoPlayer,
+    onOpen: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var playing by remember(parked) { mutableStateOf(parked.isPlaying()) }
+    LaunchedEffect(parked) {
+        while (true) {
+            playing = parked.isPlaying()
+            kotlinx.coroutines.delay(500L)
+        }
+    }
+    var dragOffset by remember(parked) { mutableStateOf(IntOffset.Zero) }
+    Box(
+        modifier = modifier
+            .navigationBarsPadding()
+            .padding(end = 12.dp, bottom = 84.dp)
+            .offset { dragOffset }
+            .width(252.dp)
+            .aspectRatio(16f / 9f)
+            .shadow(12.dp, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+            .background(Color.Black)
+            .pointerInput(parked) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    // Loose clamp: the window may roam the screen but
+                    // never fully off it (bottom-end is home, so up
+                    // and left are the long directions).
+                    dragOffset = IntOffset(
+                        (dragOffset.x + dragAmount.x.roundToInt())
+                            .coerceIn(-size.width * 3, size.width / 2),
+                        (dragOffset.y + dragAmount.y.roundToInt())
+                            .coerceIn(-size.height * 6, size.height / 2)
+                    )
+                }
+            }
+            .testTag("arc-floating-player")
+    ) {
+        AndroidView(
+            factory = { context ->
+                PlayerView(context).apply {
+                    useController = false
+                    this.player = player
+                }
+            },
+            update = { playerView ->
+                if (playerView.player !== player) playerView.player = player
+            },
+            onRelease = { playerView -> playerView.player = null },
+            modifier = Modifier.fillMaxSize()
+        )
+        // Gradient scrims so the corner buttons stay readable over
+        // bright frames.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 4.5f)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 4.5f)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))
+                    )
+                )
+        )
+        IconButton(
+            onClick = { onOpen(parked.fileId) },
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .size(40.dp)
+                .testTag("arc-floating-expand")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Fullscreen,
+                contentDescription = stringResource(Res.string.common_expand),
+                tint = Color.White
+            )
+        }
+        IconButton(
+            onClick = { controller.stopParked() },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .size(40.dp)
+                .testTag("arc-floating-close")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = stringResource(
+                    Res.string.player_stop_background_playback
+                ),
+                tint = Color.White
+            )
+        }
+        IconButton(
+            onClick = {
+                player.seekTo((player.currentPosition - 5_000L).coerceAtLeast(0L))
+            },
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .size(40.dp)
+                .testTag("arc-floating-back5")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Replay5,
+                contentDescription = "Back 5 seconds",
+                tint = Color.White
+            )
+        }
+        IconButton(
+            onClick = { player.seekTo(player.currentPosition + 5_000L) },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .size(40.dp)
+                .testTag("arc-floating-fwd5")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Forward5,
+                contentDescription = "Forward 5 seconds",
+                tint = Color.White
+            )
+        }
+        IconButton(
+            onClick = {
+                if (parked.isPlaying()) parked.pause() else parked.play()
+                playing = parked.isPlaying()
+            },
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(52.dp)
+                .testTag("arc-floating-play")
+        ) {
+            Icon(
+                imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                contentDescription = stringResource(
+                    if (playing) Res.string.player_pause else Res.string.player_play
+                ),
+                tint = Color.White,
+                modifier = Modifier.size(36.dp)
+            )
         }
     }
 }
