@@ -282,12 +282,15 @@ class DocZoomSelectionTest {
             "text must visibly scale with the pinch (ink $fitInk -> $zoomedInk)",
             zoomedInk > fitInk * 1.1f
         )
-        // NO REFLOW: the text node's layout shape (height/width, its
-        // line-break form) is identical zoomed as at fit. Font-size
-        // zoom re-wraps and breaks this equality.
+        // NO REFLOW: the text node's layout width stays the fit width
+        // (measured once at viewport width; only the layer scales).
+        // Font-size zoom re-lays-out at a new width and re-wraps.
+        // Bounds are window-clipped, so allow a small tolerance; a
+        // scaled layout would read ~1.6x, a reflowed one far off 1.
+        val layoutWidthRatio = zoomed.width / fit.width
         assertTrue(
-            "no reflow: shape ${zoomed.height / zoomed.width} must match fit $fitShape",
-            abs(zoomed.height / zoomed.width - fitShape) / fitShape < 0.05f
+            "no reflow: layout width ratio $layoutWidthRatio must stay ~1",
+            layoutWidthRatio in 0.9f..1.15f
         )
 
         // Pinch back out to fit (two-way door).
