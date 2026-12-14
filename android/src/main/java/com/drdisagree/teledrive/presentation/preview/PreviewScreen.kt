@@ -47,8 +47,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -1346,6 +1344,13 @@ private fun PreviewPage(
         currentScale = { textScale },
         onSettle = { textScale = it }
     )
+    // vc237: the small-document browser zoom (DocZoom.kt) — a persistent
+    // transform over the fixed layout, so pinch/pan never re-wrap a line
+    // and the selection inside rides it glued. textScale stays the base
+    // text size the document opens at; textPinch above now serves only
+    // the large-text renderer, whose lazy chunks cannot transform-pan
+    // (see DocZoom.kt's honest limit).
+    val docZoom = rememberDocZoomState(key = file.id, baseScale = textScale)
     // Written once the pinch settles, not on every frame of the gesture.
     LaunchedEffect(textScale) {
         if (textScale != storedTextScale) {
@@ -1580,96 +1585,107 @@ private fun PreviewPage(
         }
         is PreviewContent.PlainText -> Box(modifier = Modifier.fillMaxSize()) {
             if (soleUrlOf(content.text) != null) {
-            val url = normalizeUrl(soleUrlOf(content.text).orEmpty())
-            val linkContext = LocalContext.current
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .then(textPinch.input)
-                    .then(textPinch.transform)
-                    .padding(previewTextContentPadding())
-            ) {
-                SavedLink(
+                val url = normalizeUrl(soleUrlOf(content.text).orEmpty())
+                val linkContext = LocalContext.current
+                // vc237: the saved-link card zooms/pans on the same
+                // transform surface as the document below.
+                DocZoomSurface(
+                    state = docZoom,
+                    contentPadding = previewTextContentPadding()
+                ) {
+                    SavedLink(
+                        textScale = textScale,
+                        url = url,
+                        onOpen = { openUrl(linkContext, url) },
+                        loadMetadata = loadLinkMetadata
+                    )
+                }
+            } else if (isLargeText(content.text)) {
+                // vc209 (1b): large text renders chunked in a lazy list
+                // (LargeTextPreview) instead of one giant Text whose layout
+                // blocked the main thread into the vc208 Death-4 ANR.
+                // vc237 honest limit: this route keeps the font-settle
+                // pinch — lazy chunks cannot transform-pan without
+                // revealing uncomposed blank space (DocZoom.kt header).
+                val largeLinkContext = LocalContext.current
+                LargeTextPreview(
+                    text = content.text,
+                    isMarkdown = MimeTypes.isMarkdown(file.mimeType, file.name),
+                    truncated = content.truncated,
                     textScale = textScale,
-                    url = url,
-                    onOpen = { openUrl(linkContext, url) },
-                    loadMetadata = loadLinkMetadata
+                    pinch = textPinch,
+                    contentPadding = previewTextContentPadding(),
+                    onOpenUrl = { url -> openUrl(largeLinkContext, url) }
                 )
-            }
-        } else if (isLargeText(content.text)) {
-            // vc209 (1b): large text renders chunked in a lazy list
-            // (LargeTextPreview) instead of one giant Text whose layout
-            // blocked the main thread into the vc208 Death-4 ANR. Small
-            // text keeps the exact Column path below.
-            val largeLinkContext = LocalContext.current
-            LargeTextPreview(
-                text = content.text,
-                isMarkdown = MimeTypes.isMarkdown(file.mimeType, file.name),
-                truncated = content.truncated,
-                textScale = textScale,
-                pinch = textPinch,
-                contentPadding = previewTextContentPadding(),
-                onOpenUrl = { url -> openUrl(largeLinkContext, url) }
-            )
-        } else Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .then(textPinch.input)
-                .then(textPinch.transform)
-                .padding(previewTextContentPadding())
-        ) {
-            val linkContext = LocalContext.current
-            // vc212 (vc211 Note 3): the small-document selection
-            // container — one container around the whole document, so
-            // long-press gives handles + the standard toolbar and
-            // Select all spans the whole document. Large documents
-            // never reach here (they take the chunked renderer, whose
-            // containers are per chunk — see DocumentTextSelectionPolicy).
-            SelectionContainer {
-                Column {
-                    if (MimeTypes.isMarkdown(file.mimeType, file.name)) {
-                        MarkdownText(
-                            text = content.text,
-                            textScale = textScale,
-                            onOpenUrl = { url -> openUrl(linkContext, url) }
-                        )
-                    } else {
-                        LinkedText(
-                            text = content.text,
-                            style = MaterialTheme.typography.bodySmall
-                                .copy(fontFamily = FontFamily.Monospace)
-                                .copy(color = MaterialTheme.colorScheme.onSurface)
-                                .scaledBy(textScale),
-                            linkColor = MaterialTheme.colorScheme.primary,
-                            onOpenUrl = { url -> openUrl(linkContext, url) }
-                        )
-                    }
-                    if (content.truncated) {
-                        Text(
-                            text = stringResource(Res.string.preview_truncated_download_view),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+            } else {
+                val linkContext = LocalContext.current
+                // vc237: browser-grade zoom — the document is laid out
+                // once at the viewport width and pinch/pan transform it
+                // as-is (no reflow, same line breaks at every zoom).
+                // vc212: the selection container wraps the whole
+                // document inside the transform layer, so long-press
+                // gives word selection + handles + the Copy toolbar
+                // (vc214 AppTextToolbar), Select all spans the whole
+                // document, and the highlight rides the zoom glued.
+                DocZoomSurface(
+                    state = docZoom,
+                    contentPadding = previewTextContentPadding()
+                ) {
+                    SelectionContainer {
+                        Column {
+                            if (MimeTypes.isMarkdown(file.mimeType, file.name)) {
+                                MarkdownText(
+                                    text = content.text,
+                                    textScale = textScale,
+                                    onOpenUrl = { url -> openUrl(linkContext, url) }
+                                )
+                            } else {
+                                LinkedText(
+                                    text = content.text,
+                                    style = MaterialTheme.typography.bodySmall
+                                        .copy(fontFamily = FontFamily.Monospace)
+                                        .copy(color = MaterialTheme.colorScheme.onSurface)
+                                        .scaledBy(textScale),
+                                    linkColor = MaterialTheme.colorScheme.primary,
+                                    onOpenUrl = { url -> openUrl(linkContext, url) }
+                                )
+                            }
+                            if (content.truncated) {
+                                Text(
+                                    text = stringResource(Res.string.preview_truncated_download_view),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
-        }
-            // vc184 P5: zoom buttons for every text surface that reaches this
-            // branch (plain text/code, Markdown, EPUB/OOXML extraction,
-            // subtitles, JSON/XML pretty-print). They step the same persisted
-            // textScale the pinch writes, so buttons and pinch never disagree
-            // and the size is consistent across all text viewers.
-            TextZoomButtons(
-                scale = textScale,
-                onZoomIn = { textScale = textZoomIn(textScale) },
-                onZoomOut = { textScale = textZoomOut(textScale) },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(space.lg)
-            )
+            // vc184 P5 zoom pill, vc237 split: the large-text route steps
+            // the persisted base text size (its pinch settles there too);
+            // every other text surface here (plain text/code, Markdown,
+            // EPUB/OOXML extraction, subtitles, JSON/XML pretty-print,
+            // saved-link card) steps the DocZoom transform, showing the
+            // total (base x transform) — pinch and pill never disagree.
+            if (isLargeText(content.text) && soleUrlOf(content.text) == null) {
+                TextZoomButtons(
+                    scale = textScale,
+                    onZoomIn = { textScale = textZoomIn(textScale) },
+                    onZoomOut = { textScale = textZoomOut(textScale) },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(space.lg)
+                )
+            } else {
+                DocZoomButtons(
+                    state = docZoom,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(space.lg)
+                )
+            }
         }
 
         is PreviewContent.Archive -> ArchiveList(
@@ -1846,6 +1862,16 @@ internal fun ArchiveEntryPreviewOverlay(
             onTextScaleChange(overlayTextScale)
         }
     }
+    // vc237: the in-zip small-document browser zoom (DocZoom.kt), hoisted
+    // here so the zoom pill below the pager steps the same state the
+    // Text branch renders. Keyed by entry (switching entries returns to
+    // fit); overlayTextScale stays the base text size. The large-entry
+    // route keeps the font-settle pinch (DocZoom.kt honest limit) and
+    // HTML entries keep stepping overlayTextScale exactly as before.
+    val overlayDocZoom = rememberDocZoomState(
+        key = (preview as? ArchiveEntryPreview.Text)?.entryIndex ?: -1,
+        baseScale = overlayTextScale
+    )
     val pagerState = rememberPagerState(
         initialPage = pagerPosition,
         pageCount = { pagerCount }
@@ -2229,10 +2255,9 @@ internal fun ArchiveEntryPreviewOverlay(
                         }
                     } else {
                         // vc188 Note 5: the shared pinch holder, keyed by
-                        // entry so switching entries starts from a clean
-                        // transient state; it consumes only ≥2-pointer
-                        // changes, so one-finger drags still belong to
-                        // verticalScroll and the overlay pager.
+                        // entry. vc237: it now serves only the large-entry
+                        // renderer below; small entries zoom on the
+                        // DocZoomSurface transform (overlayDocZoom).
                         val entryPinch = rememberTextPinchModifiers(
                             key = preview.entryIndex,
                             currentScale = { overlayTextScale },
@@ -2245,8 +2270,8 @@ internal fun ArchiveEntryPreviewOverlay(
                         // string was laid out as ONE Text in the scrolling
                         // Column below on the main thread. Large entries
                         // now take the same chunked lazy renderer as the
-                        // Files route; small entries keep the Column below
-                        // exactly as before.
+                        // Files route; small entries take the DocZoom
+                        // surface below.
                         if (isLargeText(preview.text)) {
                             val largeOverlayContext = LocalContext.current
                             LargeTextPreview(
@@ -2263,15 +2288,15 @@ internal fun ArchiveEntryPreviewOverlay(
                                 // branch renders first, as above).
                                 renderLinks = false
                             )
-                        } else Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .then(entryPinch.input)
-                            .then(entryPinch.transform)
-                            .padding(previewTextContentPadding())
-                    ) {
+                        } else {
                         val overlayContext = LocalContext.current
+                        // vc237: same browser-grade transform zoom as
+                        // the Files route — fixed layout, pinch/pan
+                        // transform, selection glued inside the layer.
+                        DocZoomSurface(
+                            state = overlayDocZoom,
+                            contentPadding = previewTextContentPadding()
+                        ) {
                         // vc212: in-archive small documents get the
                         // same selection container as the Files route —
                         // copy OUT of an archive document is Pranto's
@@ -2312,6 +2337,7 @@ internal fun ArchiveEntryPreviewOverlay(
                                     )
                                 }
                             }
+                        }
                         }
                         }
                     }
@@ -2355,18 +2381,30 @@ internal fun ArchiveEntryPreviewOverlay(
             }
         )
         // vc208: HTML text entries get the zoom buttons too (before this
-        // they were excluded — the WebView had no zoom at all); non-HTML
-        // text entries keep the exact buttons they already had.
+        // they were excluded — the WebView had no zoom at all).
+        // vc237 split, mirroring the Files route: HTML and large entries
+        // step the persisted base text size; small document entries step
+        // the DocZoom transform, showing the total.
         if (preview is ArchiveEntryPreview.Text) {
-            TextZoomButtons(
-                scale = overlayTextScale,
-                onZoomIn = { overlayTextScale = textZoomIn(overlayTextScale) },
-                onZoomOut = { overlayTextScale = textZoomOut(overlayTextScale) },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(space.lg)
-            )
+            if (!preview.isHtml && !isLargeText(preview.text)) {
+                DocZoomButtons(
+                    state = overlayDocZoom,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(space.lg)
+                )
+            } else {
+                TextZoomButtons(
+                    scale = overlayTextScale,
+                    onZoomIn = { overlayTextScale = textZoomIn(overlayTextScale) },
+                    onZoomOut = { overlayTextScale = textZoomOut(overlayTextScale) },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(space.lg)
+                )
+            }
         }
         // vc188 Note 10: the header hides and returns with the overlay's
         // controls, exactly like the normal route's TopAppBar follows

@@ -27,14 +27,22 @@ import org.jetbrains.compose.resources.stringResource
  * own file, unchanged, so the local-file route (LocalPreviewScreen) shows
  * the very same pill for its HTML view; the HTML branches of all three
  * routes (Files pager, in-archive overlay, local viewer) use it too,
- * stepping the one persisted textPreviewScale the TXT surfaces use.
+ * stepping the one persisted textPreviewScale.
+ *
+ * vc237: [minScale]/[maxScale] parameterise the enable bounds. The HTML
+ * branches keep the persisted-scale bounds (the defaults, unchanged);
+ * the document branches pass the DocZoom total range (0.7..5.0), because
+ * their pill steps the transform zoom, whose total runs deeper than the
+ * old font scale ever did.
  */
 @Composable
 internal fun TextZoomButtons(
     scale: Float,
     onZoomIn: () -> Unit,
     onZoomOut: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    minScale: Float = TEXT_PREVIEW_SCALE_MIN,
+    maxScale: Float = TEXT_PREVIEW_SCALE_MAX
 ) {
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -43,7 +51,7 @@ internal fun TextZoomButtons(
         modifier = modifier
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onZoomOut, enabled = scale > TEXT_PREVIEW_SCALE_MIN) {
+            IconButton(onClick = onZoomOut, enabled = scale > minScale) {
                 Icon(
                     Icons.Filled.ZoomOut,
                     contentDescription = stringResource(Res.string.preview_zoom_out)
@@ -54,7 +62,7 @@ internal fun TextZoomButtons(
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            IconButton(onClick = onZoomIn, enabled = scale < TEXT_PREVIEW_SCALE_MAX) {
+            IconButton(onClick = onZoomIn, enabled = scale < maxScale) {
                 Icon(
                     Icons.Filled.ZoomIn,
                     contentDescription = stringResource(Res.string.preview_zoom_in)

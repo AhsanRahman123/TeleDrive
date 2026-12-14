@@ -17,6 +17,11 @@ import org.junit.Test
  * a selection-handle drag must never slide the view to the next file);
  * both PDF assertions below pin that, and PDF stays OUT of the
  * keeps-swipe lists so the two can never silently disagree.
+ *
+ * vc237: document (PlainText / non-HTML Text) pages/entries join the
+ * lock — browser-grade zoom pans in both axes and selection handles
+ * drag sideways, the same drift. Document types stay OUT of the
+ * keeps-swipe lists below for the same reason.
  */
 class PagerUserScrollEnabledTest {
 
@@ -36,6 +41,18 @@ class PagerUserScrollEnabledTest {
     }
 
     @Test
+    fun `a settled document page locks pager swipe`() {
+        // vc237: TXT/MD/code/extracted text — DocZoom pan + selection
+        // handles must never slide the view to the next file.
+        assertFalse(
+            pagerUserScrollEnabled(PreviewContent.PlainText(text = "hello", truncated = false))
+        )
+        assertFalse(
+            pagerUserScrollEnabled(PreviewContent.PlainText(text = "# hi", truncated = true))
+        )
+    }
+
+    @Test
     fun `a page whose type is not known yet keeps pager swipe`() {
         // Loading must default to enabled: the settled type is not known,
         // and a page must never be trapped by an unresolved type.
@@ -51,7 +68,6 @@ class PagerUserScrollEnabledTest {
             PreviewContent.LocalMedia(path = "/tmp/a.mp4", isAudio = false),
             PreviewContent.StreamedMedia(remoteFileId = "42", isAudio = false),
             PreviewContent.StreamedMedia(remoteFileId = "43", isAudio = true),
-            PreviewContent.PlainText(text = "hello", truncated = false),
             PreviewContent.Archive(entries = emptyList(), format = "ZIP"),
             PreviewContent.RequiresDownload(sizeBytes = 10L),
             PreviewContent.Unsupported(reasonRes = Res.string.preview_fetch_failed),
@@ -84,15 +100,28 @@ class PagerUserScrollEnabledTest {
     }
 
     @Test
+    fun `a settled in-zip document entry locks pager swipe`() {
+        // vc237: the in-zip TXT/MD twin of the Files document lock.
+        assertFalse(
+            archivePagerUserScrollEnabled(
+                ArchiveEntryPreview.Text(
+                    name = "notes.txt", text = "hello", entryIndex = 0, isHtml = false
+                )
+            )
+        )
+        assertFalse(
+            archivePagerUserScrollEnabled(
+                ArchiveEntryPreview.Text(
+                    name = "readme.md", text = "# hi", entryIndex = 1,
+                    isMarkdown = true, isHtml = false
+                )
+            )
+        )
+    }
+
+    @Test
     fun `every other settled in-zip entry type keeps pager swipe`() {
         val others: List<ArchiveEntryPreview> = listOf(
-            ArchiveEntryPreview.Text(
-                name = "notes.txt", text = "hello", entryIndex = 0, isHtml = false
-            ),
-            ArchiveEntryPreview.Text(
-                name = "readme.md", text = "# hi", entryIndex = 1,
-                isMarkdown = true, isHtml = false
-            ),
             ArchiveEntryPreview.Image(name = "a.jpg", path = "/tmp/a.jpg", entryIndex = 2),
             ArchiveEntryPreview.Audio(name = "a.mp3", path = "/tmp/a.mp3", entryIndex = 3),
             ArchiveEntryPreview.Video(name = "a.mp4", path = "/tmp/a.mp4", entryIndex = 4),

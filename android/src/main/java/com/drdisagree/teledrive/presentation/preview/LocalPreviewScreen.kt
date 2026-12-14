@@ -1,5 +1,8 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -8,14 +11,14 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Description
@@ -49,7 +52,10 @@ import androidx.media3.common.util.UnstableApi
 import com.drdisagree.teledrive.core.files.MimeTypes
 import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
 import com.drdisagree.teledrive.presentation.theme.space
+import com.drdisagree.teledrive.presentation.common.LinkedText
 import com.drdisagree.teledrive.presentation.common.LocalShowSnackbarMessage
+import com.drdisagree.teledrive.presentation.common.MarkdownText
+import com.drdisagree.teledrive.presentation.common.scaledBy
 import com.drdisagree.teledrive.presentation.components.EmptyState
 import com.drdisagree.teledrive.presentation.components.SwipeDismissSnackbarHost
 import com.drdisagree.teledrive.presentation.components.ErrorState
@@ -134,6 +140,25 @@ fun LocalPreviewScreen(
     // default controlsVisible = true and a no-op change callback, so a tap
     // here could never hide the player controls either.
     var controlsVisible by remember { mutableStateOf(true) }
+    // vc237: this route's document zoom — the same DocZoom transform the
+    // Files and in-zip routes use, over the same persisted base text
+    // size. Before this the local PlainText branch was a bare Text: no
+    // selection, no links, no markdown, no zoom, and no large-text
+    // chunking. The pinch holder serves only the large-text renderer
+    // (DocZoom.kt honest limit), settling into the persisted scale.
+    val localDocZoom = rememberDocZoomState(
+        key = localPath,
+        baseScale = localPrefs.textPreviewScale
+    )
+    val localTextPinch = rememberTextPinchModifiers(
+        key = localPath,
+        currentScale = { localPrefs.textPreviewScale },
+        onSettle = { next ->
+            localScope.launch {
+                settingsRepository.update { it.copy(textPreviewScale = next) }
+            }
+        }
+    )
 
     // vc189 Note 30: the header must hide and return WITH the player
     // controls, exactly like the main media route (PreviewScreen): there
@@ -354,23 +379,89 @@ fun LocalPreviewScreen(
                     )
                 }
 
-                is PreviewContent.PlainText -> Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(space.lg)
-                ) {
-                    Text(
-                        text = current.text,
-                        style = MaterialTheme.typography.bodySmall
-                            .copy(fontFamily = FontFamily.Monospace)
-                            .copy(color = MaterialTheme.colorScheme.onSurface)
+                // vc237: the local document viewer reaches parity with
+                // the Files route — browser-grade transform zoom (fixed
+                // layout, no reflow), SelectionContainer word selection
+                // with handles + Copy toolbar glued through the zoom,
+                // tappable links, markdown rendering, and the chunked
+                // large-text renderer for big files.
+                is PreviewContent.PlainText -> Box(modifier = Modifier.fillMaxSize()) {
+                    val isMarkdown = MimeTypes.isMarkdown(
+                        MimeTypes.fromFileName(displayName),
+                        displayName
                     )
-                    if (current.truncated) {
-                        Text(
-                            text = stringResource(Res.string.preview_truncated_download_view),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    if (isLargeText(current.text)) {
+                        LargeTextPreview(
+                            text = current.text,
+                            isMarkdown = isMarkdown,
+                            truncated = current.truncated,
+                            textScale = localPrefs.textPreviewScale,
+                            pinch = localTextPinch,
+                            contentPadding = PaddingValues(space.lg),
+                            onOpenUrl = { url -> openLocalUrl(context, url) }
+                        )
+                    } else {
+                        DocZoomSurface(
+                            state = localDocZoom,
+                            contentPadding = PaddingValues(space.lg)
+                        ) {
+                            SelectionContainer {
+                                Column {
+                                    if (isMarkdown) {
+                                        MarkdownText(
+                                            text = current.text,
+                                            textScale = localPrefs.textPreviewScale,
+                                            onOpenUrl = { url -> openLocalUrl(context, url) }
+                                        )
+                                    } else {
+                                        LinkedText(
+                                            text = current.text,
+                                            style = MaterialTheme.typography.bodySmall
+                                                .copy(fontFamily = FontFamily.Monospace)
+                                                .copy(color = MaterialTheme.colorScheme.onSurface)
+                                                .scaledBy(localPrefs.textPreviewScale),
+                                            linkColor = MaterialTheme.colorScheme.primary,
+                                            onOpenUrl = { url -> openLocalUrl(context, url) }
+                                        )
+                                    }
+                                    if (current.truncated) {
+                                        Text(
+                                            text = stringResource(Res.string.preview_truncated_download_view),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (isLargeText(current.text)) {
+                        TextZoomButtons(
+                            scale = localPrefs.textPreviewScale,
+                            onZoomIn = {
+                                val next = textZoomIn(localPrefs.textPreviewScale)
+                                localScope.launch {
+                                    settingsRepository.update { it.copy(textPreviewScale = next) }
+                                }
+                            },
+                            onZoomOut = {
+                                val next = textZoomOut(localPrefs.textPreviewScale)
+                                localScope.launch {
+                                    settingsRepository.update { it.copy(textPreviewScale = next) }
+                                }
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .navigationBarsPadding()
+                                .padding(space.lg)
+                        )
+                    } else {
+                        DocZoomButtons(
+                            state = localDocZoom,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .navigationBarsPadding()
+                                .padding(space.lg)
                         )
                     }
                 }
@@ -477,4 +568,14 @@ private fun LocalUnsupported(
             null
         }
     )
+}
+
+/** vc237: open a document link from the local route (PreviewScreen's openUrl twin). */
+private fun openLocalUrl(context: Context, url: String) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (e: Exception) {
+        // No browser/handler installed: the tap simply does nothing,
+        // matching a dead link rather than crashing the viewer.
+    }
 }
