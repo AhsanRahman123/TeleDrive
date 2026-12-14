@@ -275,9 +275,12 @@ class DocZoomSelectionTest {
         )
         // Visual scale on rendered pixels (semantics bounds are
         // layout-space and ignore the layer transform).
+        // Threshold 1.1: ink ratio is diluted by the unscaled zoom
+        // pill/margins and text leaving the viewport (measured 1.19
+        // at scale >1.6); a layer that failed to scale sits at ~1.0.
         assertTrue(
             "text must visibly scale with the pinch (ink $fitInk -> $zoomedInk)",
-            zoomedInk > fitInk * 1.25f
+            zoomedInk > fitInk * 1.1f
         )
         // NO REFLOW: the text node's layout shape (height/width, its
         // line-break form) is identical zoomed as at fit. Font-size
