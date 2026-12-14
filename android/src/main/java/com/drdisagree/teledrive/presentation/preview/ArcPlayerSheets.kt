@@ -1,8 +1,5 @@
 package com.drdisagree.teledrive.presentation.preview
 
-import android.media.audiofx.BassBoost
-import android.media.audiofx.Equalizer
-import android.media.audiofx.Virtualizer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -51,10 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -554,115 +548,47 @@ internal fun ArcAddToPlaylistSheet(
 }
 
 /**
- * Equalizer state + platform effects. One process-wide holder so the Arc
- * audio and video sheets drive the same settings; effects attach to the
- * live player's audio session and are released when the session changes.
+ * Arc equalizer sheet. All platform effect work lives in
+ * [ArcEqualizerController] (ArcEqualizer.kt), which never throws: this
+ * sheet only renders the snapshot it returns, so opening it can never
+ * crash the app — on a device that refuses the effects it shows the
+ * unavailable message instead. The preset list is part of the sheet's
+ * one scrolling column; the old nested vertically-scrolling preset row
+ * crashed at measure time on any device reporting presets (vc236).
  */
-internal object ArcEqualizer {
-    var enabled: Boolean = false
-    var presetIndex: Int = -1
-    var bandLevels: ShortArray = ShortArray(0)
-    var bassStrength: Short = 0
-    var virtualizerStrength: Short = 0
-
-    private var equalizer: Equalizer? = null
-    private var bassBoost: BassBoost? = null
-    private var virtualizer: Virtualizer? = null
-    private var attachedSession: Int = 0
-
-    /** Returns the live Equalizer for [sessionId], or null if unavailable. */
-    fun attach(sessionId: Int): Equalizer? {
-        if (sessionId == 0) return null
-        if (attachedSession == sessionId && equalizer != null) return equalizer
-        release()
-        return try {
-            val eq = Equalizer(0, sessionId)
-            if (bandLevels.size != eq.numberOfBands.toInt()) {
-                bandLevels = ShortArray(eq.numberOfBands.toInt()) { eq.getBandLevel(it.toShort()) }
-            }
-            bandLevels.forEachIndexed { band, level ->
-                runCatching { eq.setBandLevel(band.toShort(), level) }
-            }
-            eq.enabled = enabled
-            equalizer = eq
-            bassBoost = runCatching {
-                BassBoost(0, sessionId).apply {
-                    setStrength(bassStrength); enabled = this@ArcEqualizer.enabled
-                }
-            }.getOrNull()
-            virtualizer = runCatching {
-                Virtualizer(0, sessionId).apply {
-                    setStrength(virtualizerStrength); enabled = this@ArcEqualizer.enabled
-                }
-            }.getOrNull()
-            attachedSession = sessionId
-            eq
-        } catch (e: Exception) {
-            release()
-            null
-        }
-    }
-
-    fun applyEnabled(value: Boolean) {
-        enabled = value
-        runCatching { equalizer?.enabled = value }
-        runCatching { bassBoost?.enabled = value }
-        runCatching { virtualizer?.enabled = value }
-    }
-
-    fun setBand(band: Int, level: Short) {
-        if (band in bandLevels.indices) bandLevels[band] = level
-        runCatching { equalizer?.setBandLevel(band.toShort(), level) }
-    }
-
-    fun setBass(strength: Short) {
-        bassStrength = strength
-        runCatching { bassBoost?.setStrength(strength) }
-    }
-
-    fun setVirtualizer(strength: Short) {
-        virtualizerStrength = strength
-        runCatching { virtualizer?.setStrength(strength) }
-    }
-
-    fun applyPreset(eq: Equalizer, preset: Short) {
-        presetIndex = preset.toInt()
-        runCatching {
-            eq.usePreset(preset)
-            bandLevels = ShortArray(eq.numberOfBands.toInt()) { eq.getBandLevel(it.toShort()) }
-        }
-    }
-
-    fun release() {
-        runCatching { equalizer?.release() }
-        runCatching { bassBoost?.release() }
-        runCatching { virtualizer?.release() }
-        equalizer = null; bassBoost = null; virtualizer = null
-        attachedSession = 0
-    }
-}
-
 @Composable
 internal fun ArcEqualizerSheet(
     tokens: PlayerTokens,
     audioSessionId: Int,
     onDismiss: () -> Unit
 ) {
-    val eq = remember(audioSessionId) { ArcEqualizer.attach(audioSessionId) }
-    var enabled by remember { mutableStateOf(ArcEqualizer.enabled) }
-    var bass by remember { mutableFloatStateOf(ArcEqualizer.bassStrength.toFloat()) }
-    var virt by remember { mutableFloatStateOf(ArcEqualizer.virtualizerStrength.toFloat()) }
-    var refresh by remember { mutableIntStateOf(0) }
+    var snapshot by remember(audioSessionId) {
+        mutableStateOf(
+            runCatching { ArcEqualizer.attach(audioSessionId) }.getOrElse {
+                ArcEqualizerSnapshot.unavailable(
+                    ArcEqualizerUnavailable.EFFECT_FAILED
+                )
+            }
+        )
+    }
     ArcSheetScaffold(tokens, "Equalizer", onDismiss, ARC_EQ_SHEET_TAG) {
-        if (eq == null) {
+        if (!snapshot.available) {
             Text(
-                "Equalizer is not available for this playback session yet. " +
-                    "Start playback, then open it again.",
+                text = if (snapshot.unavailable ==
+                    ArcEqualizerUnavailable.NO_SESSION
+                ) {
+                    "Equalizer is not available for this playback session yet. " +
+                        "Start playback, then open it again."
+                } else {
+                    "Equalizer is not available on this device."
+                },
                 fontSize = 14.sp, color = tokens.secondary,
                 modifier = Modifier.padding(horizontal = 27.dp, vertical = 12.dp)
             )
             return@ArcSheetScaffold
         }
+        val minLevel = snapshot.minLevel.toFloat()
+        val maxLevel = snapshot.maxLevel.toFloat()
         Column(
             modifier = Modifier
                 .padding(horizontal = 27.dp)
@@ -672,35 +598,32 @@ internal fun ArcEqualizerSheet(
                 Text("Equalizer", fontSize = 16.sp, color = tokens.content,
                     modifier = Modifier.weight(1f))
                 Switch(
-                    checked = enabled,
-                    onCheckedChange = { enabled = it; ArcEqualizer.applyEnabled(it) },
+                    checked = snapshot.enabled,
+                    onCheckedChange = { snapshot = ArcEqualizer.applyEnabled(it) },
                     colors = SwitchDefaults.colors(checkedThumbColor = ArcAccent)
                 )
             }
-            val range = eq.bandLevelRange
-            val minLevel = range[0].toFloat()
-            val maxLevel = range[1].toFloat()
-            // Re-read band levels when refresh changes (preset applied).
-            val levels = remember(refresh, eq) { ArcEqualizer.bandLevels.copyOf() }
-            for (band in 0 until eq.numberOfBands) {
-                val freqHz = runCatching { eq.getCenterFreq(band.toShort()) / 1000 }.getOrDefault(0)
-                var level by remember(band, refresh) {
-                    mutableFloatStateOf(levels.getOrElse(band) { 0 }.toFloat())
-                }
+            snapshot.bandLevels.forEachIndexed { band, level ->
+                val freqHz = snapshot.bandFreqsHz.getOrElse(band) { 0 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (freqHz >= 1000) "${freqHz / 1000}kHz" else "${freqHz}Hz",
+                        text = when {
+                            freqHz >= 1000 -> "${freqHz / 1000}kHz"
+                            freqHz > 0 -> "${freqHz}Hz"
+                            else -> "Band ${band + 1}"
+                        },
                         fontSize = 12.sp, color = tokens.secondary,
                         modifier = Modifier.width(52.dp)
                     )
                     Slider(
-                        value = level,
+                        value = level.toFloat().coerceIn(minLevel, maxLevel),
                         onValueChange = {
-                            level = it
-                            ArcEqualizer.setBand(band, it.roundToInt().toShort())
+                            snapshot = ArcEqualizer.setBand(
+                                band, it.roundToInt().toShort()
+                            )
                         },
                         valueRange = minLevel..maxLevel,
-                        enabled = enabled,
+                        enabled = snapshot.enabled,
                         colors = SliderDefaults.colors(
                             thumbColor = ArcAccent, activeTrackColor = ArcAccent,
                             inactiveTrackColor = tokens.secondary.copy(alpha = 0.4f)
@@ -708,75 +631,82 @@ internal fun ArcEqualizerSheet(
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        "${(level / 100).roundToInt()}dB",
+                        "${(level / 100f).roundToInt()}dB",
                         fontSize = 12.sp, color = tokens.secondary,
                         modifier = Modifier.width(44.dp)
                     )
                 }
             }
             HorizontalDivider(color = tokens.secondary.copy(alpha = 0.25f))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Bass Boost", fontSize = 14.sp, color = tokens.content,
-                    modifier = Modifier.width(92.dp))
-                Slider(
-                    value = bass,
-                    onValueChange = { bass = it; ArcEqualizer.setBass(it.roundToInt().toShort()) },
-                    valueRange = 0f..1000f, enabled = enabled,
-                    colors = SliderDefaults.colors(
-                        thumbColor = ArcAccent, activeTrackColor = ArcAccent,
-                        inactiveTrackColor = tokens.secondary.copy(alpha = 0.4f)
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Virtualizer", fontSize = 14.sp, color = tokens.content,
-                    modifier = Modifier.width(92.dp))
-                Slider(
-                    value = virt,
-                    onValueChange = {
-                        virt = it; ArcEqualizer.setVirtualizer(it.roundToInt().toShort())
-                    },
-                    valueRange = 0f..1000f, enabled = enabled,
-                    colors = SliderDefaults.colors(
-                        thumbColor = ArcAccent, activeTrackColor = ArcAccent,
-                        inactiveTrackColor = tokens.secondary.copy(alpha = 0.4f)
-                    ),
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            val presetCount = runCatching { eq.numberOfPresets.toInt() }.getOrDefault(0)
-            if (presetCount > 0) {
+            ArcStrengthRow(
+                tokens = tokens,
+                label = "Bass Boost",
+                available = snapshot.bassAvailable,
+                strength = snapshot.bassStrength,
+                enabled = snapshot.enabled,
+                onStrength = { snapshot = ArcEqualizer.setBass(it) }
+            )
+            ArcStrengthRow(
+                tokens = tokens,
+                label = "Virtualizer",
+                available = snapshot.virtualizerAvailable,
+                strength = snapshot.virtualizerStrength,
+                enabled = snapshot.enabled,
+                onStrength = { snapshot = ArcEqualizer.setVirtualizer(it) }
+            )
+            if (snapshot.presetNames.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Text("Presets", fontSize = 14.sp, color = tokens.secondary)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .heightIn(max = 120.dp)
-                ) {
-                    Column {
-                        for (preset in 0 until presetCount) {
-                            val name = runCatching { eq.getPresetName(preset.toShort()) }
-                                .getOrDefault("Preset ${preset + 1}")
-                            Text(
-                                text = name,
-                                fontSize = 14.sp,
-                                color = if (ArcEqualizer.presetIndex == preset) ArcAccent
-                                else tokens.content,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        ArcEqualizer.applyPreset(eq, preset.toShort())
-                                        refresh++
-                                    }
-                                    .padding(vertical = 8.dp)
-                            )
-                        }
-                    }
+                snapshot.presetNames.forEachIndexed { preset, name ->
+                    Text(
+                        text = name,
+                        fontSize = 14.sp,
+                        color = if (snapshot.presetIndex == preset) ArcAccent
+                        else tokens.content,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                snapshot = ArcEqualizer.applyPreset(preset)
+                            }
+                            .padding(vertical = 8.dp)
+                    )
                 }
             }
             Spacer(Modifier.height(8.dp))
         }
+    }
+}
+
+/**
+ * One Bass Boost / Virtualizer row. When that effect failed on this
+ * device the slider is disabled and labelled, never left pretending.
+ */
+@Composable
+private fun ArcStrengthRow(
+    tokens: PlayerTokens,
+    label: String,
+    available: Boolean,
+    strength: Short,
+    enabled: Boolean,
+    onStrength: (Short) -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = if (available) label else "$label (not available)",
+            fontSize = 14.sp,
+            color = if (available) tokens.content else tokens.secondary,
+            modifier = Modifier.width(92.dp)
+        )
+        Slider(
+            value = strength.toFloat().coerceIn(0f, 1000f),
+            onValueChange = { onStrength(it.roundToInt().toShort()) },
+            valueRange = 0f..1000f,
+            enabled = enabled && available,
+            colors = SliderDefaults.colors(
+                thumbColor = ArcAccent, activeTrackColor = ArcAccent,
+                inactiveTrackColor = tokens.secondary.copy(alpha = 0.4f)
+            ),
+            modifier = Modifier.weight(1f)
+        )
     }
 }
