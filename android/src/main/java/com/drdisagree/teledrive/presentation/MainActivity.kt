@@ -51,7 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -452,7 +452,7 @@ private fun ArcFloatingPlayer(
             .aspectRatio(16f / 9f)
             .shadow(12.dp, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
             .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-            .background(Color.Black)
+            .background(ComposeColor.Black)
             .pointerInput(parked) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
@@ -491,7 +491,7 @@ private fun ArcFloatingPlayer(
                 .align(Alignment.TopCenter)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent)
+                        listOf(ComposeColor.Black.copy(alpha = 0.55f), ComposeColor.Transparent)
                     )
                 )
         )
@@ -502,7 +502,7 @@ private fun ArcFloatingPlayer(
                 .align(Alignment.BottomCenter)
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f))
+                        listOf(ComposeColor.Transparent, ComposeColor.Black.copy(alpha = 0.55f))
                     )
                 )
         )
@@ -516,7 +516,7 @@ private fun ArcFloatingPlayer(
             Icon(
                 imageVector = Icons.Filled.Fullscreen,
                 contentDescription = stringResource(Res.string.common_expand),
-                tint = Color.White
+                tint = ComposeColor.White
             )
         }
         IconButton(
@@ -531,7 +531,7 @@ private fun ArcFloatingPlayer(
                 contentDescription = stringResource(
                     Res.string.player_stop_background_playback
                 ),
-                tint = Color.White
+                tint = ComposeColor.White
             )
         }
         IconButton(
@@ -546,7 +546,7 @@ private fun ArcFloatingPlayer(
             Icon(
                 imageVector = Icons.Filled.Replay5,
                 contentDescription = "Back 5 seconds",
-                tint = Color.White
+                tint = ComposeColor.White
             )
         }
         IconButton(
@@ -559,7 +559,7 @@ private fun ArcFloatingPlayer(
             Icon(
                 imageVector = Icons.Filled.Forward5,
                 contentDescription = "Forward 5 seconds",
-                tint = Color.White
+                tint = ComposeColor.White
             )
         }
         IconButton(
@@ -577,7 +577,7 @@ private fun ArcFloatingPlayer(
                 contentDescription = stringResource(
                     if (playing) Res.string.player_pause else Res.string.player_play
                 ),
-                tint = Color.White,
+                tint = ComposeColor.White,
                 modifier = Modifier.size(36.dp)
             )
         }
