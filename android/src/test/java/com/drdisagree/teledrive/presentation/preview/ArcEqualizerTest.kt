@@ -60,7 +60,7 @@ class ArcEqualizerTest {
     }
 
     private class FakeStrengthEffect : ArcStrengthEffect {
-        var strength: Short = 0
+        var strengthValue: Short = 0
         var enabledValue = false
         var released = false
         var failSetStrength = false
@@ -68,7 +68,7 @@ class ArcEqualizerTest {
 
         override fun setStrength(strength: Short) {
             if (failSetStrength) throw IllegalStateException("strength refused")
-            this.strength = strength
+            this.strengthValue = strength
         }
 
         override fun setEnabled(enabled: Boolean) {
@@ -225,7 +225,7 @@ class ArcEqualizerTest {
         assertTrue(snapshot.enabled)
         assertEquals(700.toShort(), snapshot.bandLevels[1])
         assertEquals(700.toShort(), factory.equalizers[1].levels[1])
-        assertEquals(400.toShort(), factory.bassBoosts[1].strength)
+        assertEquals(400.toShort(), factory.bassBoosts[1].strengthValue)
         assertTrue(factory.equalizers[1].enabledValue)
     }
 
