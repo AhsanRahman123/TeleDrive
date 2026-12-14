@@ -6,11 +6,14 @@ import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertCountEquals
@@ -65,14 +68,16 @@ class ArcPlayerStylesSmokeTest {
         var speeds = mutableListOf<Float>()
     }
 
-    private fun state(): AltPlayerState = AltPlayerState(
+    private fun state(
+        title: String = "Test Song"
+    ): AltPlayerState = AltPlayerState(
         isPlaying = true,
         ended = false,
         buffering = false,
         positionMs = 30_000L,
         durationMs = 180_000L,
         bufferedMs = 60_000L,
-        title = "Test Song",
+        title = title,
         artist = "Test Artist",
         album = "Test Album",
         artwork = null,
@@ -125,15 +130,27 @@ class ArcPlayerStylesSmokeTest {
             onDelete = { }
         )
 
-    private fun composeArcAudio(counter: Counter, glass: Boolean = false) {
+    private fun composeArcAudio(
+        counter: Counter,
+        glass: Boolean = false,
+        size: DpSize? = null,
+        light: Boolean = false,
+        title: String = "Test Song"
+    ) {
         composeRule.setContent {
             MaterialTheme {
-                val tokens = if (glass) {
-                    playerTokens(PlayerTokenVariant.TRANSPARENT)
-                } else {
-                    playerTokens(PlayerTheme.DARK, true)
+                val tokens = when {
+                    glass -> playerTokens(PlayerTokenVariant.TRANSPARENT)
+                    light -> playerTokens(PlayerTheme.LIGHT, true)
+                    else -> playerTokens(PlayerTheme.DARK, true)
                 }
-                ArcAudioPlayerLayout(state(), actions(counter, tokens))
+                if (size != null) {
+                    Box(modifier = Modifier.size(size)) {
+                        ArcAudioPlayerLayout(state(title), actions(counter, tokens))
+                    }
+                } else {
+                    ArcAudioPlayerLayout(state(title), actions(counter, tokens))
+                }
             }
         }
         composeRule.waitForIdle()
@@ -195,6 +212,109 @@ class ArcPlayerStylesSmokeTest {
         composeRule.onNodeWithTag("arc-audio-play").performClick()
         composeRule.waitForIdle()
         assertEquals(1, counter.playPause)
+    }
+
+    /**
+     * vc237: Arc landscape — cover present in the left half, the whole
+     * control stack (title/action row/seek/pill) in the right column,
+     * seek thumb a bounded round knob. The vc236 portrait column in
+     * landscape dropped the cover entirely and stretched the controls
+     * full-width with a vertical-bar thumb.
+     */
+    @Test
+    fun arcAudioLandscapeHasArtworkLeftAndControlsRight() {
+        val counter = Counter()
+        composeArcAudio(
+            counter,
+            size = DpSize(800.dp, 360.dp),
+            title = "A Very Long Song Title That Keeps Going And Going"
+        )
+
+        composeRule.onNodeWithTag("arc-audio-landscape").assertIsDisplayed()
+        composeRule.onNodeWithTag("arc-audio-artwork").assertIsDisplayed()
+        composeRule.onNodeWithTag("arc-audio-pill").assertIsDisplayed()
+        composeRule.onNodeWithTag("arc-audio-timer").assertIsDisplayed()
+        composeRule.onNodeWithTag("arc-audio-speed").assertIsDisplayed()
+        composeRule.onNodeWithTag("arc-audio-seek").assertIsDisplayed()
+
+        val density = composeRule.density.density
+        val artwork = composeRule.onNodeWithTag("arc-audio-artwork")
+            .fetchSemanticsNode().boundsInRoot
+        val pill = composeRule.onNodeWithTag("arc-audio-pill")
+            .fetchSemanticsNode().boundsInRoot
+        val title = composeRule.onNodeWithTag("arc-audio-title")
+            .fetchSemanticsNode().boundsInRoot
+        // Cover is a real square in the left half, controls right of it.
+        assertTrue("artwork width ${artwork.width / density}dp", artwork.width / density > 150f)
+        assertEquals(artwork.width, artwork.height, 2f)
+        assertTrue("pill right of artwork", pill.left > artwork.right)
+        assertTrue("title right of artwork", title.left > artwork.right)
+        // Pill keeps its 50 dp height (vc236 landscape squashed it).
+        assertEquals(50f, pill.height / density, 2f)
+
+        assertSeekThumbBounded()
+        saveEvidenceScreenshot("audio-landscape-dark.png", fromRoot = true)
+    }
+
+    @Test
+    fun arcAudioLandscapeLightGlassRenders() {
+        val counter = Counter()
+        composeArcAudio(counter, size = DpSize(800.dp, 360.dp), light = true)
+
+        composeRule.onNodeWithTag("arc-audio-artwork").assertIsDisplayed()
+        composeRule.onNodeWithTag("arc-audio-pill").assertIsDisplayed()
+        assertSeekThumbBounded()
+        saveEvidenceScreenshot("audio-landscape-light.png", fromRoot = true)
+    }
+
+    /**
+     * vc237: portrait long title stays inside the content bounds (the
+     * marquee clips at the padded column edge, not the screen edge)
+     * and the seek thumb is the bounded Arc knob in portrait too.
+     */
+    @Test
+    fun arcAudioPortraitLongTitleStaysInBoundsAndThumbBounded() {
+        val counter = Counter()
+        composeArcAudio(
+            counter,
+            size = DpSize(360.dp, 800.dp),
+            light = true,
+            title = "A Very Long Song Title That Keeps Going And Going And Going"
+        )
+
+        composeRule.onNodeWithTag("arc-audio-artwork").assertIsDisplayed()
+        val density = composeRule.density.density
+        val root = composeRule.onNodeWithTag("arc-audio-root")
+            .fetchSemanticsNode().boundsInRoot
+        val title = composeRule.onNodeWithTag("arc-audio-title")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue("title left inset", title.left - root.left >= 15f * density)
+        assertTrue("title right inset", root.right - title.right >= 15f * density)
+
+        assertSeekThumbBounded()
+        saveEvidenceScreenshot("audio-portrait-light.png", fromRoot = true)
+    }
+
+    @Test
+    fun arcAudioPortraitDarkRenders() {
+        val counter = Counter()
+        composeArcAudio(counter, size = DpSize(360.dp, 800.dp))
+
+        composeRule.onNodeWithTag("arc-audio-artwork").assertIsDisplayed()
+        composeRule.onNodeWithTag("arc-audio-pill").assertIsDisplayed()
+        assertSeekThumbBounded()
+        saveEvidenceScreenshot("audio-portrait-dark.png", fromRoot = true)
+    }
+
+    /** The seek thumb is Arc's 20 dp round knob, never the tall bar. */
+    private fun assertSeekThumbBounded() {
+        val density = composeRule.density.density
+        val thumb = composeRule.onNodeWithTag("arc-audio-seek-thumb")
+            .fetchSemanticsNode().boundsInRoot
+        val widthDp = thumb.width / density
+        val heightDp = thumb.height / density
+        assertTrue("thumb width ${widthDp}dp", widthDp in 16f..24f)
+        assertTrue("thumb height ${heightDp}dp", heightDp in 16f..24f)
     }
 
     @Test

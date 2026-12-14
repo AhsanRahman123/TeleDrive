@@ -679,8 +679,11 @@ fun PreviewScreen(
             ViewerSideArrows(
                 // vc235: Arc video carries its own prev/next in its
                 // pill transport — the edge arrows would overlap it.
+                // vc237: Arc audio likewise (cover swipe + pill
+                // prev/next; Arc has no edge arrows on now-playing).
                 visible = sideArrowsVisible(sideArrowsPageKind(settledContent), chromeShown) &&
-                    !arcVideoOwnsChrome(settledContent, videoPlayerStyle),
+                    !arcVideoOwnsChrome(settledContent, videoPlayerStyle) &&
+                    !arcAudioOwnsChrome(settledContent, playerStyle),
                 hasPrevious = viewerHasPreviousFile(pagerState.currentPage),
                 hasNext = viewerHasNextFile(pagerState.currentPage, state.files.size),
                 onPrevious = { stepViewerPage(-1) },
@@ -2336,10 +2339,12 @@ internal fun ArchiveEntryPreviewOverlay(
         ViewerSideArrows(
             // vc235: Arc video carries its own prev/next — no edge
             // arrows over it (the Files-route rule, archive twin).
+            // vc237: Arc audio likewise (cover swipe + pill prev/next).
             visible = sideArrowsVisible(
                 SideArrowsPageKind.ARCHIVE_ENTRY,
                 archiveOverlayHeaderVisible(preview, overlayControlsVisible)
-            ) && !archiveEntryUsesArcVideo(preview, videoPlayerStyle),
+            ) && !archiveEntryUsesArcVideo(preview, videoPlayerStyle) &&
+                !archiveEntryUsesArcAudio(preview, playerStyle),
             hasPrevious = viewerHasPreviousFile(pagerPosition),
             hasNext = viewerHasNextFile(pagerPosition, pagerCount),
             onPrevious = {

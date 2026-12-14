@@ -70,6 +70,37 @@ fun archiveEntryUsesArcVideo(preview: ArchiveEntryPreview, videoPlayerStyle: Str
     preview is ArchiveEntryPreview.Video && PlayerStyle.isArcVideo(videoPlayerStyle)
 
 /**
+ * vc237 — whether the Arc AUDIO player owns the chrome of a settled
+ * Files-pager page: true only when the page is AUDIO and the Arc audio
+ * theme is selected. Arc's now-playing screen carries no edge side
+ * arrows (blueprint §2: cover swipe and the pill prev/next change
+ * track), so the viewer's file-stepper arrows — which floated
+ * half-clipped over the cover in portrait and stranded at the left
+ * edge in landscape in Pranto's vc236 screenshots — stand down on
+ * those pages only, exactly as they already do for Arc video. The
+ * stock header needs no extra gate here: altPlayerOwnsChrome already
+ * suppresses it for every alternate audio style, Arc included. Stock
+ * audio, the Limusic styles, video under any theme, and every other
+ * content type return false and keep today's chrome exactly.
+ */
+fun arcAudioOwnsChrome(content: PreviewContent?, playerStyle: String): Boolean {
+    if (playerStyle != PlayerStyle.ARC) return false
+    return when (content) {
+        is PreviewContent.LocalMedia -> content.isAudio
+        is PreviewContent.StreamedMedia -> content.isAudio
+        else -> false
+    }
+}
+
+/**
+ * vc237 — the archive twin of [arcAudioOwnsChrome]: true only for a
+ * settled in-zip AUDIO entry under the Arc audio theme, so the overlay
+ * side arrows stand down there too (the Files-route rule).
+ */
+fun archiveEntryUsesArcAudio(preview: ArchiveEntryPreview, playerStyle: String): Boolean =
+    preview is ArchiveEntryPreview.Audio && playerStyle == PlayerStyle.ARC
+
+/**
  * vc219 — the in-zip alt player's Previous step over the overlay
  * sequence: one entry back, wrapping to the last entry only under
  * repeat-all — the Files pager's onPreviousFile rule (PreviewScreen)
