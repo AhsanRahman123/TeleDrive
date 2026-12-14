@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.graphics.Bitmap
 import android.provider.MediaStore
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -197,6 +198,7 @@ class ArcPlayerStylesSmokeTest {
         composeRule.onNodeWithTag("arc-audio-speed").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag(ARC_SPEED_SHEET_TAG).assertIsDisplayed()
+        saveEvidenceScreenshot("audio-speed-sheet.png", fromRoot = false)
     }
 
     @Test
@@ -212,6 +214,7 @@ class ArcPlayerStylesSmokeTest {
         composeRule.onNodeWithTag("arc-audio-play").performClick()
         composeRule.waitForIdle()
         assertEquals(1, counter.playPause)
+        saveEvidenceScreenshot("audio-portrait-glass.png", fromRoot = true)
     }
 
     /**
@@ -362,6 +365,112 @@ class ArcPlayerStylesSmokeTest {
         // The more-controls panel's own cells.
         composeRule.onNodeWithText("Equalizer").assertIsDisplayed()
         composeRule.onNodeWithText("AB Repeat").assertIsDisplayed()
+    }
+
+    /**
+     * vc237 evidence: Arc video chrome over a bright (white) scene —
+     * the pairing that washed out in vc236 — in Dark, Light and glass,
+     * plus the More panel and Speed/Audio/Subtitle sheets. Portrait
+     * next/prev cells must be equal full-size cells (the vc236 speck).
+     */
+    private fun composeArcVideo(theme: PlayerTheme, size: DpSize) {
+        composeRule.setContent {
+            MaterialTheme {
+                val context = LocalContext.current
+                val player = remember { ExoPlayer.Builder(context).build() }
+                DisposableEffect(player) {
+                    onDispose { player.release() }
+                }
+                val session = remember { PlayerSession() }
+                Box(
+                    modifier = Modifier
+                        .size(size)
+                        .background(Color.White)
+                ) {
+                    ArcVideoControls(
+                        player = player,
+                        session = session,
+                        hasPreviousFile = true,
+                        hasNextFile = true,
+                        queueItems = listOf("movie.mp4", "second.mp4"),
+                        currentQueueIndex = 0,
+                        visible = true,
+                        resizeMode = PlayerResizeMode.FIT,
+                        onCycleResizeMode = { },
+                        onInteraction = { },
+                        playerTheme = theme,
+                        title = "A Very Long Movie File Name That Must " +
+                            "Ellipsise On Its Own Line.mkv",
+                        isFavourite = false,
+                        onToggleFavourite = { },
+                        onShare = { },
+                        onShowInfo = { },
+                        onRename = { },
+                        onDelete = { }
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun arcVideoPortraitDarkOverBrightSceneNextCellFullSize() {
+        composeArcVideo(PlayerTheme.DARK, DpSize(360.dp, 800.dp))
+        composeRule.onNodeWithTag("arc-video-root").assertIsDisplayed()
+        val density = composeRule.density.density
+        val prev = composeRule.onNodeWithTag("arc-video-prev")
+            .fetchSemanticsNode().boundsInRoot
+        val next = composeRule.onNodeWithTag("arc-video-next")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue("next width ${next.width / density}dp", next.width / density > 40f)
+        assertEquals(prev.width, next.width, 2f)
+        saveEvidenceScreenshot("video-portrait-dark-bright.png", fromRoot = true)
+
+        composeRule.onNodeWithTag("arc-video-more").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Equalizer").assertIsDisplayed()
+        saveEvidenceScreenshot("video-more-dark.png", fromRoot = true)
+    }
+
+    @Test
+    fun arcVideoPortraitLightOverBrightSceneAndSpeedSheet() {
+        composeArcVideo(PlayerTheme.LIGHT, DpSize(360.dp, 800.dp))
+        composeRule.onNodeWithTag("arc-video-pill").assertIsDisplayed()
+        saveEvidenceScreenshot("video-portrait-light-bright.png", fromRoot = true)
+
+        composeRule.onNodeWithTag("arc-video-speed").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(ARC_SPEED_SHEET_TAG).assertIsDisplayed()
+        saveEvidenceScreenshot("video-speed-light.png", fromRoot = false)
+    }
+
+    @Test
+    fun arcVideoPortraitGlassOverBrightSceneAndAudioSheet() {
+        composeArcVideo(PlayerTheme.TRANSPARENT, DpSize(360.dp, 800.dp))
+        composeRule.onNodeWithTag("arc-video-pill").assertIsDisplayed()
+        saveEvidenceScreenshot("video-portrait-glass-bright.png", fromRoot = true)
+
+        composeRule.onNodeWithTag("arc-video-audio-track").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Audio").assertIsDisplayed()
+        saveEvidenceScreenshot("video-audio-sheet-glass.png", fromRoot = false)
+    }
+
+    @Test
+    fun arcVideoSubtitleSheetDark() {
+        composeArcVideo(PlayerTheme.DARK, DpSize(360.dp, 800.dp))
+        composeRule.onNodeWithTag("arc-video-cc").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Subtitle").assertIsDisplayed()
+        saveEvidenceScreenshot("video-subtitle-sheet-dark.png", fromRoot = false)
+    }
+
+    @Test
+    fun arcVideoWideDarkOverBrightScene() {
+        composeArcVideo(PlayerTheme.DARK, DpSize(800.dp, 360.dp))
+        composeRule.onNodeWithTag("arc-video-pill").assertIsDisplayed()
+        saveEvidenceScreenshot("video-wide-dark-bright.png", fromRoot = true)
     }
 
     /**
