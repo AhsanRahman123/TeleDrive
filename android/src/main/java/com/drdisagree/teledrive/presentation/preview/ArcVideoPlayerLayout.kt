@@ -1536,9 +1536,14 @@ internal fun arcVideoChrome(base: PlayerTokens, iconColor: PlayerIconColor): Arc
     val ink = if (base.lightForm) Color.Black else Color.White
     val surface = (if (base.lightForm) Color.White else Color(0xFF262626))
         .copy(alpha = maxOf(base.surface.alpha, 0.83f))
+    // Scrim colour is form-paired too, not just alpha-floored: the
+    // light-plain form takes its scrim from the app scheme surface,
+    // which is near-black under a dark app scheme — black glyphs on a
+    // black scrim. Light form scrims are white, dark form black.
+    val scrim = if (base.lightForm) Color.White else Color.Black
     val tokens = base.copy(
-        scrimTop = base.scrimTop.copy(alpha = maxOf(base.scrimTop.alpha, 0.79f)),
-        scrimBottom = base.scrimBottom.copy(alpha = maxOf(base.scrimBottom.alpha, 0.83f)),
+        scrimTop = scrim.copy(alpha = maxOf(base.scrimTop.alpha, 0.79f)),
+        scrimBottom = scrim.copy(alpha = maxOf(base.scrimBottom.alpha, 0.83f)),
         surface = surface,
         discSurface = surface.copy(alpha = maxOf(surface.alpha, 0.88f)),
         border = if (base.lightForm) {
