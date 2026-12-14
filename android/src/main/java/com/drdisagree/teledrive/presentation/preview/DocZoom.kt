@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -360,29 +361,19 @@ fun DocZoomSurface(
                     // perfectly still press produces no events, so the
                     // timeout itself must be able to yield the gesture
                     // to selection. Once the gesture is owned either
-                    // way, events are awaited plainly.
-                    suspend fun nextEvent(): PointerEvent {
-                        if (selectionOwned || panOwned || maxPressedCount > 1) {
-                            return awaitPointerEvent(PointerEventPass.Initial)
-                        }
-                        val remaining = viewConfiguration.longPressTimeoutMillis -
-                            (lastEventTimeMillis - downTimeMillis)
-                        if (remaining <= 0L) {
-                            selectionOwned = true
-                            return awaitPointerEvent(PointerEventPass.Initial)
-                        }
-                        val event = withTimeoutOrNull(remaining) {
-                            awaitPointerEvent(PointerEventPass.Initial)
-                        }
-                        if (event == null) {
-                            selectionOwned = true
-                            return awaitPointerEvent(PointerEventPass.Initial)
-                        }
-                        return event
-                    }
-
+                    // way, events are awaited plainly. The await lives
+                    // in the top-level AwaitPointerEventScope extension
+                    // below — a local suspend fun cannot call the
+                    // restricted-scope awaitPointerEvent.
                     try {
-                        var event = nextEvent()
+                        var (event, yielded) = docZoomNextEvent(
+                            owned = selectionOwned || panOwned ||
+                                maxPressedCount > 1,
+                            remainingMillis =
+                                viewConfiguration.longPressTimeoutMillis -
+                                    (lastEventTimeMillis - downTimeMillis)
+                        )
+                        if (yielded) selectionOwned = true
                         while (event.changes.any { it.pressed }) {
                             val pressed = event.changes.filter { it.pressed }
                             if (pressed.size > maxPressedCount) {
@@ -455,7 +446,15 @@ fun DocZoomSurface(
                                 }
                             }
                             prevPressedCount = pressed.size
-                            event = nextEvent()
+                            val next = docZoomNextEvent(
+                                owned = selectionOwned || panOwned ||
+                                    maxPressedCount > 1,
+                                remainingMillis =
+                                    viewConfiguration.longPressTimeoutMillis -
+                                        (lastEventTimeMillis - downTimeMillis)
+                            )
+                            event = next.first
+                            if (next.second) selectionOwned = true
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -569,4 +568,33 @@ internal fun DocZoomButtons(state: DocZoomState, modifier: Modifier = Modifier) 
         minScale = DOC_ZOOM_TOTAL_MIN,
         maxScale = DOC_ZOOM_TOTAL_MAX
     )
+}
+
+/**
+ * vc237 — the next pointer event for the doc-zoom gesture, with the
+ * long-press timeout raced against it (the PdfPreview vc227 pattern):
+ * a perfectly still press produces no events, so the timeout itself
+ * must be able to yield the gesture to selection. Returns the event
+ * and whether the gesture yielded to selection on this wait. Once the
+ * gesture is [owned] either way, events are awaited plainly. Top-level
+ * AwaitPointerEventScope extension because a local suspend fun cannot
+ * call the restricted-scope awaitPointerEvent.
+ */
+private suspend fun AwaitPointerEventScope.docZoomNextEvent(
+    owned: Boolean,
+    remainingMillis: Long
+): Pair<PointerEvent, Boolean> {
+    if (owned) {
+        return awaitPointerEvent(PointerEventPass.Initial) to false
+    }
+    if (remainingMillis <= 0L) {
+        return awaitPointerEvent(PointerEventPass.Initial) to true
+    }
+    val event = withTimeoutOrNull(remainingMillis) {
+        awaitPointerEvent(PointerEventPass.Initial)
+    }
+    if (event == null) {
+        return awaitPointerEvent(PointerEventPass.Initial) to true
+    }
+    return event to false
 }
