@@ -61,6 +61,7 @@ object PreferenceKeys {
     val PREVIEW_BACKGROUND_MODE = stringPreferencesKey("preview_background_mode")
     val PLAYER_THEME = stringPreferencesKey("player_theme")
     val PLAYER_STYLE = stringPreferencesKey("player_style")
+    val VIDEO_PLAYER_STYLE = stringPreferencesKey("video_player_style")
     val PLAYER_PILL_ENABLED = booleanPreferencesKey("player_pill_enabled")
     val PLAYER_ICON_COLOR = stringPreferencesKey("player_icon_color")
     val DOUBLE_TAP_SEEK_SECONDS = intPreferencesKey("double_tap_seek_seconds")

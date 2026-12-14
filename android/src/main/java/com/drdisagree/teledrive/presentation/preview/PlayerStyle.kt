@@ -12,7 +12,18 @@ object PlayerStyle {
     const val CLASSIC = "CLASSIC"
     const val M3_EXPRESSIVE = "M3_EXPRESSIVE"
     const val IMMERSIVE = "IMMERSIVE"
+    /** vc235: the Arc audio-player UI (Settings → Playback → Audio player theme). */
+    const val ARC = "ARC"
 
     fun isAlternate(style: String): Boolean =
-        style == CLASSIC || style == M3_EXPRESSIVE || style == IMMERSIVE
+        style == CLASSIC || style == M3_EXPRESSIVE || style == IMMERSIVE || style == ARC
+
+    // vc235: the selectable video-player UIs (Settings → Playback → Video
+    // player theme), persisted separately as videoPlayerStyle. The stock
+    // Pranto Drive player is the empty string — an unset preference is the
+    // stock player, which stays the default and byte-untouched.
+    const val VIDEO_STOCK = ""
+    const val VIDEO_ARC = "ARC"
+
+    fun isArcVideo(style: String): Boolean = style == VIDEO_ARC
 }
