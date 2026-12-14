@@ -1495,7 +1495,8 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
         "" to stringResource(Res.string.settings_player_style_stock),
         "CLASSIC" to stringResource(Res.string.settings_player_style_classic),
         "M3_EXPRESSIVE" to stringResource(Res.string.settings_player_style_expressive),
-        "IMMERSIVE" to stringResource(Res.string.settings_player_style_immersive)
+        "IMMERSIVE" to stringResource(Res.string.settings_player_style_immersive),
+        "ARC" to stringResource(Res.string.settings_player_style_arc)
     )
     if (showPlayerStyleDialog) {
         ChoiceDialog(
@@ -1507,6 +1508,26 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                 viewModel.update { it.copy(playerStyle = style) }
             },
             onDismiss = { showPlayerStyleDialog = false }
+        )
+    }
+    var showVideoPlayerStyleDialog by remember { mutableStateOf(false) }
+    // vc235: the video-player UI choice — the stock player plus the Arc
+    // player, same picker pattern as the audio style above. The stock
+    // value is "" so an unset preference is the stock player.
+    val videoPlayerStyleOptions = listOf(
+        "" to stringResource(Res.string.settings_video_player_style_stock),
+        "ARC" to stringResource(Res.string.settings_video_player_style_arc)
+    )
+    if (showVideoPlayerStyleDialog) {
+        ChoiceDialog(
+            title = stringResource(Res.string.settings_video_player_style),
+            options = videoPlayerStyleOptions,
+            selected = prefs.videoPlayerStyle,
+            onSelect = { style ->
+                showVideoPlayerStyleDialog = false
+                viewModel.update { it.copy(videoPlayerStyle = style) }
+            },
+            onDismiss = { showVideoPlayerStyleDialog = false }
         )
     }
     var showPlayerThemeDialog by remember { mutableStateOf(false) }
@@ -1557,9 +1578,20 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                     "CLASSIC" -> stringResource(Res.string.settings_player_style_classic)
                     "M3_EXPRESSIVE" -> stringResource(Res.string.settings_player_style_expressive)
                     "IMMERSIVE" -> stringResource(Res.string.settings_player_style_immersive)
+                    "ARC" -> stringResource(Res.string.settings_player_style_arc)
                     else -> stringResource(Res.string.settings_player_style_stock)
                 },
                 onClick = { showPlayerStyleDialog = true }
+            )
+        }
+        add(visible = isAndroid) {
+            SettingsClickRow(
+                title = stringResource(Res.string.settings_video_player_style),
+                subtitle = when (prefs.videoPlayerStyle) {
+                    "ARC" -> stringResource(Res.string.settings_video_player_style_arc)
+                    else -> stringResource(Res.string.settings_video_player_style_stock)
+                },
+                onClick = { showVideoPlayerStyleDialog = true }
             )
         }
         add(visible = isAndroid) {
