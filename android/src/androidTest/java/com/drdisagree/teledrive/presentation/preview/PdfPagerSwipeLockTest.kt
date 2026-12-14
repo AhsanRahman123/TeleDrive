@@ -49,7 +49,7 @@ import org.junit.Test
  *     `userScrollEnabled`; that is the vc188 HTML design premise).
  *
  * The control test at the bottom runs the identical harness with a
- * settled plain-text page: the same swipe DOES advance, proving the
+ * settled image page: the same swipe DOES advance, proving the
  * swipe in the locked test is a genuine pager swipe and the lock —
  * not a dead harness — is what held the PDF page in place.
  */
@@ -153,11 +153,13 @@ class PdfPagerSwipeLockTest {
 
     @Test(timeout = 120_000)
     fun nonPdfPage_swipeStillAdvances_control() {
-        // Control: identical harness, settled plain-text page (swipe
-        // stays enabled for text — vc228 changes PDF only). The same
-        // swipe must advance, proving the locked test's swipe was real.
+        // Control: identical harness, settled image page (swipe stays
+        // enabled for images; plain text locked too in vc237 for doc
+        // zoom pan/selection, so it can no longer be the control).
+        // The same swipe must advance, proving the locked test's
+        // swipe was real.
         val currentPage = setUpPager(
-            PreviewContent.PlainText(text = "hello", truncated = false)
+            PreviewContent.Image(model = "cover.jpg")
         )
         assertEquals(0, currentPage())
         composeRule.onNodeWithTag(PAGER_TAG).performTouchInput { swipeLeft() }

@@ -250,10 +250,18 @@ class DocZoomTest {
             Offset(0f, 0f),
             docClampOffset(Offset(0f, -400f), 1f, short, viewport)
         )
-        // Zoomed in, the same short document pans like any other.
+        // Zoomed in 3x the scaled height (1800) is still under the
+        // viewport (2000), so it stays top-aligned vertically while
+        // panning horizontally like any other document.
+        assertEquals(
+            Offset(-500f, 0f),
+            docClampOffset(Offset(-500f, -200f), 3f, short, viewport)
+        )
+        // At 4x the scaled height (2400) passes the viewport and the
+        // same document pans vertically too.
         assertEquals(
             Offset(-500f, -200f),
-            docClampOffset(Offset(-500f, -200f), 3f, short, viewport)
+            docClampOffset(Offset(-500f, -200f), 4f, short, viewport)
         )
     }
 
