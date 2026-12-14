@@ -16,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -126,6 +128,32 @@ class DocZoomSelectionTest {
         composeRule.onNodeWithText(nodeText, substring = true)
             .fetchSemanticsNode().boundsInWindow
 
+    /**
+     * Dark-ink pixel count of the rendered root. Semantics bounds are
+     * layout-space and do not include the placeWithLayer zoom
+     * transform, so the visual scale is proven on pixels: zoomed text
+     * paints strictly more ink into the same viewport.
+     */
+    private fun inkPixels(): Int {
+        val bitmap = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        var ink = 0
+        val step = 2
+        var y = 0
+        while (y < bitmap.height) {
+            var x = 0
+            while (x < bitmap.width) {
+                val px = bitmap.getPixel(x, y)
+                val lum = (android.graphics.Color.red(px) +
+                    android.graphics.Color.green(px) +
+                    android.graphics.Color.blue(px)) / 3
+                if (lum < 110) ink++
+                x += step
+            }
+            y += step
+        }
+        return ink
+    }
+
     private fun pinch(spanFrom: Float, spanTo: Float, centre: Offset) {
         rootNode().performTouchInput {
             down(0, centre - Offset(spanFrom / 2f, 0f))
@@ -226,6 +254,7 @@ class DocZoomSelectionTest {
         setDoc(markdown = false)
         val fit = nodeBounds("alpha bravo")
         val fitShape = fit.height / fit.width
+        val fitInk = inkPixels()
         val root = rootNode().fetchSemanticsNode().boundsInRoot
         val centre = Offset(root.width / 2f, root.height / 3f)
 
@@ -238,22 +267,23 @@ class DocZoomSelectionTest {
             zoomedScale > 1.6f
         )
         val zoomed = nodeBounds("alpha bravo")
-        val widthRatio = zoomed.width / fit.width
-        val heightRatio = zoomed.height / fit.height
+        val zoomedInk = inkPixels()
         println(
-            "DocZoomSelection[txt] widthRatio=$widthRatio heightRatio=$heightRatio " +
+            "DocZoomSelection[txt] ink fit=$fitInk zoomed=$zoomedInk " +
                 "shape fit=$fitShape zoomed=${zoomed.height / zoomed.width}"
         )
+        // Visual scale on rendered pixels (semantics bounds are
+        // layout-space and ignore the layer transform).
         assertTrue(
-            "text must scale with the pinch (width ratio $widthRatio)",
-            widthRatio > 1.6f
+            "text must visibly scale with the pinch (ink $fitInk -> $zoomedInk)",
+            zoomedInk > fitInk * 1.25f
         )
-        // NO REFLOW: height grows by the same factor as width, so the
-        // line-break shape is unchanged. Font-size zoom re-wraps and
-        // breaks this equality.
+        // NO REFLOW: the text node's layout shape (height/width, its
+        // line-break form) is identical zoomed as at fit. Font-size
+        // zoom re-wraps and breaks this equality.
         assertTrue(
-            "no reflow: height ratio $heightRatio must match width ratio $widthRatio",
-            abs(heightRatio - widthRatio) / widthRatio < 0.05f
+            "no reflow: shape ${zoomed.height / zoomed.width} must match fit $fitShape",
+            abs(zoomed.height / zoomed.width - fitShape) / fitShape < 0.05f
         )
 
         // Pinch back out to fit (two-way door).
@@ -298,7 +328,7 @@ class DocZoomSelectionTest {
     @Test
     fun md_zoomPillSelectCopy_zoomOutReturns() {
         setDoc(markdown = true)
-        val fit = nodeBounds("Study notes")
+        val fitInk = inkPixels()
         // Zoom pill in, three steps (1.25^3 ~ 1.95x total).
         repeat(3) {
             composeRule.onNodeWithContentDescription("Zoom in").performClick()
@@ -308,10 +338,10 @@ class DocZoomSelectionTest {
             "pill must zoom (total ${zoomState!!.totalScale}, want >1.7)",
             zoomState!!.totalScale > 1.7f
         )
-        val zoomed = nodeBounds("Study notes")
+        val zoomedInk = inkPixels()
         assertTrue(
-            "MD heading must scale with zoom (${zoomed.width} vs fit ${fit.width})",
-            zoomed.width > fit.width * 1.5f
+            "MD must visibly scale with zoom (ink $fitInk -> $zoomedInk)",
+            zoomedInk > fitInk * 1.25f
         )
         screenshot("doc-md-zoomed.png")
 
