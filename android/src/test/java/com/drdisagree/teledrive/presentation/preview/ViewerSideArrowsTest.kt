@@ -236,6 +236,53 @@ class ViewerSideArrowsTest {
         }
     }
 
+    // ---- vc237: the Arc audio player owns its pages' chrome ----
+
+    @Test
+    fun `arc audio owns chrome only on arc-style audio pages`() {
+        val audioLocal = PreviewContent.LocalMedia(path = "/tmp/a.mp3", isAudio = true)
+        val audioStreamed = PreviewContent.StreamedMedia(remoteFileId = "1", isAudio = true)
+        val videoLocal = PreviewContent.LocalMedia(path = "/tmp/a.mp4", isAudio = false)
+        val videoStreamed = PreviewContent.StreamedMedia(remoteFileId = "2", isAudio = false)
+
+        assertTrue(arcAudioOwnsChrome(audioLocal, PlayerStyle.ARC))
+        assertTrue(arcAudioOwnsChrome(audioStreamed, PlayerStyle.ARC))
+        // Video pages are never Arc audio, whatever the audio theme.
+        assertFalse(arcAudioOwnsChrome(videoLocal, PlayerStyle.ARC))
+        assertFalse(arcAudioOwnsChrome(videoStreamed, PlayerStyle.ARC))
+        assertFalse(arcAudioOwnsChrome(PreviewContent.Loading, PlayerStyle.ARC))
+        assertFalse(arcAudioOwnsChrome(PreviewContent.Image(model = "cover.jpg"), PlayerStyle.ARC))
+        assertFalse(arcAudioOwnsChrome(PreviewContent.Pdf(path = "/tmp/a.pdf"), PlayerStyle.ARC))
+        assertFalse(arcAudioOwnsChrome(null, PlayerStyle.ARC))
+        // Stock and the Limusic styles keep the edge arrows exactly.
+        for (style in listOf(
+            PlayerStyle.STOCK,
+            PlayerStyle.CLASSIC,
+            PlayerStyle.M3_EXPRESSIVE,
+            PlayerStyle.IMMERSIVE,
+            "arc"
+        )) {
+            assertFalse(arcAudioOwnsChrome(audioLocal, style))
+            assertFalse(arcAudioOwnsChrome(audioStreamed, style))
+        }
+    }
+
+    @Test
+    fun `archive arc audio only for audio entries under the arc theme`() {
+        val audio = ArchiveEntryPreview.Audio("a.mp3", "/tmp/a.mp3", 1)
+        assertTrue(archiveEntryUsesArcAudio(audio, PlayerStyle.ARC))
+        assertFalse(archiveEntryUsesArcAudio(audio, PlayerStyle.STOCK))
+        assertFalse(archiveEntryUsesArcAudio(audio, PlayerStyle.CLASSIC))
+        for (preview in listOf(
+            ArchiveEntryPreview.Image("a.jpg", "/tmp/a.jpg", 0),
+            ArchiveEntryPreview.Video("a.mp4", "/tmp/a.mp4", 2),
+            ArchiveEntryPreview.Text("a.txt", "hello", 4),
+            ArchiveEntryPreview.Pdf("a.pdf", "/tmp/a.pdf", 5)
+        )) {
+            assertFalse(archiveEntryUsesArcAudio(preview, PlayerStyle.ARC))
+        }
+    }
+
     // ---- vc209 ITEM 3: ONE pair on archive entry pages ----
 
     @Test

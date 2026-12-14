@@ -5,12 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,7 +21,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
@@ -30,7 +35,6 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Forward10
-import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
@@ -48,7 +52,9 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
@@ -65,26 +71,128 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.drdisagree.teledrive.domain.model.argbContrastRatio
+import kotlin.math.max
+
+/**
+ * vc237: Arc's seek geometry (blueprint §1/§2) — a 20 dp round thumb on
+ * a 4 dp track. The stock Material3 slider's expressive default (a tall
+ * vertical-bar thumb on a thick track with a stop dot) is what Pranto's
+ * vc236 screenshots showed; the Arc audio seek never uses it.
+ */
+internal const val ARC_AUDIO_SEEK_THUMB_DP = 20f
+internal const val ARC_AUDIO_SEEK_TRACK_DP = 4f
+
+/** vc237: landscape is simply wider than tall (Arc's two-column form). */
+internal fun arcAudioIsLandscape(widthDp: Float, heightDp: Float): Boolean =
+    widthDp > heightDp
+
+/**
+ * vc237: the landscape cover size for its left-hand half. Arc's
+ * landscape reference (1612x720 px at 2x) puts a ~239 dp square cover
+ * centred in the left half with breathing room above and below, never
+ * stretched to the full height and never dropped: the size is the
+ * smaller of the half's width (less 16 dp margins) and its height
+ * (less 24 dp of vertical breathing room), floored at zero so a
+ * degenerate split-screen pane cannot produce a negative size.
+ */
+internal fun arcAudioLandscapeCoverDp(availableWidthDp: Float, availableHeightDp: Float): Float =
+    minOf(availableWidthDp - 32f, availableHeightDp - 24f).coerceAtLeast(0f)
+
+/**
+ * vc237: the Arc audio stage colour, opaque and guaranteed against the
+ * chrome ink. The vc235 form composited a translucent artwork tint
+ * over the token stage, so a dark player on a light app theme (or the
+ * reverse) washed the white/black chrome out over a mid-tone stage —
+ * Pranto's dark-theme screenshots sit on a taupe stage where white
+ * secondary text is weak. Here the tint is composited over black
+ * (light ink) or white (dark ink) instead, with the dark form's
+ * channels capped so the stage stays dark whatever the artwork: white
+ * ink always reads at well over 4.5:1, black ink likewise on the pale
+ * light form. The glass pill keeps its translucent token surface over
+ * this stage, so glass still reads as glass.
+ */
+internal fun arcAudioBackground(content: Color, accent: Color, accentDark: Color): Color =
+    if (content.luminance() > 0.5f) {
+        // Dark stage: accentDark at 55% over black, channels capped at
+        // 0.25 so even a white artwork cannot lift the stage into the
+        // mid-tones (the real accentDark is accent x 0.45, so the cap
+        // only bites for out-of-contract inputs).
+        val maxChannel = max(accentDark.red, max(accentDark.green, accentDark.blue))
+        val scale = if (maxChannel > 0f) minOf(0.55f, 0.25f / maxChannel) else 0.55f
+        Color(
+            red = accentDark.red * scale,
+            green = accentDark.green * scale,
+            blue = accentDark.blue * scale,
+            alpha = 1f
+        )
+    } else {
+        // Light stage: accent at 18% over white — every channel stays
+        // at or above 0.82, so black ink always reads.
+        Color(
+            red = 0.82f + accent.red * 0.18f,
+            green = 0.82f + accent.green * 0.18f,
+            blue = 0.82f + accent.blue * 0.18f,
+            alpha = 1f
+        )
+    }
+
+/**
+ * vc237: Arc's active-state blue, blended toward white on a dark stage
+ * or black on a light one until it reads at 4.5:1 on the actual stage.
+ * Raw [ArcAccent] is only ~3:1 on both stage extremes, which is weak
+ * for the 12 sp Timer/Speed labels it colours; the hue survives the
+ * blend, the wash-out does not.
+ */
+internal fun arcAudioReadableAccent(background: Color): Color {
+    val backgroundArgb = background.toArgb().toLong() and 0xFFFFFFFFL
+    fun contrast(color: Color): Double =
+        argbContrastRatio(color.toArgb().toLong() and 0xFFFFFFFFL, backgroundArgb)
+    if (contrast(ArcAccent) >= 4.5) return ArcAccent
+    val target = if (background.luminance() > 0.5f) Color.Black else Color.White
+    for (step in 1..20) {
+        val candidate = lerp(ArcAccent, target, step / 20f)
+        if (contrast(candidate) >= 4.5) return candidate
+    }
+    return target
+}
 
 /**
  * vc235 Arc audio now-playing layout (blueprint §2), a pure view over the
  * same [AltPlayerState]/[AltPlayerActions] snapshot the other alternate
- * styles consume. Artwork-tinted background over the token stage colour,
- * square cover (swipe = previous/next track), Add/Timer/Equalizer/Speed
- * action row, ±10 s seek row, and the five-cell 50 dp pill transport.
- * Surfaces and content come from [PlayerTokens] so Dark/Light/glass keep
- * working; [ArcAccent] is the active-state colour. Controls never
- * auto-hide (the alternate styles' standing rule).
+ * styles consume. Artwork-tinted background, square cover (swipe =
+ * previous/next track), Add/Timer/Equalizer/Speed action row, ±10 s seek
+ * row, and the five-cell 50 dp pill transport. Surfaces and content come
+ * from [PlayerTokens] so Dark/Light/glass keep working; the stage colour
+ * itself is [arcAudioBackground] so the chrome ink is guaranteed in
+ * every theme pairing. Controls never auto-hide (the alternate styles'
+ * standing rule).
+ *
+ * vc237: landscape is Arc's two-column form — cover centred in the left
+ * half, title/artist/action row/seek/pill in the right column — instead
+ * of the portrait column squeezed until the cover collapsed to zero
+ * height and the controls stretched full-width (Pranto's vc236
+ * landscape screenshots). Arc carries no edge side arrows on this
+ * screen; the host suppresses the viewer's file-stepper arrows here
+ * (arcAudioOwnsChrome), leaving cover swipe and the pill prev/next.
  */
 @Composable
 internal fun ArcAudioPlayerLayout(
@@ -95,14 +203,18 @@ internal fun ArcAudioPlayerLayout(
     val tokens = actions.tokens
     val content = tokens.content
     val secondary = tokens.secondary
-    // Light content means a dark stage (and vice versa): tint the stage
-    // with the artwork colour in the direction the theme can read.
-    val darkStage = content.luminance() > 0.5f
-    val tint = if (darkStage) {
-        state.accentDark.copy(alpha = 0.55f)
-    } else {
-        state.accent.copy(alpha = 0.18f)
-    }
+    val background = arcAudioBackground(content, state.accent, state.accentDark)
+    val activeTint = arcAudioReadableAccent(background)
+    // vc237: ink for the sheet content this layout owns directly (the
+    // overflow header row and the lyrics body). The shared scaffold
+    // container is form-normalised (light form = light sheet, dark
+    // form = dark sheet), so its ink pairs by form, not by the player
+    // chrome ink: the light-plain form's content is the app scheme's
+    // onSurface, which is near-white over a dark app scheme and washed
+    // out on the light sheet. Black on the light form, white on the
+    // dark form, always reads on the normalised container.
+    val sheetContent = if (tokens.lightForm) Color.Black else Color.White
+    val sheetSecondary = sheetContent.copy(alpha = 0.7f)
 
     var showQueueSheet by remember { mutableStateOf(false) }
     var showTimerSheet by remember { mutableStateOf(false) }
@@ -118,358 +230,170 @@ internal fun ArcAudioPlayerLayout(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(tokens.stageBackground)
+            .background(background)
             .testTag("arc-audio-root")
     ) {
-        Box(Modifier.fillMaxSize().background(tint))
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.systemBars)
-        ) {
-            // Top row: collapse, queue, (spacer), favourite, overflow.
-            Row(
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val landscape = arcAudioIsLandscape(maxWidth.value, maxHeight.value)
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 4.dp, end = 4.dp, top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.systemBars)
             ) {
-                IconButton(onClick = { actions.onBack() }) {
-                    Icon(Icons.Filled.ExpandMore, "Collapse", tint = content)
-                }
-                IconButton(
-                    onClick = { showQueueSheet = true },
-                    modifier = Modifier.testTag("arc-audio-queue-btn")
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.QueueMusic, "Playing queue",
-                        tint = content
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                if (actions.onToggleFavourite != null) {
-                    IconButton(onClick = { actions.onToggleFavourite?.invoke() }) {
-                        Icon(
-                            if (state.isFavourite == true) {
-                                Icons.Filled.Favorite
-                            } else {
-                                Icons.Filled.FavoriteBorder
-                            },
-                            contentDescription = "Favourite",
-                            tint = if (state.isFavourite == true) ArcAccent else content
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = { showOverflowSheet = true },
-                    modifier = Modifier.testTag("arc-audio-overflow")
-                ) {
-                    Icon(Icons.Filled.MoreVert, "More", tint = content)
-                }
-            }
-
-            // Cover: square, ~16 dp side margins, shrinks with the space
-            // left over on short screens. Swipe left/right changes track.
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                contentAlignment = Alignment.BottomCenter
-            ) {
-                val coverSize = minOf(maxWidth, maxHeight)
-                Box(
-                    modifier = Modifier
-                        .size(coverSize)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(tokens.surface)
-                        .pointerInput(state.hasPrevious, state.hasNext) {
-                            var dragTotal = 0f
-                            val threshold = 64.dp.toPx()
-                            detectHorizontalDragGestures(
-                                onDragStart = { dragTotal = 0f },
-                                onDragEnd = {
-                                    when {
-                                        dragTotal <= -threshold && state.hasNext ->
-                                            actions.onNext()
-                                        dragTotal >= threshold && state.hasPrevious ->
-                                            actions.onPrevious()
-                                    }
-                                    dragTotal = 0f
-                                },
-                                onDragCancel = { dragTotal = 0f }
-                            ) { change, dragAmount ->
-                                change.consume()
-                                dragTotal += dragAmount
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (state.artwork != null) {
-                        Image(
-                            bitmap = state.artwork,
-                            contentDescription = state.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            Icons.Filled.MusicNote, null,
-                            tint = secondary,
-                            modifier = Modifier.size(96.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-            Text(
-                text = state.title,
-                fontSize = 22.sp,
-                color = content,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .basicMarquee()
-            )
-            Text(
-                text = state.artist.ifBlank { state.album }.ifBlank { " " },
-                fontSize = 14.sp,
-                color = secondary,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 2.dp)
-            )
-
-            Spacer(Modifier.height(12.dp))
-            // Action row: Add / Timer / Equalizer / Speed, four equal cells.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ArcActionCell(
-                    icon = Icons.Filled.PlaylistAdd,
-                    label = "Add",
-                    tint = content,
-                    modifier = Modifier.weight(1f)
-                ) { showAddSheet = true }
-                ArcActionCell(
-                    icon = Icons.Filled.Timer,
-                    label = when {
-                        sleepRemaining != null -> sleepRemaining
-                        state.endOfSongTimer -> "End"
-                        else -> "Timer"
-                    },
-                    tint = if (timerArmed) ArcAccent else content,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("arc-audio-timer")
-                ) { showTimerSheet = true }
-                ArcActionCell(
-                    icon = Icons.Filled.GraphicEq,
-                    label = "Equalizer",
-                    tint = content,
-                    modifier = Modifier.weight(1f)
-                ) { showEqualizerSheet = true }
-                ArcActionCell(
-                    icon = Icons.Filled.Speed,
-                    label = if (state.speed != 1f) speedLabel(state.speed) else "Speed",
-                    tint = if (state.speed != 1f) ArcAccent else content,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("arc-audio-speed")
-                ) { showSpeedSheet = true }
-            }
-
-            Spacer(Modifier.height(8.dp))
-            // Seek row: −10 s, slider (scrub commits on release, as the
-            // other styles' seek bars do), +10 s; times under the bar ends.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = { actions.onSeekBy(-10_000L) }) {
-                    Icon(Icons.Filled.Replay10, "Back 10 seconds", tint = content)
-                }
-                val duration = state.durationMs
-                val shownMs = scrubMs ?: state.positionMs
-                Slider(
-                    value = if (duration > 0L) {
-                        (shownMs.toFloat() / duration).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    },
-                    onValueChange = { fraction ->
-                        if (duration > 0L) scrubMs = (fraction * duration).toLong()
-                    },
-                    onValueChangeFinished = {
-                        scrubMs?.let { actions.onSeekTo(it) }
-                        scrubMs = null
-                    },
-                    valueRange = 0f..1f,
-                    enabled = duration > 0L,
-                    colors = SliderDefaults.colors(
-                        thumbColor = content,
-                        activeTrackColor = content,
-                        inactiveTrackColor = secondary.copy(alpha = 0.5f),
-                        disabledThumbColor = secondary,
-                        disabledActiveTrackColor = secondary,
-                        disabledInactiveTrackColor = secondary.copy(alpha = 0.4f)
-                    ),
-                    modifier = Modifier.weight(1f)
+                // Top row: collapse, queue, (spacer), favourite, overflow.
+                ArcAudioTopRow(
+                    state = state,
+                    actions = actions,
+                    content = content,
+                    activeTint = activeTint,
+                    onQueue = { showQueueSheet = true },
+                    onOverflow = { showOverflowSheet = true }
                 )
-                IconButton(onClick = { actions.onSeekBy(10_000L) }) {
-                    Icon(Icons.Filled.Forward10, "Forward 10 seconds", tint = content)
-                }
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    // Aligned to the seek bar's ends: side margin + the
-                    // 48 dp seek-step buttons flanking the bar.
-                    .padding(horizontal = 64.dp)
-            ) {
-                Text(
-                    text = formatArcTime(scrubMs ?: state.positionMs),
-                    fontSize = 14.sp,
-                    color = secondary
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    text = if (state.durationMs > 0L) {
-                        formatArcTime(state.durationMs)
-                    } else {
-                        "--:--"
-                    },
-                    fontSize = 14.sp,
-                    color = secondary
-                )
-            }
 
-            Spacer(Modifier.height(12.dp))
-            // Pill transport: Shuffle | Previous | Play/Pause | Next |
-            // Repeat, five equal cells, 2 dp gaps after Shuffle and before
-            // Repeat, 16 dp outer corners.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 16.dp)
-                    .height(50.dp)
-                    .testTag("arc-audio-pill"),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ArcPillCell(
-                    shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
-                    fill = tokens.surface,
-                    enabled = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = { actions.onToggleShuffle() }
-                ) {
-                    Icon(
-                        Icons.Filled.Shuffle, "Shuffle",
-                        tint = if (state.shuffle) ArcAccent else content,
-                        modifier = Modifier.size(24.dp)
-                    )
-                }
-                Spacer(Modifier.width(2.dp))
-                ArcPillCell(
-                    shape = RoundedCornerShape(0.dp),
-                    fill = tokens.surface,
-                    enabled = state.hasPrevious,
-                    modifier = Modifier.weight(1f),
-                    onClick = { actions.onPrevious() }
-                ) {
-                    Icon(
-                        Icons.Filled.SkipPrevious, "Previous",
-                        tint = content,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-                ArcPillCell(
-                    shape = RoundedCornerShape(0.dp),
-                    fill = tokens.surface,
-                    enabled = true,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("arc-audio-play"),
-                    onClick = { actions.onPlayPause() }
-                ) {
-                    when {
-                        state.buffering -> CircularProgressIndicator(
-                            color = content,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        state.ended -> Icon(
-                            Icons.Filled.Replay, "Replay",
-                            tint = content,
-                            modifier = Modifier.size(30.dp)
-                        )
-                        state.isPlaying -> Icon(
-                            Icons.Filled.Pause, "Pause",
-                            tint = content,
-                            modifier = Modifier.size(32.dp)
-                        )
-                        else -> Icon(
-                            Icons.Filled.PlayArrow, "Play",
-                            tint = content,
-                            modifier = Modifier.size(32.dp)
-                        )
-                    }
-                }
-                ArcPillCell(
-                    shape = RoundedCornerShape(0.dp),
-                    fill = tokens.surface,
-                    enabled = state.hasNext,
-                    modifier = Modifier.weight(1f),
-                    onClick = { actions.onNext() }
-                ) {
-                    Icon(
-                        Icons.Filled.SkipNext, "Next",
-                        tint = content,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-                Spacer(Modifier.width(2.dp))
-                ArcPillCell(
-                    shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp),
-                    fill = tokens.surface,
-                    enabled = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        // Same off → repeat-all → repeat-one → off cycle as
-                        // the Classic style's repeat square.
-                        when {
-                            state.repeatOne -> actions.onToggleRepeatOne()
-                            state.repeatAll -> {
-                                actions.onToggleRepeatAll()
-                                actions.onToggleRepeatOne()
-                            }
-                            else -> actions.onToggleRepeatAll()
+                if (landscape) {
+                    // Arc landscape: cover centred in the left half,
+                    // the whole control stack in the right column at
+                    // portrait content width (~332 dp on Pranto's
+                    // phone, matching Arc's 399-726 dp column).
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(bottom = 16.dp)
+                            .testTag("arc-audio-landscape")
+                    ) {
+                        BoxWithConstraints(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val coverSize = arcAudioLandscapeCoverDp(
+                                maxWidth.value, maxHeight.value
+                            ).dp
+                            ArcAudioCover(
+                                state = state,
+                                actions = actions,
+                                tokens = tokens,
+                                secondary = secondary,
+                                size = coverSize
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .padding(horizontal = 16.dp)
+                                // A short split-screen pane scrolls the
+                                // stack instead of squashing the pill;
+                                // at full landscape height nothing
+                                // scrolls and the stack centres.
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            ArcAudioTitleArtist(
+                                state = state,
+                                content = content,
+                                secondary = secondary,
+                                background = background,
+                                horizontalPadding = 0.dp
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            ArcAudioActionRow(
+                                state = state,
+                                content = content,
+                                activeTint = activeTint,
+                                sleepRemaining = sleepRemaining,
+                                timerArmed = timerArmed,
+                                onAdd = { showAddSheet = true },
+                                onTimer = { showTimerSheet = true },
+                                onEqualizer = { showEqualizerSheet = true },
+                                onSpeed = { showSpeedSheet = true }
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            ArcAudioSeek(
+                                state = state,
+                                actions = actions,
+                                content = content,
+                                secondary = secondary,
+                                scrubMs = scrubMs,
+                                onScrubChange = { scrubMs = it }
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            ArcAudioPill(
+                                state = state,
+                                actions = actions,
+                                tokens = tokens,
+                                content = content,
+                                activeTint = activeTint
+                            )
                         }
                     }
-                ) {
-                    Icon(
-                        if (state.repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                        "Repeat",
-                        tint = if (state.repeatAll || state.repeatOne) {
-                            ArcAccent
-                        } else {
-                            content
-                        },
-                        modifier = Modifier.size(24.dp)
+                } else {
+                    // Cover: square, ~16 dp side margins, shrinks with
+                    // the space left over on short screens. Swipe
+                    // left/right changes track.
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.BottomCenter
+                    ) {
+                        val coverSize = minOf(maxWidth, maxHeight)
+                        ArcAudioCover(
+                            state = state,
+                            actions = actions,
+                            tokens = tokens,
+                            secondary = secondary,
+                            size = coverSize
+                        )
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    ArcAudioTitleArtist(
+                        state = state,
+                        content = content,
+                        secondary = secondary,
+                        background = background,
+                        horizontalPadding = 16.dp
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+                    ArcAudioActionRow(
+                        state = state,
+                        content = content,
+                        activeTint = activeTint,
+                        sleepRemaining = sleepRemaining,
+                        timerArmed = timerArmed,
+                        onAdd = { showAddSheet = true },
+                        onTimer = { showTimerSheet = true },
+                        onEqualizer = { showEqualizerSheet = true },
+                        onSpeed = { showSpeedSheet = true },
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+                    ArcAudioSeek(
+                        state = state,
+                        actions = actions,
+                        content = content,
+                        secondary = secondary,
+                        scrubMs = scrubMs,
+                        onScrubChange = { scrubMs = it },
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+
+                    Spacer(Modifier.height(12.dp))
+                    ArcAudioPill(
+                        state = state,
+                        actions = actions,
+                        tokens = tokens,
+                        content = content,
+                        activeTint = activeTint,
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .padding(bottom = 16.dp)
                     )
                 }
             }
@@ -538,8 +462,8 @@ internal fun ArcAudioPlayerLayout(
                 AltLyricsBody(
                     state = state,
                     actions = actions,
-                    contentColor = content,
-                    secondaryColor = secondary,
+                    contentColor = sheetContent,
+                    secondaryColor = sheetSecondary,
                     modifier = Modifier.height(480.dp)
                 )
             }
@@ -556,7 +480,7 @@ internal fun ArcAudioPlayerLayout(
                     Text(
                         text = state.title,
                         fontSize = 18.sp,
-                        color = content,
+                        color = sheetContent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
@@ -566,7 +490,7 @@ internal fun ArcAudioPlayerLayout(
                             showOverflowSheet = false
                             actions.onShowInfo?.invoke()
                         }) {
-                            Icon(Icons.Filled.Info, "Properties", tint = content)
+                            Icon(Icons.Filled.Info, "Properties", tint = sheetContent)
                         }
                     }
                 }
@@ -620,7 +544,7 @@ internal fun ArcAudioPlayerLayout(
                 ) {
                     Icon(
                         Icons.AutoMirrored.Filled.VolumeDown, null,
-                        tint = content, modifier = Modifier.size(24.dp)
+                        tint = sheetContent, modifier = Modifier.size(24.dp)
                     )
                     Slider(
                         value = state.volume,
@@ -629,7 +553,7 @@ internal fun ArcAudioPlayerLayout(
                         colors = SliderDefaults.colors(
                             thumbColor = ArcAccent,
                             activeTrackColor = ArcAccent,
-                            inactiveTrackColor = secondary.copy(alpha = 0.4f)
+                            inactiveTrackColor = sheetSecondary.copy(alpha = 0.4f)
                         ),
                         modifier = Modifier
                             .weight(1f)
@@ -637,10 +561,508 @@ internal fun ArcAudioPlayerLayout(
                     )
                     Icon(
                         Icons.AutoMirrored.Filled.VolumeUp, null,
-                        tint = content, modifier = Modifier.size(24.dp)
+                        tint = sheetContent, modifier = Modifier.size(24.dp)
                     )
                 }
             }
+        }
+    }
+}
+
+/** Top row: collapse, queue, (spacer), favourite, overflow. */
+@Composable
+private fun ArcAudioTopRow(
+    state: AltPlayerState,
+    actions: AltPlayerActions,
+    content: Color,
+    activeTint: Color,
+    onQueue: () -> Unit,
+    onOverflow: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, end = 4.dp, top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = { actions.onBack() }) {
+            Icon(Icons.Filled.ExpandMore, "Collapse", tint = content)
+        }
+        IconButton(
+            onClick = onQueue,
+            modifier = Modifier.testTag("arc-audio-queue-btn")
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.QueueMusic, "Playing queue",
+                tint = content
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        if (actions.onToggleFavourite != null) {
+            IconButton(onClick = { actions.onToggleFavourite?.invoke() }) {
+                Icon(
+                    if (state.isFavourite == true) {
+                        Icons.Filled.Favorite
+                    } else {
+                        Icons.Filled.FavoriteBorder
+                    },
+                    contentDescription = "Favourite",
+                    tint = if (state.isFavourite == true) activeTint else content
+                )
+            }
+        }
+        IconButton(
+            onClick = onOverflow,
+            modifier = Modifier.testTag("arc-audio-overflow")
+        ) {
+            Icon(Icons.Filled.MoreVert, "More", tint = content)
+        }
+    }
+}
+
+/**
+ * The square cover (blueprint §2: 1:1, ~12 dp corners). Swipe left =
+ * next track, swipe right = previous — Arc's cover pager, and the
+ * reason this screen needs no edge side arrows.
+ */
+@Composable
+private fun ArcAudioCover(
+    state: AltPlayerState,
+    actions: AltPlayerActions,
+    tokens: PlayerTokens,
+    secondary: Color,
+    size: Dp
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(12.dp))
+            .background(tokens.surface)
+            .testTag("arc-audio-artwork")
+            .pointerInput(state.hasPrevious, state.hasNext) {
+                var dragTotal = 0f
+                val threshold = 64.dp.toPx()
+                detectHorizontalDragGestures(
+                    onDragStart = { dragTotal = 0f },
+                    onDragEnd = {
+                        when {
+                            dragTotal <= -threshold && state.hasNext ->
+                                actions.onNext()
+                            dragTotal >= threshold && state.hasPrevious ->
+                                actions.onPrevious()
+                        }
+                        dragTotal = 0f
+                    },
+                    onDragCancel = { dragTotal = 0f }
+                ) { change, dragAmount ->
+                    change.consume()
+                    dragTotal += dragAmount
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (state.artwork != null) {
+            Image(
+                bitmap = state.artwork,
+                contentDescription = state.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                Icons.Filled.MusicNote, null,
+                tint = secondary,
+                modifier = Modifier.size(
+                    (size.value * 0.4f).coerceAtMost(96f).dp
+                )
+            )
+        }
+    }
+}
+
+/**
+ * Title (22 sp, centred, marquee when long — blueprint §2) over artist
+ * (14 sp, centred, ellipsised). vc237: the marquee is clipped to the
+ * padded content bounds with a soft stage-coloured fade at both edges,
+ * so a long title scrolls inside the column instead of being cut hard
+ * at the screen edges (Pranto's vc236 screenshots); a short title stays
+ * centred because the box centres its wrap-content text.
+ */
+@Composable
+private fun ArcAudioTitleArtist(
+    state: AltPlayerState,
+    content: Color,
+    secondary: Color,
+    background: Color,
+    horizontalPadding: Dp
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding)
+            .clipToBounds()
+            // Edge fades: stage colour melting to transparent, so the
+            // scrolling title dissolves at the column edge instead of
+            // being sliced. Over a short centred title they cover only
+            // empty stage and are invisible. Drawn, not laid out, so
+            // they can never inflate the title box.
+            .drawWithContent {
+                drawContent()
+                val fadeWidth = 20.dp.toPx()
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        listOf(background, Color.Transparent),
+                        startX = 0f,
+                        endX = fadeWidth
+                    ),
+                    size = Size(fadeWidth, size.height)
+                )
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        listOf(Color.Transparent, background),
+                        startX = size.width - fadeWidth,
+                        endX = size.width
+                    ),
+                    topLeft = Offset(size.width - fadeWidth, 0f),
+                    size = Size(fadeWidth, size.height)
+                )
+            }
+            .testTag("arc-audio-title"),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = state.title,
+            fontSize = 22.sp,
+            color = content,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.basicMarquee()
+        )
+    }
+    Text(
+        text = state.artist.ifBlank { state.album }.ifBlank { " " },
+        fontSize = 14.sp,
+        color = secondary,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding, vertical = 2.dp)
+    )
+}
+
+/** Action row: Add / Timer / Equalizer / Speed, four equal cells. */
+@Composable
+private fun ArcAudioActionRow(
+    state: AltPlayerState,
+    content: Color,
+    activeTint: Color,
+    sleepRemaining: String?,
+    timerArmed: Boolean,
+    onAdd: () -> Unit,
+    onTimer: () -> Unit,
+    onEqualizer: () -> Unit,
+    onSpeed: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ArcActionCell(
+            icon = Icons.Filled.PlaylistAdd,
+            label = "Add",
+            tint = content,
+            modifier = Modifier.weight(1f)
+        ) { onAdd() }
+        ArcActionCell(
+            icon = Icons.Filled.Timer,
+            label = when {
+                sleepRemaining != null -> sleepRemaining
+                state.endOfSongTimer -> "End"
+                else -> "Timer"
+            },
+            tint = if (timerArmed) activeTint else content,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("arc-audio-timer")
+        ) { onTimer() }
+        ArcActionCell(
+            // Arc's Equalizer glyph is sliders (blueprint §2), not
+            // equalizer bars.
+            icon = Icons.Filled.Tune,
+            label = "Equalizer",
+            tint = content,
+            modifier = Modifier.weight(1f)
+        ) { onEqualizer() }
+        ArcActionCell(
+            icon = Icons.Filled.Speed,
+            label = if (state.speed != 1f) speedLabel(state.speed) else "Speed",
+            tint = if (state.speed != 1f) activeTint else content,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("arc-audio-speed")
+        ) { onSpeed() }
+    }
+}
+
+/**
+ * Seek row: −10 s, Arc's seek bar (20 dp round thumb, 4 dp track, no
+ * stop dot — blueprint §1/§2), +10 s; elapsed/total times below the bar
+ * ends. Scrub commits on release, as the other styles' seek bars do.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ArcAudioSeek(
+    state: AltPlayerState,
+    actions: AltPlayerActions,
+    content: Color,
+    secondary: Color,
+    scrubMs: Long?,
+    onScrubChange: (Long?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = { actions.onSeekBy(-10_000L) }) {
+                Icon(Icons.Filled.Replay10, "Back 10 seconds", tint = content)
+            }
+            val duration = state.durationMs
+            val shownMs = scrubMs ?: state.positionMs
+            val enabled = duration > 0L
+            Slider(
+                value = if (enabled) {
+                    (shownMs.toFloat() / duration).coerceIn(0f, 1f)
+                } else {
+                    0f
+                },
+                onValueChange = { fraction ->
+                    if (enabled) onScrubChange((fraction * duration).toLong())
+                },
+                onValueChangeFinished = {
+                    scrubMs?.let { actions.onSeekTo(it) }
+                    onScrubChange(null)
+                },
+                valueRange = 0f..1f,
+                enabled = enabled,
+                colors = SliderDefaults.colors(
+                    thumbColor = content,
+                    activeTrackColor = content,
+                    inactiveTrackColor = secondary.copy(alpha = 0.5f),
+                    disabledThumbColor = secondary,
+                    disabledActiveTrackColor = secondary,
+                    disabledInactiveTrackColor = secondary.copy(alpha = 0.4f)
+                ),
+                thumb = {
+                    Box(
+                        modifier = Modifier
+                            .size(ARC_AUDIO_SEEK_THUMB_DP.dp)
+                            .clip(CircleShape)
+                            .background(if (enabled) content else secondary)
+                            .testTag("arc-audio-seek-thumb")
+                    )
+                },
+                track = { sliderState ->
+                    val fraction = (
+                        (sliderState.value - sliderState.valueRange.start) /
+                            (sliderState.valueRange.endInclusive -
+                                sliderState.valueRange.start)
+                        ).coerceIn(0f, 1f)
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(ARC_AUDIO_SEEK_TRACK_DP.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(
+                                    if (enabled) {
+                                        secondary.copy(alpha = 0.5f)
+                                    } else {
+                                        secondary.copy(alpha = 0.4f)
+                                    }
+                                )
+                        )
+                        // The played portion runs to the thumb centre:
+                        // the thumb travels inset by half its width at
+                        // each end, so the fill does the same.
+                        val thumbDp = ARC_AUDIO_SEEK_THUMB_DP.dp
+                        val playedWidth = thumbDp / 2 +
+                            (maxWidth - thumbDp) * fraction
+                        Box(
+                            modifier = Modifier
+                                .width(playedWidth)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(if (enabled) content else secondary)
+                        )
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("arc-audio-seek")
+            )
+            IconButton(onClick = { actions.onSeekBy(10_000L) }) {
+                Icon(Icons.Filled.Forward10, "Forward 10 seconds", tint = content)
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                // Aligned to the seek bar's ends: the 48 dp seek-step
+                // buttons flank the bar inside this column.
+                .padding(horizontal = 48.dp)
+        ) {
+            Text(
+                text = formatArcTime(scrubMs ?: state.positionMs),
+                fontSize = 14.sp,
+                color = secondary
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = if (state.durationMs > 0L) {
+                    formatArcTime(state.durationMs)
+                } else {
+                    "--:--"
+                },
+                fontSize = 14.sp,
+                color = secondary
+            )
+        }
+    }
+}
+
+/**
+ * Pill transport: Shuffle | Previous | Play/Pause | Next | Repeat, five
+ * equal cells, 2 dp gaps after Shuffle and before Repeat, 16 dp outer
+ * corners, 50 dp tall (blueprint §2). The fill is the token surface —
+ * glass in the glass forms — and the glyphs the token content, the
+ * pairing PlayerTokens guarantees over any scene.
+ */
+@Composable
+private fun ArcAudioPill(
+    state: AltPlayerState,
+    actions: AltPlayerActions,
+    tokens: PlayerTokens,
+    content: Color,
+    activeTint: Color,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .testTag("arc-audio-pill"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ArcPillCell(
+            shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
+            fill = tokens.surface,
+            enabled = true,
+            modifier = Modifier.weight(1f),
+            onClick = { actions.onToggleShuffle() }
+        ) {
+            Icon(
+                Icons.Filled.Shuffle, "Shuffle",
+                tint = if (state.shuffle) activeTint else content,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+        Spacer(Modifier.width(2.dp))
+        ArcPillCell(
+            shape = RoundedCornerShape(0.dp),
+            fill = tokens.surface,
+            enabled = state.hasPrevious,
+            modifier = Modifier.weight(1f),
+            onClick = { actions.onPrevious() }
+        ) {
+            Icon(
+                Icons.Filled.SkipPrevious, "Previous",
+                tint = content,
+                modifier = Modifier.size(28.dp)
+            )
+        }
+        ArcPillCell(
+            shape = RoundedCornerShape(0.dp),
+            fill = tokens.surface,
+            enabled = true,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("arc-audio-play"),
+            onClick = { actions.onPlayPause() }
+        ) {
+            when {
+                state.buffering -> CircularProgressIndicator(
+                    color = content,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(24.dp)
+                )
+                state.ended -> Icon(
+                    Icons.Filled.Replay, "Replay",
+                    tint = content,
+                    modifier = Modifier.size(30.dp)
+                )
+                state.isPlaying -> Icon(
+                    Icons.Filled.Pause, "Pause",
+                    tint = content,
+                    modifier = Modifier.size(32.dp)
+                )
+                else -> Icon(
+                    Icons.Filled.PlayArrow, "Play",
+                    tint = content,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+        }
+        ArcPillCell(
+            shape = RoundedCornerShape(0.dp),
+            fill = tokens.surface,
+            enabled = state.hasNext,
+            modifier = Modifier.weight(1f),
+            onClick = { actions.onNext() }
+        ) {
+            Icon(
+                Icons.Filled.SkipNext, "Next",
+                tint = content,
+                modifier = Modifier.size(28.dp)
+            )
+        }
+        Spacer(Modifier.width(2.dp))
+        ArcPillCell(
+            shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp),
+            fill = tokens.surface,
+            enabled = true,
+            modifier = Modifier.weight(1f),
+            onClick = {
+                // Same off → repeat-all → repeat-one → off cycle as
+                // the Classic style's repeat square.
+                when {
+                    state.repeatOne -> actions.onToggleRepeatOne()
+                    state.repeatAll -> {
+                        actions.onToggleRepeatAll()
+                        actions.onToggleRepeatOne()
+                    }
+                    else -> actions.onToggleRepeatAll()
+                }
+            }
+        ) {
+            Icon(
+                if (state.repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                "Repeat",
+                tint = if (state.repeatAll || state.repeatOne) {
+                    activeTint
+                } else {
+                    content
+                },
+                modifier = Modifier.size(24.dp)
+            )
         }
     }
 }
