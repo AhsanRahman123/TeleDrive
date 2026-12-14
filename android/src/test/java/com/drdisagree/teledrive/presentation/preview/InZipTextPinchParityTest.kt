@@ -20,6 +20,12 @@ import org.junit.Test
  * twice, once per surface, and pins that the same gesture produces the
  * same settled scale on both, through the same settle function the
  * buttons' clamp uses.
+ *
+ * vc237 scope note: this font-settle pinch now serves only the
+ * LARGE-text renderer on both routes (plus the local route's large
+ * branch). Small documents zoom on the DocZoom transform instead —
+ * DocZoomTest pins that core, and both routes share the one
+ * DocZoomSurface there too.
  */
 class InZipTextPinchParityTest {
 

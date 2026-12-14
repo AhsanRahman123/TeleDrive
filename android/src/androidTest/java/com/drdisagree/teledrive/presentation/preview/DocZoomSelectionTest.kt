@@ -1,0 +1,363 @@
+package com.drdisagree.teledrive.presentation.preview
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodes
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import com.drdisagree.teledrive.presentation.ProvideAppTextToolbar
+import com.drdisagree.teledrive.presentation.common.LinkedText
+import com.drdisagree.teledrive.presentation.common.MarkdownText
+import java.io.File
+import kotlin.math.abs
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * vc237 — INSTRUMENTATION (device/emulator only; CI smoke job):
+ * browser-grade document zoom + selection, driven against the REAL
+ * production composables in the production host shape
+ * (ProvideAppTextToolbar at the root, DocZoomSurface wrapping a
+ * SelectionContainer around LinkedText / MarkdownText, the zoom pill
+ * beside it — the PreviewScreen PlainText branch shape).
+ *
+ * Acceptance, from Pranto's Brave recording:
+ *  - pinch zoom IN deep and back OUT, focal under the fingers;
+ *  - NO reflow: the text node's height/width ratio (its line-break
+ *    shape) is the same zoomed as at fit — font-size zoom would change
+ *    it, transform zoom cannot;
+ *  - long-press word selection with the Copy toolbar, selection glued
+ *    through a held pinch and pan (same word copies afterwards);
+ *  - pan while zoomed moves the page; tap/pinch-out returns to fit.
+ * Screenshots of the zoomed selection are exported to
+ * Pictures/vc237-evidence (the vc235-evidence pattern).
+ */
+@RunWith(AndroidJUnit4::class)
+class DocZoomSelectionTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    @Volatile
+    private var zoomState: DocZoomState? = null
+
+    @Composable
+    private fun DocHost(markdown: Boolean) {
+        ProvideAppTextToolbar {
+            MaterialTheme {
+                val state = rememberDocZoomState(
+                    key = if (markdown) "md" else "txt",
+                    baseScale = 1f
+                )
+                zoomState = state
+                Box(modifier = Modifier.fillMaxSize()) {
+                    DocZoomSurface(
+                        state = state,
+                        contentPadding = PaddingValues(16.dp)
+                    ) {
+                        SelectionContainer {
+                            Column {
+                                if (markdown) {
+                                    MarkdownText(
+                                        text = MD_FIXTURE,
+                                        textScale = 1f,
+                                        onOpenUrl = {}
+                                    )
+                                } else {
+                                    LinkedText(
+                                        text = TXT_FIXTURE,
+                                        style = MaterialTheme.typography.bodySmall
+                                            .copy(fontFamily = FontFamily.Monospace)
+                                            .copy(color = MaterialTheme.colorScheme.onSurface),
+                                        linkColor = Color(0xFFD81B60),
+                                        onOpenUrl = {}
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    DocZoomButtons(
+                        state = state,
+                        modifier = Modifier.align(Alignment.BottomEnd)
+                    )
+                }
+            }
+        }
+    }
+
+    private fun setDoc(markdown: Boolean) {
+        clearClipboard()
+        composeRule.setContent { DocHost(markdown) }
+        composeRule.waitForIdle()
+    }
+
+    private fun rootNode() = composeRule.onAllNodes(isRoot()).onFirst()
+
+    private fun nodeBounds(nodeText: String): Rect =
+        composeRule.onNodeWithText(nodeText, substring = true)
+            .fetchSemanticsNode().boundsInWindow
+
+    private fun pinch(spanFrom: Float, spanTo: Float, centre: Offset) {
+        rootNode().performTouchInput {
+            down(0, centre - Offset(spanFrom / 2f, 0f))
+            down(1, centre + Offset(spanFrom / 2f, 0f))
+            advanceEventTime(60)
+            val steps = 8
+            for (i in 1..steps) {
+                val span = spanFrom + (spanTo - spanFrom) * i / steps
+                moveTo(0, centre - Offset(span / 2f, 0f))
+                moveTo(1, centre + Offset(span / 2f, 0f))
+                advanceEventTime(50)
+            }
+            up(0)
+            up(1)
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(400)
+        composeRule.waitForIdle()
+    }
+
+    private fun longPressNode(nodeText: String) {
+        composeRule.onNodeWithText(nodeText, substring = true)
+            .performTouchInput { longClick() }
+        Thread.sleep(500)
+        composeRule.waitForIdle()
+    }
+
+    private fun clickToolbarItem(label: String): Boolean {
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val item = device.wait(Until.findObject(By.text(label)), 5_000) ?: return false
+        item.click()
+        Thread.sleep(400)
+        composeRule.waitForIdle()
+        return true
+    }
+
+    private fun clearClipboard() {
+        composeRule.activityRule.scenario.onActivity { activity ->
+            val clipboard =
+                activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+        }
+    }
+
+    private fun clipboardText(): String {
+        var text = ""
+        composeRule.activityRule.scenario.onActivity { activity ->
+            val clipboard =
+                activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            text = clipboard.primaryClip
+                ?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(activity)?.toString() ?: ""
+        }
+        return text
+    }
+
+    private fun screenshot(name: String) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = File(context.externalCacheDir, "vc237-evidence")
+        dir.mkdirs()
+        val file = File(dir, name)
+        val ok = runCatching {
+            UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+                .takeScreenshot(file)
+        }.getOrDefault(false)
+        println("DocZoomSelection[screenshot] $name ok=$ok path=${file.absolutePath}")
+        if (ok) {
+            runCatching {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(
+                        android.provider.MediaStore.Images.Media.RELATIVE_PATH,
+                        "Pictures/vc237-evidence"
+                    )
+                    put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(
+                    android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    values
+                )!!
+                resolver.openOutputStream(uri)!!.use { out ->
+                    file.inputStream().use { it.copyTo(out) }
+                }
+                values.clear()
+                values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                println("DocZoomSelection[screenshot] $name exported: $uri")
+            }.onFailure {
+                println("DocZoomSelection[screenshot] $name export FAILED: ${it.message}")
+            }
+        }
+    }
+
+    @Test
+    fun txt_pinchZoomNoReflow_selectGluedThroughZoomAndPan_copy() {
+        setDoc(markdown = false)
+        val fit = nodeBounds("alpha bravo")
+        val fitShape = fit.height / fit.width
+        val root = rootNode().fetchSemanticsNode().boundsInRoot
+        val centre = Offset(root.width / 2f, root.height / 3f)
+
+        // Pinch deep in (span x2.4): the page scales as-is.
+        pinch(spanFrom = 200f, spanTo = 480f, centre = centre)
+        val zoomedScale = zoomState!!.scale
+        println("DocZoomSelection[txt] scale after pinch=$zoomedScale")
+        assertTrue(
+            "pinch must zoom deep (scale $zoomedScale, want >1.6)",
+            zoomedScale > 1.6f
+        )
+        val zoomed = nodeBounds("alpha bravo")
+        val widthRatio = zoomed.width / fit.width
+        val heightRatio = zoomed.height / fit.height
+        println(
+            "DocZoomSelection[txt] widthRatio=$widthRatio heightRatio=$heightRatio " +
+                "shape fit=$fitShape zoomed=${zoomed.height / zoomed.width}"
+        )
+        assertTrue(
+            "text must scale with the pinch (width ratio $widthRatio)",
+            widthRatio > 1.6f
+        )
+        // NO REFLOW: height grows by the same factor as width, so the
+        // line-break shape is unchanged. Font-size zoom re-wraps and
+        // breaks this equality.
+        assertTrue(
+            "no reflow: height ratio $heightRatio must match width ratio $widthRatio",
+            abs(heightRatio - widthRatio) / widthRatio < 0.05f
+        )
+
+        // Pinch back out to fit (two-way door).
+        pinch(spanFrom = 480f, spanTo = 200f, centre = centre)
+        assertTrue(
+            "pinch out must return near fit (scale ${zoomState!!.scale})",
+            zoomState!!.scale < 1.25f
+        )
+
+        // Select a word at fit, then zoom + pan WITH the selection live:
+        // the same word must copy afterwards (glue), and the Copy
+        // toolbar must still be offered.
+        longPressNode("alpha bravo")
+        screenshot("doc-txt-selected-fit.png")
+        pinch(spanFrom = 200f, spanTo = 440f, centre = centre)
+        // Pan while zoomed.
+        rootNode().performTouchInput {
+            down(centre)
+            advanceEventTime(40)
+            for (i in 1..6) {
+                moveBy(Offset(-20f, -15f))
+                advanceEventTime(50)
+            }
+            up()
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(600)
+        composeRule.waitForIdle()
+        screenshot("doc-txt-selected-zoomed.png")
+        assertTrue(
+            "Copy toolbar must survive zoom+pan with a live selection",
+            clickToolbarItem("Copy")
+        )
+        val clip = clipboardText().trim()
+        println("DocZoomSelection[txt] clipboard after zoom+pan='$clip'")
+        assertTrue(
+            "the selected word must copy after zoom+pan, was '$clip'",
+            clip.isNotEmpty() && TXT_FIXTURE.contains(clip)
+        )
+    }
+
+    @Test
+    fun md_zoomPillSelectCopy_zoomOutReturns() {
+        setDoc(markdown = true)
+        val fit = nodeBounds("Study notes")
+        // Zoom pill in, three steps (1.25^3 ~ 1.95x total).
+        repeat(3) {
+            composeRule.onNodeWithContentDescription("Zoom in").performClick()
+            composeRule.waitForIdle()
+        }
+        assertTrue(
+            "pill must zoom (total ${zoomState!!.totalScale}, want >1.7)",
+            zoomState!!.totalScale > 1.7f
+        )
+        val zoomed = nodeBounds("Study notes")
+        assertTrue(
+            "MD heading must scale with zoom (${zoomed.width} vs fit ${fit.width})",
+            zoomed.width > fit.width * 1.5f
+        )
+        screenshot("doc-md-zoomed.png")
+
+        // Back out through the pill, then select + copy at fit.
+        repeat(3) {
+            composeRule.onNodeWithContentDescription("Zoom out").performClick()
+            composeRule.waitForIdle()
+        }
+        assertEquals(1f, zoomState!!.totalScale, 0.01f)
+        longPressNode("quick brown")
+        assertTrue(
+            "MD: Copy toolbar must appear after long-press",
+            clickToolbarItem("Copy")
+        )
+        val clip = clipboardText().trim()
+        println("DocZoomSelection[md] clipboard='$clip'")
+        assertTrue(
+            "MD selected word must copy, was '$clip'",
+            clip.isNotEmpty() && MD_FIXTURE.contains(clip)
+        )
+    }
+
+    private companion object {
+        val TXT_FIXTURE: String = buildString {
+            repeat(24) { line ->
+                append(
+                    "alpha bravo charlie delta echo foxtrot golf hotel " +
+                        "india juliet kilo lima line $line\n"
+                )
+            }
+            append("reference https://example.com/alpha-beta\n")
+            repeat(24) { line ->
+                append(
+                    "mike november oscar papa quebec romeo sierra tango " +
+                        "uniform victor whiskey xray line $line\n"
+                )
+            }
+        }
+
+        const val MD_FIXTURE: String =
+            "# Study notes\n\n" +
+                "The quick brown fox jumps over the lazy dog while the " +
+                "students read their notes together in the quiet room.\n\n" +
+                "See [the reference](https://example.com/alpha) for more.\n\n" +
+                "- first point about selection\n" +
+                "- second point about zoom\n"
+    }
+}

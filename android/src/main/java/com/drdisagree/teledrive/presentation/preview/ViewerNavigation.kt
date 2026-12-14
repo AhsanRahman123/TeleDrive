@@ -192,6 +192,13 @@ fun viewerHasNextFile(currentPage: Int, pageCount: Int): Boolean =
  * pan/pinch-zoom and the vc227 selection layer live inside the page and
  * are untouched by this flag.
  *
+ * vc237 — a settled document (PlainText: TXT/MD/code/extracted text)
+ * page locks the same way. Its browser-grade zoom (DocZoom.kt) pans in
+ * both axes while zoomed and its selection handles drag sideways across
+ * lines; both would leak horizontal drift to the pager exactly as the
+ * PDF handle drag did. The side arrows (whose band the text padding
+ * already reserves) and header steppers remain the file switch.
+ *
  * The input is the settled page's own [PreviewContent] — the exact value
  * `PreviewViewModel.contentFor` resolved for `pagerState.currentPage` and
  * the same value the pager's page composable branches on — never a
@@ -200,21 +207,25 @@ fun viewerHasNextFile(currentPage: Int, pageCount: Int): Boolean =
  * so no page can be trapped by a type that has not resolved yet.
  */
 fun pagerUserScrollEnabled(content: PreviewContent): Boolean =
-    content !is PreviewContent.Html && content !is PreviewContent.Pdf
+    content !is PreviewContent.Html && content !is PreviewContent.Pdf &&
+        content !is PreviewContent.PlainText
 
 /**
  * vc188 Note 14 — the in-zip pager's twin of [pagerUserScrollEnabled]:
- * false ONLY when the settled entry preview is an HTML text entry, keyed
- * on the same [ArchiveEntryPreview.Text.isHtml] flag the overlay's own
- * page `when` branches on to choose the WebView. Every other entry type
- * (including plain/markdown text) keeps swiping enabled.
+ * false for a settled text entry (HTML or document), keyed on the same
+ * [ArchiveEntryPreview.Text] type the overlay's own page `when` branches
+ * on. Every other entry type keeps swiping enabled.
  *
  * vc228 — an in-zip PDF entry locks the same way as its Files-route twin
  * above: it renders the same PdfPreview with the same vc227 selection,
  * so the same handle-drag drift would switch entries mid-selection.
+ *
+ * vc237 — an in-zip document (non-HTML Text) entry locks the same way
+ * as its Files-route PlainText twin: same DocZoom pan, same selection
+ * handles, same drift.
  */
 fun archivePagerUserScrollEnabled(preview: ArchiveEntryPreview): Boolean =
-    !(preview is ArchiveEntryPreview.Text && preview.isHtml) &&
+    preview !is ArchiveEntryPreview.Text &&
         preview !is ArchiveEntryPreview.Pdf
 
 /**
