@@ -1,0 +1,1429 @@
+package com.drdisagree.teledrive.presentation.preview
+
+import android.content.res.Configuration
+import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Flip
+import androidx.compose.material.icons.filled.Forward5
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PictureInPictureAlt
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.Replay5
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.C
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
+import androidx.media3.exoplayer.ExoPlayer
+import com.drdisagree.teledrive.domain.model.PlayerIconColor
+import com.drdisagree.teledrive.domain.model.PlayerTheme
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.time.Duration.Companion.milliseconds
+
+/**
+ * vc235 Arc video player chrome — the Arc-layout counterpart of
+ * [PlayerControls] for video only, drawn from the Arc blueprint
+ * (ARC_PLAYER_BLUEPRINT.md §3): top bar (back / queue / filename /
+ * rotate, mute + screenshot rail), right-aligned control row above the
+ * seek bar, elapsed / −remaining times under the bar, and the
+ * three-segment pill transport [Lock] [Prev Play/Pause Next] [Aspect]
+ * (landscape centre gains −5s/+5s). Surfaces/content come from
+ * [playerTokens] so Dark/Light/glass + icon colour compose unchanged;
+ * active toggles use the Arc accent blue, icon and label both.
+ *
+ * The state wiring (player listener, position polling, pending-seek
+ * reconciliation, sleep-timer fire + countdown, tracks, volume) mirrors
+ * [PlayerControls]' pattern in this file so the stock chrome stays
+ * untouched. Sheet-open is reported through [onSheetOpenChanged] exactly
+ * like stock, so MediaPlayer's auto-hide suspends while any Arc sheet or
+ * the more-controls panel is open.
+ *
+ * Excluded Arc controls get no button at all: Cast, Decoder, Feedback,
+ * subtitle import/download/sync, audio sync.
+ */
+@Composable
+fun ArcVideoControls(
+    player: Player,
+    session: PlayerSession,
+    onPreviousFile: () -> Unit = {},
+    onNextFile: () -> Unit = {},
+    hasPreviousFile: Boolean = false,
+    hasNextFile: Boolean = false,
+    queueItems: List<String> = emptyList(),
+    currentQueueIndex: Int = 0,
+    onSelectQueueItem: (Int) -> Unit = {},
+    visible: Boolean,
+    resizeMode: PlayerResizeMode,
+    onCycleResizeMode: () -> Unit,
+    onInteraction: () -> Unit,
+    onLock: () -> Unit = {},
+    onEnterPip: (() -> Unit)? = null,
+    onPreferredAudioLanguage: (String) -> Unit = {},
+    onPreferredSubtitleLanguage: (String) -> Unit = {},
+    onSheetOpenChanged: (Boolean) -> Unit = {},
+    playerTheme: PlayerTheme = PlayerTheme.DARK,
+    pillEnabled: Boolean = true,
+    iconColor: PlayerIconColor = PlayerIconColor.THEME_DEFAULT,
+    backgroundPlayback: Boolean = false,
+    onBackgroundPlaybackChange: (Boolean) -> Unit = {},
+    pictureInPicture: Boolean = true,
+    onPictureInPictureChange: (Boolean) -> Unit = {},
+    // Host callbacks (Arc owns the header, so file actions live here).
+    // Null = the route has no such action and the cell is hidden.
+    onBack: () -> Unit = {},
+    title: String = "",
+    isFavourite: Boolean? = null,
+    onToggleFavourite: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
+    onShowInfo: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    /** MediaPlayer owns the PlayerView, so it performs the PixelCopy. */
+    onScreenshotRequest: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val tokens = playerTokens(playerTheme, pillEnabled)
+    val glyph = iconColor.glyphColorOrNull() ?: tokens.content
+    val isLandscape =
+        LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    var playing by remember(player) { mutableStateOf(player.isPlaying) }
+    var ended by remember(player) { mutableStateOf(player.playbackState == Player.STATE_ENDED) }
+    var playbackState by remember(player) { mutableIntStateOf(player.playbackState) }
+    var playWhenReady by remember(player) { mutableStateOf(player.playWhenReady) }
+    var duration by remember(player) { mutableLongStateOf(player.duration.coerceAtLeast(0)) }
+    var position by remember(player) { mutableLongStateOf(player.currentPosition.coerceAtLeast(0)) }
+    var scrubTarget by remember(player) { mutableStateOf<Float?>(null) }
+    var pendingSeek by remember(player) { mutableStateOf<Long?>(null) }
+    var speed by session::speed
+    var shuffle by session::shuffle
+    var repeatAll by session::repeatAll
+    var sleepTimerDeadlineMillis by session::sleepTimerDeadlineMillis
+    var mirror by session::mirror
+    var nightDim by session::nightDim
+    var abRepeatA by session::abRepeatA
+    var abRepeatB by session::abRepeatB
+    var endOfVideoTimer by session::endOfVideoTimer
+    var subtitleAppearance by session::subtitleAppearance
+    var volume by remember(player) { mutableFloatStateOf(player.volume) }
+    var muted by remember(player) { mutableStateOf(player.volume == 0f) }
+    var repeatOne by remember(player) {
+        mutableStateOf(player.repeatMode == Player.REPEAT_MODE_ONE)
+    }
+    var tracks by remember(player) { mutableStateOf(player.currentTracks) }
+    var subtitlesOn by remember(player) {
+        mutableStateOf(
+            player.currentTracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+        )
+    }
+    var audioDisabled by remember(player) {
+        mutableStateOf(C.TRACK_TYPE_AUDIO in player.trackSelectionParameters.disabledTrackTypes)
+    }
+    var showQueue by remember { mutableStateOf(false) }
+    var showSubtitles by remember { mutableStateOf(false) }
+    var showAudioTracks by remember { mutableStateOf(false) }
+    var showSubtitleSettings by remember { mutableStateOf(false) }
+    var showSpeeds by remember { mutableStateOf(false) }
+    var showTimer by remember { mutableStateOf(false) }
+    var showEqualizer by remember { mutableStateOf(false) }
+    var showMore by remember { mutableStateOf(false) }
+    var showAbRepeat by remember { mutableStateOf(false) }
+    var showAddToPlaylist by remember { mutableStateOf(false) }
+    var showResizeHint by remember { mutableStateOf(false) }
+    val speedCommitter = remember(player, session) {
+        SpeedCommitter(writeSession = { session.speed = it }, writePlayer = { player.setPlaybackSpeed(it) })
+    }
+
+    val anySheetOpen = showQueue || showSubtitles || showAudioTracks ||
+        showSubtitleSettings || showSpeeds || showTimer || showEqualizer ||
+        showMore || showAbRepeat || showAddToPlaylist
+    LaunchedEffect(anySheetOpen) { onSheetOpenChanged(anySheetOpen) }
+    DisposableEffect(Unit) {
+        onDispose { onSheetOpenChanged(false) }
+    }
+
+    val activity = LocalActivity.current
+    var rotation by remember(activity) {
+        mutableStateOf(PlayerRotation.of(activity?.requestedOrientation))
+    }
+    LaunchedEffect(visible) {
+        if (visible) rotation = PlayerRotation.of(activity?.requestedOrientation)
+    }
+
+    val waitingForData = playbackState == Player.STATE_BUFFERING ||
+        (playWhenReady && !playing && !ended && playbackState != Player.STATE_IDLE)
+    val textTracks = tracks.playerTracks(C.TRACK_TYPE_TEXT, "Track")
+    val audioTracks = tracks.playerTracks(C.TRACK_TYPE_AUDIO, "Track")
+    // Headphones reads active when a non-default (not first) audio track
+    // is the selected one, per the blueprint's blue-headphones state.
+    val nonDefaultAudioTrack = audioTracks.indexOfFirst { it.selected } > 0
+
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                playbackState = state
+                ended = state == Player.STATE_ENDED
+                duration = player.duration.coerceAtLeast(0)
+                if (state == Player.STATE_ENDED && session.endOfVideoTimer) {
+                    // MediaPlayer's listener (registered first) has already
+                    // skipped the queue advance and cleared the flag; pause
+                    // here too so the end state is settled either way.
+                    player.pause()
+                    session.endOfVideoTimer = false
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    position = newPosition.positionMs.coerceAtLeast(0)
+                    pendingSeek = null
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReadyNow: Boolean, reason: Int) {
+                playWhenReady = playWhenReadyNow
+            }
+
+            override fun onTracksChanged(current: Tracks) {
+                tracks = current
+                subtitlesOn = current.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
+            }
+
+            override fun onTrackSelectionParametersChanged(parameters: TrackSelectionParameters) {
+                audioDisabled = C.TRACK_TYPE_AUDIO in parameters.disabledTrackTypes
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                repeatOne = repeatMode == Player.REPEAT_MODE_ONE
+            }
+
+            override fun onVolumeChanged(volumeNow: Float) {
+                volume = volumeNow.coerceIn(0f, 1f)
+                muted = volumeNow <= 0.001f
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+
+    LaunchedEffect(player, visible, playing) {
+        while (visible) {
+            val current = player.currentPosition.coerceAtLeast(0)
+            val target = pendingSeek
+            if (target == null || abs(current - target) <= ARC_SEEK_TOLERANCE_MS) {
+                pendingSeek = null
+                position = current
+            }
+            duration = player.duration.coerceAtLeast(0)
+            delay(ARC_PROGRESS_INTERVAL_MS.milliseconds)
+        }
+    }
+
+    // AB repeat watcher: independent of chrome visibility, because the
+    // chrome auto-hides while watching and the loop must still fire.
+    LaunchedEffect(player, abRepeatA, abRepeatB) {
+        val a = abRepeatA
+        val b = abRepeatB
+        if (a >= 0L && b > a) {
+            while (true) {
+                if (player.currentPosition >= b) {
+                    pendingSeek = a
+                    position = a
+                    player.seekTo(a)
+                }
+                delay(ARC_PROGRESS_INTERVAL_MS.milliseconds)
+            }
+        }
+    }
+
+    LaunchedEffect(sleepTimerDeadlineMillis, player) {
+        val deadline = sleepTimerDeadlineMillis
+        if (deadline > 0L) {
+            val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(0L)
+            if (remaining > 0L) delay(remaining)
+            if (session.sleepTimerDeadlineMillis == deadline) {
+                player.pause()
+                session.sleepTimerDeadlineMillis = 0L
+            }
+        }
+    }
+    val sleepTimerRemainingText = rememberSleepRemainingText(sleepTimerDeadlineMillis)
+
+    LaunchedEffect(showResizeHint) {
+        if (showResizeHint) {
+            delay(1_100L)
+            showResizeHint = false
+        }
+    }
+
+    fun seekBy(deltaMs: Long) {
+        val limit = player.duration.coerceAtLeast(0)
+        val target = (player.currentPosition + deltaMs).coerceIn(0L, limit)
+        pendingSeek = target
+        position = target
+        player.seekTo(target)
+    }
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = modifier.fillMaxSize()
+    ) {
+        Box(modifier = Modifier.fillMaxSize().testTag("arc-video-root")) {
+            // Top/bottom scrims (blueprint: 150dp top gradient).
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(150.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(tokens.scrimTop, tokens.scrimTop.copy(alpha = 0f))
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(240.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(tokens.scrimBottom.copy(alpha = 0f), tokens.scrimBottom)
+                        )
+                    )
+            )
+
+            // Top bar: back, queue, centred filename, (landscape:
+            // screenshot, mute), rotate.
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 12.dp, end = 12.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ArcIconButton(
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    description = "Back",
+                    tint = glyph,
+                    onClick = { onInteraction(); onBack() }
+                )
+                ArcIconButton(
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    description = "Playing queue",
+                    tint = glyph,
+                    testTag = "arc-video-queue-btn",
+                    onClick = { onInteraction(); showQueue = true }
+                )
+                Text(
+                    text = title,
+                    fontSize = 12.sp,
+                    color = tokens.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                )
+                if (isLandscape) {
+                    ArcIconButton(
+                        icon = Icons.Filled.PhotoCamera,
+                        description = "Screenshot",
+                        tint = glyph,
+                        onClick = { onInteraction(); onScreenshotRequest() }
+                    )
+                    ArcIconButton(
+                        icon = if (muted) {
+                            Icons.AutoMirrored.Filled.VolumeOff
+                        } else {
+                            Icons.AutoMirrored.Filled.VolumeUp
+                        },
+                        description = if (muted) "Unmute" else "Mute",
+                        tint = if (muted) ArcAccent else glyph,
+                        onClick = {
+                            onInteraction()
+                            muted = !muted
+                            player.volume = if (muted) 0f else 1f
+                        }
+                    )
+                }
+                ArcIconButton(
+                    icon = rotation.icon,
+                    description = rotation.description,
+                    tint = if (rotation != PlayerRotation.AUTO) ArcAccent else glyph,
+                    onClick = {
+                        onInteraction()
+                        rotation = rotation.next()
+                        activity?.requestedOrientation = rotation.orientation
+                    }
+                )
+            }
+
+            // Portrait right rail: mute, screenshot (cast excluded).
+            if (!isLandscape) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 64.dp, end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ArcIconButton(
+                        icon = if (muted) {
+                            Icons.AutoMirrored.Filled.VolumeOff
+                        } else {
+                            Icons.AutoMirrored.Filled.VolumeUp
+                        },
+                        description = if (muted) "Unmute" else "Mute",
+                        tint = if (muted) ArcAccent else glyph,
+                        onClick = {
+                            onInteraction()
+                            muted = !muted
+                            player.volume = if (muted) 0f else 1f
+                        }
+                    )
+                    ArcIconButton(
+                        icon = Icons.Filled.PhotoCamera,
+                        description = "Screenshot",
+                        tint = glyph,
+                        onClick = { onInteraction(); onScreenshotRequest() }
+                    )
+                }
+            }
+
+            if (showResizeHint) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .clip(RoundedCornerShape(50))
+                        .background(tokens.surface.copy(alpha = maxOf(tokens.surface.alpha, 0.78f)))
+                        .padding(horizontal = 18.dp, vertical = 10.dp)
+                ) {
+                    Text(
+                        text = resizeMode.description,
+                        fontSize = 14.sp,
+                        color = glyph
+                    )
+                }
+            }
+
+            // Bottom block: control row, seek, times, pill transport.
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ArcControlButton(
+                            icon = Icons.Filled.MusicNote,
+                            description = "Background Play",
+                            tint = if (backgroundPlayback) ArcAccent else glyph,
+                            onClick = {
+                                onInteraction()
+                                onBackgroundPlaybackChange(!backgroundPlayback)
+                            }
+                        )
+                        ArcControlButton(
+                            icon = Icons.Filled.ClosedCaption,
+                            description = "Subtitle",
+                            tint = if (subtitlesOn) ArcAccent else glyph,
+                            testTag = "arc-video-cc",
+                            onClick = { onInteraction(); showSubtitles = true }
+                        )
+                        ArcControlButton(
+                            icon = Icons.Filled.Headphones,
+                            description = "Audio track",
+                            tint = if (nonDefaultAudioTrack) ArcAccent else glyph,
+                            testTag = "arc-video-audio-track",
+                            onClick = { onInteraction(); showAudioTracks = true }
+                        )
+                        if (onEnterPip != null && pictureInPicture) {
+                            ArcControlButton(
+                                icon = Icons.Filled.PictureInPictureAlt,
+                                description = "Picture in picture",
+                                tint = glyph,
+                                onClick = { onInteraction(); onEnterPip() }
+                            )
+                        }
+                        ArcControlButton(
+                            icon = Icons.Filled.Speed,
+                            description = "Speed",
+                            tint = if (speed != 1f) ArcAccent else glyph,
+                            label = if (speed != 1f) speedLabel(speed) else null,
+                            testTag = "arc-video-speed",
+                            onClick = { onInteraction(); showSpeeds = true }
+                        )
+                        ArcControlButton(
+                            icon = Icons.Filled.Settings,
+                            description = "More controls",
+                            tint = if (showMore) ArcAccent else glyph,
+                            testTag = "arc-video-more",
+                            onClick = { onInteraction(); showMore = true }
+                        )
+                    }
+                }
+
+                val shownPosition = scrubTarget?.toLong() ?: position
+                Slider(
+                    value = scrubTarget ?: position.toFloat(),
+                    onValueChange = { value ->
+                        onInteraction()
+                        scrubTarget = value
+                    },
+                    onValueChangeFinished = {
+                        scrubTarget?.let { target ->
+                            val millis = target.toLong()
+                            position = millis
+                            pendingSeek = millis
+                            player.seekTo(millis)
+                        }
+                        scrubTarget = null
+                    },
+                    valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = glyph,
+                        activeTrackColor = glyph,
+                        inactiveTrackColor = tokens.secondary.copy(alpha = 0.5f)
+                    ),
+                    thumb = {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(glyph)
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = formatArcTime(shownPosition),
+                        fontSize = 14.sp,
+                        color = tokens.secondary
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = "-" + formatArcTime((duration - shownPosition).coerceAtLeast(0)),
+                        fontSize = 14.sp,
+                        color = tokens.secondary
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+
+                // Pill transport: three gapped segments. Landscape is
+                // wrap-content centred with −5s/+5s in the centre segment.
+                Row(
+                    modifier = Modifier
+                        .then(if (isLandscape) Modifier.align(Alignment.CenterHorizontally) else Modifier.fillMaxWidth())
+                        .testTag("arc-video-pill"),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ArcPillSegment(
+                        tokens = tokens,
+                        testTag = "arc-video-lock",
+                        onClick = { onInteraction(); onLock() }
+                    ) {
+                        Icon(
+                            Icons.Filled.Lock,
+                            contentDescription = "Lock controls",
+                            tint = glyph,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                    ArcPillSegment(
+                        tokens = tokens,
+                        modifier = if (isLandscape) Modifier else Modifier.weight(1f),
+                        onClick = null
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 20.dp else 28.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isLandscape) {
+                                ArcTransportButton(
+                                    icon = Icons.Filled.Replay5,
+                                    description = "Back 5 seconds",
+                                    tint = glyph,
+                                    onClick = { onInteraction(); seekBy(-5_000L) }
+                                )
+                            }
+                            ArcTransportButton(
+                                icon = Icons.Filled.SkipPrevious,
+                                description = "Previous file",
+                                tint = glyph,
+                                enabled = hasPreviousFile,
+                                onClick = { onInteraction(); onPreviousFile() }
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        onInteraction()
+                                        when {
+                                            ended -> {
+                                                player.seekTo(0)
+                                                player.play()
+                                            }
+                                            player.isPlaying -> player.pause()
+                                            else -> player.play()
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (waitingForData) {
+                                    CircularProgressIndicator(
+                                        color = glyph,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = when {
+                                            ended -> Icons.Filled.Replay
+                                            playing -> Icons.Filled.Pause
+                                            else -> Icons.Filled.PlayArrow
+                                        },
+                                        contentDescription = when {
+                                            ended -> "Replay"
+                                            playing -> "Pause"
+                                            else -> "Play"
+                                        },
+                                        tint = glyph,
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                }
+                            }
+                            ArcTransportButton(
+                                icon = Icons.Filled.SkipNext,
+                                description = "Next file",
+                                tint = glyph,
+                                enabled = hasNextFile,
+                                onClick = { onInteraction(); onNextFile() }
+                            )
+                            if (isLandscape) {
+                                ArcTransportButton(
+                                    icon = Icons.Filled.Forward5,
+                                    description = "Forward 5 seconds",
+                                    tint = glyph,
+                                    onClick = { onInteraction(); seekBy(5_000L) }
+                                )
+                            }
+                        }
+                    }
+                    ArcPillSegment(
+                        tokens = tokens,
+                        testTag = "arc-video-aspect",
+                        onClick = {
+                            onInteraction()
+                            onCycleResizeMode()
+                            showResizeHint = true
+                        }
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                Icons.Filled.AspectRatio,
+                                contentDescription = resizeMode.description,
+                                tint = glyph,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Text(
+                                text = resizeMode.shortLabel,
+                                fontSize = 10.sp,
+                                color = tokens.secondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // More-controls floating panel (not a sheet): 4-column grid.
+            if (showMore) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable { showMore = false },
+                    contentAlignment = Alignment.Center
+                ) {
+                    val cells = buildList<ArcMoreCell> {
+                        add(
+                            ArcMoreCell(
+                                icon = Icons.Filled.Headphones,
+                                label = "Background Play",
+                                active = backgroundPlayback
+                            ) {
+                                onInteraction()
+                                onBackgroundPlaybackChange(!backgroundPlayback)
+                            }
+                        )
+                        add(
+                            ArcMoreCell(
+                                icon = Icons.Filled.GraphicEq,
+                                label = "Equalizer",
+                                active = ArcEqualizer.enabled
+                            ) {
+                                onInteraction(); showMore = false; showEqualizer = true
+                            }
+                        )
+                        add(
+                            ArcMoreCell(
+                                icon = Icons.Filled.DarkMode,
+                                label = "Night Mode",
+                                active = nightDim > 0f
+                            ) {
+                                onInteraction()
+                                nightDim = if (nightDim > 0f) 0f else 0.5f
+                            }
+                        )
+                        add(
+                            ArcMoreCell(
+                                icon = Icons.Filled.Timer,
+                                label = sleepTimerRemainingText ?: "Timer",
+                                active = sleepTimerDeadlineMillis > 0L || endOfVideoTimer
+                            ) {
+                                onInteraction(); showMore = false; showTimer = true
+                            }
+                        )
+                        add(
+                            ArcMoreCell(
+                                icon = null,
+                                glyphText = "A-B",
+                                label = "AB Repeat",
+                                active = abRepeatA >= 0L
+                            ) {
+                                onInteraction(); showMore = false; showAbRepeat = true
+                            }
+                        )
+                        add(
+                            ArcMoreCell(
+                                icon = Icons.Filled.Flip,
+                                label = "Mirror",
+                                active = mirror
+                            ) {
+                                onInteraction(); mirror = !mirror
+                            }
+                        )
+                        add(
+                            ArcMoreCell(
+                                icon = if (repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                                label = when {
+                                    repeatOne -> "Loop one"
+                                    repeatAll -> "Loop all"
+                                    else -> "Loop"
+                                },
+                                active = repeatOne || repeatAll
+                            ) {
+                                onInteraction()
+                                when {
+                                    !repeatAll && !repeatOne -> repeatAll = true
+                                    repeatAll -> {
+                                        repeatAll = false
+                                        repeatOne = true
+                                        player.repeatMode = Player.REPEAT_MODE_ONE
+                                    }
+                                    else -> {
+                                        repeatOne = false
+                                        player.repeatMode = Player.REPEAT_MODE_OFF
+                                    }
+                                }
+                            }
+                        )
+                        add(
+                            ArcMoreCell(
+                                icon = Icons.Filled.Shuffle,
+                                label = "Shuffle",
+                                active = shuffle
+                            ) {
+                                onInteraction(); shuffle = !shuffle
+                            }
+                        )
+                        if (onShowInfo != null) {
+                            add(
+                                ArcMoreCell(Icons.Filled.Info, "Properties", false) {
+                                    onInteraction(); showMore = false; onShowInfo()
+                                }
+                            )
+                        }
+                        if (onShare != null) {
+                            add(
+                                ArcMoreCell(Icons.Filled.Share, "Share", false) {
+                                    onInteraction(); showMore = false; onShare()
+                                }
+                            )
+                        }
+                        if (onDelete != null) {
+                            add(
+                                ArcMoreCell(Icons.Filled.Delete, "Delete", false) {
+                                    onInteraction(); showMore = false; onDelete()
+                                }
+                            )
+                        }
+                        if (onRename != null) {
+                            add(
+                                ArcMoreCell(Icons.Filled.Edit, "Rename", false) {
+                                    onInteraction(); showMore = false; onRename()
+                                }
+                            )
+                        }
+                        if (onToggleFavourite != null) {
+                            add(
+                                ArcMoreCell(
+                                    icon = if (isFavourite == true) {
+                                        Icons.Filled.Favorite
+                                    } else {
+                                        Icons.Filled.FavoriteBorder
+                                    },
+                                    label = "Favorite",
+                                    active = isFavourite == true
+                                ) {
+                                    onInteraction(); onToggleFavourite()
+                                }
+                            )
+                            add(
+                                ArcMoreCell(Icons.Filled.PlaylistAdd, "Add to playlist", false) {
+                                    onInteraction(); showMore = false; showAddToPlaylist = true
+                                }
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth(if (isLandscape) 0.5f else 0.92f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                tokens.surface.copy(
+                                    alpha = maxOf(tokens.surface.alpha, 0.9f)
+                                )
+                            )
+                            .clickable { }
+                            .padding(horizontal = 12.dp, vertical = 16.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        cells.chunked(4).forEach { rowCells ->
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                rowCells.forEach { cell ->
+                                    val cellColor = if (cell.active) ArcAccent else glyph
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable { cell.onClick() }
+                                            .padding(vertical = 12.dp, horizontal = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        if (cell.icon != null) {
+                                            Icon(
+                                                cell.icon,
+                                                contentDescription = cell.label,
+                                                tint = cellColor,
+                                                modifier = Modifier.size(24.dp)
+                                            )
+                                        } else {
+                                            Text(
+                                                text = cell.glyphText.orEmpty(),
+                                                fontSize = 16.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = cellColor,
+                                                modifier = Modifier.height(24.dp)
+                                            )
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = cell.label,
+                                            fontSize = 12.sp,
+                                            color = cellColor,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2
+                                        )
+                                    }
+                                }
+                                repeat(4 - rowCells.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                        if (nightDim > 0f) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Night",
+                                    fontSize = 14.sp,
+                                    color = glyph,
+                                    modifier = Modifier.width(52.dp)
+                                )
+                                Slider(
+                                    value = nightDim,
+                                    onValueChange = { nightDim = it },
+                                    valueRange = 0f..0.8f,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = ArcAccent,
+                                        activeTrackColor = ArcAccent,
+                                        inactiveTrackColor = tokens.secondary.copy(alpha = 0.4f)
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // AB repeat floating panel.
+            if (showAbRepeat) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable { showAbRepeat = false },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .width(328.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                tokens.surface.copy(
+                                    alpha = maxOf(tokens.surface.alpha, 0.9f)
+                                )
+                            )
+                            .clickable { }
+                            .padding(20.dp)
+                    ) {
+                        Text(
+                            text = "AB Repeat",
+                            fontSize = 18.sp,
+                            color = glyph
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            ArcAbButton(
+                                label = "Set A",
+                                value = if (abRepeatA >= 0L) formatArcTime(abRepeatA) else "--:--",
+                                active = abRepeatA >= 0L,
+                                tokens = tokens,
+                                glyph = glyph,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                onInteraction()
+                                abRepeatA = player.currentPosition.coerceAtLeast(0)
+                                if (abRepeatB in 0..abRepeatA) abRepeatB = -1L
+                            }
+                            ArcAbButton(
+                                label = "Set B",
+                                value = if (abRepeatB >= 0L) formatArcTime(abRepeatB) else "--:--",
+                                active = abRepeatB >= 0L,
+                                tokens = tokens,
+                                glyph = glyph,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                onInteraction()
+                                val now = player.currentPosition.coerceAtLeast(0)
+                                if (abRepeatA >= 0L && now > abRepeatA) abRepeatB = now
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Text(
+                                text = "Clear",
+                                fontSize = 14.sp,
+                                color = ArcAccent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        onInteraction()
+                                        abRepeatA = -1L
+                                        abRepeatB = -1L
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                            )
+                            Text(
+                                text = "Close",
+                                fontSize = 14.sp,
+                                color = glyph,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { showAbRepeat = false }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showQueue) {
+        ArcQueueSheet(
+            tokens = tokens,
+            items = queueItems,
+            currentIndex = currentQueueIndex,
+            shuffle = shuffle,
+            repeatAll = repeatAll,
+            showDragHandles = false,
+            onToggleShuffle = { onInteraction(); shuffle = !shuffle },
+            onToggleRepeatAll = { onInteraction(); repeatAll = !repeatAll },
+            onSelect = { index ->
+                onInteraction()
+                onSelectQueueItem(index)
+            },
+            onDismiss = { showQueue = false }
+        )
+    }
+
+    if (showSubtitles) {
+        ArcSheetScaffold(tokens, "Subtitle", onDismiss = { showSubtitles = false }) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                ArcTrackRadioRow(
+                    tokens = tokens,
+                    label = "Disable",
+                    selected = !subtitlesOn
+                ) {
+                    onInteraction()
+                    showSubtitles = false
+                    player.trackSelectionParameters = player.trackSelectionParameters
+                        .buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .setPreferredTextLanguage(null)
+                        .build()
+                    subtitlesOn = false
+                    onPreferredSubtitleLanguage("")
+                }
+                if (textTracks.isEmpty()) {
+                    Text(
+                        text = "No subtitle tracks are available in this video.",
+                        fontSize = 14.sp,
+                        color = tokens.secondary,
+                        modifier = Modifier.padding(horizontal = 27.dp, vertical = 12.dp)
+                    )
+                }
+                textTracks.forEach { track ->
+                    ArcTrackRadioRow(
+                        tokens = tokens,
+                        label = track.label,
+                        selected = subtitlesOn && track.selected
+                    ) {
+                        onInteraction()
+                        showSubtitles = false
+                        player.trackSelectionParameters = player.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                            .setOverrideForType(
+                                TrackSelectionOverride(track.group.mediaTrackGroup, track.index)
+                            )
+                            .setPreferredTextLanguage(track.language.ifEmpty { null })
+                            .build()
+                        subtitlesOn = true
+                        onPreferredSubtitleLanguage(track.language)
+                    }
+                }
+                ArcSheetRow(
+                    tokens = tokens,
+                    icon = Icons.Filled.Tune,
+                    label = "Customization",
+                    onClick = {
+                        onInteraction()
+                        showSubtitles = false
+                        showSubtitleSettings = true
+                    },
+                    trailing = {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = tokens.secondary
+                        )
+                    }
+                )
+            }
+        }
+    }
+
+    if (showSubtitleSettings) {
+        SubtitleSettingsSheet(
+            appearance = subtitleAppearance,
+            onAppearanceChange = {
+                subtitleAppearance = it
+                onInteraction()
+            },
+            onDismiss = { showSubtitleSettings = false }
+        )
+    }
+
+    if (showAudioTracks) {
+        ArcSheetScaffold(tokens, "Audio", onDismiss = { showAudioTracks = false }) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                ArcTrackRadioRow(
+                    tokens = tokens,
+                    label = "Disable",
+                    selected = audioDisabled
+                ) {
+                    onInteraction()
+                    showAudioTracks = false
+                    player.trackSelectionParameters = player.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                        .build()
+                    audioDisabled = true
+                }
+                if (audioTracks.isEmpty()) {
+                    Text(
+                        text = "No audio tracks are available in this video.",
+                        fontSize = 14.sp,
+                        color = tokens.secondary,
+                        modifier = Modifier.padding(horizontal = 27.dp, vertical = 12.dp)
+                    )
+                }
+                audioTracks.forEach { track ->
+                    ArcTrackRadioRow(
+                        tokens = tokens,
+                        label = track.label,
+                        selected = !audioDisabled && track.selected
+                    ) {
+                        onInteraction()
+                        showAudioTracks = false
+                        player.trackSelectionParameters = player.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                            .setOverrideForType(
+                                TrackSelectionOverride(track.group.mediaTrackGroup, track.index)
+                            )
+                            .setPreferredAudioLanguage(track.language.ifEmpty { null })
+                            .build()
+                        audioDisabled = false
+                        onPreferredAudioLanguage(track.language)
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSpeeds) {
+        ArcSpeedSheet(
+            tokens = tokens,
+            speed = speed,
+            onSetSpeed = { value ->
+                onInteraction()
+                speedCommitter.commit(value)
+            },
+            onDismiss = { showSpeeds = false }
+        )
+    }
+
+    if (showTimer) {
+        ArcTimerSheet(
+            tokens = tokens,
+            deadlineMs = sleepTimerDeadlineMillis,
+            endOfTrackSelected = endOfVideoTimer,
+            endLabel = "End of the video",
+            onPickMinutes = { minutes ->
+                onInteraction()
+                endOfVideoTimer = false
+                sleepTimerDeadlineMillis =
+                    sleepTimerDeadlineFor(System.currentTimeMillis(), minutes)
+            },
+            onPickEndOfTrack = {
+                onInteraction()
+                sleepTimerDeadlineMillis = 0L
+                endOfVideoTimer = true
+            },
+            onTurnOff = {
+                onInteraction()
+                sleepTimerDeadlineMillis = 0L
+                endOfVideoTimer = false
+            },
+            onDismiss = { showTimer = false }
+        )
+    }
+
+    if (showEqualizer) {
+        ArcEqualizerSheet(
+            tokens = tokens,
+            audioSessionId = (player as? ExoPlayer)?.audioSessionId ?: 0,
+            onDismiss = { showEqualizer = false }
+        )
+    }
+
+    if (showAddToPlaylist) {
+        ArcAddToPlaylistSheet(
+            tokens = tokens,
+            isFavourite = isFavourite,
+            onToggleFavourite = onToggleFavourite,
+            onDismiss = { showAddToPlaylist = false }
+        )
+    }
+}
+
+private data class ArcMoreCell(
+    val icon: ImageVector?,
+    val label: String,
+    val active: Boolean,
+    val glyphText: String? = null,
+    val onClick: () -> Unit
+)
+
+@Composable
+private fun ArcIconButton(
+    icon: ImageVector,
+    description: String,
+    tint: Color,
+    testTag: String? = null,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(24.dp))
+    }
+}
+
+/** Control-row button; [label] (speed value) sits under the glyph. */
+@Composable
+private fun ArcControlButton(
+    icon: ImageVector,
+    description: String,
+    tint: Color,
+    label: String? = null,
+    testTag: String? = null,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(width = 44.dp, height = 48.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(24.dp))
+            if (label != null) {
+                Text(text = label, fontSize = 10.sp, color = tint)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArcPillSegment(
+    tokens: PlayerTokens,
+    modifier: Modifier = Modifier,
+    testTag: String? = null,
+    onClick: (() -> Unit)?,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(56.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .clip(RoundedCornerShape(16.dp))
+            .background(tokens.surface)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun ArcTransportButton(
+    icon: ImageVector,
+    description: String,
+    tint: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .alpha(if (enabled) 1f else 0.35f)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(28.dp))
+    }
+}
+
+@Composable
+private fun ArcTrackRadioRow(
+    tokens: PlayerTokens,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 27.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = onClick,
+            colors = RadioButtonDefaults.colors(
+                selectedColor = ArcAccent,
+                unselectedColor = tokens.secondary
+            )
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = label,
+            fontSize = 16.sp,
+            color = tokens.content,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ArcAbButton(
+    label: String,
+    value: String,
+    active: Boolean,
+    tokens: PlayerTokens,
+    glyph: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (active) ArcAccent else tokens.content.copy(alpha = 0.10f))
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = label,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (active) Color.White else glyph
+        )
+        Text(
+            text = value,
+            fontSize = 12.sp,
+            color = if (active) Color.White else tokens.secondary
+        )
+    }
+}
+
+private const val ARC_PROGRESS_INTERVAL_MS = 250L
+private const val ARC_SEEK_TOLERANCE_MS = 500L
