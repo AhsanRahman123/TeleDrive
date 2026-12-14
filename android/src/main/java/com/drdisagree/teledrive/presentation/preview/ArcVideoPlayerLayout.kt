@@ -215,7 +215,13 @@ fun ArcVideoControls(
     var showAddToPlaylist by remember { mutableStateOf(false) }
     var showResizeHint by remember { mutableStateOf(false) }
     val speedCommitter = remember(player, session) {
-        SpeedCommitter(writeSession = { session.speed = it }, writePlayer = { player.setPlaybackSpeed(it) })
+        SpeedCommitter(
+            writeSession = { session.speed = it },
+            writePlayer = {
+                player.setPlaybackSpeed(it)
+                player.playbackParameters.speed
+            }
+        )
     }
 
     val anySheetOpen = showQueue || showSubtitles || showAudioTracks ||
