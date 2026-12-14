@@ -6,12 +6,14 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -82,6 +84,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -110,10 +113,13 @@ import kotlin.time.Duration.Companion.milliseconds
  * (ARC_PLAYER_BLUEPRINT.md §3): top bar (back / queue / filename /
  * rotate, mute + screenshot rail), right-aligned control row above the
  * seek bar, elapsed / −remaining times under the bar, and the
- * three-segment pill transport [Lock] [Prev Play/Pause Next] [Aspect]
- * (landscape centre gains −5s/+5s). Surfaces/content come from
- * [playerTokens] so Dark/Light/glass + icon colour compose unchanged;
- * active toggles use the Arc accent blue, icon and label both.
+ * joined pill transport [Lock | Prev Play/Pause Next | Aspect]
+ * (landscape centre gains −5s/+5s). Chrome colours come from
+ * [arcVideoChrome]: the explicit icon colour passes the same readable-
+ * glyph guard as stock, pill/panel/scrim backings are floored and
+ * bordered so the chrome reads over a white frame and a black frame in
+ * Dark, Light and glass alike; active toggles use the Arc accent blue
+ * (darker step on the light form), icon and label both.
  *
  * The state wiring (player listener, position polling, pending-seek
  * reconciliation, sleep-timer fire + countdown, tracks, volume) mirrors
@@ -166,8 +172,10 @@ fun ArcVideoControls(
     onScreenshotRequest: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val tokens = playerTokens(playerTheme, pillEnabled)
-    val glyph = iconColor.glyphColorOrNull() ?: tokens.content
+    val chrome = arcVideoChrome(playerTokens(playerTheme, pillEnabled), iconColor)
+    val tokens = chrome.tokens
+    val glyph = chrome.glyph
+    val accent = chrome.accent
     val isLandscape =
         LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
@@ -369,15 +377,21 @@ fun ArcVideoControls(
         modifier = modifier.fillMaxSize()
     ) {
         Box(modifier = Modifier.fillMaxSize().testTag("arc-video-root")) {
-            // Top/bottom scrims (blueprint: 150dp top gradient).
+            // Top/bottom scrims: plateau gradients. The alpha holds
+            // across the whole chrome band (title row, side rail,
+            // control row, seek, times, pill) and only fades past it,
+            // so free-standing glyphs never sit on the faded tail over
+            // a bright frame.
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(150.dp)
+                    .height(210.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(tokens.scrimTop, tokens.scrimTop.copy(alpha = 0f))
+                            0f to tokens.scrimTop,
+                            0.72f to tokens.scrimTop.copy(alpha = tokens.scrimTop.alpha * 0.88f),
+                            1f to tokens.scrimTop.copy(alpha = 0f)
                         )
                     )
             )
@@ -385,37 +399,28 @@ fun ArcVideoControls(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(240.dp)
+                    .height(300.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(tokens.scrimBottom.copy(alpha = 0f), tokens.scrimBottom)
+                            0f to tokens.scrimBottom.copy(alpha = 0f),
+                            0.30f to tokens.scrimBottom.copy(alpha = tokens.scrimBottom.alpha * 0.92f),
+                            1f to tokens.scrimBottom
                         )
                     )
             )
 
-            // Top bar: back, queue, centred filename, (landscape:
-            // screenshot, mute), rotate.
-            Row(
+            // Top bar (Arc): filename centred on its own line at the
+            // very top, back / queue below-left, (landscape: screenshot,
+            // mute) and rotate below-right. The title ellipsises inside
+            // wide side padding, so a long filename can never run under
+            // or through the right-side icons.
+            Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(start = 12.dp, end = 12.dp, top = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(top = 2.dp)
             ) {
-                ArcIconButton(
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    description = "Back",
-                    tint = glyph,
-                    onClick = { onInteraction(); onBack() }
-                )
-                ArcIconButton(
-                    icon = Icons.AutoMirrored.Filled.QueueMusic,
-                    description = "Playing queue",
-                    tint = glyph,
-                    testTag = "arc-video-queue-btn",
-                    onClick = { onInteraction(); showQueue = true }
-                )
                 Text(
                     text = title,
                     fontSize = 12.sp,
@@ -423,40 +428,64 @@ fun ArcVideoControls(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 88.dp)
+                        .testTag("arc-video-title")
                 )
-                if (isLandscape) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     ArcIconButton(
-                        icon = Icons.Filled.PhotoCamera,
-                        description = "Screenshot",
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        description = "Back",
                         tint = glyph,
-                        onClick = { onInteraction(); onScreenshotRequest() }
+                        onClick = { onInteraction(); onBack() }
                     )
                     ArcIconButton(
-                        icon = if (muted) {
-                            Icons.AutoMirrored.Filled.VolumeOff
-                        } else {
-                            Icons.AutoMirrored.Filled.VolumeUp
-                        },
-                        description = if (muted) "Unmute" else "Mute",
-                        tint = if (muted) ArcAccent else glyph,
+                        icon = Icons.AutoMirrored.Filled.QueueMusic,
+                        description = "Playing queue",
+                        tint = glyph,
+                        testTag = "arc-video-queue-btn",
+                        onClick = { onInteraction(); showQueue = true }
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (isLandscape) {
+                        ArcIconButton(
+                            icon = Icons.Filled.PhotoCamera,
+                            description = "Screenshot",
+                            tint = glyph,
+                            onClick = { onInteraction(); onScreenshotRequest() }
+                        )
+                        ArcIconButton(
+                            icon = if (muted) {
+                                Icons.AutoMirrored.Filled.VolumeOff
+                            } else {
+                                Icons.AutoMirrored.Filled.VolumeUp
+                            },
+                            description = if (muted) "Unmute" else "Mute",
+                            tint = if (muted) accent else glyph,
+                            onClick = {
+                                onInteraction()
+                                muted = !muted
+                                player.volume = if (muted) 0f else 1f
+                            }
+                        )
+                    }
+                    ArcIconButton(
+                        icon = rotation.icon,
+                        description = rotation.description,
+                        tint = if (rotation != PlayerRotation.AUTO) accent else glyph,
                         onClick = {
                             onInteraction()
-                            muted = !muted
-                            player.volume = if (muted) 0f else 1f
+                            rotation = rotation.next()
+                            activity?.requestedOrientation = rotation.orientation
                         }
                     )
                 }
-                ArcIconButton(
-                    icon = rotation.icon,
-                    description = rotation.description,
-                    tint = if (rotation != PlayerRotation.AUTO) ArcAccent else glyph,
-                    onClick = {
-                        onInteraction()
-                        rotation = rotation.next()
-                        activity?.requestedOrientation = rotation.orientation
-                    }
-                )
             }
 
             // Portrait right rail: mute, screenshot (cast excluded).
@@ -465,8 +494,8 @@ fun ArcVideoControls(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .statusBarsPadding()
-                        .padding(top = 64.dp, end = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(top = 104.dp, end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     ArcIconButton(
                         icon = if (muted) {
@@ -475,7 +504,7 @@ fun ArcVideoControls(
                             Icons.AutoMirrored.Filled.VolumeUp
                         },
                         description = if (muted) "Unmute" else "Mute",
-                        tint = if (muted) ArcAccent else glyph,
+                        tint = if (muted) accent else glyph,
                         onClick = {
                             onInteraction()
                             muted = !muted
@@ -496,7 +525,8 @@ fun ArcVideoControls(
                     modifier = Modifier
                         .align(Alignment.Center)
                         .clip(RoundedCornerShape(50))
-                        .background(tokens.surface.copy(alpha = maxOf(tokens.surface.alpha, 0.78f)))
+                        .background(chrome.panel)
+                        .border(1.dp, tokens.border, RoundedCornerShape(50))
                         .padding(horizontal = 18.dp, vertical = 10.dp)
                 ) {
                     Text(
@@ -516,11 +546,11 @@ fun ArcVideoControls(
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ArcControlButton(
                             icon = Icons.Filled.MusicNote,
                             description = "Background Play",
-                            tint = if (backgroundPlayback) ArcAccent else glyph,
+                            tint = if (backgroundPlayback) accent else glyph,
                             onClick = {
                                 onInteraction()
                                 onBackgroundPlaybackChange(!backgroundPlayback)
@@ -529,14 +559,14 @@ fun ArcVideoControls(
                         ArcControlButton(
                             icon = Icons.Filled.ClosedCaption,
                             description = "Subtitle",
-                            tint = if (subtitlesOn) ArcAccent else glyph,
+                            tint = if (subtitlesOn) accent else glyph,
                             testTag = "arc-video-cc",
                             onClick = { onInteraction(); showSubtitles = true }
                         )
                         ArcControlButton(
                             icon = Icons.Filled.Headphones,
                             description = "Audio track",
-                            tint = if (nonDefaultAudioTrack) ArcAccent else glyph,
+                            tint = if (nonDefaultAudioTrack) accent else glyph,
                             testTag = "arc-video-audio-track",
                             onClick = { onInteraction(); showAudioTracks = true }
                         )
@@ -551,7 +581,7 @@ fun ArcVideoControls(
                         ArcControlButton(
                             icon = Icons.Filled.Speed,
                             description = "Speed",
-                            tint = if (speed != 1f) ArcAccent else glyph,
+                            tint = if (speed != 1f) accent else glyph,
                             label = if (speed != 1f) speedLabel(speed) else null,
                             testTag = "arc-video-speed",
                             onClick = { onInteraction(); showSpeeds = true }
@@ -559,7 +589,7 @@ fun ArcVideoControls(
                         ArcControlButton(
                             icon = Icons.Filled.Settings,
                             description = "More controls",
-                            tint = if (showMore) ArcAccent else glyph,
+                            tint = if (showMore) accent else glyph,
                             testTag = "arc-video-more",
                             onClick = { onInteraction(); showMore = true }
                         )
@@ -586,7 +616,7 @@ fun ArcVideoControls(
                     colors = SliderDefaults.colors(
                         thumbColor = glyph,
                         activeTrackColor = glyph,
-                        inactiveTrackColor = tokens.secondary.copy(alpha = 0.5f)
+                        inactiveTrackColor = tokens.secondary.copy(alpha = 0.45f)
                     ),
                     thumb = {
                         Box(
@@ -594,9 +624,34 @@ fun ArcVideoControls(
                                 .size(20.dp)
                                 .clip(CircleShape)
                                 .background(glyph)
+                                .border(1.dp, tokens.border, CircleShape)
                         )
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    track = { state ->
+                        val fraction = if (state.valueRange.endInclusive > state.valueRange.start) {
+                            ((state.value - state.valueRange.start) /
+                                (state.valueRange.endInclusive - state.valueRange.start))
+                                .coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(tokens.secondary.copy(alpha = 0.45f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(fraction)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(glyph)
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().height(36.dp)
                 )
                 Row(modifier = Modifier.fillMaxWidth()) {
                     Text(
@@ -613,19 +668,41 @@ fun ArcVideoControls(
                 }
                 Spacer(Modifier.height(12.dp))
 
-                // Pill transport: three gapped segments. Landscape is
-                // wrap-content centred with −5s/+5s in the centre segment.
+                // Pill transport: ONE joined bar (Arc), lock and aspect
+                // as fixed 56dp end segments divided from a weighted
+                // centre whose buttons each take an equal weight cell.
+                // vc236 gave the centre segment a fixed-content row
+                // (48+28+48+28+48 + padding = 252dp) inside a ~210dp
+                // portrait remainder, so Compose squeezed the last
+                // child — Next — to a few dp (the speck in Pranto's
+                // portrait screenshots, dark and light). Equal weight
+                // cells cannot squeeze one button: prev, play and next
+                // always get the same full-size cell.
                 Row(
                     modifier = Modifier
-                        .then(if (isLandscape) Modifier.align(Alignment.CenterHorizontally) else Modifier.fillMaxWidth())
+                        .then(
+                            if (isLandscape) {
+                                Modifier.fillMaxWidth(0.58f)
+                                    .align(Alignment.CenterHorizontally)
+                            } else {
+                                Modifier.fillMaxWidth()
+                            }
+                        )
+                        .height(56.dp)
+                        .shadow(8.dp, RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(tokens.surface)
+                        .border(1.dp, tokens.border, RoundedCornerShape(16.dp))
                         .testTag("arc-video-pill"),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ArcPillSegment(
-                        tokens = tokens,
-                        testTag = "arc-video-lock",
-                        onClick = { onInteraction(); onLock() }
+                    Box(
+                        modifier = Modifier
+                            .width(56.dp)
+                            .fillMaxHeight()
+                            .testTag("arc-video-lock")
+                            .clickable { onInteraction(); onLock() },
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.Filled.Lock,
@@ -634,109 +711,117 @@ fun ArcVideoControls(
                             modifier = Modifier.size(24.dp)
                         )
                     }
-                    ArcPillSegment(
-                        tokens = tokens,
-                        modifier = if (isLandscape) Modifier else Modifier.weight(1f),
-                        onClick = null
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(tokens.border.copy(alpha = tokens.border.alpha * 0.6f))
+                    )
+                    Row(
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 20.dp else 28.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (isLandscape) {
-                                ArcTransportButton(
-                                    icon = Icons.Filled.Replay5,
-                                    description = "Back 5 seconds",
-                                    tint = glyph,
-                                    onClick = { onInteraction(); seekBy(-5_000L) }
-                                )
-                            }
+                        if (isLandscape) {
                             ArcTransportButton(
-                                icon = Icons.Filled.SkipPrevious,
-                                description = "Previous file",
+                                icon = Icons.Filled.Replay5,
+                                description = "Back 5 seconds",
                                 tint = glyph,
-                                enabled = hasPreviousFile,
-                                onClick = { onInteraction(); onPreviousFile() }
+                                modifier = Modifier.weight(1f),
+                                onClick = { onInteraction(); seekBy(-5_000L) }
                             )
-                            Box(
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        onInteraction()
-                                        when {
-                                            ended -> {
-                                                player.seekTo(0)
-                                                player.play()
-                                            }
-                                            player.isPlaying -> player.pause()
-                                            else -> player.play()
+                        }
+                        ArcTransportButton(
+                            icon = Icons.Filled.SkipPrevious,
+                            description = "Previous file",
+                            tint = glyph,
+                            enabled = hasPreviousFile,
+                            testTag = "arc-video-prev",
+                            modifier = Modifier.weight(1f),
+                            onClick = { onInteraction(); onPreviousFile() }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .testTag("arc-video-play")
+                                .clickable {
+                                    onInteraction()
+                                    when {
+                                        ended -> {
+                                            player.seekTo(0)
+                                            player.play()
                                         }
+                                        player.isPlaying -> player.pause()
+                                        else -> player.play()
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (waitingForData) {
+                                CircularProgressIndicator(
+                                    color = glyph,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = when {
+                                        ended -> Icons.Filled.Replay
+                                        playing -> Icons.Filled.Pause
+                                        else -> Icons.Filled.PlayArrow
                                     },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (waitingForData) {
-                                    CircularProgressIndicator(
-                                        color = glyph,
-                                        modifier = Modifier.size(28.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = when {
-                                            ended -> Icons.Filled.Replay
-                                            playing -> Icons.Filled.Pause
-                                            else -> Icons.Filled.PlayArrow
-                                        },
-                                        contentDescription = when {
-                                            ended -> "Replay"
-                                            playing -> "Pause"
-                                            else -> "Play"
-                                        },
-                                        tint = glyph,
-                                        modifier = Modifier.size(36.dp)
-                                    )
-                                }
-                            }
-                            ArcTransportButton(
-                                icon = Icons.Filled.SkipNext,
-                                description = "Next file",
-                                tint = glyph,
-                                enabled = hasNextFile,
-                                onClick = { onInteraction(); onNextFile() }
-                            )
-                            if (isLandscape) {
-                                ArcTransportButton(
-                                    icon = Icons.Filled.Forward5,
-                                    description = "Forward 5 seconds",
+                                    contentDescription = when {
+                                        ended -> "Replay"
+                                        playing -> "Pause"
+                                        else -> "Play"
+                                    },
                                     tint = glyph,
-                                    onClick = { onInteraction(); seekBy(5_000L) }
+                                    modifier = Modifier.size(36.dp)
                                 )
                             }
+                        }
+                        ArcTransportButton(
+                            icon = Icons.Filled.SkipNext,
+                            description = "Next file",
+                            tint = glyph,
+                            enabled = hasNextFile,
+                            testTag = "arc-video-next",
+                            modifier = Modifier.weight(1f),
+                            onClick = { onInteraction(); onNextFile() }
+                        )
+                        if (isLandscape) {
+                            ArcTransportButton(
+                                icon = Icons.Filled.Forward5,
+                                description = "Forward 5 seconds",
+                                tint = glyph,
+                                modifier = Modifier.weight(1f),
+                                onClick = { onInteraction(); seekBy(5_000L) }
+                            )
                         }
                     }
-                    ArcPillSegment(
-                        tokens = tokens,
-                        testTag = "arc-video-aspect",
-                        onClick = {
-                            onInteraction()
-                            onCycleResizeMode()
-                            showResizeHint = true
-                        }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(tokens.border.copy(alpha = tokens.border.alpha * 0.6f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(56.dp)
+                            .fillMaxHeight()
+                            .testTag("arc-video-aspect")
+                            .clickable {
+                                onInteraction()
+                                onCycleResizeMode()
+                                showResizeHint = true
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                Icons.Filled.AspectRatio,
-                                contentDescription = resizeMode.description,
-                                tint = glyph,
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Text(
-                                text = resizeMode.shortLabel,
-                                fontSize = 10.sp,
-                                color = tokens.secondary
-                            )
-                        }
+                        Icon(
+                            Icons.Filled.AspectRatio,
+                            contentDescription = resizeMode.description,
+                            tint = glyph,
+                            modifier = Modifier.size(24.dp)
+                        )
                     }
                 }
             }
@@ -746,6 +831,10 @@ fun ArcVideoControls(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        // Dim layer: the panel sits cleanly above the
+                        // chrome; seek bar / filename / pill behind it
+                        // are muted, never bleeding through the panel.
+                        .background(Color.Black.copy(alpha = 0.45f))
                         .clickable { showMore = false },
                     contentAlignment = Alignment.Center
                 ) {
@@ -893,12 +982,11 @@ fun ArcVideoControls(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth(if (isLandscape) 0.5f else 0.92f)
+                            .fillMaxHeight(0.92f)
+                            .shadow(16.dp, RoundedCornerShape(16.dp))
                             .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                tokens.surface.copy(
-                                    alpha = maxOf(tokens.surface.alpha, 0.9f)
-                                )
-                            )
+                            .background(chrome.panel)
+                            .border(1.dp, tokens.border, RoundedCornerShape(16.dp))
                             .clickable { }
                             .padding(horizontal = 12.dp, vertical = 16.dp)
                             .verticalScroll(rememberScrollState())
@@ -906,7 +994,7 @@ fun ArcVideoControls(
                         cells.chunked(4).forEach { rowCells ->
                             Row(modifier = Modifier.fillMaxWidth()) {
                                 rowCells.forEach { cell ->
-                                    val cellColor = if (cell.active) ArcAccent else glyph
+                                    val cellColor = if (cell.active) accent else glyph
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
@@ -934,7 +1022,7 @@ fun ArcVideoControls(
                                         Spacer(Modifier.height(6.dp))
                                         Text(
                                             text = cell.label,
-                                            fontSize = 12.sp,
+                                            fontSize = 11.sp,
                                             color = cellColor,
                                             textAlign = TextAlign.Center,
                                             maxLines = 2
@@ -964,8 +1052,8 @@ fun ArcVideoControls(
                                     onValueChange = { nightDim = it },
                                     valueRange = 0f..0.8f,
                                     colors = SliderDefaults.colors(
-                                        thumbColor = ArcAccent,
-                                        activeTrackColor = ArcAccent,
+                                        thumbColor = accent,
+                                        activeTrackColor = accent,
                                         inactiveTrackColor = tokens.secondary.copy(alpha = 0.4f)
                                     ),
                                     modifier = Modifier.weight(1f)
@@ -981,18 +1069,17 @@ fun ArcVideoControls(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f))
                         .clickable { showAbRepeat = false },
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
                         modifier = Modifier
                             .width(328.dp)
+                            .shadow(16.dp, RoundedCornerShape(16.dp))
                             .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                tokens.surface.copy(
-                                    alpha = maxOf(tokens.surface.alpha, 0.9f)
-                                )
-                            )
+                            .background(chrome.panel)
+                            .border(1.dp, tokens.border, RoundedCornerShape(16.dp))
                             .clickable { }
                             .padding(20.dp)
                     ) {
@@ -1012,6 +1099,7 @@ fun ArcVideoControls(
                                 active = abRepeatA >= 0L,
                                 tokens = tokens,
                                 glyph = glyph,
+                                accent = accent,
                                 modifier = Modifier.weight(1f)
                             ) {
                                 onInteraction()
@@ -1024,6 +1112,7 @@ fun ArcVideoControls(
                                 active = abRepeatB >= 0L,
                                 tokens = tokens,
                                 glyph = glyph,
+                                accent = accent,
                                 modifier = Modifier.weight(1f)
                             ) {
                                 onInteraction()
@@ -1039,7 +1128,7 @@ fun ArcVideoControls(
                             Text(
                                 text = "Clear",
                                 fontSize = 14.sp,
-                                color = ArcAccent,
+                                color = accent,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
                                     .clickable {
@@ -1308,7 +1397,7 @@ private fun ArcControlButton(
 ) {
     Box(
         modifier = Modifier
-            .size(width = 44.dp, height = 48.dp)
+            .size(width = 40.dp, height = 44.dp)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick),
@@ -1324,40 +1413,20 @@ private fun ArcControlButton(
 }
 
 @Composable
-private fun ArcPillSegment(
-    tokens: PlayerTokens,
-    modifier: Modifier = Modifier,
-    testTag: String? = null,
-    onClick: (() -> Unit)?,
-    content: @Composable () -> Unit
-) {
-    Box(
-        modifier = modifier
-            .height(56.dp)
-            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-            .clip(RoundedCornerShape(16.dp))
-            .background(tokens.surface)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        content()
-    }
-}
-
-@Composable
 private fun ArcTransportButton(
     icon: ImageVector,
     description: String,
     tint: Color,
     enabled: Boolean = true,
+    testTag: String? = null,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Box(
-        modifier = Modifier
-            .size(48.dp)
+        modifier = modifier
+            .fillMaxHeight()
             .alpha(if (enabled) 1f else 0.35f)
-            .clip(CircleShape)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -1384,7 +1453,7 @@ private fun ArcTrackRadioRow(
             selected = selected,
             onClick = onClick,
             colors = RadioButtonDefaults.colors(
-                selectedColor = ArcAccent,
+                selectedColor = arcSheetAccent(tokens),
                 unselectedColor = tokens.secondary
             )
         )
@@ -1406,13 +1475,14 @@ private fun ArcAbButton(
     active: Boolean,
     tokens: PlayerTokens,
     glyph: Color,
+    accent: Color,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(if (active) ArcAccent else tokens.content.copy(alpha = 0.10f))
+            .background(if (active) accent else tokens.content.copy(alpha = 0.10f))
             .clickable(onClick = onClick)
             .padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -1429,6 +1499,80 @@ private fun ArcAbButton(
             color = if (active) Color.White else tokens.secondary
         )
     }
+}
+
+/**
+ * vc237 Arc video chrome colours, derived once from the resolved
+ * [PlayerTokens] + explicit icon colour. This is the source fix for the
+ * washouts in Pranto's vc236 screenshots (light glass: white icons on a
+ * light pill, white-on-white More panel; dark: pill backing invisible
+ * on black):
+ *
+ * - [glyph] passes the stock readable-glyph guard against the pill
+ *   surface, so an explicit white icon colour on the light form (or
+ *   black on dark) falls back to the form ink instead of vanishing.
+ * - The pill surface is a form colour with a floored alpha and a real
+ *   border: dark form is #262626 (visible on a black letterbox, unlike
+ *   the old pure-black alpha fill), light form is white; both read
+ *   against the opposite scene extreme and the border defines the bar
+ *   on the matching extreme.
+ * - Scrims are floored (top 0.78, bottom 0.82) so free-standing glyphs,
+ *   title and times read over a white frame and a black frame.
+ * - [panel] (More / AB / resize hint) is opaque so no chrome or
+ *   scene bleeds through it, over a dim layer that mutes the chrome
+ *   behind it.
+ * - Sheet container/ink are paired by form here too (and again in
+ *   [arcSheetTokens] for the shared sheets).
+ * - [accent] is the Arc blue on dark, a darker step on light where the
+ *   Arc blue alone is only ~3.2:1 as text.
+ */
+internal data class ArcVideoChrome(
+    val tokens: PlayerTokens,
+    val glyph: Color,
+    val accent: Color,
+    val panel: Color
+)
+
+internal fun arcVideoChrome(base: PlayerTokens, iconColor: PlayerIconColor): ArcVideoChrome {
+    val ink = if (base.lightForm) Color.Black else Color.White
+    val surface = (if (base.lightForm) Color.White else Color(0xFF262626))
+        .copy(alpha = maxOf(base.surface.alpha, 0.82f))
+    val tokens = base.copy(
+        scrimTop = base.scrimTop.copy(alpha = maxOf(base.scrimTop.alpha, 0.78f)),
+        scrimBottom = base.scrimBottom.copy(alpha = maxOf(base.scrimBottom.alpha, 0.82f)),
+        surface = surface,
+        discSurface = surface.copy(alpha = maxOf(surface.alpha, 0.88f)),
+        border = if (base.lightForm) {
+            Color.Black.copy(alpha = 0.35f)
+        } else {
+            Color.White.copy(alpha = 0.45f)
+        },
+        content = ink,
+        secondary = ink.copy(alpha = 0.85f),
+        sheetContainer = if (base.lightForm) Color(0xFFF4F4F8) else Color(0xFF202020)
+    )
+    return ArcVideoChrome(
+        tokens = tokens,
+        glyph = guardedGlyphColor(iconColor.glyphColorOrNull(), surface, ink),
+        accent = arcSheetAccent(base),
+        panel = surface.copy(alpha = 1f)
+    )
+}
+
+/** Fixed end-segment width of the joined pill (lock / aspect). */
+internal const val ARC_PILL_END_SEGMENT_DP = 56f
+
+/**
+ * Width of one centre button cell in the joined pill. The centre Row
+ * gives every button an equal weight, so prev / play / next (plus
+ * −5s/+5s in landscape) always share the remainder equally — the
+ * portrait Next speck cannot recur. At 360dp portrait (328dp pill
+ * inside 16dp margins) each cell is ~71dp; even at 320dp it is ~58dp,
+ * above the 48dp full-size floor.
+ */
+internal fun arcPillCentreButtonWidthDp(pillWidthDp: Float, landscape: Boolean): Float {
+    val centreButtons = if (landscape) 5 else 3
+    return (pillWidthDp - 2 * ARC_PILL_END_SEGMENT_DP - 2f) / centreButtons
 }
 
 private const val ARC_PROGRESS_INTERVAL_MS = 250L

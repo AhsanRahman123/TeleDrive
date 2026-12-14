@@ -76,6 +76,30 @@ import kotlin.math.roundToInt
  */
 internal val ArcAccent = Color(0xFF4C8CF5)
 
+/**
+ * vc237 sheet-ink source fix: sheet container and sheet ink are paired
+ * here, from the player form alone. [PlayerTokens.sheetContainer] comes
+ * from the app colour scheme while [PlayerTokens.content] comes from the
+ * player theme, so a dark player theme over a light app scheme produced
+ * white text on a white sheet (and the mirror in light). Every Arc sheet
+ * normalises through this first, so container, content and secondary can
+ * never disagree again, in Dark, Light or glass.
+ */
+internal fun arcSheetTokens(tokens: PlayerTokens): PlayerTokens {
+    val ink = if (tokens.lightForm) Color.Black else Color.White
+    return tokens.copy(
+        sheetContainer = if (tokens.lightForm) Color(0xFFF4F4F8) else Color(0xFF202020),
+        content = ink,
+        secondary = ink.copy(alpha = 0.78f),
+        border = ink.copy(alpha = 0.24f)
+    )
+}
+
+/** Accent that reads as text on the paired sheet surface (blue on light
+ *  needs the darker step; the Arc blue itself only reaches ~3.2:1 there). */
+internal fun arcSheetAccent(tokens: PlayerTokens): Color =
+    if (tokens.lightForm) Color(0xFF1D5FD1) else ArcAccent
+
 internal const val ARC_TIMER_SHEET_TAG = "arc-timer-sheet"
 internal const val ARC_SPEED_SHEET_TAG = "arc-speed-sheet"
 internal const val ARC_QUEUE_SHEET_TAG = "arc-queue-sheet"
@@ -102,6 +126,7 @@ internal fun ArcSheetScaffold(
     testTag: String? = null,
     content: @Composable () -> Unit
 ) {
+    val tokens = arcSheetTokens(tokens)
     val isLandscape =
         LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     ModalBottomSheet(
@@ -150,10 +175,11 @@ internal fun ArcSheetRow(
     icon: ImageVector?,
     label: String,
     onClick: () -> Unit,
-    labelColor: Color = tokens.content,
-    iconTint: Color = tokens.content,
+    labelColor: Color? = null,
+    iconTint: Color? = null,
     trailing: @Composable (() -> Unit)? = null
 ) {
+    val tokens = arcSheetTokens(tokens)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -163,13 +189,13 @@ internal fun ArcSheetRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(24.dp))
+            Icon(icon, contentDescription = null, tint = iconTint ?: tokens.content, modifier = Modifier.size(24.dp))
             Spacer(Modifier.width(20.dp))
         }
         Text(
             text = label,
             fontSize = 16.sp,
-            color = labelColor,
+            color = labelColor ?: tokens.content,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
@@ -190,6 +216,8 @@ internal fun ArcTimerSheet(
     onTurnOff: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val tokens = arcSheetTokens(tokens)
+    val accent = arcSheetAccent(tokens)
     val presets = listOf(5, 10, 15, 30, 60, 90, 120)
     val remainingText = rememberSleepRemainingText(deadlineMs)
     // Which preset is armed is derived from the remaining time bucket the
@@ -200,7 +228,7 @@ internal fun ArcTimerSheet(
             Text(
                 text = "Time remaining: $remainingText",
                 fontSize = 14.sp,
-                color = ArcAccent,
+                color = accent,
                 modifier = Modifier.padding(start = 27.dp, bottom = 4.dp)
             )
         }
@@ -231,6 +259,8 @@ private fun ArcRadioRow(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val tokens = arcSheetTokens(tokens)
+    val accent = arcSheetAccent(tokens)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -243,7 +273,7 @@ private fun ArcRadioRow(
             selected = selected,
             onClick = onClick,
             colors = RadioButtonDefaults.colors(
-                selectedColor = ArcAccent,
+                selectedColor = accent,
                 unselectedColor = tokens.secondary
             )
         )
@@ -260,6 +290,8 @@ internal fun ArcSpeedSheet(
     onSetSpeed: (Float) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val tokens = arcSheetTokens(tokens)
+    val accent = arcSheetAccent(tokens)
     var editing by remember { mutableStateOf(false) }
     var customText by remember { mutableStateOf("") }
     var customError by remember { mutableStateOf(false) }
@@ -315,7 +347,7 @@ internal fun ArcSpeedSheet(
                             onSetSpeed(parsed.coerceIn(0.25f, 4f))
                             editing = false
                         }
-                    }) { Text("Apply", color = ArcAccent) }
+                    }) { Text("Apply", color = accent) }
                 }
                 if (customError) {
                     Text(
@@ -333,8 +365,8 @@ internal fun ArcSpeedSheet(
                     onValueChange = { onSetSpeed((it * 20).roundToInt() / 20f) },
                     valueRange = 0.25f..4f,
                     colors = SliderDefaults.colors(
-                        thumbColor = ArcAccent,
-                        activeTrackColor = ArcAccent,
+                        thumbColor = accent,
+                        activeTrackColor = accent,
                         inactiveTrackColor = tokens.secondary.copy(alpha = 0.4f)
                     ),
                     modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
@@ -355,7 +387,7 @@ internal fun ArcSpeedSheet(
                                 .height(40.dp)
                                 .clip(RoundedCornerShape(20.dp))
                                 .background(
-                                    if (selected) ArcAccent.copy(alpha = 0.25f)
+                                    if (selected) accent.copy(alpha = 0.25f)
                                     else tokens.content.copy(alpha = 0.10f)
                                 )
                                 .clickable { onSetSpeed(chip) },
@@ -366,7 +398,7 @@ internal fun ArcSpeedSheet(
                                     text = speedLabel(chip),
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
-                                    color = if (selected) ArcAccent else tokens.content
+                                    color = if (selected) accent else tokens.content
                                 )
                                 if (chip == 1f) {
                                     Text("Normal", fontSize = 8.sp, color = tokens.secondary)
@@ -387,6 +419,7 @@ private fun ArcStepperButton(
     description: String,
     onClick: () -> Unit
 ) {
+    val tokens = arcSheetTokens(tokens)
     Box(
         modifier = Modifier
             .size(48.dp)
@@ -414,6 +447,8 @@ internal fun ArcQueueSheet(
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val tokens = arcSheetTokens(tokens)
+    val accent = arcSheetAccent(tokens)
     ArcSheetScaffold(tokens, null, onDismiss, ARC_QUEUE_SHEET_TAG) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 27.dp, end = 12.dp, top = 8.dp),
@@ -428,13 +463,13 @@ internal fun ArcQueueSheet(
             IconButton(onClick = onToggleRepeatAll) {
                 Icon(
                     Icons.Filled.Repeat, contentDescription = "Repeat",
-                    tint = if (repeatAll) ArcAccent else tokens.content
+                    tint = if (repeatAll) accent else tokens.content
                 )
             }
             IconButton(onClick = onToggleShuffle) {
                 Icon(
                     Icons.Filled.Shuffle, contentDescription = "Shuffle",
-                    tint = if (shuffle) ArcAccent else tokens.content
+                    tint = if (shuffle) accent else tokens.content
                 )
             }
         }
@@ -459,7 +494,7 @@ internal fun ArcQueueSheet(
                         Icon(
                             if (current) Icons.Filled.GraphicEq else Icons.Filled.MusicNote,
                             contentDescription = null,
-                            tint = if (current) ArcAccent else tokens.secondary,
+                            tint = if (current) accent else tokens.secondary,
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -468,7 +503,7 @@ internal fun ArcQueueSheet(
                         Text(
                             text = name,
                             fontSize = 16.sp,
-                            color = if (current) ArcAccent else tokens.content,
+                            color = if (current) accent else tokens.content,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -477,7 +512,7 @@ internal fun ArcQueueSheet(
                             Text(
                                 formatArcTime(duration),
                                 fontSize = 12.sp,
-                                color = if (current) ArcAccent else tokens.secondary
+                                color = if (current) accent else tokens.secondary
                             )
                         }
                     }
@@ -501,6 +536,8 @@ internal fun ArcAddToPlaylistSheet(
     onToggleFavourite: (() -> Unit)?,
     onDismiss: () -> Unit
 ) {
+    val tokens = arcSheetTokens(tokens)
+    val accent = arcSheetAccent(tokens)
     ArcSheetScaffold(tokens, "Add to playlist", onDismiss) {
         if (onToggleFavourite != null) {
             Row(
@@ -521,7 +558,7 @@ internal fun ArcAddToPlaylistSheet(
                     Icon(
                         if (isFavourite == true) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                         contentDescription = null,
-                        tint = if (isFavourite == true) ArcAccent else tokens.secondary,
+                        tint = if (isFavourite == true) accent else tokens.secondary,
                         modifier = Modifier.size(28.dp)
                     )
                 }
@@ -534,7 +571,7 @@ internal fun ArcAddToPlaylistSheet(
                     )
                 }
                 if (isFavourite == true) {
-                    Icon(Icons.Filled.Check, contentDescription = null, tint = ArcAccent)
+                    Icon(Icons.Filled.Check, contentDescription = null, tint = accent)
                 }
             }
         } else {
@@ -562,6 +599,8 @@ internal fun ArcEqualizerSheet(
     audioSessionId: Int,
     onDismiss: () -> Unit
 ) {
+    val tokens = arcSheetTokens(tokens)
+    val accent = arcSheetAccent(tokens)
     var snapshot by remember(audioSessionId) {
         mutableStateOf(
             runCatching { ArcEqualizer.attach(audioSessionId) }.getOrElse {
@@ -600,7 +639,7 @@ internal fun ArcEqualizerSheet(
                 Switch(
                     checked = snapshot.enabled,
                     onCheckedChange = { snapshot = ArcEqualizer.applyEnabled(it) },
-                    colors = SwitchDefaults.colors(checkedThumbColor = ArcAccent)
+                    colors = SwitchDefaults.colors(checkedThumbColor = accent)
                 )
             }
             snapshot.bandLevels.forEachIndexed { band, level ->
@@ -625,7 +664,7 @@ internal fun ArcEqualizerSheet(
                         valueRange = minLevel..maxLevel,
                         enabled = snapshot.enabled,
                         colors = SliderDefaults.colors(
-                            thumbColor = ArcAccent, activeTrackColor = ArcAccent,
+                            thumbColor = accent, activeTrackColor = accent,
                             inactiveTrackColor = tokens.secondary.copy(alpha = 0.4f)
                         ),
                         modifier = Modifier.weight(1f)
@@ -661,7 +700,7 @@ internal fun ArcEqualizerSheet(
                     Text(
                         text = name,
                         fontSize = 14.sp,
-                        color = if (snapshot.presetIndex == preset) ArcAccent
+                        color = if (snapshot.presetIndex == preset) accent
                         else tokens.content,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -703,7 +742,7 @@ private fun ArcStrengthRow(
             valueRange = 0f..1000f,
             enabled = enabled && available,
             colors = SliderDefaults.colors(
-                thumbColor = ArcAccent, activeTrackColor = ArcAccent,
+                thumbColor = arcSheetAccent(tokens), activeTrackColor = arcSheetAccent(tokens),
                 inactiveTrackColor = tokens.secondary.copy(alpha = 0.4f)
             ),
             modifier = Modifier.weight(1f)
