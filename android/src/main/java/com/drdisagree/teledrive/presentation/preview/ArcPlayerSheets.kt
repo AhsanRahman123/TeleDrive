@@ -603,7 +603,7 @@ internal object ArcEqualizer {
         }
     }
 
-    fun setEnabled(value: Boolean) {
+    fun applyEnabled(value: Boolean) {
         enabled = value
         runCatching { equalizer?.enabled = value }
         runCatching { bassBoost?.enabled = value }
@@ -673,7 +673,7 @@ internal fun ArcEqualizerSheet(
                     modifier = Modifier.weight(1f))
                 Switch(
                     checked = enabled,
-                    onCheckedChange = { enabled = it; ArcEqualizer.setEnabled(it) },
+                    onCheckedChange = { enabled = it; ArcEqualizer.applyEnabled(it) },
                     colors = SwitchDefaults.colors(checkedThumbColor = ArcAccent)
                 )
             }
