@@ -546,15 +546,12 @@ internal fun ArcAudioPlayerLayout(
                         Icons.AutoMirrored.Filled.VolumeDown, null,
                         tint = sheetContent, modifier = Modifier.size(24.dp)
                     )
-                    Slider(
+                    ArcSheetSlider(
                         value = state.volume,
                         onValueChange = { actions.onSetVolume(it) },
                         valueRange = 0f..1f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = ArcAccent,
-                            activeTrackColor = ArcAccent,
-                            inactiveTrackColor = sheetSecondary.copy(alpha = 0.4f)
-                        ),
+                        accent = arcSheetAccent(tokens),
+                        inactive = sheetSecondary.copy(alpha = 0.4f),
                         modifier = Modifier
                             .weight(1f)
                             .padding(horizontal = 12.dp)

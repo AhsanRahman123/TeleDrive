@@ -1047,15 +1047,12 @@ fun ArcVideoControls(
                                     color = glyph,
                                     modifier = Modifier.width(52.dp)
                                 )
-                                Slider(
+                                ArcSheetSlider(
                                     value = nightDim,
                                     onValueChange = { nightDim = it },
                                     valueRange = 0f..0.8f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = accent,
-                                        activeTrackColor = accent,
-                                        inactiveTrackColor = tokens.secondary.copy(alpha = 0.4f)
-                                    ),
+                                    accent = accent,
+                                    inactive = tokens.secondary.copy(alpha = 0.4f),
                                     modifier = Modifier.weight(1f)
                                 )
                             }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -99,6 +100,75 @@ internal fun arcSheetTokens(tokens: PlayerTokens): PlayerTokens {
  *  needs the darker step; the Arc blue itself only reaches ~3.2:1 there). */
 internal fun arcSheetAccent(tokens: PlayerTokens): Color =
     if (tokens.lightForm) Color(0xFF1D5FD1) else ArcAccent
+
+/**
+ * vc237: shared Arc sheet slider — 20dp round thumb, 4dp track, the same
+ * geometry as the Arc audio/video seek bars. The speed, equalizer and
+ * overflow-volume sliders used the default Material slider (vertical-bar
+ * thumb, thick track) in Pranto's vc236 screenshots; every Arc sheet
+ * slider now goes through here so they cannot drift apart again.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ArcSheetSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    accent: Color,
+    inactive: Color,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    Slider(
+        value = value,
+        onValueChange = onValueChange,
+        valueRange = valueRange,
+        enabled = enabled,
+        colors = SliderDefaults.colors(
+            thumbColor = accent,
+            activeTrackColor = accent,
+            inactiveTrackColor = inactive,
+            disabledThumbColor = inactive,
+            disabledActiveTrackColor = inactive,
+            disabledInactiveTrackColor = inactive.copy(alpha = 0.6f)
+        ),
+        thumb = {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(if (enabled) accent else inactive)
+            )
+        },
+        track = { sliderState ->
+            val fraction = if (
+                sliderState.valueRange.endInclusive > sliderState.valueRange.start
+            ) {
+                ((sliderState.value - sliderState.valueRange.start) /
+                    (sliderState.valueRange.endInclusive -
+                        sliderState.valueRange.start)).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(inactive)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(if (enabled) accent else inactive)
+                )
+            }
+        },
+        modifier = modifier
+    )
+}
 
 internal const val ARC_TIMER_SHEET_TAG = "arc-timer-sheet"
 internal const val ARC_SPEED_SHEET_TAG = "arc-speed-sheet"
@@ -360,15 +430,12 @@ internal fun ArcSpeedSheet(
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("0.25x", fontSize = 13.sp, color = tokens.secondary)
-                Slider(
+                ArcSheetSlider(
                     value = speed.coerceIn(0.25f, 4f),
                     onValueChange = { onSetSpeed((it * 20).roundToInt() / 20f) },
                     valueRange = 0.25f..4f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = accent,
-                        activeTrackColor = accent,
-                        inactiveTrackColor = tokens.secondary.copy(alpha = 0.4f)
-                    ),
+                    accent = accent,
+                    inactive = tokens.secondary.copy(alpha = 0.4f),
                     modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
                 )
                 Text("4x", fontSize = 13.sp, color = tokens.secondary)
@@ -654,7 +721,7 @@ internal fun ArcEqualizerSheet(
                         fontSize = 12.sp, color = tokens.secondary,
                         modifier = Modifier.width(52.dp)
                     )
-                    Slider(
+                    ArcSheetSlider(
                         value = level.toFloat().coerceIn(minLevel, maxLevel),
                         onValueChange = {
                             snapshot = ArcEqualizer.setBand(
@@ -662,11 +729,9 @@ internal fun ArcEqualizerSheet(
                             )
                         },
                         valueRange = minLevel..maxLevel,
+                        accent = accent,
+                        inactive = tokens.secondary.copy(alpha = 0.4f),
                         enabled = snapshot.enabled,
-                        colors = SliderDefaults.colors(
-                            thumbColor = accent, activeTrackColor = accent,
-                            inactiveTrackColor = tokens.secondary.copy(alpha = 0.4f)
-                        ),
                         modifier = Modifier.weight(1f)
                     )
                     Text(
@@ -736,15 +801,13 @@ private fun ArcStrengthRow(
             color = if (available) tokens.content else tokens.secondary,
             modifier = Modifier.width(92.dp)
         )
-        Slider(
+        ArcSheetSlider(
             value = strength.toFloat().coerceIn(0f, 1000f),
             onValueChange = { onStrength(it.roundToInt().toShort()) },
             valueRange = 0f..1000f,
+            accent = arcSheetAccent(tokens),
+            inactive = tokens.secondary.copy(alpha = 0.4f),
             enabled = enabled && available,
-            colors = SliderDefaults.colors(
-                thumbColor = arcSheetAccent(tokens), activeTrackColor = arcSheetAccent(tokens),
-                inactiveTrackColor = tokens.secondary.copy(alpha = 0.4f)
-            ),
             modifier = Modifier.weight(1f)
         )
     }
