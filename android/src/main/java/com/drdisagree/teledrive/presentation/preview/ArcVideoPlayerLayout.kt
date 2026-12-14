@@ -1513,7 +1513,9 @@ private fun ArcAbButton(
  *   the old pure-black alpha fill), light form is white; both read
  *   against the opposite scene extreme and the border defines the bar
  *   on the matching extreme.
- * - Scrims are floored (top 0.78, bottom 0.82) so free-standing glyphs,
+ * - Scrims are floored (top 0.79, bottom 0.83; one step above the
+ *   0.78/0.82 readability floors because packed sRGB alpha quantises
+ *   to 8 bits) so free-standing glyphs,
  *   title and times read over a white frame and a black frame.
  * - [panel] (More / AB / resize hint) is opaque so no chrome or
  *   scene bleeds through it, over a dim layer that mutes the chrome
@@ -1533,14 +1535,14 @@ internal data class ArcVideoChrome(
 internal fun arcVideoChrome(base: PlayerTokens, iconColor: PlayerIconColor): ArcVideoChrome {
     val ink = if (base.lightForm) Color.Black else Color.White
     val surface = (if (base.lightForm) Color.White else Color(0xFF262626))
-        .copy(alpha = maxOf(base.surface.alpha, 0.82f))
+        .copy(alpha = maxOf(base.surface.alpha, 0.83f))
     val tokens = base.copy(
-        scrimTop = base.scrimTop.copy(alpha = maxOf(base.scrimTop.alpha, 0.78f)),
-        scrimBottom = base.scrimBottom.copy(alpha = maxOf(base.scrimBottom.alpha, 0.82f)),
+        scrimTop = base.scrimTop.copy(alpha = maxOf(base.scrimTop.alpha, 0.79f)),
+        scrimBottom = base.scrimBottom.copy(alpha = maxOf(base.scrimBottom.alpha, 0.83f)),
         surface = surface,
         discSurface = surface.copy(alpha = maxOf(surface.alpha, 0.88f)),
         border = if (base.lightForm) {
-            Color.Black.copy(alpha = 0.35f)
+            Color.Black.copy(alpha = 0.36f)
         } else {
             Color.White.copy(alpha = 0.45f)
         },
