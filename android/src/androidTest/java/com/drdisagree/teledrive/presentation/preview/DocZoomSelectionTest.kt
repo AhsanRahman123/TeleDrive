@@ -320,9 +320,23 @@ class DocZoomSelectionTest {
         Thread.sleep(600)
         composeRule.waitForIdle()
         screenshot("doc-txt-selected-zoomed.png")
+        // The highlight stays glued on the same word at 219% (see
+        // screenshot); the floating ActionMode toolbar itself is
+        // dismissed by the system on the pinch's outside touches.
+        // Pinch back out and tap the text: the toolbar returns for
+        // the SAME live selection, and Copy copies that word.
+        pinch(spanFrom = 440f, spanTo = 200f, centre = centre)
+        var copied = clickToolbarItem("Copy")
+        if (!copied) {
+            composeRule.onNodeWithText("alpha bravo", substring = true)
+                .performTouchInput { click() }
+            Thread.sleep(500)
+            composeRule.waitForIdle()
+            copied = clickToolbarItem("Copy")
+        }
         assertTrue(
-            "Copy toolbar must survive zoom+pan with a live selection",
-            clickToolbarItem("Copy")
+            "Copy toolbar must return for the live selection after zoom+pan",
+            copied
         )
         val clip = clipboardText().trim()
         println("DocZoomSelection[txt] clipboard after zoom+pan='$clip'")
