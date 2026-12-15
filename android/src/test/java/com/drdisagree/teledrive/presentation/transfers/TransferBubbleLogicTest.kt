@@ -430,9 +430,15 @@ class TransferBubbleLogicTest {
         assertEquals(TransferBubbleLayout.defaultOffset(400f, 800f), healed)
         val offWindow = TransferBubbleLayout.sanitizePosition(BubbleOffset(5_000f, 10f), 400f, 800f)
         assertEquals(TransferBubbleLayout.defaultOffset(400f, 800f), offWindow)
-        // Partly inside: clamped into view, not reset.
+        // Partly inside: clamped into view, not reset. vc238 slice E: the
+        // clamp also reserves the queued badge's top/right overhang, so
+        // the extreme is the badge fully on screen, not the box alone.
         val partly = TransferBubbleLayout.sanitizePosition(BubbleOffset(390f, 10f), 400f, 800f)
-        assertEquals(400f - TransferBubbleLayout.BUBBLE_SIZE_DP, partly.x, 0.001f)
+        assertEquals(
+            400f - TransferBubbleLayout.BUBBLE_SIZE_DP - TransferBubbleFit.BADGE_OVERHANG_DP,
+            partly.x, 0.001f
+        )
+        assertEquals(TransferBubbleFit.BADGE_OVERHANG_DP, partly.y, 0.001f)
     }
 
     @Test

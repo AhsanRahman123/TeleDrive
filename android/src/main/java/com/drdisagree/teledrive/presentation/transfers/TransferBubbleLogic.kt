@@ -136,16 +136,29 @@ object TransferBubbleLayout {
         )
     }
 
-    /** Keeps the whole bubble inside the window. */
+    /**
+     * Keeps the whole bubble inside the window — including the queued-count
+     * badge, which straddles the top-end perimeter and overhangs the 64 dp
+     * box by [TransferBubbleFit.BADGE_OVERHANG_DP] on the top and right
+     * (vc238 slice E). The reserve is asymmetric because the badge only
+     * lives at that corner: the bubble may still park flush left/bottom,
+     * and a stored pre-vc238 position at the old top/right extreme is
+     * re-clamped by the overhang, never reset.
+     */
     fun clampOffset(
         x: Float,
         y: Float,
         windowWidth: Float,
         windowHeight: Float
-    ): BubbleOffset = BubbleOffset(
-        x = x.coerceIn(0f, (windowWidth - BUBBLE_SIZE_DP).coerceAtLeast(0f)),
-        y = y.coerceIn(0f, (windowHeight - BUBBLE_SIZE_DP).coerceAtLeast(0f))
-    )
+    ): BubbleOffset {
+        val maxX = (windowWidth - BUBBLE_SIZE_DP - TransferBubbleFit.BADGE_OVERHANG_DP)
+            .coerceAtLeast(0f)
+        val maxY = (windowHeight - BUBBLE_SIZE_DP).coerceAtLeast(0f)
+        return BubbleOffset(
+            x = x.coerceIn(0f, maxX),
+            y = y.coerceIn(TransferBubbleFit.BADGE_OVERHANG_DP.coerceAtMost(maxY), maxY)
+        )
+    }
 
     /**
      * Read-time validation for a persisted bubble position: a stored point that is
@@ -234,6 +247,135 @@ object TransferBubbleLayout {
     /** True when the pull-tab for this bubble position hugs the left edge. */
     fun tabOnLeftEdge(bubble: BubbleOffset, windowWidth: Float): Boolean =
         bubble.x + BUBBLE_SIZE_DP / 2f <= windowWidth / 2f
+}
+
+/**
+ * vc238 slice E: the bubble's inside geometry — text fit, badge placement
+ * and dock clearance — as pure dp math the composable renders from and the
+ * unit tests pin.
+ *
+ * Root cause of Pranto's 2026-12-16 Transfers screenshot: the count text
+ * was drawn at fixed type sizes inside the 64 dp circle. "62 of 88" with
+ * its direction icon measures ~68 dp at labelLarge bold — wider than the
+ * whole bubble, let alone the chord inside the progress ring at that
+ * line's height — so the CircleShape surface clipped both lines ("62 of"
+ * / "26 left" cut) and the queued badge, aligned TopEnd inside the box,
+ * sat on the ring over the text's top corner. The fix never clips and
+ * never changes the numbers: the composable measures each line, and
+ * [fitScale] shrinks the whole text column by the one factor that puts
+ * every line inside the chord at its own height. The badge moves out to
+ * straddle the top-end perimeter (with a surface-coloured border, so the
+ * ring reads cut around it instead of colliding), clear of every text
+ * line; [TransferBubbleLayout.clampOffset] reserves its overhang so
+ * bubble + badge stay fully on screen at every edge.
+ */
+object TransferBubbleFit {
+
+    /** Canvas padding around the progress ring, dp. */
+    const val RING_INSET_DP = 3f
+
+    /** Progress ring stroke width, dp. */
+    const val RING_STROKE_DP = 4f
+
+    /** Air kept between a text line's ends and the ring's inner edge, dp. */
+    const val TEXT_SAFETY_DP = 2f
+
+    /** Radius of the clear disc inside the ring, dp. */
+    val innerRadiusDp: Float =
+        TransferBubbleLayout.BUBBLE_SIZE_DP / 2f - RING_INSET_DP - RING_STROKE_DP / 2f
+
+    /** Queued-count badge pill height, border included, dp. */
+    const val BADGE_HEIGHT_DP = 20f
+
+    /** Surface-coloured border that cuts the ring around the badge, dp. */
+    const val BADGE_BORDER_DP = 2f
+
+    /**
+     * How far the badge extends past the bubble box at the top and right,
+     * dp. Sized so the badge's bottom edge stays above the top text line
+     * of even the three-line both-directions column, while its closest
+     * corner still overlaps the circle so it reads attached.
+     */
+    const val BADGE_OVERHANG_DP = 10f
+
+    /**
+     * Bottom content clearance a list reserves above its bottom-bar inset
+     * so its last row can scroll clear of the bubble at its default dock:
+     * shell lift margin over the inset (100 - 88) + FAB zone (88) + bubble
+     * (64) = 164, rounded up with air. Mirrored as
+     * `TransferBubbleDockClearance` in the shared UI's BottomBarInset.kt,
+     * which the Transfers / Files / Gallery / Home lists consume; when
+     * slice A's mini-player grows the inset and the bubble lift together,
+     * this clearance above the inset is unchanged.
+     */
+    const val DOCK_CLEARANCE_ABOVE_BOTTOM_BAR_DP = 168f
+
+    /** One measured text line: width at design size, centre offset from the bubble centre. */
+    data class Line(val measuredWidthDp: Float, val centerOffsetDp: Float)
+
+    /** An axis-aligned rect in bubble-box dp coordinates (origin = box top-left). */
+    data class Rect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+        fun intersects(other: Rect): Boolean =
+            left < other.right && other.left < right &&
+                top < other.bottom && other.top < bottom
+    }
+
+    /** Usable text width at [centerOffsetDp] from the centre: the inner chord, minus safety. */
+    fun chordWidthDp(centerOffsetDp: Float): Float {
+        val r = innerRadiusDp
+        if (kotlin.math.abs(centerOffsetDp) >= r) return 0f
+        val half = kotlin.math.sqrt(r * r - centerOffsetDp * centerOffsetDp)
+        return (half * 2f - TEXT_SAFETY_DP * 2f).coerceAtLeast(0f)
+    }
+
+    /**
+     * The one scale factor (never above 1) that puts every measured line
+     * inside its chord. Offsets are taken at design size; scaled lines sit
+     * closer to the centre where chords are wider, so the result is
+     * conservative — text can only end up with more air, never clipped.
+     * There is no floor: at extreme counts the type gets small, but the
+     * counts stay exact and whole.
+     */
+    fun fitScale(lines: List<Line>): Float {
+        var scale = 1f
+        for (line in lines) {
+            if (line.measuredWidthDp > 0f) {
+                scale = minOf(scale, chordWidthDp(line.centerOffsetDp) / line.measuredWidthDp)
+            }
+        }
+        return scale
+    }
+
+    /** Badge bounds for a pill [badgeWidthDp] wide, in bubble-box coordinates. */
+    fun badgeRect(badgeWidthDp: Float): Rect {
+        val size = TransferBubbleLayout.BUBBLE_SIZE_DP
+        return Rect(
+            left = size + BADGE_OVERHANG_DP - badgeWidthDp,
+            top = -BADGE_OVERHANG_DP,
+            right = size + BADGE_OVERHANG_DP,
+            bottom = -BADGE_OVERHANG_DP + BADGE_HEIGHT_DP
+        )
+    }
+
+    /** Bounds of a centred text line, in bubble-box coordinates. */
+    fun textLineRect(scaledWidthDp: Float, centerOffsetDp: Float, lineHeightDp: Float): Rect {
+        val centre = TransferBubbleLayout.BUBBLE_SIZE_DP / 2f
+        val lineCentreY = centre + centerOffsetDp
+        return Rect(
+            left = centre - scaledWidthDp / 2f,
+            top = lineCentreY - lineHeightDp / 2f,
+            right = centre + scaledWidthDp / 2f,
+            bottom = lineCentreY + lineHeightDp / 2f
+        )
+    }
+
+    /**
+     * Clearance to reserve above a bottom-bar inset of [bottomBarInsetDp]:
+     * the dock clearance in the bottom-bar form, nothing in the rail form
+     * (no bottom bar, no dock zone to clear).
+     */
+    fun dockClearanceDp(bottomBarInsetDp: Float): Float =
+        if (bottomBarInsetDp > 0f) DOCK_CLEARANCE_ABOVE_BOTTOM_BAR_DP else 0f
 }
 
 /**

@@ -1970,16 +1970,15 @@ private fun FilesContent(
             )
             .pinchZoom(onZoomIn = viewModel::zoomIn, onZoomOut = viewModel::zoomOut)
             .then(dragSelect),
-        // vc208 F2: floating-layer clearance. Four elements float over this
+        // vc208 F2: floating-layer clearance. Elements float over this
         // list — the bottom nav pill (88 dp footprint, also carried in the
         // passed [padding] via LocalBottomBarInset), the + FAB parked above
-        // it, the scroll edge pill at the side, and the transfer strip,
-        // whose top edge floats 146 dp above the window bottom (100 lift +
-        // 10 margin + 36 bar in TransferWidgetOverlay). The old bare
-        // 100 dp extra was not tied to any of them; the named clearance
-        // below clears the tallest of the stack (the strip) on its own, so
-        // the last row can always scroll fully clear of every floating
-        // element, whether or not the inset local resolved.
+        // it, the scroll edge pill at the side, the transfer strip (top
+        // edge 146 dp above the window bottom) and, tallest, the transfer
+        // bubble at its default dock (top edge 252 dp: 100 lift + 88 FAB
+        // zone + 64 bubble). vc238 slice E: the named clearance below is
+        // the bubble dock clearance, so the last row can always scroll
+        // fully clear of every floating element.
         contentPadding = padding.add(
             horizontal = 12.dp,
             // vc209 ITEM 9: the scroll edge pill (DesktopScrollEdgeControls
@@ -2275,11 +2274,14 @@ private const val FAB_SCROLL_THRESHOLD = 6f
 
 /**
  * vc208 F2: bottom content padding added under the Files list so its last
- * row scrolls clear of the whole floating stack — tallest member is the
- * transfer strip's top edge at 146 dp above the window bottom; 160 dp
- * clears it (and the 88 dp nav pill and the FAB above it) with air to spare.
+ * row scrolls clear of the whole floating stack. vc238 slice E: the
+ * tallest member is now the transfer bubble at its default dock — its top
+ * floats 252 dp above the window bottom; the padding passed in already
+ * carries the 88 dp nav-pill inset, so 168 dp here (the bubble dock
+ * clearance, TransferBubbleDockClearance) clears bubble, strip, FAB and
+ * pill alike. The old 160 dp stopped 4 dp short of the bubble's top edge.
  */
-private val FILES_FLOATING_LAYER_CLEARANCE = 160.dp
+private val FILES_FLOATING_LAYER_CLEARANCE = 168.dp
 
 /**
  * vc209 ITEM 9: top content padding for the Files list so its first row

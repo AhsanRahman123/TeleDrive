@@ -64,7 +64,10 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -127,7 +130,14 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun TransferWidgetOverlay(
     store: AndroidTransferBubbleStore,
-    onOpenTransfers: () -> Unit = {}
+    onOpenTransfers: () -> Unit = {},
+    // vc238 slice E: the bottom stack the shells must clear, as one lift
+    // value. Default is the floating nav alone (today's behaviour);
+    // slice A's mini-player overlay above the permanent nav passes
+    // nav + mini-player height here so bubble and strip rise with it,
+    // while the lists' dock clearance above the bottom-bar inset
+    // (TransferBubbleFit.DOCK_CLEARANCE_ABOVE_BOTTOM_BAR_DP) stays put.
+    bottomLiftDp: Float = BOTTOM_NAV_LIFT_DP
 ) {
     val enabled by store.enabled.collectAsState()
     if (!enabled) return
@@ -171,7 +181,8 @@ fun TransferWidgetOverlay(
             accent = accent,
             store = store,
             mediaViewerOpen = mediaViewerOpen,
-            onOpenTransfers = onOpenTransfers
+            onOpenTransfers = onOpenTransfers,
+            bottomLiftDp = bottomLiftDp
         )
         TransferWidgetStyle.BOTTOM_STRIP -> StripShell(
             state = state,
@@ -181,7 +192,8 @@ fun TransferWidgetOverlay(
             accent = accent,
             store = store,
             mediaViewerOpen = mediaViewerOpen,
-            onOpenTransfers = onOpenTransfers
+            onOpenTransfers = onOpenTransfers,
+            bottomLiftDp = bottomLiftDp
         )
     }
 }
@@ -196,7 +208,7 @@ private data class TransferWidgetActions(
 )
 
 /** Height of the floating bottom navigation area the shells must clear. */
-private const val BOTTOM_NAV_LIFT_DP = 100f
+const val BOTTOM_NAV_LIFT_DP = 100f
 
 @Composable
 private fun BubbleShell(
@@ -207,7 +219,8 @@ private fun BubbleShell(
     accent: WidgetAccent?,
     store: AndroidTransferBubbleStore,
     mediaViewerOpen: Boolean,
-    onOpenTransfers: () -> Unit
+    onOpenTransfers: () -> Unit,
+    bottomLiftDp: Float
 ) {
     var userHidden by remember { mutableStateOf(false) }
     var panelOpen by remember { mutableStateOf(false) }
@@ -218,7 +231,15 @@ private fun BubbleShell(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val windowWidth = maxWidth.value
-        val windowHeight = (maxHeight.value - BOTTOM_NAV_LIFT_DP).coerceAtLeast(0f)
+        // vc238 slice E: like the strip (vc189 Note 8), the bubble's layout
+        // area also shrinks by the Files selection bar's claimed lift, so
+        // the bubble, its tab and its panel stack above the selection bar
+        // instead of covering its controls. Raw position state is untouched
+        // (vc191 S11): only the clamped display offset moves, and it
+        // returns when the selection bar leaves.
+        val selectionLiftDp by SelectionBarPresence.liftDp.collectAsState()
+        val windowHeight = (maxHeight.value - bottomLiftDp - selectionLiftDp)
+            .coerceAtLeast(0f)
         val density = LocalDensity.current
 
         var bubbleOffset by remember {
@@ -439,15 +460,16 @@ private fun TransferBubble(
     val primary = accentColor(accent)
     val secondary = MaterialTheme.colorScheme.secondary
     val track = MaterialTheme.colorScheme.surfaceVariant
-    // vc234: the outer Box owns offset/size/gestures and the circular Surface
-    // fills it; the queued-count badge below is a SIBLING of the Surface, not
-    // a child. Inside the Surface it was clipped by CircleShape (a Surface
-    // clips its content to its shape), so at the top-end corner only part of
-    // the badge arc and digit showed — field screenshot 2026-12-12, the
-    // queued count reduced to half a 9. As a sibling it is never
-    // circle-clipped; aligned TopEnd its right edge stays at the bubble's
-    // right edge (the layout clamp keeps the 64 dp box on screen), and a
-    // wide pill extends leftward instead of off the right screen edge.
+    val surface = MaterialTheme.colorScheme.surfaceContainerHigh
+    val bubbleDescription = stringResource(Res.string.bubble_show_transfers)
+    // vc238 slice E: the outer Box owns offset/size/gestures and the
+    // circular Surface fills it; the queued-count badge is a SIBLING of
+    // the Surface (vc234: inside, CircleShape clipped it), now offset out
+    // to straddle the top-end perimeter with a surface-coloured border so
+    // the ring reads cut around it. Its overhang past the box is reserved
+    // by TransferBubbleLayout.clampOffset, so bubble + badge stay fully
+    // on screen at every edge, and TransferBubbleFit.badgeRect keeps it
+    // clear of every text line at any digit count.
     Box(
         modifier = Modifier
             .offset {
@@ -460,16 +482,25 @@ private fun TransferBubble(
             .bubbleGestures(
                 onDragStart, onDragDelta, onDragFinished, onDragCancelled, onClick
             )
+            .semantics {
+                contentDescription = bubbleDescription
+            }
     ) {
         Surface(
             modifier = Modifier.fillMaxSize(),
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            color = surface,
             shadowElevation = 6.dp
         ) {
             Box(Modifier.fillMaxSize()) {
-                Canvas(Modifier.fillMaxSize().padding(5.dp)) {
-                    val stroke = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
+                Canvas(
+                    Modifier.fillMaxSize()
+                        .padding(TransferBubbleFit.RING_INSET_DP.dp)
+                ) {
+                    val stroke = Stroke(
+                        width = TransferBubbleFit.RING_STROKE_DP.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
                     drawArc(
                         color = track,
                         startAngle = 0f,
@@ -486,118 +517,7 @@ private fun TransferBubble(
                     )
                 }
                 if (summary.hasUnfinishedWork) {
-                    // vc234: the bubble says true batch counts, not a bare
-                    // percent. The old centre read "0% overall" through most
-                    // of a large batch (finished items left both sides of the
-                    // byte ratio behind it). One direction running: arrow +
-                    // "12 of 131", with "119 left · 9%" under it — the percent
-                    // derived from those same counts, beside them. Both
-                    // directions: one compact count line each, summed percent
-                    // under them. Shape, size and placement are unchanged.
-                    val uploading = summary.counts.uploading
-                    val downloading = summary.counts.downloading
-                    Column(
-                        modifier = Modifier.align(Alignment.Center),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        if (uploading.hasWork && downloading.hasWork) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Filled.ArrowUpward,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(11.dp),
-                                    tint = primary
-                                )
-                                Text(
-                                    text = stringResource(
-                                        Res.string.bubble_counts_of,
-                                        uploading.done,
-                                        uploading.total
-                                    ),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    Icons.Filled.ArrowDownward,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(11.dp),
-                                    tint = secondary
-                                )
-                                Text(
-                                    text = stringResource(
-                                        Res.string.bubble_counts_of,
-                                        downloading.done,
-                                        downloading.total
-                                    ),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
-                            }
-                            Text(
-                                text = Formatters.percent(summary.overallProgress),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
-                        } else if (!uploading.hasWork && !downloading.hasWork) {
-                            // Work exists but the first counts emission has not
-                            // landed yet: show the direction arrows only rather
-                            // than an invented number.
-                            Row {
-                                Icon(
-                                    Icons.Filled.ArrowUpward,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp),
-                                    tint = primary
-                                )
-                                Icon(
-                                    Icons.Filled.ArrowDownward,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(14.dp),
-                                    tint = secondary
-                                )
-                            }
-                        } else {
-                            val direction =
-                                if (uploading.hasWork) uploading else downloading
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    if (uploading.hasWork) {
-                                        Icons.Filled.ArrowUpward
-                                    } else {
-                                        Icons.Filled.ArrowDownward
-                                    },
-                                    contentDescription = null,
-                                    modifier = Modifier.size(12.dp),
-                                    tint = if (uploading.hasWork) primary else secondary
-                                )
-                                Text(
-                                    text = stringResource(
-                                        Res.string.bubble_counts_of,
-                                        direction.done,
-                                        direction.total
-                                    ),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
-                            }
-                            Text(
-                                text = stringResource(
-                                    Res.string.bubble_counts_left_percent,
-                                    direction.left,
-                                    Formatters.percent(direction.progress)
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
-                        }
-                    }
+                    BubbleCountText(summary, primary, secondary)
                 } else {
                     Icon(
                         Icons.Filled.Check,
@@ -609,22 +529,29 @@ private fun TransferBubble(
             }
         }
         if (summary.queuedCount > 0) {
-            // vc234: a pill, not a fixed 20 dp circle — height stays 20 dp,
-            // width grows with the label (min 20 dp for one digit, horizontal
-            // padding so the full actual number fits whole: 9, 57, 107,
-            // 1234, larger), fully rounded ends, one line, never wrapped or
-            // ellipsized. wrapContentWidth(unbounded = true) lets a long
-            // number widen the pill past the 64 dp bubble bounds leftward
-            // (TopEnd keeps the right edge anchored) instead of being
-            // constrained or clipped by them.
+            // vc234: a pill, not a fixed 20 dp circle — width grows with
+            // the label so the full actual number fits whole (9, 57, 107,
+            // 1234, larger), one line, never wrapped or ellipsized.
+            // wrapContentWidth(unbounded = true) lets a long number widen
+            // the pill leftward from its anchored right edge instead of
+            // being constrained by the 64 dp box. The outer box is the
+            // surface-coloured border (TransferBubbleFit.BADGE_BORDER_DP)
+            // that separates badge from ring; total height stays
+            // BADGE_HEIGHT_DP so the geometry tests hold.
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
+                    .offset(
+                        x = TransferBubbleFit.BADGE_OVERHANG_DP.dp,
+                        y = (-TransferBubbleFit.BADGE_OVERHANG_DP).dp
+                    )
                     .wrapContentWidth(unbounded = true)
-                    .height(20.dp)
-                    .widthIn(min = 20.dp)
+                    .height(TransferBubbleFit.BADGE_HEIGHT_DP.dp)
+                    .widthIn(min = TransferBubbleFit.BADGE_HEIGHT_DP.dp)
+                    .background(surface, RoundedCornerShape(percent = 50))
+                    .padding(TransferBubbleFit.BADGE_BORDER_DP.dp)
                     .background(primary, RoundedCornerShape(percent = 50))
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = 5.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -635,6 +562,167 @@ private fun TransferBubble(
                     maxLines = 1,
                     softWrap = false
                 )
+            }
+        }
+    }
+}
+
+/** One line of the bubble's count column, before fit scaling. */
+private data class BubbleTextLine(
+    val text: String,
+    val style: androidx.compose.ui.text.TextStyle,
+    val color: androidx.compose.ui.graphics.Color?,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector?,
+    val iconSizeDp: Float,
+    val iconTint: androidx.compose.ui.graphics.Color?
+)
+
+/**
+ * vc238 slice E: the bubble's count text, measured and auto-shrunk to fit
+ * inside the ring. vc234's true batch counts stay word-for-word ("62 of
+ * 88", "26 left - 70%"); what changes is that the column is scaled by
+ * [TransferBubbleFit.fitScale] over the measured line widths, so every
+ * line sits inside the chord at its own height at 1/2/3-digit and long
+ * counts, any font scale, Dark/Light/glass (colours come from the theme
+ * and accent as before). Before this, fixed type sizes overflowed the
+ * circle and CircleShape clipped the text — Pranto's 2026-12-16
+ * Transfers screenshot. One line each, softWrap off: wrapping inside a
+ * circle is the same garble class.
+ */
+@Composable
+private fun BubbleCountText(
+    summary: TransferBubbleSummary,
+    primary: androidx.compose.ui.graphics.Color,
+    secondary: androidx.compose.ui.graphics.Color
+) {
+    val uploading = summary.counts.uploading
+    val downloading = summary.counts.downloading
+    val labelLarge = MaterialTheme.typography.labelLarge
+    val labelMedium = MaterialTheme.typography.labelMedium
+    val labelSmall = MaterialTheme.typography.labelSmall
+    val subColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val lines: List<BubbleTextLine> = when {
+        uploading.hasWork && downloading.hasWork -> listOf(
+            BubbleTextLine(
+                text = stringResource(
+                    Res.string.bubble_counts_of, uploading.done, uploading.total
+                ),
+                style = labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = null,
+                icon = Icons.Filled.ArrowUpward, iconSizeDp = 11f, iconTint = primary
+            ),
+            BubbleTextLine(
+                text = stringResource(
+                    Res.string.bubble_counts_of, downloading.done, downloading.total
+                ),
+                style = labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = null,
+                icon = Icons.Filled.ArrowDownward, iconSizeDp = 11f, iconTint = secondary
+            ),
+            BubbleTextLine(
+                text = Formatters.percent(summary.overallProgress),
+                style = labelSmall,
+                color = subColor,
+                icon = null, iconSizeDp = 0f, iconTint = null
+            )
+        )
+        !uploading.hasWork && !downloading.hasWork -> emptyList()
+        else -> {
+            val direction = if (uploading.hasWork) uploading else downloading
+            listOf(
+                BubbleTextLine(
+                    text = stringResource(
+                        Res.string.bubble_counts_of, direction.done, direction.total
+                    ),
+                    style = labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = null,
+                    icon = if (uploading.hasWork) {
+                        Icons.Filled.ArrowUpward
+                    } else {
+                        Icons.Filled.ArrowDownward
+                    },
+                    iconSizeDp = 12f,
+                    iconTint = if (uploading.hasWork) primary else secondary
+                ),
+                BubbleTextLine(
+                    text = stringResource(
+                        Res.string.bubble_counts_left_percent,
+                        direction.left,
+                        Formatters.percent(direction.progress)
+                    ),
+                    style = labelSmall,
+                    color = subColor,
+                    icon = null, iconSizeDp = 0f, iconTint = null
+                )
+            )
+        }
+    }
+    if (lines.isEmpty()) {
+        // Work exists but the first counts emission has not landed yet:
+        // show the direction arrows only rather than an invented number.
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Row {
+                Icon(
+                    Icons.Filled.ArrowUpward,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = primary
+                )
+                Icon(
+                    Icons.Filled.ArrowDownward,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = secondary
+                )
+            }
+        }
+        return
+    }
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val measured = lines.map { line ->
+        val result = textMeasurer.measure(
+            text = androidx.compose.ui.text.AnnotatedString(line.text),
+            style = line.style,
+            maxLines = 1,
+            softWrap = false
+        )
+        (result.size.width / density.density + line.iconSizeDp) to
+            (result.size.height / density.density)
+    }
+    val totalHeight = measured.sumOf { it.second.toDouble() }.toFloat()
+    var cursor = -totalHeight / 2f
+    val fitLines = measured.map { (width, height) ->
+        val centreOffset = cursor + height / 2f
+        cursor += height
+        TransferBubbleFit.Line(width, centreOffset)
+    }
+    val scale = TransferBubbleFit.fitScale(fitLines)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            for (line in lines) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (line.icon != null) {
+                        Icon(
+                            line.icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(
+                                (line.iconSizeDp * scale).coerceAtLeast(7f).dp
+                            ),
+                            tint = line.iconTint ?: primary
+                        )
+                    }
+                    Text(
+                        text = line.text,
+                        style = line.style.copy(
+                            fontSize = line.style.fontSize * scale,
+                            lineHeight = line.style.lineHeight * scale
+                        ),
+                        color = line.color ?: androidx.compose.ui.graphics.Color.Unspecified,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
     }
@@ -1289,7 +1377,8 @@ private fun StripShell(
     accent: WidgetAccent?,
     store: AndroidTransferBubbleStore,
     mediaViewerOpen: Boolean,
-    onOpenTransfers: () -> Unit
+    onOpenTransfers: () -> Unit,
+    bottomLiftDp: Float
 ) {
     var userHidden by remember { mutableStateOf(false) }
     var panelOpen by remember { mutableStateOf(false) }
@@ -1327,7 +1416,7 @@ private fun StripShell(
         // selection bar instead of being overlapped by it. Nothing about the
         // strip's own behaviour changes — same content, same tap, same panel.
         val selectionLiftDp by SelectionBarPresence.liftDp.collectAsState()
-        val windowHeight = (maxHeight.value - BOTTOM_NAV_LIFT_DP - selectionLiftDp)
+        val windowHeight = (maxHeight.value - bottomLiftDp - selectionLiftDp)
             .coerceAtLeast(0f)
         val densityFloat = LocalDensity.current.density
         val accentCol = accentColor(accent)
