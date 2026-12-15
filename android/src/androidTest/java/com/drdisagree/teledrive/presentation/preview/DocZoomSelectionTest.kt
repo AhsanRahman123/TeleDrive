@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -38,6 +37,7 @@ import androidx.test.uiautomator.Until
 import com.drdisagree.teledrive.presentation.ProvideAppTextToolbar
 import com.drdisagree.teledrive.presentation.common.LinkedText
 import com.drdisagree.teledrive.presentation.common.MarkdownText
+import com.drdisagree.teledrive.presentation.common.SelectableSeparator
 import java.io.File
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
@@ -88,15 +88,17 @@ class DocZoomSelectionTest {
                         state = state,
                         contentPadding = PaddingValues(16.dp)
                     ) {
-                        SelectionContainer {
-                            Column {
-                                if (markdown) {
-                                    MarkdownText(
-                                        text = MD_FIXTURE,
-                                        textScale = 1f,
-                                        onOpenUrl = {}
-                                    )
-                                } else {
+                        // vc238 item 15 production shape: app-owned
+                        // selection, no SelectionContainer.
+                        Column {
+                            if (markdown) {
+                                MarkdownText(
+                                    text = MD_FIXTURE,
+                                    textScale = 1f,
+                                    onOpenUrl = {}
+                                )
+                            } else {
+                                SelectableSeparator("") {
                                     LinkedText(
                                         text = TXT_FIXTURE,
                                         style = MaterialTheme.typography.bodySmall
@@ -184,13 +186,21 @@ class DocZoomSelectionTest {
     }
 
     private fun clickToolbarItem(label: String): Boolean {
-        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        val item = device.wait(Until.findObject(By.text(label)), 5_000) ?: return false
-        item.click()
-        Thread.sleep(400)
-        composeRule.waitForIdle()
-        return true
+        // vc238 item 15: the app's own Copy / Select all pill — a
+        // compose node, never a framework ActionMode item.
+        return runCatching {
+            composeRule.onNodeWithText(label).performClick()
+            Thread.sleep(400)
+            composeRule.waitForIdle()
+            true
+        }.getOrDefault(false)
     }
+
+    private fun toolbarVisible(label: String): Boolean =
+        runCatching {
+            composeRule.onNodeWithText(label).fetchSemanticsNode()
+            true
+        }.getOrDefault(false)
 
     private fun clearClipboard() {
         composeRule.activityRule.scenario.onActivity { activity ->
@@ -354,6 +364,7 @@ class DocZoomSelectionTest {
         // Zoom pill in, three steps (1.25^3 ~ 1.95x total).
         repeat(3) {
             composeRule.onNodeWithContentDescription("Zoom in").performClick()
+            Thread.sleep(350) // ~200 ms button animation
             composeRule.waitForIdle()
         }
         assertTrue(
@@ -370,6 +381,7 @@ class DocZoomSelectionTest {
         // Back out through the pill, then select + copy at fit.
         repeat(3) {
             composeRule.onNodeWithContentDescription("Zoom out").performClick()
+            Thread.sleep(350)
             composeRule.waitForIdle()
         }
         assertEquals(1f, zoomState!!.totalScale, 0.01f)
@@ -384,6 +396,53 @@ class DocZoomSelectionTest {
             "MD selected word must copy, was '$clip'",
             clip.isNotEmpty() && MD_FIXTURE.contains(clip)
         )
+    }
+
+    @Test
+    fun txt_tapEmptySpaceClearsSelection_tapOnTextKeeps() {
+        setDoc(markdown = false)
+        longPressNode("alpha bravo")
+        assertTrue("own pill must appear", toolbarVisible("Copy"))
+        // No framework-injected items, ever.
+        assertTrue(!toolbarVisible("Read aloud"))
+        assertTrue(!toolbarVisible("Open in app"))
+        // Tap on the text keeps the selection.
+        composeRule.onNodeWithText("alpha bravo", substring = true)
+            .performTouchInput { click() }
+        Thread.sleep(300)
+        composeRule.waitForIdle()
+        assertTrue("tap on text keeps selection", toolbarVisible("Copy"))
+        // Tap empty space below/right of the short content clears.
+        val root = rootNode().fetchSemanticsNode().boundsInRoot
+        rootNode().performTouchInput {
+            click(Offset(root.width - 8f, root.height / 2f))
+        }
+        Thread.sleep(300)
+        composeRule.waitForIdle()
+        assertTrue(
+            "tap empty space must clear the selection",
+            !toolbarVisible("Copy")
+        )
+    }
+
+    @Test
+    fun md_selectAllCopyIsExactRenderedText() {
+        setDoc(markdown = true)
+        longPressNode("quick brown")
+        assertTrue(clickToolbarItem("Select all"))
+        assertTrue(clickToolbarItem("Copy"))
+        val clip = clipboardText()
+        assertEquals(
+            "Study notes\n\n" +
+                "The quick brown fox jumps over the lazy dog while the " +
+                "students read their notes together in the quiet room.\n\n" +
+                "See the reference for more.\n\n" +
+                "first point about selection\n" +
+                "second point about zoom",
+            clip
+        )
+        // Copy clears.
+        assertTrue(!toolbarVisible("Copy"))
     }
 
     private companion object {

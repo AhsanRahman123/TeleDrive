@@ -52,8 +52,15 @@ fun MarkdownText(
     // scale changes, which is the minimum a font-size zoom requires.
     val blocks = remember(text) { parseMarkdownBlocks(text) }
     Column(modifier = modifier.fillMaxWidth()) {
+        // vc238 item 15: exact copy separators — first block none,
+        // a blank line makes the next separator a blank line, every
+        // other block boundary is one newline (the source line break).
+        var separator = ""
         blocks.forEach { block ->
-            MarkdownBlockView(block, textScale, linkColor, quoteColor, onOpenUrl)
+            SelectableSeparator(separator) {
+                MarkdownBlockView(block, textScale, linkColor, quoteColor, onOpenUrl)
+            }
+            separator = if (block is MarkdownBlock.Blank) "\n\n" else "\n"
         }
     }
 }
@@ -84,12 +91,17 @@ private fun MarkdownBlockView(
                 .background(MaterialTheme.colorScheme.surfaceVariant)
                 .padding(12.dp)
         ) {
+            val codeText = block.lines.joinToString("\n")
+            val (selectableModifier, onSelectableLayout) =
+                rememberSelectableTextNode(codeText)
             Text(
-                text = block.lines.joinToString("\n"),
+                text = codeText,
                 style = MaterialTheme.typography.bodySmall
                     .copy(fontFamily = FontFamily.Monospace)
                     .scaledBy(textScale),
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = selectableModifier,
+                onTextLayout = onSelectableLayout
             )
         }
 
@@ -107,8 +119,18 @@ private fun MarkdownBlockView(
                 // vc210: same remember discipline as the top level — a
                 // quote's inner parse is a pure function of its text.
                 val innerBlocks = remember(block.text) { parseMarkdownBlocks(block.text) }
+                var innerSeparator: String? = null
                 innerBlocks.forEach { inner ->
-                    MarkdownBlockView(inner, textScale, linkColor, quoteColor, onOpenUrl, quoted = true, depth = depth + 1)
+                    val sep = innerSeparator
+                    if (sep == null) {
+                        // First inner block inherits the quote's separator.
+                        MarkdownBlockView(inner, textScale, linkColor, quoteColor, onOpenUrl, quoted = true, depth = depth + 1)
+                    } else {
+                        SelectableSeparator(sep) {
+                            MarkdownBlockView(inner, textScale, linkColor, quoteColor, onOpenUrl, quoted = true, depth = depth + 1)
+                        }
+                    }
+                    innerSeparator = if (inner is MarkdownBlock.Blank) "\n\n" else "\n"
                 }
             }
         }

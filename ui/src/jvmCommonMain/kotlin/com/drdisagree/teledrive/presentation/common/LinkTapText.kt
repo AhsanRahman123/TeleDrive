@@ -92,11 +92,18 @@ fun LinkTapText(
             }
         }
     }
+    // vc238 item 15: register with the app-owned selection host
+    // when one is provided (inert otherwise).
+    val (selectableModifier, onSelectableLayout) =
+        rememberSelectableTextNode(text.text)
     Text(
         text = text,
         style = style,
         color = color,
-        modifier = modifier.then(tapModifier),
-        onTextLayout = { layoutResult = it }
+        modifier = modifier.then(tapModifier).then(selectableModifier),
+        onTextLayout = {
+            layoutResult = it
+            onSelectableLayout(it)
+        }
     )
 }

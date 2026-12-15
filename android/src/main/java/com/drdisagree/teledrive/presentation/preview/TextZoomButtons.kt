@@ -1,6 +1,8 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -42,7 +44,13 @@ internal fun TextZoomButtons(
     onZoomOut: () -> Unit,
     modifier: Modifier = Modifier,
     minScale: Float = TEXT_PREVIEW_SCALE_MIN,
-    maxScale: Float = TEXT_PREVIEW_SCALE_MAX
+    maxScale: Float = TEXT_PREVIEW_SCALE_MAX,
+    // vc238 item 14 opt-ins. Defaults preserve today's behaviour
+    // exactly (the frozen HTML pill): truncated percent, percent not
+    // tappable. Document/large pills pass rounded percent and a
+    // tap-percent reset to fit.
+    roundPercent: Boolean = false,
+    onPercentTap: (() -> Unit)? = null
 ) {
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -58,9 +66,20 @@ internal fun TextZoomButtons(
                 )
             }
             Text(
-                text = "${(scale * 100).toInt()}%",
+                text = if (roundPercent) {
+                    "${docZoomPercent(scale)}%"
+                } else {
+                    "${(scale * 100).toInt()}%"
+                },
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = if (onPercentTap != null) {
+                    Modifier
+                        .clickable(onClick = onPercentTap)
+                        .padding(horizontal = 4.dp, vertical = 8.dp)
+                } else {
+                    Modifier
+                }
             )
             IconButton(onClick = onZoomIn, enabled = scale < maxScale) {
                 Icon(

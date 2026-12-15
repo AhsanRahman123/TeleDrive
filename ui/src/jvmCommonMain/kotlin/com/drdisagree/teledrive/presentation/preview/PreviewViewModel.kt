@@ -90,6 +90,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -146,6 +147,16 @@ class PreviewViewModel(
     val archiveInfoTarget: StateFlow<ArchiveEntryInfo?> = _archiveInfoTarget.asStateFlow()
 
     private val contentCache = mutableMapOf<String, StateFlow<PreviewContent>>()
+
+    /** vc238 item 13: per-file retry generations for failed preview fetches. */
+    private val previewRetryGenerations = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+    /** Retry a failed preview fetch in place (the Failed Retry action). */
+    fun retryPreview(fileId: String) {
+        previewRetryGenerations.update { generations ->
+            generations + (fileId to ((generations[fileId] ?: 0) + 1))
+        }
+    }
 
     /** The in-flight in-zip preview extraction (initial open or a pager step), if any. */
     private var archivePreviewJob: Job? = null
@@ -887,7 +898,10 @@ class PreviewViewModel(
             resolvedPreviewContentFlow(
                 fileFlow = fileRepository.observeFile(file.id).map { it ?: file },
                 incomingFlow = transferRepository.observeActiveForFile(file.id),
-                resolve = { latest -> contentResolver.resolve(latest) }
+                resolve = { latest -> contentResolver.resolve(latest) },
+                retryFlow = previewRetryGenerations
+                    .map { generations -> generations[file.id] ?: 0 }
+                    .distinctUntilChanged()
             )
                 .onEach { content ->
                     if (content is PreviewContent.Archive) {

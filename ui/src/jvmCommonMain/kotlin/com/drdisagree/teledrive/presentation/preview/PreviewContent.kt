@@ -9,13 +9,28 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
 sealed interface PreviewContent {
 
     data object Loading : PreviewContent
 
-    data class DownloadProgress(val transferred: Long, val total: Long) : PreviewContent
+    /**
+     * vc238 item 13: stage-bearing fetch progress. [stage] is emitted
+     * immediately at every transition (queued / fetching / retrying /
+     * copying / decrypting / reading) so the screen never sits on an
+     * unexplained "Preparing 0 B"; [speedBytesPerSec] is null until
+     * bytes have truly moved. Defaults keep the transfer-overlay
+     * construction (viewerContentDuringTransfer) unchanged.
+     */
+    data class DownloadProgress(
+        val transferred: Long,
+        val total: Long,
+        val stage: PreviewFetchStage = PreviewFetchStage.FETCHING,
+        val speedBytesPerSec: Long? = null,
+        val elapsedMs: Long = 0L
+    ) : PreviewContent
 
     /** [model] is a file path or a ByteArray, both renderable by Coil. */
     data class Image(val model: Any) : PreviewContent
@@ -60,7 +75,9 @@ sealed interface PreviewContent {
     /** [messageText], when set, is a specific plain-language failure that wins over [messageRes]. */
     data class Failed(
         val messageRes: StringResource,
-        val messageText: String? = null
+        val messageText: String? = null,
+        /** vc238 item 13: a fetch failure the user can retry in place. */
+        val retryable: Boolean = false
     ) : PreviewContent
 }
 
@@ -111,10 +128,12 @@ fun viewerContentDuringTransfer(
 fun resolvedPreviewContentFlow(
     fileFlow: Flow<DriveFile>,
     incomingFlow: Flow<TransferTask?>,
-    resolve: (DriveFile) -> Flow<PreviewContent>
+    resolve: (DriveFile) -> Flow<PreviewContent>,
+    // vc238 item 13: bumping the generation re-runs resolve for the
+    // same file — the Retry action on a failed preview fetch.
+    retryFlow: Flow<Int> = flowOf(0)
 ): Flow<PreviewContent> = combine(
-    fileFlow
-        .distinctUntilChanged()
+    combine(fileFlow.distinctUntilChanged(), retryFlow.distinctUntilChanged()) { file, _ -> file }
         .flatMapLatest { latest -> resolve(latest) },
     incomingFlow
         .map { transfer -> transfer?.takeIf { it.type.isIncoming } }
