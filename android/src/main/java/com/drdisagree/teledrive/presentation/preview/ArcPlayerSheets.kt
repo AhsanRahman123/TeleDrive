@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -187,6 +188,45 @@ internal fun formatArcTime(ms: Long): String {
     }
 }
 
+/**
+ * vc238 item 11 — Arc sheet geometry. Pranto's landscape window is
+ * 806x360 dp: the overflow sheet's 8 rows x 56 dp (~482 dp with
+ * padding) had no scroll anywhere in the scaffold, so Lyrics /
+ * Background / volume clipped and overlapped (the blue volume slider
+ * drawn over the Lyrics text), inside a full-width white slab whose
+ * content column was only half of it (fillMaxWidth(0.5f) centred in
+ * an unconstrained sheet). The Lyrics body was a fixed 480 dp in a
+ * 360 dp-tall window.
+ *
+ * The scaffold now caps the SHEET itself in landscape
+ * ([arcSheetMaxWidthDp], centred by ModalBottomSheet's own
+ * sheetMaxWidth), the content column always fills the sheet, the
+ * column height is capped so the drag handle stays on screen, and a
+ * sheet whose body has no scroll of its own opts into
+ * [ArcSheetScaffold]'s scrollable body under its pinned title/header.
+ * Sheets that already scroll internally (Timer, Equalizer, Queue,
+ * Subtitle/Audio track lists) keep their own scroll and never get a
+ * second one — nested same-axis scroll is a measure-time crash.
+ * Portrait numbers are the pre-vc238 ones. Rows are never compacted;
+ * scroll is the fix.
+ */
+internal fun arcSheetMaxWidthDp(isLandscape: Boolean): Int? =
+    if (isLandscape) 420 else null
+
+/** Scrollable-body height cap: handle + pinned title/header + body +
+ *  bottom padding stays inside the window at any height. */
+internal fun arcSheetBodyMaxHeightDp(screenHeightDp: Int): Int =
+    (screenHeightDp - 96).coerceAtLeast(96)
+
+/** Whole-column height cap: the drag handle (~18 dp) stays visible. */
+internal fun arcSheetColumnMaxHeightDp(screenHeightDp: Int): Int =
+    (screenHeightDp - 24).coerceAtLeast(120)
+
+/** Lyrics body: the portrait 480 dp, or what the landscape window
+ *  actually holds under the pinned title. */
+internal fun arcLyricsSheetHeightDp(screenHeightDp: Int): Int =
+    minOf(480, screenHeightDp - 120).coerceAtLeast(120)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ArcSheetScaffold(
@@ -194,14 +234,32 @@ internal fun ArcSheetScaffold(
     title: String?,
     onDismiss: () -> Unit,
     testTag: String? = null,
+    /**
+     * vc238 item 11: true when the body has no scroll of its own
+     * (overflow rows, Speed) — the scaffold scrolls it under the
+     * pinned title/header with a height cap. False for bodies that
+     * scroll internally (Timer/EQ/Queue/track lists/Lyrics): wrapping
+     * those in a second vertical scroll crashes at measure time.
+     */
+    bodyScrollable: Boolean = false,
+    /** Pinned above the body, under the title (the overflow sheet's
+     *  track-title row). Never scrolls away. */
+    header: @Composable (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     val tokens = arcSheetTokens(tokens)
+    val configuration = LocalConfiguration.current
     val isLandscape =
-        LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        // vc238 item 11: cap the sheet itself in landscape (420 dp,
+        // centred by the sheet's own alignment) instead of a
+        // full-width slab with a half-width column inside it.
+        // Portrait keeps the Material default exactly as before.
+        sheetMaxWidth = arcSheetMaxWidthDp(isLandscape)?.dp
+            ?: BottomSheetDefaults.SheetMaxWidth,
         containerColor = tokens.sheetContainer,
         contentColor = tokens.content,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
@@ -215,29 +273,46 @@ internal fun ArcSheetScaffold(
             )
         }
     ) {
-        // Arc landscape sheets are a centred ~45%-width column.
-        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            Column(
-                modifier = Modifier
-                    .then(if (isLandscape) Modifier.fillMaxWidth(0.5f) else Modifier.fillMaxWidth())
-                    .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-                    .padding(bottom = 16.dp)
-            ) {
-                if (title != null) {
-                    Text(
-                        text = title,
-                        fontSize = 18.sp,
-                        color = tokens.secondary,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .padding(start = 27.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
-                    )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = arcSheetColumnMaxHeightDp(configuration.screenHeightDp).dp)
+                .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+                .padding(bottom = 16.dp)
+        ) {
+            if (title != null) {
+                Text(
+                    text = title,
+                    fontSize = 18.sp,
+                    color = tokens.secondary,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("arc-sheet-title")
+                        .padding(start = 27.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
+                )
+            }
+            header?.invoke()
+            if (bodyScrollable) {
+                Column(
+                    modifier = Modifier
+                        .heightIn(
+                            max = arcSheetBodyMaxHeightDp(
+                                configuration.screenHeightDp
+                            ).dp
+                        )
+                        .verticalScroll(rememberScrollState())
+                        .testTag(ARC_SHEET_SCROLL_TAG)
+                ) {
+                    content()
                 }
+            } else {
                 content()
             }
         }
     }
 }
+
+internal const val ARC_SHEET_SCROLL_TAG = "arc-sheet-scroll"
 
 @Composable
 internal fun ArcSheetRow(
@@ -247,6 +322,7 @@ internal fun ArcSheetRow(
     onClick: () -> Unit,
     labelColor: Color? = null,
     iconTint: Color? = null,
+    testTag: String? = null,
     trailing: @Composable (() -> Unit)? = null
 ) {
     val tokens = arcSheetTokens(tokens)
@@ -254,6 +330,7 @@ internal fun ArcSheetRow(
         modifier = Modifier
             .fillMaxWidth()
             .height(56.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .clickable(onClick = onClick)
             .padding(horizontal = 27.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -366,7 +443,10 @@ internal fun ArcSpeedSheet(
     var customText by remember { mutableStateOf("") }
     var customError by remember { mutableStateOf(false) }
     val chips = listOf(0.25f, 0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f, 3.5f, 4f)
-    ArcSheetScaffold(tokens, "Speed", onDismiss, ARC_SPEED_SHEET_TAG) {
+    // vc238 item 11: no scroll of its own — with the custom-speed
+    // editor open it outgrows a 360 dp landscape window, so the
+    // scaffold scrolls the body under the pinned title.
+    ArcSheetScaffold(tokens, "Speed", onDismiss, ARC_SPEED_SHEET_TAG, bodyScrollable = true) {
         Column(modifier = Modifier.padding(horizontal = 27.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
