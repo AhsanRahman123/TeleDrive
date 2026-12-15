@@ -64,7 +64,15 @@ class BackgroundPlaybackController {
         val isPlaying: () -> Boolean,
         val play: () -> Unit,
         val pause: () -> Unit,
-        val release: () -> Unit
+        val release: () -> Unit,
+        /**
+         * vc238 item 12: Previous for a parked track. There is no
+         * queue while parked, so it is the shared seam's restart
+         * branch (seek to zero, play state kept, ended restarts and
+         * plays, resume store cleared) — the mini-player and the Arc
+         * floating player call exactly this.
+         */
+        val restart: () -> Unit = {}
     )
 
     /** The parked playback, if any. Compose state: the mini-player in

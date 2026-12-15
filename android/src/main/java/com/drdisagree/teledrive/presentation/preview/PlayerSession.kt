@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
@@ -46,5 +47,59 @@ class PlayerSession {
 
     fun resetVideoScale() {
         videoScale = VideoScalePreset.BEST_FIT
+    }
+
+    // vc238 item 12: the shuffle play history — queue indices in the
+    // order they were left by a shuffle Next / auto-advance. Previous
+    // pops it, so it returns to the file actually played before, not
+    // the linear neighbour. Session-held like shuffle/repeatAll, so
+    // the Files pager and the archive overlay each keep one history
+    // for their scoped queue. A snapshot list, so hosts reading it
+    // while computing hasPreviousFile recompose on every push/pop.
+    private val shuffleHistory = mutableStateListOf<Int>()
+
+    /** Records [index] as the file a shuffle step just left. */
+    fun pushShuffleHistory(index: Int) {
+        if (shuffleHistory.lastOrNull() == index) return
+        shuffleHistory.add(index)
+        while (shuffleHistory.size > MAX_SHUFFLE_HISTORY) {
+            shuffleHistory.removeAt(0)
+        }
+    }
+
+    /**
+     * The most recent history entry that is a real, different file in
+     * a queue of [count], consuming it and any stale entries above it
+     * (the current file, or indices the queue no longer has). Null
+     * when the history holds nothing usable.
+     */
+    fun popShuffleHistory(current: Int, count: Int): Int? {
+        while (shuffleHistory.isNotEmpty()) {
+            val top = shuffleHistory.removeAt(shuffleHistory.lastIndex)
+            if (top in 0 until count && top != current) return top
+        }
+        return null
+    }
+
+    /** Whether Previous has a shuffle-history file to return to. */
+    fun hasShuffleHistory(current: Int, count: Int): Boolean =
+        shuffleHistory.any { it in 0 until count && it != current }
+
+    /**
+     * The host's Previous navigation target: shuffle history first
+     * (popped exactly once, only when this press actually navigates —
+     * the engine's restart branch never reaches here), then the
+     * linear/repeat-all rule of [previousQueueTarget].
+     */
+    fun previousFileTarget(current: Int, count: Int, repeatAll: Boolean): Int? =
+        popShuffleHistory(current, count) ?: previousQueueTarget(
+            position = current,
+            count = count,
+            repeatAll = repeatAll,
+            shuffleHistoryTop = null
+        )
+
+    private companion object {
+        const val MAX_SHUFFLE_HISTORY = 200
     }
 }

@@ -48,7 +48,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -510,10 +509,10 @@ private fun ImmersiveTransport(
             onClick = { actions.onSeekBy(-state.seekStepSeconds.toLong() * 1_000L) },
             modifier = Modifier.size(48.dp)
         )
+        // vc238 item 12: Previous always works, full strength.
         Box(
             modifier = Modifier.size(48.dp)
-                .alpha(if (state.hasPrevious) 1f else 0.45f)
-                .clickable(enabled = state.hasPrevious) { actions.onPrevious() },
+                .clickable { actions.onPrevious() },
             contentAlignment = Alignment.Center
         ) {
             Icon(Icons.Filled.SkipPrevious, null, tint = white, modifier = Modifier.size(40.dp))
@@ -530,11 +529,14 @@ private fun ImmersiveTransport(
         }
         Box(
             modifier = Modifier.size(48.dp)
-                .alpha(if (state.hasNext) 1f else 0.45f)
                 .clickable(enabled = state.hasNext) { actions.onNext() },
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Filled.SkipNext, null, tint = white, modifier = Modifier.size(40.dp))
+            Icon(
+                Icons.Filled.SkipNext, null,
+                tint = if (state.hasNext) white else white.copy(alpha = 0.45f),
+                modifier = Modifier.size(40.dp)
+            )
         }
         AltSkipButton(
             forward = true,

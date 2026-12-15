@@ -141,6 +141,9 @@ fun MediaPlayer(
     isActivePage: Boolean,
     onPreviousFile: () -> Unit = {},
     onNextFile: () -> Unit = {},
+    /** vc238 item 12: a previous FILE target exists (shuffle
+     *  history / linear / repeat-all wrap). Feeds the Previous
+     *  decision only — the button is always enabled. */
     hasPreviousFile: Boolean = false,
     hasNextFile: Boolean = false,
     queueItems: List<String> = emptyList(),
@@ -429,7 +432,17 @@ fun MediaPlayer(
                             isPlaying = { activePlayer.isPlaying },
                             play = { activePlayer.play() },
                             pause = { activePlayer.pause() },
-                            release = { activePlayer.release() }
+                            release = { activePlayer.release() },
+                            restart = {
+                                executePrevious(
+                                    player = exoPreviousPlayer(activePlayer),
+                                    hasPreviousTarget = false,
+                                    clearResume = {
+                                        PlaybackResumeStore.clear(context, fileId)
+                                    },
+                                    onPreviousFile = {}
+                                )
+                            }
                         )
                     )
                 } else {
@@ -1055,6 +1068,29 @@ fun MediaPlayer(
     // player's own UI or behaviour.
     val nextFileCallback by rememberUpdatedState(onNextFile)
     val previousFileCallback by rememberUpdatedState(onPreviousFile)
+    val hasPreviousTarget by rememberUpdatedState(hasPreviousFile)
+    // vc238 item 12: the one Previous seam for stock + Arc video and
+    // PiP — past 3 s / ended / nowhere to go restarts this file
+    // (play state kept, resume store cleared), at/under 3 s with a
+    // previous file navigates through the host callback. The chrome
+    // below and the PiP handler both call this, never the raw host
+    // callback, so no surface can skip the restart rule.
+    val handlePrevious: () -> Unit = {
+        val active = holder.value
+        if (active == null) {
+            if (hasPreviousTarget) previousFileCallback()
+        } else {
+            executePrevious(
+                player = exoPreviousPlayer(active),
+                hasPreviousTarget = hasPreviousTarget,
+                clearResume = { PlaybackResumeStore.clear(context, fileId) },
+                onPreviousFile = { previousFileCallback() }
+            )
+        }
+    }
+    // The PiP handler below is captured by its LaunchedEffect; read
+    // the latest seam lambda so fileId/context can never go stale.
+    val currentHandlePrevious by rememberUpdatedState(handlePrevious)
     // vc203 Note 11: the PiP rewind / fast-forward step is the SAME
     // double-tap seek interval the gesture and the transport buttons
     // use (session.seekStepSeconds, synced from the persisted
@@ -1075,14 +1111,16 @@ fun MediaPlayer(
                 owner = pipOwner,
                 playing = playing,
                 hasNext = hasNextFile,
-                hasPrevious = hasPreviousFile,
+                // vc238 item 12: Previous always works (restart
+                // fallback), so PiP always offers it.
+                hasPrevious = true,
                 seekSeconds = pipSeekSeconds
             ) { action ->
                 when (action) {
                     PipPlaybackAction.PLAY_PAUSE ->
                         if (player.isPlaying) player.pause() else player.play()
                     PipPlaybackAction.NEXT -> nextFileCallback()
-                    PipPlaybackAction.PREVIOUS -> previousFileCallback()
+                    PipPlaybackAction.PREVIOUS -> currentHandlePrevious()
                     PipPlaybackAction.REWIND -> player.seekTo(
                         PipSeek.targetMs(
                             positionMs = player.currentPosition,
@@ -1591,9 +1629,8 @@ fun MediaPlayer(
             ArcVideoControls(
                 player = player,
                 session = session,
-                onPreviousFile = onPreviousFile,
+                onPreviousFile = handlePrevious,
                 onNextFile = onNextFile,
-                hasPreviousFile = hasPreviousFile,
                 hasNextFile = hasNextFile,
                 queueItems = queueItems,
                 currentQueueIndex = currentQueueIndex,
@@ -1644,9 +1681,8 @@ fun MediaPlayer(
             PlayerControls(
                 player = player,
                 session = session,
-                onPreviousFile = onPreviousFile,
+                onPreviousFile = handlePrevious,
                 onNextFile = onNextFile,
-                hasPreviousFile = hasPreviousFile,
                 hasNextFile = hasNextFile,
                 queueItems = queueItems,
                 currentQueueIndex = currentQueueIndex,

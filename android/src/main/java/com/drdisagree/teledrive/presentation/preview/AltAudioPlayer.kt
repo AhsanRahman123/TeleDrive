@@ -75,6 +75,12 @@ internal data class AltPlayerState(
     val backgroundPlayback: Boolean,
     val queueItems: List<String>,
     val currentQueueIndex: Int,
+    /**
+     * vc238 item 12: whether a previous FILE target exists (shuffle
+     * history / linear / repeat-all wrap). It feeds the engine's
+     * Previous decision only — layouts never gate Previous on it,
+     * because Previous always works (restart fallback).
+     */
     val hasPrevious: Boolean,
     val hasNext: Boolean,
     val lyricsState: LyricsState?,
@@ -149,6 +155,9 @@ internal fun AltAudioPlayer(
     isActivePage: Boolean,
     onPreviousFile: () -> Unit = {},
     onNextFile: () -> Unit = {},
+    /** vc238 item 12: a previous FILE target exists (shuffle
+     *  history / linear / repeat-all wrap). Feeds the Previous
+     *  decision only — the button is always enabled. */
     hasPreviousFile: Boolean = false,
     hasNextFile: Boolean = false,
     queueItems: List<String> = emptyList(),
@@ -253,7 +262,17 @@ internal fun AltAudioPlayer(
                             isPlaying = { activePlayer.isPlaying },
                             play = { activePlayer.play() },
                             pause = { activePlayer.pause() },
-                            release = { activePlayer.release() }
+                            release = { activePlayer.release() },
+                            restart = {
+                                executePrevious(
+                                    player = exoPreviousPlayer(activePlayer),
+                                    hasPreviousTarget = false,
+                                    clearResume = {
+                                        PlaybackResumeStore.clear(context, fileId)
+                                    },
+                                    onPreviousFile = {}
+                                )
+                            }
                         )
                     )
                 } else {
@@ -498,7 +517,23 @@ internal fun AltAudioPlayer(
             }
         },
         onNext = onNextFile,
-        onPrevious = onPreviousFile,
+        // vc238 item 12: every Previous press (pill, cover swipe, any
+        // style) goes through the shared seam — past 3 s or ended or
+        // nowhere to go restarts this track, at/under 3 s with a
+        // previous file navigates. Repeat-one never blocks it.
+        onPrevious = {
+            val active = player
+            if (active == null) {
+                if (hasPreviousFile) onPreviousFile()
+            } else {
+                executePrevious(
+                    player = exoPreviousPlayer(active),
+                    hasPreviousTarget = hasPreviousFile,
+                    clearResume = { PlaybackResumeStore.clear(context, fileId) },
+                    onPreviousFile = onPreviousFile
+                )
+            }
+        },
         onSeekTo = { target ->
             // vc218 D7/D15: while the duration is not loaded yet a seek has
             // no honest target — the old clamp squeezed every seek to 0

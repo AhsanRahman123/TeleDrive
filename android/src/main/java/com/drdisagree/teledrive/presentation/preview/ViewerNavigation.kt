@@ -104,16 +104,14 @@ fun archiveEntryUsesArcAudio(preview: ArchiveEntryPreview, playerStyle: String):
  * vc219 — the in-zip alt player's Previous step over the overlay
  * sequence: one entry back, wrapping to the last entry only under
  * repeat-all — the Files pager's onPreviousFile rule (PreviewScreen)
- * restated over pager indices for the overlay's callbacks. Null = the
- * press is a no-op (first entry, no repeat).
+ * restated over pager indices for the overlay's callbacks. Null = no
+ * previous entry exists; since vc238 item 12 the press itself is
+ * never a no-op — the engine restarts the current entry instead (see
+ * TransportPrevious.kt). Delegates to the shared queue rule so the
+ * archive and Files routes cannot drift.
  */
 fun archivePlayerPreviousTarget(position: Int, pageCount: Int, repeatAll: Boolean): Int? =
-    when {
-        pageCount <= 0 -> null
-        position > 0 -> position - 1
-        repeatAll -> pageCount - 1
-        else -> null
-    }
+    previousQueueTarget(position, pageCount, repeatAll, shuffleHistoryTop = null)
 
 /**
  * vc219 — the in-zip alt player's Next / advance-on-finish step: one
@@ -122,12 +120,7 @@ fun archivePlayerPreviousTarget(position: Int, pageCount: Int, repeatAll: Boolea
  * Null = playback ends at the last entry.
  */
 fun archivePlayerNextTarget(position: Int, pageCount: Int, repeatAll: Boolean): Int? =
-    when {
-        pageCount <= 0 -> null
-        position < pageCount - 1 -> position + 1
-        repeatAll -> 0
-        else -> null
-    }
+    nextQueueTarget(position, pageCount, shuffle = false, repeatAll, candidate = 0)
 
 /**
  * vc219 — the in-zip alt player's shuffle step: [candidate] is a draw
@@ -138,7 +131,7 @@ fun archivePlayerNextTarget(position: Int, pageCount: Int, repeatAll: Boolean): 
  */
 fun archivePlayerShuffleTarget(position: Int, pageCount: Int, candidate: Int): Int? {
     if (pageCount <= 1) return null
-    return if (candidate >= position) candidate + 1 else candidate
+    return nextQueueTarget(position, pageCount, shuffle = true, repeatAll = false, candidate)
 }
 
 /**

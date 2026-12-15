@@ -50,7 +50,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -328,8 +327,9 @@ internal fun AltPlayerClassic(
                         onClick = { actions.onSeekBy(-state.seekStepSeconds.toLong() * 1_000L) },
                         modifier = Modifier.size(42.dp)
                     )
+                    // vc238 item 12: Previous always works.
                     AltPill(
-                        enabled = state.hasPrevious,
+                        enabled = true,
                         width = 52,
                         height = 56,
                         color = state.accent,
@@ -356,7 +356,13 @@ internal fun AltPlayerClassic(
                         color = state.accent,
                         onClick = { actions.onNext() }
                     ) {
-                        Icon(Icons.Filled.SkipNext, null, tint = onAccent, modifier = Modifier.size(28.dp))
+                        Icon(
+                            Icons.Filled.SkipNext, null,
+                            // Disabled Next dims only its glyph.
+                            tint = if (state.hasNext) onAccent
+                            else onAccent.copy(alpha = 0.45f),
+                            modifier = Modifier.size(28.dp)
+                        )
                     }
                     AltSkipButton(
                         forward = true,
@@ -473,11 +479,12 @@ internal fun AltPill(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    // vc238 item 12: the pill segment is always full strength; a
+    // disabled cell dims only its glyph (caller's tint).
     Box(
         modifier = modifier
             .width(width.dp)
             .height(height.dp)
-            .alpha(if (enabled) 1f else 0.45f)
             .clip(CircleShape)
             .background(color)
             .clickable(enabled = enabled) { onClick() },

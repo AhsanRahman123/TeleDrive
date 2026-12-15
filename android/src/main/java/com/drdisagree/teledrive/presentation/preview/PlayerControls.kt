@@ -183,7 +183,8 @@ fun PlayerControls(
     session: PlayerSession,
     onPreviousFile: () -> Unit = {},
     onNextFile: () -> Unit = {},
-    hasPreviousFile: Boolean = false,
+    // vc238 item 12: no hasPreviousFile — Previous always works
+    // (restart fallback in the engine seam), so it has no disabled state.
     hasNextFile: Boolean = false,
     queueItems: List<String> = emptyList(),
     currentQueueIndex: Int = 0,
@@ -883,7 +884,6 @@ fun PlayerControls(
                     onInteraction = onInteraction,
                     onPreviousFile = onPreviousFile,
                     onNextFile = onNextFile,
-                    hasPreviousFile = hasPreviousFile,
                     hasNextFile = hasNextFile,
                     modifier = if (audioOnly) {
                         Modifier
@@ -2285,7 +2285,6 @@ private fun TransportRow(
     onInteraction: () -> Unit,
     onPreviousFile: () -> Unit,
     onNextFile: () -> Unit,
-    hasPreviousFile: Boolean,
     hasNextFile: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -2312,8 +2311,8 @@ private fun TransportRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // vc238 item 12: Previous always enabled at full strength.
         IconButton(
-            enabled = hasPreviousFile,
             onClick = { onInteraction(); onPreviousFile() },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
                 containerColor = buttonContainer,
@@ -2401,7 +2400,12 @@ private fun TransportRow(
             onClick = { onInteraction(); onNextFile() },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
                 containerColor = buttonContainer,
-                contentColor = playerContentColor(tokens, playerTheme)
+                contentColor = playerContentColor(tokens, playerTheme),
+                // vc238 item 12: disabled Next dims only its glyph;
+                // the disc stays full strength.
+                disabledContainerColor = buttonContainer,
+                disabledContentColor =
+                    playerContentColor(tokens, playerTheme).copy(alpha = 0.4f)
             )
         ) {
             Icon(Icons.Filled.SkipNext, contentDescription = "Next file")

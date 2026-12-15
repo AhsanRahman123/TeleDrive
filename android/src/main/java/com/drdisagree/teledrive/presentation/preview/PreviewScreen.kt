@@ -580,27 +580,44 @@ fun PreviewScreen(
                     onToggleFavorite = {
                         viewModel.setFavorite(file, !file.isFavorite)
                     },
+                    // vc238 item 12: Previous/Next navigation targets
+                    // come from the shared queue rules. Previous pops
+                    // the shuffle history first (return to the file
+                    // actually played before), then linear, then the
+                    // repeat-all wrap; the engine seam decides restart
+                    // vs navigate before this is ever called. Next and
+                    // auto-advance are the same step, and a shuffle
+                    // step pushes the file it leaves onto the history.
                     onPreviousFile = {
-                        val target = when {
-                            page > 0 -> page - 1
-                            playerSession.repeatAll -> state.files.lastIndex
-                            else -> null
-                        }
+                        val target = playerSession.previousFileTarget(
+                            current = page,
+                            count = state.files.size,
+                            repeatAll = playerSession.repeatAll
+                        )
                         if (target != null) previewScope.launch { pagerState.animateScrollToPage(target) }
                     },
                     onNextFile = {
-                        val target = when {
-                            playerSession.shuffle && state.files.size > 1 -> {
-                                val candidate = Random.nextInt(state.files.size - 1)
-                                if (candidate >= page) candidate + 1 else candidate
+                        val target = nextQueueTarget(
+                            position = page,
+                            count = state.files.size,
+                            shuffle = playerSession.shuffle,
+                            repeatAll = playerSession.repeatAll,
+                            candidate = if (state.files.size > 1) {
+                                Random.nextInt(state.files.size - 1)
+                            } else {
+                                0
                             }
-                            page < state.files.lastIndex -> page + 1
-                            playerSession.repeatAll -> 0
-                            else -> null
+                        )
+                        if (target != null) {
+                            if (playerSession.shuffle && state.files.size > 1) {
+                                playerSession.pushShuffleHistory(page)
+                            }
+                            previewScope.launch { pagerState.animateScrollToPage(target) }
                         }
-                        if (target != null) previewScope.launch { pagerState.animateScrollToPage(target) }
                     },
-                    hasPreviousFile = page > 0 || playerSession.repeatAll,
+                    hasPreviousFile = page > 0 ||
+                            (playerSession.repeatAll && state.files.size > 1) ||
+                            playerSession.hasShuffleHistory(page, state.files.size),
                     hasNextFile = page < state.files.lastIndex ||
                             (playerSession.shuffle && state.files.size > 1) ||
                             playerSession.repeatAll,
@@ -608,20 +625,33 @@ fun PreviewScreen(
                     currentQueueIndex = page,
                     onSelectQueueItem = { index ->
                         if (index in state.files.indices) {
+                            // vc238 item 12: a queue pick while shuffle
+                            // is on leaves this file the same way a
+                            // shuffle Next does — Previous returns here.
+                            if (playerSession.shuffle && index != page) {
+                                playerSession.pushShuffleHistory(page)
+                            }
                             previewScope.launch { pagerState.animateScrollToPage(index) }
                         }
                     },
                     onPlaybackFinished = onNextFileForPage@{
-                        val target = when {
-                            playerSession.shuffle && state.files.size > 1 -> {
-                                val candidate = Random.nextInt(state.files.size - 1)
-                                if (candidate >= page) candidate + 1 else candidate
+                        val target = nextQueueTarget(
+                            position = page,
+                            count = state.files.size,
+                            shuffle = playerSession.shuffle,
+                            repeatAll = playerSession.repeatAll,
+                            candidate = if (state.files.size > 1) {
+                                Random.nextInt(state.files.size - 1)
+                            } else {
+                                0
                             }
-                            page < state.files.lastIndex -> page + 1
-                            playerSession.repeatAll -> 0
-                            else -> null
+                        )
+                        if (target != null) {
+                            if (playerSession.shuffle && state.files.size > 1) {
+                                playerSession.pushShuffleHistory(page)
+                            }
+                            previewScope.launch { pagerState.animateScrollToPage(target) }
                         }
-                        if (target != null) previewScope.launch { pagerState.animateScrollToPage(target) }
                     },
                     chromeVisible = chromeVisible,
                     allowBackgroundPlayback = backgroundPlayback,
@@ -1847,7 +1877,12 @@ internal fun ArchiveEntryPreviewOverlay(
      */
     onLoadArchiveLyrics: suspend (ArchiveEntryPreview.Audio) -> Unit = {}
 ) {
-    val overlaySession = remember(preview) { PlayerSession() }
+    // vc238 item 12: one session for the overlay's whole life, not
+    // per entry — remember(preview) reset shuffle/repeat (and would
+    // reset the shuffle history) on every entry change, so shuffle
+    // only ever worked for a single step. Closing the overlay
+    // discards it, exactly like the Files pager's session.
+    val overlaySession = remember { PlayerSession() }
     // vc191 S2: the in-zip header overflow's expanded state (hoisted so the
     // remember call is unconditional).
     var showArchiveOverflow by remember { mutableStateOf(false) }
@@ -2020,25 +2055,62 @@ internal fun ArchiveEntryPreviewOverlay(
                         // step, shuffle draw, repeat-all wrap, the
                         // pager's names as the queue), through the same
                         // onPageSelected path the header steppers and
-                        // side arrows already use. The stock call below
-                        // is unchanged and remains the default.
-                        if (archiveEntryUsesAltPlayer(preview, playerStyle)) {
-                            val stepToNextEntry: () -> Unit = {
-                                val target = when {
-                                    overlaySession.shuffle && pagerCount > 1 ->
-                                        archivePlayerShuffleTarget(
-                                            pagerPosition,
-                                            pagerCount,
-                                            Random.nextInt(pagerCount - 1)
-                                        )
-                                    else -> archivePlayerNextTarget(
-                                        pagerPosition,
-                                        pagerCount,
-                                        overlaySession.repeatAll
+                        // side arrows already use.
+                        // vc238 item 12: ONE step wiring for both the
+                        // alternate and stock calls — the stock in-zip
+                        // audio player previously received no transport
+                        // callbacks at all, so its Previous/Next were
+                        // dead buttons and it never auto-advanced.
+                        // Previous pops the shuffle history; a shuffle
+                        // Next/auto-advance pushes the entry it leaves.
+                        val stepToNextEntry: () -> Unit = {
+                            val target = nextQueueTarget(
+                                position = pagerPosition,
+                                count = pagerCount,
+                                shuffle = overlaySession.shuffle,
+                                repeatAll = overlaySession.repeatAll,
+                                candidate = if (pagerCount > 1) {
+                                    Random.nextInt(pagerCount - 1)
+                                } else {
+                                    0
+                                }
+                            )
+                            if (target != null) {
+                                if (overlaySession.shuffle && pagerCount > 1) {
+                                    overlaySession.pushShuffleHistory(pagerPosition)
+                                }
+                                onPageSelected(target)
+                            }
+                        }
+                        val stepToPreviousEntry: () -> Unit = {
+                            overlaySession.previousFileTarget(
+                                current = pagerPosition,
+                                count = pagerCount,
+                                repeatAll = overlaySession.repeatAll
+                            )?.let(onPageSelected)
+                        }
+                        val selectArchiveEntry: (Int) -> Unit = { index ->
+                            if (index in 0 until pagerCount) {
+                                // vc238 item 12: a queue pick while
+                                // shuffle is on leaves this entry the
+                                // same way a shuffle Next does.
+                                if (overlaySession.shuffle &&
+                                    index != pagerPosition
+                                ) {
+                                    overlaySession.pushShuffleHistory(
+                                        pagerPosition
                                     )
                                 }
-                                if (target != null) onPageSelected(target)
+                                onPageSelected(index)
                             }
+                        }
+                        val archiveHasPrevious = pagerPosition > 0 ||
+                            (overlaySession.repeatAll && pagerCount > 1) ||
+                            overlaySession.hasShuffleHistory(pagerPosition, pagerCount)
+                        val archiveHasNext = pagerPosition < pagerCount - 1 ||
+                            (overlaySession.shuffle && pagerCount > 1) ||
+                            overlaySession.repeatAll
+                        if (archiveEntryUsesAltPlayer(preview, playerStyle)) {
                             AltAudioPlayer(
                                 style = playerStyle,
                                 content = PreviewContent.LocalMedia(
@@ -2049,26 +2121,13 @@ internal fun ArchiveEntryPreviewOverlay(
                                 fileId = "archive-entry-${preview.name}",
                                 dataSourceFactory = dataSourceFactory,
                                 isActivePage = true,
-                                onPreviousFile = {
-                                    archivePlayerPreviousTarget(
-                                        pagerPosition,
-                                        pagerCount,
-                                        overlaySession.repeatAll
-                                    )?.let(onPageSelected)
-                                },
+                                onPreviousFile = stepToPreviousEntry,
                                 onNextFile = stepToNextEntry,
-                                hasPreviousFile = pagerPosition > 0 ||
-                                    overlaySession.repeatAll,
-                                hasNextFile = pagerPosition < pagerCount - 1 ||
-                                    (overlaySession.shuffle && pagerCount > 1) ||
-                                    overlaySession.repeatAll,
+                                hasPreviousFile = archiveHasPrevious,
+                                hasNextFile = archiveHasNext,
                                 queueItems = queueItems,
                                 currentQueueIndex = pagerPosition,
-                                onSelectQueueItem = { index ->
-                                    if (index in 0 until pagerCount) {
-                                        onPageSelected(index)
-                                    }
-                                },
+                                onSelectQueueItem = selectArchiveEntry,
                                 onPlaybackFinished = stepToNextEntry,
                                 allowBackgroundPlayback = allowBackgroundPlayback,
                                 onBackgroundPlaybackChange = onBackgroundPlaybackChange,
@@ -2101,6 +2160,14 @@ internal fun ArchiveEntryPreviewOverlay(
                             fileId = "archive-entry-${preview.name}",
                             dataSourceFactory = dataSourceFactory,
                             isActivePage = true,
+                            onPreviousFile = stepToPreviousEntry,
+                            onNextFile = stepToNextEntry,
+                            hasPreviousFile = archiveHasPrevious,
+                            hasNextFile = archiveHasNext,
+                            queueItems = queueItems,
+                            currentQueueIndex = pagerPosition,
+                            onSelectQueueItem = selectArchiveEntry,
+                            onPlaybackFinished = stepToNextEntry,
                             controlsVisible = overlayControlsVisible,
                             onControlsVisibilityChanged = { overlayControlsVisible = it },
                             allowBackgroundPlayback = allowBackgroundPlayback,
@@ -2159,14 +2226,57 @@ internal fun ArchiveEntryPreviewOverlay(
                         // SkipNext buttons — not the swipe pager, which
                         // videos stay out of. No onPlaybackFinished: finishing
                         // a video does not auto-advance.
-                        onPreviousFile = { onStepVideo(-1) },
-                        onNextFile = { onStepVideo(+1) },
-                        // vc183: prev/next follow the unified sequence, so
-                        // availability is the pager position/count, not the
-                        // old video-only queue (kept in state only as a
-                        // synced mirror).
-                        hasPreviousFile = pagerPosition > 0,
-                        hasNextFile = pagerPosition < pagerCount - 1,
+                        // vc238 item 12: the targets come from the shared
+                        // queue rules (shuffle history pop, repeat-all
+                        // wrap, shuffle draw with history push) exactly
+                        // like audio; a plain linear step keeps the
+                        // onStepVideo path, wrap/shuffle/history land
+                        // through onPageSelected on the same unified
+                        // sequence (vc183).
+                        onPreviousFile = {
+                            val target = overlaySession.previousFileTarget(
+                                current = pagerPosition,
+                                count = pagerCount,
+                                repeatAll = overlaySession.repeatAll
+                            )
+                            when {
+                                target == null -> Unit
+                                target == pagerPosition - 1 -> onStepVideo(-1)
+                                else -> onPageSelected(target)
+                            }
+                        },
+                        onNextFile = {
+                            val target = nextQueueTarget(
+                                position = pagerPosition,
+                                count = pagerCount,
+                                shuffle = overlaySession.shuffle,
+                                repeatAll = overlaySession.repeatAll,
+                                candidate = if (pagerCount > 1) {
+                                    Random.nextInt(pagerCount - 1)
+                                } else {
+                                    0
+                                }
+                            )
+                            if (target != null) {
+                                if (overlaySession.shuffle && pagerCount > 1) {
+                                    overlaySession.pushShuffleHistory(pagerPosition)
+                                }
+                                if (target == pagerPosition + 1) {
+                                    onStepVideo(+1)
+                                } else {
+                                    onPageSelected(target)
+                                }
+                            }
+                        },
+                        hasPreviousFile = pagerPosition > 0 ||
+                            (overlaySession.repeatAll && pagerCount > 1) ||
+                            overlaySession.hasShuffleHistory(pagerPosition, pagerCount),
+                        hasNextFile = pagerPosition < pagerCount - 1 ||
+                            (overlaySession.shuffle && pagerCount > 1) ||
+                            overlaySession.repeatAll,
+                        queueItems = queueItems,
+                        currentQueueIndex = pagerPosition,
+                        onSelectQueueItem = selectArchiveEntry,
                         // vc186 A3: the actual fix for "hide controls broken
                         // in in-zip videos" — real visibility state in, real
                         // change callback out (see overlayControlsVisible).

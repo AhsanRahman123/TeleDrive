@@ -71,7 +71,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
@@ -85,6 +84,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -477,36 +477,55 @@ internal fun ArcAudioPlayerLayout(
                     actions = actions,
                     contentColor = sheetContent,
                     secondaryColor = sheetSecondary,
-                    modifier = Modifier.height(480.dp)
+                    // vc238 item 11: min(480, available) — the fixed
+                    // 480 dp body clipped in a 360 dp landscape window.
+                    modifier = Modifier.height(
+                        arcLyricsSheetHeightDp(
+                            LocalConfiguration.current.screenHeightDp
+                        ).dp
+                    )
                 )
             }
         }
         if (showOverflowSheet) {
-            ArcSheetScaffold(tokens, null, onDismiss = { showOverflowSheet = false }) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
-                        .padding(start = 27.dp, end = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = state.title,
-                        fontSize = 18.sp,
-                        color = sheetContent,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (actions.onShowInfo != null) {
-                        IconButton(onClick = {
-                            showOverflowSheet = false
-                            actions.onShowInfo?.invoke()
-                        }) {
-                            Icon(Icons.Filled.Info, "Properties", tint = sheetContent)
+            // vc238 item 11: the track-title row is the pinned header
+            // and the 56 dp rows scroll under it with a height cap —
+            // in landscape they clipped and overlapped (volume slider
+            // over the Lyrics row) when nothing scrolled.
+            ArcSheetScaffold(
+                tokens,
+                null,
+                onDismiss = { showOverflowSheet = false },
+                bodyScrollable = true,
+                header = {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                            .padding(start = 27.dp, end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = state.title,
+                            fontSize = 18.sp,
+                            color = sheetContent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("arc-overflow-title")
+                        )
+                        if (actions.onShowInfo != null) {
+                            IconButton(onClick = {
+                                showOverflowSheet = false
+                                actions.onShowInfo?.invoke()
+                            }) {
+                                Icon(Icons.Filled.Info, "Properties", tint = sheetContent)
+                            }
                         }
                     }
                 }
+            ) {
                 if (actions.onToggleFavourite != null) {
                     ArcSheetRow(
                         tokens,
@@ -541,10 +560,14 @@ internal fun ArcAudioPlayerLayout(
                     })
                 }
                 if (state.lyricsState != null) {
-                    ArcSheetRow(tokens, Icons.Filled.Lyrics, "Lyrics", onClick = {
+                    ArcSheetRow(
+                        tokens, Icons.Filled.Lyrics, "Lyrics",
+                        testTag = "arc-overflow-lyrics",
+                        onClick = {
                         showOverflowSheet = false
                         showLyricsSheet = true
-                    })
+                        }
+                    )
                     // vc238 item 10: lyrics show/hide + sync offset,
                     // the same rows the other styles carry. Single-fire:
                     // the row toggles, the switch only displays.
@@ -631,12 +654,12 @@ internal fun ArcAudioPlayerLayout(
                                     .padding(horizontal = 27.dp)
                             ) { Text("Reset offset", color = sheetContent) }
                         }
-                    }
-                }
+                    }                }
                 ArcSheetRow(
                     tokens = tokens,
                     icon = null,
                     label = "Background playback",
+                    testTag = "arc-overflow-background",
                     onClick = { actions.onToggleBackgroundPlayback() },
                     trailing = {
                         // Single-fire: the row toggles; the switch only
@@ -652,6 +675,7 @@ internal fun ArcAudioPlayerLayout(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp)
+                        .testTag("arc-overflow-volume")
                         .padding(horizontal = 27.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -751,7 +775,7 @@ private fun ArcAudioCover(
             .clip(RoundedCornerShape(12.dp))
             .background(tokens.surface)
             .testTag("arc-audio-artwork")
-            .pointerInput(state.hasPrevious, state.hasNext) {
+            .pointerInput(state.hasNext) {
                 var dragTotal = 0f
                 val threshold = 64.dp.toPx()
                 detectHorizontalDragGestures(
@@ -760,7 +784,10 @@ private fun ArcAudioCover(
                         when {
                             dragTotal <= -threshold && state.hasNext ->
                                 actions.onNext()
-                            dragTotal >= threshold && state.hasPrevious ->
+                            // vc238 item 12: swipe-right is Previous,
+                            // which always works (restart fallback) —
+                            // never gated on a previous file existing.
+                            dragTotal >= threshold ->
                                 actions.onPrevious()
                         }
                         dragTotal = 0f
@@ -912,7 +939,9 @@ private fun ArcAudioActionRow(
             label = "Equalizer",
             // vc238 item 10: tint from the live EQ state.
             tint = if (ArcEqualizer.enabled) activeTint else content,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .testTag("arc-audio-eq")
         ) { onEqualizer() }
         ArcActionCell(
             icon = Icons.Filled.Speed,
@@ -1105,11 +1134,16 @@ private fun ArcAudioPill(
             )
         }
         Spacer(Modifier.width(2.dp))
+        // vc238 item 12: Previous always works (restart fallback), so
+        // it is always enabled at full strength — never the greyed,
+        // shadowed segment Pranto saw on the first file.
         ArcPillCell(
             shape = RoundedCornerShape(0.dp),
             fill = tokens.surface,
-            enabled = state.hasPrevious,
-            modifier = Modifier.weight(1f),
+            enabled = true,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("arc-audio-prev"),
             onClick = { actions.onPrevious() }
         ) {
             Icon(
@@ -1154,12 +1188,16 @@ private fun ArcAudioPill(
             shape = RoundedCornerShape(0.dp),
             fill = tokens.surface,
             enabled = state.hasNext,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .testTag("arc-audio-next"),
             onClick = { actions.onNext() }
         ) {
             Icon(
                 Icons.Filled.SkipNext, "Next",
-                tint = content,
+                // vc238 item 12: a disabled Next dims only its glyph;
+                // the segment itself stays full strength.
+                tint = if (state.hasNext) content else content.copy(alpha = 0.4f),
                 modifier = Modifier.size(28.dp)
             )
         }
@@ -1223,7 +1261,12 @@ private fun ArcActionCell(
     }
 }
 
-/** One cell of the pill transport bar. */
+/**
+ * One cell of the pill transport bar. vc238 item 12: the segment is
+ * always full strength — the old whole-cell 0.4 alpha is what made a
+ * disabled Previous look greyed and shadowed. A disabled cell dims
+ * only its glyph (the caller's tint), never the segment.
+ */
 @Composable
 private fun ArcPillCell(
     shape: RoundedCornerShape,
@@ -1236,7 +1279,6 @@ private fun ArcPillCell(
     Box(
         modifier = modifier
             .height(50.dp)
-            .alpha(if (enabled) 1f else 0.4f)
             .clip(shape)
             .background(fill)
             .clickable(enabled = enabled, onClick = onClick),
