@@ -355,7 +355,7 @@ class DocZoomTest {
 
     @Test
     fun `pill steps multiply and divide the total, clamped at both ends`() {
-        val state = DocZoomState(baseScale = 1f)
+        val state = DocZoomState(initialBaseScale = 1f)
         state.viewportSize = viewport
         state.contentSize = content
         assertEquals(1f, state.totalScale, 0f)
@@ -373,7 +373,7 @@ class DocZoomTest {
 
     @Test
     fun `reset to fit keeps the reading position`() {
-        val state = DocZoomState(baseScale = 1.25f)
+        val state = DocZoomState(initialBaseScale = 1.25f)
         state.viewportSize = viewport
         state.contentSize = content
         state.scale = 3f
