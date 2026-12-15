@@ -72,3 +72,29 @@ object SelectionBarPresence {
  * strip stacks directly above the bar instead of overlapping it.
  */
 const val FILES_SELECTION_BAR_LIFT_DP = 64f
+
+/**
+ * vc238: "the mini-player bar is showing" as a lift signal for the
+ * Android transfer bubble/strip, same discipline as
+ * [SelectionBarPresence] but a separate claim: the mini-player and
+ * the Files selection bar stack (selection bar above mini-player),
+ * so their lifts ADD — a max() claim shared with the selection bar
+ * would under-lift the strip by one layer. MainActivity sets this
+ * while the mini-player overlay is visible; the shells subtract
+ * [MINI_PLAYER_LIFT_DP] from their layout height, so bubble, strip,
+ * panel and hidden tab all clear the mini-player. Desktop never
+ * sets it (no mini-player), so desktop stacking is unchanged.
+ */
+object MiniPlayerPresence {
+
+    private val _visible = MutableStateFlow(false)
+
+    val visible: StateFlow<Boolean> get() = _visible.asStateFlow()
+
+    fun setVisible(visible: Boolean) {
+        _visible.value = visible
+    }
+}
+
+/** Mini-player height (64dp) + its 8dp gap over the nav pill. */
+const val MINI_PLAYER_LIFT_DP = 72f

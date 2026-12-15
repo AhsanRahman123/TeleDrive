@@ -218,7 +218,12 @@ private fun BubbleShell(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val windowWidth = maxWidth.value
-        val windowHeight = (maxHeight.value - BOTTOM_NAV_LIFT_DP).coerceAtLeast(0f)
+        // vc238: clear the mini-player overlay too (it stacks above
+        // the nav pill), so the circular bubble never sits under it.
+        val miniVisible by MiniPlayerPresence.visible.collectAsState()
+        val miniLiftDp = if (miniVisible) MINI_PLAYER_LIFT_DP else 0f
+        val windowHeight = (maxHeight.value - BOTTOM_NAV_LIFT_DP - miniLiftDp)
+            .coerceAtLeast(0f)
         val density = LocalDensity.current
 
         var bubbleOffset by remember {
@@ -1327,8 +1332,12 @@ private fun StripShell(
         // selection bar instead of being overlapped by it. Nothing about the
         // strip's own behaviour changes — same content, same tap, same panel.
         val selectionLiftDp by SelectionBarPresence.liftDp.collectAsState()
-        val windowHeight = (maxHeight.value - BOTTOM_NAV_LIFT_DP - selectionLiftDp)
-            .coerceAtLeast(0f)
+        // vc238: the mini-player and the selection bar stack
+        // (selection above mini), so their lifts add.
+        val miniVisible by MiniPlayerPresence.visible.collectAsState()
+        val miniLiftDp = if (miniVisible) MINI_PLAYER_LIFT_DP else 0f
+        val windowHeight = (maxHeight.value - BOTTOM_NAV_LIFT_DP -
+            selectionLiftDp - miniLiftDp).coerceAtLeast(0f)
         val densityFloat = LocalDensity.current.density
         val accentCol = accentColor(accent)
 
