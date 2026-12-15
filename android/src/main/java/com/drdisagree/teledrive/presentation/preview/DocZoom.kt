@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,9 +32,13 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
+import com.drdisagree.teledrive.presentation.common.LocalSelectableTextHost
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.math.ln
@@ -68,35 +73,32 @@ import kotlinx.coroutines.withTimeoutOrNull
  * pinch-out can always shrink a document that opened at a large base size
  * back down, and pinch-in reaches a deep 500% total.
  *
- * Selection is NOT reimplemented: the content keeps its existing
- * SelectionContainer + AppTextToolbar (vc212/vc214 — word selection, blue
- * highlight, two drag handles, extend across lines, Copy / Select-all
- * floating toolbar, link spans selectable through LinkTapText's
- * observe-only tap observer). Because the container lives INSIDE the
- * transformed layer, the highlight is drawn in content space and rides the
- * transform every frame — the vc229 PDF glue standard, by construction
- * rather than by per-frame re-placement. Pointer positions are
- * inverse-transformed by the layer hit test, so a long-press lands on the
- * word under the finger at any zoom.
+ * Selection is app-owned (vc238 item 15, DocSelection.kt — the PDF
+ * vc227 single-owner pattern): rendered text nodes register with the
+ * surface's controller, and highlight, constant-size handles, the
+ * Copy / Select-all pill and the magnifier are drawn in screen space
+ * OUTSIDE the transform, glued to the words through every zoom and
+ * pan. vc237's SelectionContainer inside the layer ballooned the
+ * handles with zoom, left the toolbar stale under the header with
+ * framework-injected items, and never cleared on a tap in empty
+ * space inside the TXT node.
  *
  * Gesture ownership (one owner, Initial pass, like PdfPreview's vc227
- * loop): this surface arbitrates pan vs pinch vs selection and consumes a
- * change only when the transform actually spends it.
- *  - A stationary press that reaches the long-press timeout is
- *    selection-owned: the surface yields the whole gesture unconsumed, so
- *    the SelectionContainer creates the word selection and the same
- *    gesture's drag extends it — the page never pans under a selection
- *    drag.
+ * loop): this surface arbitrates pan vs pinch vs selection.
+ *  - A press starting on a selection handle drags that endpoint.
+ *  - A stationary press that reaches the long-press timeout creates
+ *    the word selection (or clears on empty space); the same
+ *    gesture's drag extends it — the page never pans under it.
  *  - A press that moves beyond touch slop before the timeout is a pan
  *    (scroll at fit, pan while zoomed), with a decaying fling on release.
  *  - Two pointers are a pinch, focal-anchored at the centroid; a second
- *    finger cancels a selection yield (the existing selection itself
- *    stays, glued, through the zoom).
- *  - A quick tap is never consumed: tap-elsewhere clears the selection
- *    through the SelectionContainer's own rule and a link tap still opens
- *    through LinkTapText. There is deliberately no double-tap zoom — it
- *    would fight link taps; pinch-out and the zoom pill's minus button
- *    (stepping back to fit) are the two-way return.
+ *    finger cancels a selection drag (the selection itself stays,
+ *    glued, through the zoom).
+ *  - A quick tap is never consumed: tap on empty space anywhere
+ *    clears the selection, tap on text keeps it, and a link tap
+ *    still opens through LinkTapText. There is deliberately no
+ *    double-tap zoom — it would fight link taps; pinch-out, the
+ *    pill's minus button and tap-percent reset are the return.
  *
  * The pager locks on document pages (ViewerNavigation, vc237, the
  * HTML/PDF rule): a zoomed pan or a selection-handle drag must never
@@ -141,10 +143,13 @@ fun clampDocTransformScale(scale: Float, baseScale: Float): Float =
 
 /**
  * Clamp the layer [offset] so the scaled content covers the viewport
- * where it is larger than it, centres horizontally where it is narrower
- * (zoomed out below fit), and top-aligns where it is shorter (a short
- * document never floats down the screen). Transform origin is the
- * content's top-left: screen = content x scale + offset.
+ * where it is larger than it and centres where it is smaller.
+ * vc238 item 14: a short document centres vertically whenever the
+ * transform is away from fit; only at fit (scale 1) does it sit at
+ * the top. vc237 forced the top at every scale, so a button zoom on
+ * a short document snapped the page instead of anchoring it.
+ * Transform origin is the content's top-left:
+ * screen = content x scale + offset.
  */
 fun docClampOffset(
     offset: Offset,
@@ -161,7 +166,11 @@ fun docClampOffset(
         offset.x.coerceIn(viewportSize.width - scaledWidth, 0f)
     }
     val y = if (scaledHeight <= viewportSize.height) {
-        0f
+        if (abs(scale - 1f) <= 0.001f) {
+            0f
+        } else {
+            (viewportSize.height - scaledHeight) / 2f
+        }
     } else {
         offset.y.coerceIn(viewportSize.height - scaledHeight, 0f)
     }
@@ -263,13 +272,71 @@ fun docZoomTo(
 }
 
 /**
+ * vc238 item 14 — the button ladder: totals reachable by button from
+ * 100% stepping [TEXT_ZOOM_STEP_FACTOR]. The first press after a
+ * pinch snaps to the next rung instead of multiplying the pinch's
+ * arbitrary total (219% x 1.25 = an odd 274% nobody chose).
+ */
+fun docLadderTotal(currentTotal: Float, zoomIn: Boolean): Float {
+    val rungs = generateSequence(1f) { it * TEXT_ZOOM_STEP_FACTOR }
+        .takeWhile { it <= DOC_ZOOM_TOTAL_MAX }
+        .toList()
+    val all = (rungs.map { 1f / it } + rungs).distinct().sorted()
+    val eps = 0.0001f
+    val target = if (zoomIn) {
+        all.firstOrNull { it > currentTotal + eps } ?: DOC_ZOOM_TOTAL_MAX
+    } else {
+        all.lastOrNull { it < currentTotal - eps } ?: DOC_ZOOM_TOTAL_MIN
+    }
+    return target.coerceIn(DOC_ZOOM_TOTAL_MIN, DOC_ZOOM_TOTAL_MAX)
+}
+
+/** The pill percent: rounded, never truncated (219.6% reads 220%). */
+fun docZoomPercent(totalScale: Float): Int =
+    kotlin.math.round(totalScale * 100f).toInt()
+
+/**
+ * One frame of a button-zoom animation: log-interpolate the scale
+ * from [startScale] toward [targetScale] and solve the offset from
+ * the fixed [focal] each frame, so the content point under the focal
+ * never moves during the ~200 ms animation.
+ */
+fun docZoomInterpolate(
+    startScale: Float,
+    startOffset: Offset,
+    targetScale: Float,
+    fraction: Float,
+    focal: Offset,
+    baseScale: Float,
+    contentSize: IntSize,
+    viewportSize: IntSize
+): DocZoomStep {
+    val f = fraction.coerceIn(0f, 1f)
+    val scale = kotlin.math.exp(
+        ln(startScale) + (ln(targetScale) - ln(startScale)) * f
+    )
+    return docZoomTo(
+        startScale, startOffset, scale, focal, baseScale, contentSize, viewportSize
+    )
+}
+
+/**
  * The hoisted zoom state one document surface and its zoom pill share.
  * [baseScale] is the persisted text size the document opened at; [scale]
  * is the persistent transform zoom on top of it (1 = the page exactly as
  * laid out). Keyed per document by [rememberDocZoomState], so switching
  * files/entries starts back at fit, at the top.
  */
-class DocZoomState internal constructor(val baseScale: Float) {
+class DocZoomState internal constructor(initialBaseScale: Float) {
+
+    /**
+     * The persisted text size the document opened at. vc238 item 14:
+     * updatable in place — a base change (the persisted size settling
+     * after open) preserves the total zoom and offset instead of
+     * recreating the state and flying back to the top (vc237 RC4).
+     */
+    var baseScale: Float by mutableFloatStateOf(initialBaseScale)
+        private set
 
     var scale by mutableFloatStateOf(1f)
         internal set
@@ -290,31 +357,144 @@ class DocZoomState internal constructor(val baseScale: Float) {
     /** True while zoomed away from the as-laid-out page. */
     val isZoomed: Boolean get() = abs(scale - 1f) > 0.001f
 
-    private fun stepTo(targetScale: Float) {
-        val focal = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+    /**
+     * vc238 item 14: the live selection centre in screen space, set
+     * by the surface while a selection exists. Button zoom anchors
+     * on it so the selected words stay put; null falls back to the
+     * visible centre.
+     */
+    var selectionCentre: (() -> Offset?)? = null
+
+    /** Header height overlaying the viewport top, in px. */
+    var headerInsetPx: Float = 0f
+
+    private var animationJob: Job? = null
+
+    /** The button-zoom focal: selection centre, else visible centre. */
+    fun buttonFocal(): Offset =
+        selectionCentre?.invoke() ?: Offset(
+            viewportSize.width / 2f,
+            headerInsetPx + (viewportSize.height - headerInsetPx) / 2f
+        )
+
+    /** A base-size change keeps the total zoom and offset exactly. */
+    fun updateBaseScale(newBaseScale: Float) {
+        val clamped = newBaseScale.coerceIn(
+            TEXT_PREVIEW_SCALE_MIN, TEXT_PREVIEW_SCALE_MAX
+        )
+        if (abs(clamped - baseScale) <= 0.0001f) return
+        val total = totalScale
+        baseScale = clamped
+        scale = clampDocTransformScale(total / clamped, clamped)
+        // Offset untouched: the content re-lays-out at the new base
+        // size and the inverse transform keeps every word in place.
+    }
+
+    private fun stepTo(targetTotal: Float) {
+        cancelAnimation()
         val step = docZoomTo(
-            scale, offset, targetScale, focal, baseScale, contentSize, viewportSize
+            scale, offset, targetTotal / baseScale, buttonFocal(),
+            baseScale, contentSize, viewportSize
         )
         scale = step.scale
         offset = step.offset
     }
 
-    /** One pill press in: the shared step factor, focal at screen centre. */
-    fun zoomIn() = stepTo(scale * TEXT_ZOOM_STEP_FACTOR)
+    /** One pill press in: the next ladder rung above the total. */
+    fun zoomIn() = stepTo(docLadderTotal(totalScale, zoomIn = true))
 
-    /** One pill press out — stepping back through fit to the floor. */
-    fun zoomOut() = stepTo(scale / TEXT_ZOOM_STEP_FACTOR)
+    /** One pill press out: the next ladder rung below the total. */
+    fun zoomOut() = stepTo(docLadderTotal(totalScale, zoomIn = false))
 
     /** Back to the page exactly as laid out, keeping the reading position. */
     fun resetToFit() {
+        cancelAnimation()
         scale = 1f
         offset = docClampOffset(Offset(0f, offset.y), 1f, contentSize, viewportSize)
     }
+
+    fun cancelAnimation() {
+        animationJob?.cancel()
+        animationJob = null
+    }
+
+    /**
+     * Animated button zoom (~200 ms): scale and offset move together
+     * with the focal stationary (docZoomInterpolate). A new press
+     * retargets from the current frame; a pinch/pan cancels via
+     * [cancelAnimation] from the surface.
+     */
+    fun animateZoom(scope: kotlinx.coroutines.CoroutineScope, zoomIn: Boolean) {
+        val targetTotal = docLadderTotal(totalScale, zoomIn)
+        animateTo(scope, targetTotal / baseScale, buttonFocal())
+    }
+
+    /** Animated tap-percent reset back to fit, reading position kept. */
+    fun animateResetToFit(scope: kotlinx.coroutines.CoroutineScope) {
+        cancelAnimation()
+        val startScale = scale
+        val startOffset = offset
+        val targetOffset = docClampOffset(
+            Offset(0f, offset.y), 1f, contentSize, viewportSize
+        )
+        animationJob = scope.launch {
+            val frames = DOC_ZOOM_ANIMATION_FRAMES
+            for (frame in 1..frames) {
+                kotlinx.coroutines.delay(DOC_ZOOM_ANIMATION_FRAME_MS)
+                val f = frame.toFloat() / frames
+                val eased = f * f * (3f - 2f * f)
+                scale = kotlin.math.exp(
+                    ln(startScale) + (ln(1f) - ln(startScale)) * eased
+                )
+                offset = Offset(
+                    startOffset.x + (targetOffset.x - startOffset.x) * eased,
+                    startOffset.y + (targetOffset.y - startOffset.y) * eased
+                )
+            }
+            scale = 1f
+            offset = targetOffset
+        }
+    }
+
+    private fun animateTo(
+        scope: kotlinx.coroutines.CoroutineScope,
+        targetScale: Float,
+        focal: Offset
+    ) {
+        cancelAnimation()
+        val startScale = scale
+        val startOffset = offset
+        animationJob = scope.launch {
+            val frames = DOC_ZOOM_ANIMATION_FRAMES
+            for (frame in 1..frames) {
+                kotlinx.coroutines.delay(DOC_ZOOM_ANIMATION_FRAME_MS)
+                val f = frame.toFloat() / frames
+                val eased = f * f * (3f - 2f * f)
+                val step = docZoomInterpolate(
+                    startScale, startOffset, targetScale, eased, focal,
+                    baseScale, contentSize, viewportSize
+                )
+                scale = step.scale
+                offset = step.offset
+            }
+        }
+    }
 }
 
+/** ~200 ms button-zoom animation: 13 frames of 16 ms. */
+private const val DOC_ZOOM_ANIMATION_FRAMES: Int = 13
+private const val DOC_ZOOM_ANIMATION_FRAME_MS: Long = 16L
+
 @Composable
-fun rememberDocZoomState(key: Any, baseScale: Float): DocZoomState =
-    remember(key, baseScale) { DocZoomState(baseScale) }
+fun rememberDocZoomState(key: Any, baseScale: Float): DocZoomState {
+    // Keyed by document only: a base-scale change updates the state
+    // in place, preserving total zoom and offset (vc238 item 14).
+    val state = remember(key) { DocZoomState(baseScale) }
+    androidx.compose.runtime.LaunchedEffect(state, baseScale) {
+        state.updateBaseScale(baseScale)
+    }
+    return state
+}
 
 /**
  * The zoomable document surface: [content] measured once at the viewport
@@ -329,14 +509,47 @@ fun DocZoomSurface(
     state: DocZoomState,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
+    // vc238 item 15: header height overlaying the viewport top, so
+    // the selection pill clamps below it and button zoom anchors on
+    // the visible centre.
+    headerInsetPx: Float = 0f,
     content: @Composable () -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var flingJob by remember(state) { mutableStateOf<Job?>(null) }
+    // vc238 item 15: the app-owned selection (DocSelection.kt). The
+    // controller's geometry bridges content space (fixed layout) and
+    // screen space (the live transform); the overlay draws outside
+    // the transform so handles stay constant-size and glued.
+    val selection = remember(state) { DocSelectionController() }
+    var rootCoordinates by remember(state) {
+        mutableStateOf<LayoutCoordinates?>(null)
+    }
+    selection.contentOriginOf = { node ->
+        val nodeCoordinates = node.coordinates
+        val root = rootCoordinates
+        if (nodeCoordinates == null || root == null ||
+            !nodeCoordinates.isAttached || !root.isAttached
+        ) {
+            null
+        } else {
+            val screenOrigin =
+                nodeCoordinates.positionInRoot() - root.positionInRoot()
+            docScreenToContent(screenOrigin, state.scale, state.offset)
+        }
+    }
+    selection.screenPointOf = { point ->
+        docContentToScreen(point, state.scale, state.offset)
+    }
+    selection.contentScale = { state.scale }
+    state.selectionCentre = { selection.selectionCentreScreen() }
+    state.headerInsetPx = headerInsetPx
+    Box(modifier = modifier.fillMaxSize()) {
     Layout(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .clipToBounds()
+            .onGloballyPositioned { rootCoordinates = it }
             .onSizeChanged { state.viewportSize = it }
             .pointerInput(state) {
                 awaitEachGesture {
@@ -345,6 +558,7 @@ fun DocZoomSurface(
                         PointerEventPass.Initial
                     )
                     flingJob?.cancel()
+                    state.cancelAnimation()
                     val downPosition = firstDown.position
                     val downTimeMillis = firstDown.uptimeMillis
                     var lastEventTimeMillis = downTimeMillis
@@ -353,6 +567,27 @@ fun DocZoomSurface(
                     var withinSlop = true
                     var panOwned = false
                     var selectionOwned = false
+                    // vc238 item 15: a press starting on a selection
+                    // handle drags that endpoint (true = start).
+                    var handleDrag: Boolean? = selection.handleTips()
+                        ?.let { (startTip, endTip) ->
+                            when {
+                                docHandleHit(downPosition, startTip, density) -> true
+                                docHandleHit(downPosition, endTip, density) -> false
+                                else -> null
+                            }
+                        }
+                    fun beginSelection() {
+                        // Long-press: own word selection, or clear on
+                        // empty space. The drag then extends it.
+                        val contentPoint = docScreenToContent(
+                            downPosition, state.scale, state.offset
+                        )
+                        if (!selection.selectWordAt(contentPoint)) {
+                            selection.clear()
+                        }
+                        selectionOwned = true
+                    }
                     val velocityTracker = VelocityTracker()
                     velocityTracker.addPosition(downTimeMillis, downPosition)
 
@@ -373,7 +608,7 @@ fun DocZoomSurface(
                                 viewConfiguration.longPressTimeoutMillis -
                                     (lastEventTimeMillis - downTimeMillis)
                         )
-                        if (yielded) selectionOwned = true
+                        if (yielded && handleDrag == null) beginSelection()
                         while (event.changes.any { it.pressed }) {
                             val pressed = event.changes.filter { it.pressed }
                             if (pressed.size > maxPressedCount) {
@@ -391,7 +626,27 @@ fun DocZoomSurface(
                                 // cancels a selection yield (pinch wins;
                                 // the selection itself stays glued).
                                 velocityTracker.resetTracking()
-                                if (pressed.size >= 2) selectionOwned = false
+                                if (pressed.size >= 2) {
+                                    // Pinch wins; the selection itself
+                                    // stays, glued through the zoom.
+                                    selectionOwned = false
+                                    handleDrag = null
+                                    selection.hideMagnifier()
+                                }
+                            } else if (handleDrag != null && pressed.size == 1) {
+                                val contentPoint = docScreenToContent(
+                                    pressed.first().position,
+                                    state.scale, state.offset
+                                )
+                                selection.moveHandle(handleDrag == true, contentPoint)
+                                event.changes.forEach { it.consume() }
+                            } else if (selectionOwned && pressed.size == 1) {
+                                val contentPoint = docScreenToContent(
+                                    pressed.first().position,
+                                    state.scale, state.offset
+                                )
+                                selection.extendTo(contentPoint)
+                                event.changes.forEach { it.consume() }
                             } else if (!selectionOwned) {
                                 if (pressed.size == 1 && !panOwned) {
                                     val moved = (pressed.first().position - downPosition)
@@ -404,7 +659,7 @@ fun DocZoomSurface(
                                         withinSlop &&
                                             pressed.first().uptimeMillis - downTimeMillis >=
                                             viewConfiguration.longPressTimeoutMillis ->
-                                            selectionOwned = true
+                                            beginSelection()
                                     }
                                 }
                                 if (!selectionOwned && (panOwned || pressed.size >= 2)) {
@@ -448,16 +703,35 @@ fun DocZoomSurface(
                             prevPressedCount = pressed.size
                             val next = docZoomNextEvent(
                                 owned = selectionOwned || panOwned ||
-                                    maxPressedCount > 1,
+                                    handleDrag != null || maxPressedCount > 1,
                                 remainingMillis =
                                     viewConfiguration.longPressTimeoutMillis -
                                         (lastEventTimeMillis - downTimeMillis)
                             )
                             event = next.first
-                            if (next.second) selectionOwned = true
+                            if (next.second && handleDrag == null) beginSelection()
                         }
                     } catch (e: CancellationException) {
                         throw e
+                    }
+                    selection.hideMagnifier()
+                    // vc238 item 15: a quick tap on empty space
+                    // anywhere — short-line end, between blocks,
+                    // below the document — clears the selection. A
+                    // tap on text keeps it (and a link tap opens
+                    // through LinkTapText's observer, untouched).
+                    if (!panOwned && !selectionOwned && handleDrag == null &&
+                        maxPressedCount == 1 && withinSlop &&
+                        lastEventTimeMillis - downTimeMillis <
+                        viewConfiguration.longPressTimeoutMillis &&
+                        selection.isActive
+                    ) {
+                        val contentPoint = docScreenToContent(
+                            downPosition, state.scale, state.offset
+                        )
+                        if (!selection.isOnText(contentPoint)) {
+                            selection.clear()
+                        }
                     }
                     // Fling: a released pan keeps its velocity as a
                     // decaying offset over the same clamp, dying at the
@@ -513,12 +787,16 @@ fun DocZoomSurface(
                 }
             },
         content = {
-            Column(
-                modifier = Modifier
-                    .onSizeChanged { state.contentSize = it }
-                    .padding(contentPadding)
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalSelectableTextHost provides selection
             ) {
-                content()
+                Column(
+                    modifier = Modifier
+                        .onSizeChanged { state.contentSize = it }
+                        .padding(contentPadding)
+                ) {
+                    content()
+                }
             }
         }
     ) { measurables, constraints ->
@@ -551,6 +829,11 @@ fun DocZoomSurface(
             }
         }
     }
+    DocSelectionOverlay(
+        controller = selection,
+        headerInsetPx = headerInsetPx
+    )
+    }
 }
 
 /**
@@ -560,13 +843,19 @@ fun DocZoomSurface(
  */
 @Composable
 internal fun DocZoomButtons(state: DocZoomState, modifier: Modifier = Modifier) {
+    val scope = rememberCoroutineScope()
     TextZoomButtons(
         scale = state.totalScale,
-        onZoomIn = { state.zoomIn() },
-        onZoomOut = { state.zoomOut() },
+        // vc238 item 14: animated ladder zoom anchored on the
+        // selection centre (else visible centre), rounded percent,
+        // tap percent resets to fit.
+        onZoomIn = { state.animateZoom(scope, zoomIn = true) },
+        onZoomOut = { state.animateZoom(scope, zoomIn = false) },
         modifier = modifier,
         minScale = DOC_ZOOM_TOTAL_MIN,
-        maxScale = DOC_ZOOM_TOTAL_MAX
+        maxScale = DOC_ZOOM_TOTAL_MAX,
+        roundPercent = true,
+        onPercentTap = { state.animateResetToFit(scope) }
     )
 }
 

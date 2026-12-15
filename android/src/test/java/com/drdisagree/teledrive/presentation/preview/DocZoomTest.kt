@@ -244,17 +244,18 @@ class DocZoomTest {
     }
 
     @Test
-    fun `a short document top-aligns and never floats`() {
+    fun `a short document top-aligns at fit and centres when zoomed`() {
         val short = IntSize(1000, 600)
         assertEquals(
             Offset(0f, 0f),
             docClampOffset(Offset(0f, -400f), 1f, short, viewport)
         )
-        // Zoomed in 3x the scaled height (1800) is still under the
-        // viewport (2000), so it stays top-aligned vertically while
-        // panning horizontally like any other document.
+        // vc238 item 14: zoomed in 3x the scaled height (1800) is
+        // still under the viewport (2000), so the document CENTRES
+        // vertically (vc237 forced the top, snapping the page on
+        // every button press) while panning horizontally as usual.
         assertEquals(
-            Offset(-500f, 0f),
+            Offset(-500f, 100f),
             docClampOffset(Offset(-500f, -200f), 3f, short, viewport)
         )
         // At 4x the scaled height (2400) passes the viewport and the
