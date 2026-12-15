@@ -24,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -284,15 +283,17 @@ internal fun ArcTimerSheet(
     onPickMinutes: (Int) -> Unit,
     onPickEndOfTrack: () -> Unit,
     onTurnOff: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    // vc238 item 10: the preset last armed (session-remembered), so its
+    // radio stays selected while the timer runs. 0 = none/custom.
+    armedPresetMinutes: Int = 0
 ) {
     val tokens = arcSheetTokens(tokens)
     val accent = arcSheetAccent(tokens)
     val presets = listOf(5, 10, 15, 30, 60, 90, 120)
     val remainingText = rememberSleepRemainingText(deadlineMs)
-    // Which preset is armed is derived from the remaining time bucket the
-    // user picked last; the sheet simply marks "on" via countdown text and
-    // the end-of-track flag, exactly as much truth as the engine holds.
+    var customText by remember { mutableStateOf("") }
+    var customError by remember { mutableStateOf(false) }
     ArcSheetScaffold(tokens, "Timer", onDismiss, ARC_TIMER_SHEET_TAG) {
         if (remainingText != null) {
             Text(
@@ -311,9 +312,48 @@ internal fun ArcTimerSheet(
                     60 -> "1 hour"
                     else -> "$minutes minutes"
                 }
-                ArcRadioRow(tokens, label, selected = false) {
+                ArcRadioRow(
+                    tokens, label,
+                    selected = arcTimerPresetSelected(
+                        minutes, armedPresetMinutes, deadlineMs, endOfTrackSelected
+                    )
+                ) {
                     onPickMinutes(minutes); onDismiss()
                 }
+            }
+            // vc238 item 10: custom minutes, validated by the stock
+            // parser (parseSleepTimerMinutes) with a shown error.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 27.dp, vertical = 4.dp)
+            ) {
+                OutlinedTextField(
+                    value = customText,
+                    onValueChange = { customText = it; customError = false },
+                    label = { Text("Custom minutes (1 to $MAX_SLEEP_TIMER_MINUTES)") },
+                    isError = customError,
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        val parsed = parseSleepTimerMinutes(customText)
+                        if (parsed == null) {
+                            customError = true
+                        } else {
+                            onPickMinutes(parsed); onDismiss()
+                        }
+                    },
+                    modifier = Modifier.padding(start = 8.dp)
+                ) { Text("Apply", color = accent) }
+            }
+            if (customError) {
+                Text(
+                    text = "Enter a whole number of minutes, 1 to $MAX_SLEEP_TIMER_MINUTES",
+                    fontSize = 12.sp,
+                    color = Color(0xFFE57373),
+                    modifier = Modifier.padding(horizontal = 27.dp)
+                )
             }
             ArcRadioRow(tokens, endLabel, selected = endOfTrackSelected) {
                 onPickEndOfTrack(); onDismiss()
@@ -374,7 +414,7 @@ internal fun ArcSpeedSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 ArcStepperButton(tokens, Icons.Filled.Remove, "Slower") {
-                    onSetSpeed((speed - 0.1f).coerceIn(0.25f, 4f))
+                    onSetSpeed(steppedArcSpeed(speed, -1))
                 }
                 Row(
                     modifier = Modifier
@@ -396,7 +436,7 @@ internal fun ArcSpeedSheet(
                         tint = tokens.content, modifier = Modifier.size(20.dp))
                 }
                 ArcStepperButton(tokens, Icons.Filled.Add, "Faster") {
-                    onSetSpeed((speed + 0.1f).coerceIn(0.25f, 4f))
+                    onSetSpeed(steppedArcSpeed(speed, +1))
                 }
             }
             if (editing) {
@@ -411,10 +451,12 @@ internal fun ArcSpeedSheet(
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(onClick = {
+                        // parseCustomSpeed range-validates: out-of-range
+                        // is the shown error, never a silent clamp.
                         val parsed = parseCustomSpeed(customText)
                         if (parsed == null) customError = true
                         else {
-                            onSetSpeed(parsed.coerceIn(0.25f, 4f))
+                            onSetSpeed(parsed)
                             editing = false
                         }
                     }) { Text("Apply", color = accent) }
@@ -507,7 +549,6 @@ internal fun ArcQueueSheet(
     currentIndex: Int,
     shuffle: Boolean,
     repeatAll: Boolean,
-    showDragHandles: Boolean,
     durationsMs: List<Long> = emptyList(),
     onToggleShuffle: () -> Unit,
     onToggleRepeatAll: () -> Unit,
@@ -533,11 +574,15 @@ internal fun ArcQueueSheet(
                     tint = if (repeatAll) accent else tokens.content
                 )
             }
-            IconButton(onClick = onToggleShuffle) {
-                Icon(
-                    Icons.Filled.Shuffle, contentDescription = "Shuffle",
-                    tint = if (shuffle) accent else tokens.content
-                )
+            // vc238 item 10: shuffle with 0/1 items can do nothing —
+            // no dead toggle is shown for it.
+            if (arcShuffleCapable(items.size)) {
+                IconButton(onClick = onToggleShuffle) {
+                    Icon(
+                        Icons.Filled.Shuffle, contentDescription = "Shuffle",
+                        tint = if (shuffle) accent else tokens.content
+                    )
+                }
             }
         }
         LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
@@ -546,14 +591,14 @@ internal fun ArcQueueSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (showDragHandles) 64.dp else 70.dp)
+                        .height(70.dp)
                         .clickable { onSelect(index); onDismiss() }
                         .padding(horizontal = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(if (showDragHandles) 44.dp else 56.dp)
+                            .size(56.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(tokens.content.copy(alpha = 0.12f)),
                         contentAlignment = Alignment.Center
@@ -583,19 +628,15 @@ internal fun ArcQueueSheet(
                             )
                         }
                     }
-                    if (showDragHandles) {
-                        Icon(
-                            Icons.Filled.DragHandle, contentDescription = null,
-                            tint = tokens.secondary
-                        )
-                    }
                 }
             }
         }
     }
 }
 
-/** Arc "Add to playlist" sheet — favourites is the one real collection. */
+/** vc238 item 10: Arc Favorites sheet — favourites is the one real
+ * collection; the old add-to-playlist label promised playlists that
+ * do not exist. Callers hide the entry entirely when incapable. */
 @Composable
 internal fun ArcAddToPlaylistSheet(
     tokens: PlayerTokens,
@@ -605,7 +646,7 @@ internal fun ArcAddToPlaylistSheet(
 ) {
     val tokens = arcSheetTokens(tokens)
     val accent = arcSheetAccent(tokens)
-    ArcSheetScaffold(tokens, "Add to playlist", onDismiss) {
+    ArcSheetScaffold(tokens, "Favorites", onDismiss) {
         if (onToggleFavourite != null) {
             Row(
                 modifier = Modifier
@@ -633,7 +674,11 @@ internal fun ArcAddToPlaylistSheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Favorites", fontSize = 16.sp, color = tokens.content)
                     Text(
-                        if (isFavourite == true) "Added" else "Tap to add",
+                        if (isFavourite == true) {
+                            "Added — tap to remove from Favorites"
+                        } else {
+                            "Tap to add to Favorites"
+                        },
                         fontSize = 13.sp, color = tokens.secondary
                     )
                 }
@@ -765,11 +810,17 @@ internal fun ArcEqualizerSheet(
                     Text(
                         text = name,
                         fontSize = 14.sp,
-                        color = if (snapshot.presetIndex == preset) accent
-                        else tokens.content,
+                        // vc238 item 10: presets are disabled while the
+                        // equalizer is off — tapping one must not pretend
+                        // to change a sound that is not being processed.
+                        color = when {
+                            !snapshot.enabled -> tokens.secondary.copy(alpha = 0.5f)
+                            snapshot.presetIndex == preset -> accent
+                            else -> tokens.content
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
+                            .clickable(enabled = snapshot.enabled) {
                                 snapshot = ArcEqualizer.applyPreset(preset)
                             }
                             .padding(vertical = 8.dp)

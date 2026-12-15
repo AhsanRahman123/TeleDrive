@@ -1,13 +1,9 @@
 package com.drdisagree.teledrive.presentation.components
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -35,23 +31,13 @@ import org.jetbrains.compose.resources.stringResource
  * archive — reusing [FileInfoSheet]'s rows. An archive entry has no Drive-side
  * metadata, so nothing from FileInfoSheet's Drive sections is shown here.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArchiveEntryInfoSheet(
     info: ArchiveEntryInfo,
     onDismiss: () -> Unit
 ) {
     val entry = info.entry
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 8.dp)
-        ) {
-            Text(
-                text = archiveEntryDisplayName(entry),
-                style = MaterialTheme.typography.titleLarge
-            )
+    InfoSheetScaffold(title = archiveEntryDisplayName(entry), onDismiss = onDismiss) {
             if (info.archiveFormat.isNotBlank()) {
                 Text(
                     text = stringResource(
@@ -87,6 +73,5 @@ fun ArchiveEntryInfoSheet(
             InfoRow(stringResource(Res.string.preview_archive), info.archiveName)
 
             Spacer(Modifier.height(24.dp))
-        }
     }
 }

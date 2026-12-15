@@ -215,12 +215,13 @@ fun mediaCategories(tab: GalleryTab, mediaType: GalleryMediaType): List<FileCate
 }
 
 /**
- * vc235 item 12: the categories a viewer QUEUE opened from Gallery may walk.
- * Inside an album folder that is image+audio+video (the listing's ALL base
- * omits audio, which is how album switching skipped/mis-picked kinds); a
- * single-type section stays single-type; a media-type chip narrows either.
- * Never empty for a real section, so the queue scope can never be lost to
- * the old "empty means everything" fallback.
+ * vc235 item 12 + vc238 item 6: the categories a viewer QUEUE opened from
+ * Gallery may walk — exactly the listing it came from. Album-All lists
+ * image+video (audio only under its chip), so its queue is image+video
+ * too; the vc235 image+audio+video album queue walked onto audio files
+ * the listing never showed. A single-type section stays single-type; a
+ * media-type chip narrows either. Never empty for a real section, so the
+ * queue scope can never be lost to the old "empty means everything".
  */
 fun galleryQueueCategories(
     tab: GalleryTab,
@@ -232,7 +233,7 @@ fun galleryQueueCategories(
             .ifEmpty { listOf(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO) }
     }
     return when {
-        isAlbumView -> listOf(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO)
+        isAlbumView -> listOf(FileCategory.IMAGE, FileCategory.VIDEO)
         tab == GalleryTab.PHOTOS -> listOf(FileCategory.IMAGE)
         tab == GalleryTab.VIDEOS -> listOf(FileCategory.VIDEO)
         tab == GalleryTab.AUDIO -> listOf(FileCategory.AUDIO)
@@ -696,8 +697,8 @@ class GalleryViewModel(
      * in random order. Null when the listing is empty.
      */
     suspend fun shuffleAllTarget(): Pair<String, PreviewSequence>? {
-        // vc235 item 12: shuffle draws from the queue scope (album = media
-        // kinds incl. audio), not the narrower listing spec.
+        // vc235 item 12 + vc238 item 6: shuffle draws from the queue scope,
+        // which now equals the listing scope (album-All = image+video).
         val queueSpec = spec.first().copy(
             categories = galleryQueueCategories(
                 tab.value, filters.value.mediaType, isAlbumView

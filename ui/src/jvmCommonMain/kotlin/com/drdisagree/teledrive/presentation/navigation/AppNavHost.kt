@@ -226,7 +226,13 @@ fun AppNavHost(
             TransfersScreen(
                 onBack = { navController.popBackStackOnce() },
                 onOpenFile = { fileId ->
-                    navController.navigateOnce(Route.Preview(fileId = fileId))
+                    // vc238 item 6: same remembered-sequence reopen as the
+                    // mini-player; bare fallback fails closed.
+                    navController.navigateOnce(
+                        com.drdisagree.teledrive.presentation.preview.PreviewQueueMemory
+                            .recall(fileId)?.routeFor(fileId)
+                            ?: Route.Preview(fileId = fileId)
+                    )
                 },
                 onOpenLocalFile = { localPath, displayName ->
                     navController.navigateOnce(

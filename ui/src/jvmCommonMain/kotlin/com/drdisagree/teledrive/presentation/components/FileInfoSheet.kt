@@ -1,6 +1,9 @@
 package com.drdisagree.teledrive.presentation.components
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -10,14 +13,17 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.resources.Res
+import com.drdisagree.teledrive.resources.common_close
 import com.drdisagree.teledrive.resources.info_added
 import com.drdisagree.teledrive.resources.info_backup
 import com.drdisagree.teledrive.resources.info_backup_done
@@ -66,17 +72,7 @@ fun FileInfoSheet(
     onRemoveParked: (() -> Unit)? = null
 ) {
     val fileRevealer = LocalFileRevealer.current
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 8.dp)
-        ) {
-            Text(
-                text = file.name,
-                style = MaterialTheme.typography.titleLarge
-            )
-            Spacer(Modifier.height(16.dp))
+    InfoSheetScaffold(title = file.name, onDismiss = onDismiss) {
 
             InfoRow(stringResource(Res.string.info_size), Formatters.bytes(file.sizeBytes))
             InfoRow(stringResource(Res.string.info_type), file.mimeType)
@@ -190,6 +186,51 @@ fun FileInfoSheet(
             }
 
             Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * vc238 item 9: the shared info-sheet shell (File / ArchiveEntry /
+ * Folder). The body scrolls, so in landscape every row — including the
+ * last — is reachable instead of clipped below the sheet; the sheet
+ * skips the partially-expanded stop so it never opens half-height with
+ * rows hidden; and an explicit Close button sits in the header beside
+ * drag-down, scrim tap and Back (ModalBottomSheet's own dismissals).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun InfoSheetScaffold(
+    title: String,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 8.dp)
+                .navigationBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(Res.string.common_close))
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                content()
+            }
         }
     }
 }

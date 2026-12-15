@@ -468,13 +468,13 @@ fun SearchScreen(
                                 } else {
                                     onOpenFile(
                                         file.id,
+                                        // vc238 item 6: the queue is exactly
+                                        // the results shown (the query spec
+                                        // re-derived a wider set than the
+                                        // listing, e.g. hidden/archived and
+                                        // filter dimensions it did not carry).
                                         PreviewSequence(
-                                            nameQuery = state.query.takeIf { it.isNotBlank() },
-                                            categories = state.filters.category
-                                                ?.let { category -> listOf(category) }
-                                                .orEmpty(),
-                                            sortField = state.filters.sortField,
-                                            sortDirection = state.filters.sortDirection
+                                            orderedFileIds = state.results.map { it.id }
                                         )
                                     )
                                 }

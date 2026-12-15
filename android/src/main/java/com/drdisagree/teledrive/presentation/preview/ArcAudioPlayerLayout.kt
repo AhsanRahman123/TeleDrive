@@ -6,6 +6,8 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -223,6 +225,15 @@ internal fun ArcAudioPlayerLayout(
     var showAddSheet by remember { mutableStateOf(false) }
     var showOverflowSheet by remember { mutableStateOf(false) }
     var showLyricsSheet by remember { mutableStateOf(false) }
+    var showSyncOffset by remember { mutableStateOf(false) }
+
+    // vc238 item 10: re-attach an enabled equalizer when the audio
+    // session changes under it (player rebuild).
+    LaunchedEffect(state.audioSessionId) {
+        if (ArcEqualizer.enabled && state.audioSessionId != 0) {
+            ArcEqualizer.attach(state.audioSessionId)
+        }
+    }
     var scrubMs by remember { mutableStateOf<Long?>(null) }
     val sleepRemaining = rememberSleepRemainingText(state.sleepDeadlineMs)
     val timerArmed = state.sleepDeadlineMs > 0L || state.endOfSongTimer
@@ -305,7 +316,9 @@ internal fun ArcAudioPlayerLayout(
                                 activeTint = activeTint,
                                 sleepRemaining = sleepRemaining,
                                 timerArmed = timerArmed,
-                                onAdd = { showAddSheet = true },
+                                showFavorites = actions.onToggleFavourite != null,
+                                showFavorites = actions.onToggleFavourite != null,
+                        onAdd = { showAddSheet = true },
                                 onTimer = { showTimerSheet = true },
                                 onEqualizer = { showEqualizerSheet = true },
                                 onSpeed = { showSpeedSheet = true }
@@ -406,7 +419,6 @@ internal fun ArcAudioPlayerLayout(
                 currentIndex = state.currentQueueIndex,
                 shuffle = state.shuffle,
                 repeatAll = state.repeatAll,
-                showDragHandles = true,
                 onToggleShuffle = { actions.onToggleShuffle() },
                 onToggleRepeatAll = { actions.onToggleRepeatAll() },
                 onSelect = { actions.onSelectQueueItem(it) },
@@ -431,7 +443,8 @@ internal fun ArcAudioPlayerLayout(
                     actions.onClearSleepTimer()
                     actions.onSetEndOfSongTimer(false)
                 },
-                onDismiss = { showTimerSheet = false }
+                onDismiss = { showTimerSheet = false },
+                armedPresetMinutes = state.sleepTimerPresetMinutes
             )
         }
         if (showSpeedSheet) {
@@ -494,10 +507,21 @@ internal fun ArcAudioPlayerLayout(
                         }
                     }
                 }
-                ArcSheetRow(tokens, Icons.Filled.PlaylistAdd, "Add to playlist", onClick = {
-                    showOverflowSheet = false
-                    showAddSheet = true
-                })
+                if (actions.onToggleFavourite != null) {
+                    ArcSheetRow(
+                        tokens,
+                        Icons.Filled.PlaylistAdd,
+                        if (state.isFavourite == true) {
+                            "Remove from Favorites"
+                        } else {
+                            "Favorites"
+                        },
+                        onClick = {
+                            showOverflowSheet = false
+                            showAddSheet = true
+                        }
+                    )
+                }
                 if (actions.onRename != null) {
                     ArcSheetRow(tokens, Icons.Filled.Edit, "Rename", onClick = {
                         showOverflowSheet = false
@@ -521,6 +545,93 @@ internal fun ArcAudioPlayerLayout(
                         showOverflowSheet = false
                         showLyricsSheet = true
                     })
+                    // vc238 item 10: lyrics show/hide + sync offset,
+                    // the same rows the other styles carry. Single-fire:
+                    // the row toggles, the switch only displays.
+                    ArcSheetRow(
+                        tokens = tokens,
+                        icon = null,
+                        label = "Show lyrics",
+                        onClick = {
+                            actions.onSetLyricsVisible(!state.lyricsVisibleEnabled)
+                        },
+                        trailing = {
+                            Switch(
+                                checked = state.lyricsVisibleEnabled,
+                                onCheckedChange = null,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = ArcAccent
+                                )
+                            )
+                        }
+                    )
+                    ArcSheetRow(
+                        tokens = tokens,
+                        icon = null,
+                        label = "Lyrics sync offset",
+                        onClick = { showSyncOffset = !showSyncOffset },
+                        trailing = {
+                            Text(
+                                text = lyricsSyncOffsetLabel(state.lyricsSyncOffsetMs),
+                                fontSize = 14.sp,
+                                color = sheetSecondary
+                            )
+                        }
+                    )
+                    if (showSyncOffset) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 27.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            TextButton(onClick = {
+                                actions.onSetLyricsSyncOffsetMs(
+                                    clampLyricsSyncOffsetMs(
+                                        state.lyricsSyncOffsetMs - 500L
+                                    )
+                                )
+                            }) { Text("-0.5s", color = sheetContent) }
+                            TextButton(onClick = {
+                                actions.onSetLyricsSyncOffsetMs(
+                                    clampLyricsSyncOffsetMs(
+                                        state.lyricsSyncOffsetMs -
+                                            LYRICS_SYNC_OFFSET_STEP_MS
+                                    )
+                                )
+                            }) { Text("-0.1s", color = sheetContent) }
+                            Text(
+                                text = lyricsSyncOffsetLabel(state.lyricsSyncOffsetMs),
+                                fontSize = 16.sp,
+                                color = sheetContent,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = {
+                                actions.onSetLyricsSyncOffsetMs(
+                                    clampLyricsSyncOffsetMs(
+                                        state.lyricsSyncOffsetMs +
+                                            LYRICS_SYNC_OFFSET_STEP_MS
+                                    )
+                                )
+                            }) { Text("+0.1s", color = sheetContent) }
+                            TextButton(onClick = {
+                                actions.onSetLyricsSyncOffsetMs(
+                                    clampLyricsSyncOffsetMs(
+                                        state.lyricsSyncOffsetMs + 500L
+                                    )
+                                )
+                            }) { Text("+0.5s", color = sheetContent) }
+                        }
+                        if (state.lyricsSyncOffsetMs != 0L) {
+                            TextButton(
+                                onClick = { actions.onSetLyricsSyncOffsetMs(0L) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 27.dp)
+                            ) { Text("Reset offset", color = sheetContent) }
+                        }
+                    }
                 }
                 ArcSheetRow(
                     tokens = tokens,
@@ -528,9 +639,11 @@ internal fun ArcAudioPlayerLayout(
                     label = "Background playback",
                     onClick = { actions.onToggleBackgroundPlayback() },
                     trailing = {
+                        // Single-fire: the row toggles; the switch only
+                        // displays (both firing cancelled the toggle).
                         Switch(
                             checked = state.backgroundPlayback,
-                            onCheckedChange = { actions.onToggleBackgroundPlayback() },
+                            onCheckedChange = null,
                             colors = SwitchDefaults.colors(checkedThumbColor = ArcAccent)
                         )
                     }
@@ -585,14 +698,16 @@ private fun ArcAudioTopRow(
         IconButton(onClick = { actions.onBack() }) {
             Icon(Icons.Filled.ExpandMore, "Collapse", tint = content)
         }
-        IconButton(
-            onClick = onQueue,
-            modifier = Modifier.testTag("arc-audio-queue-btn")
-        ) {
-            Icon(
-                Icons.AutoMirrored.Filled.QueueMusic, "Playing queue",
-                tint = content
-            )
+        if (state.queueItems.isNotEmpty()) {
+            IconButton(
+                onClick = onQueue,
+                modifier = Modifier.testTag("arc-audio-queue-btn")
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.QueueMusic, "Playing queue",
+                    tint = content
+                )
+            }
         }
         Spacer(Modifier.weight(1f))
         if (actions.onToggleFavourite != null) {
@@ -750,7 +865,8 @@ private fun ArcAudioTitleArtist(
     )
 }
 
-/** Action row: Add / Timer / Equalizer / Speed, four equal cells. */
+/** Action row: Favorites / Timer / Equalizer / Speed, equal cells.
+ * Favorites is hidden on routes that cannot favourite (archive/local). */
 @Composable
 private fun ArcAudioActionRow(
     state: AltPlayerState,
@@ -758,6 +874,7 @@ private fun ArcAudioActionRow(
     activeTint: Color,
     sleepRemaining: String?,
     timerArmed: Boolean,
+    showFavorites: Boolean,
     onAdd: () -> Unit,
     onTimer: () -> Unit,
     onEqualizer: () -> Unit,
@@ -768,12 +885,14 @@ private fun ArcAudioActionRow(
         modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ArcActionCell(
-            icon = Icons.Filled.PlaylistAdd,
-            label = "Add",
-            tint = content,
-            modifier = Modifier.weight(1f)
-        ) { onAdd() }
+        if (showFavorites) {
+            ArcActionCell(
+                icon = Icons.Filled.PlaylistAdd,
+                label = "Favorites",
+                tint = if (state.isFavourite == true) activeTint else content,
+                modifier = Modifier.weight(1f)
+            ) { onAdd() }
+        }
         ArcActionCell(
             icon = Icons.Filled.Timer,
             label = when {
@@ -791,7 +910,8 @@ private fun ArcAudioActionRow(
             // equalizer bars.
             icon = Icons.Filled.Tune,
             label = "Equalizer",
-            tint = content,
+            // vc238 item 10: tint from the live EQ state.
+            tint = if (ArcEqualizer.enabled) activeTint else content,
             modifier = Modifier.weight(1f)
         ) { onEqualizer() }
         ArcActionCell(
@@ -973,7 +1093,8 @@ private fun ArcAudioPill(
         ArcPillCell(
             shape = RoundedCornerShape(topStart = 16.dp, bottomStart = 16.dp),
             fill = tokens.surface,
-            enabled = true,
+            // Shuffle with 0/1 queue items can do nothing.
+            enabled = arcShuffleCapable(state.queueItems.size),
             modifier = Modifier.weight(1f),
             onClick = { actions.onToggleShuffle() }
         ) {

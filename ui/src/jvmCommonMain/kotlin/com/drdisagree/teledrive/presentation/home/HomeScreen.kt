@@ -90,8 +90,6 @@ import com.drdisagree.teledrive.core.telegram.TelegramConnectionState
 import com.drdisagree.teledrive.domain.model.BackupHold
 import com.drdisagree.teledrive.domain.model.BackupSessionStatus
 import com.drdisagree.teledrive.domain.model.FileCategory
-import com.drdisagree.teledrive.domain.model.FileSortField
-import com.drdisagree.teledrive.domain.model.SortDirection
 import com.drdisagree.teledrive.domain.model.StorageSlice
 import com.drdisagree.teledrive.presentation.collection.CollectionType
 import com.drdisagree.teledrive.presentation.common.AgeBucket
@@ -457,9 +455,11 @@ fun HomeScreen(
                                         .clickable(role = Role.Button) {
                                             onOpenFile(
                                                 file.id,
+                                                // vc238 item 6: the queue is
+                                                // exactly the strip he sees,
+                                                // never the whole library.
                                                 PreviewSequence(
-                                                    sortField = FileSortField.DATE_ADDED,
-                                                    sortDirection = SortDirection.DESCENDING
+                                                    orderedFileIds = state.recentFiles.map { it.id }
                                                 )
                                             )
                                         }
