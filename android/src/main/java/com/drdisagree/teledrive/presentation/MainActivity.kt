@@ -10,19 +10,32 @@ import android.view.WindowManager
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -41,10 +54,13 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,15 +69,21 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import kotlin.math.roundToInt
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
+import com.drdisagree.teledrive.presentation.navigation.MiniPlayerHeight
+import com.drdisagree.teledrive.presentation.navigation.miniPlayerBottomPadding
+import com.drdisagree.teledrive.presentation.preview.FloatingWindowLayout
+import com.drdisagree.teledrive.presentation.preview.FloatingWindowPolicy
+import com.drdisagree.teledrive.presentation.transfers.MiniPlayerPresence
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_expand
 import com.drdisagree.teledrive.resources.player_pause
@@ -266,61 +288,88 @@ class MainActivity : FragmentActivity() {
                         destination.value = AppNotifications.DESTINATION_TRANSFERS
                     }
                 ) {
-                    // vc200 Item 8: the mini-player bar is hosted HERE,
-                    // above the shared app UI (TeleDriveApp itself is
-                    // untouched), and exists only while the master toggle
-                    // is ON and a parked track exists with no full player
-                    // on screen (BackgroundPlaybackPolicy).
+                    // vc238: bottom stack — the nav pill inside
+                    // TeleDriveApp is permanent at the bottom and
+                    // never moves; the mini-player overlays ABOVE it
+                    // (8dp gap) through TeleDriveApp's miniPlayer
+                    // slot, and the app content never resizes. (The
+                    // old Column hosted the mini bar BELOW the whole
+                    // app: stack inverted, nav jumped up when the
+                    // bar appeared, gap double-counted the inset.)
                     val appPrefs by settingsRepository.preferences
                         .collectAsStateWithLifecycle(
                             initialValue = com.drdisagree.teledrive.domain.model.UserPreferences()
                         )
-                    // vc235 Arc floating player (blueprint PiP smart
-                    // corners): a parked VIDEO under the Arc video
-                    // theme floats as a draggable corner window over
-                    // the app instead of the mini-player bar. Audio,
-                    // stock video, or a parked handle that is not an
-                    // ExoPlayer keep MiniPlayerBar exactly as before.
                     val parkedPlayback = backgroundPlaybackController.parked
-                    val arcFloatingPlayer =
-                        if (backgroundPlaybackController.miniPlayerVisible(
-                                toggleOn = appPrefs.backgroundPlayback
-                            ) && parkedPlayback != null && !parkedPlayback.isAudio &&
-                            appPrefs.videoPlayerStyle == "ARC"
-                        ) {
-                            parkedPlayback.player as? ExoPlayer
-                        } else {
-                            null
-                        }
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            TeleDriveApp(
-                                pendingShare = pendingShare,
-                                notificationDestination =
-                                    destination.collectAsStateWithLifecycle().value,
-                                onDestinationHandled = { destination.value = null }
-                            )
-                            if (parkedPlayback != null && arcFloatingPlayer != null) {
-                                ArcFloatingPlayer(
-                                    controller = backgroundPlaybackController,
-                                    parked = parkedPlayback,
-                                    player = arcFloatingPlayer,
-                                    onOpen = { fileId ->
-                                        destination.value =
-                                            com.drdisagree.teledrive.core.common
-                                                .NotificationDestinations.preview(fileId)
-                                    },
-                                    modifier = Modifier.align(Alignment.BottomEnd)
-                                )
+                    // vc238 floating window: ON (Settings > Playback /
+                    // in-player switch, initial ON) + Background Play
+                    // ON + Back from video = resizable floating
+                    // window, Arc AND stock themes alike. OFF (or
+                    // audio) = audio mini bar above the nav pill.
+                    // System PiP on Home is unchanged.
+                    val floatingPlayer = if (
+                        FloatingWindowPolicy.shouldFloat(
+                            floatingWindowOn = appPrefs.floatingWindow,
+                            backgroundPlayOn = appPrefs.backgroundPlayback,
+                            hasParkedPlayback = parkedPlayback != null,
+                            parkedIsAudio = parkedPlayback?.isAudio == true,
+                            fullPlayerOnScreen =
+                                backgroundPlaybackController.fullPlayerFileId != null
+                        )
+                    ) {
+                        parkedPlayback?.player as? ExoPlayer
+                    } else {
+                        null
+                    }
+                    val miniVisible = floatingPlayer == null &&
+                        backgroundPlaybackController.miniPlayerVisible(
+                            toggleOn = appPrefs.backgroundPlayback
+                        )
+                    // Transfer bubble/strip clear the mini-player.
+                    LaunchedEffect(miniVisible) {
+                        MiniPlayerPresence.setVisible(miniVisible)
+                    }
+                    DisposableEffect(Unit) {
+                        onDispose { MiniPlayerPresence.setVisible(false) }
+                    }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        TeleDriveApp(
+                            pendingShare = pendingShare,
+                            notificationDestination =
+                                destination.collectAsStateWithLifecycle().value,
+                            onDestinationHandled = { destination.value = null },
+                            miniPlayerVisible = miniVisible,
+                            miniPlayer = { navVisible ->
+                                AnimatedVisibility(
+                                    visible = miniVisible,
+                                    enter = slideInVertically(
+                                        tween(300)
+                                    ) { height -> height } + fadeIn(tween(300)),
+                                    exit = slideOutVertically(
+                                        tween(300)
+                                    ) { height -> height } + fadeOut(tween(300)),
+                                    modifier = Modifier.align(Alignment.BottomCenter)
+                                ) {
+                                    if (parkedPlayback != null) {
+                                        MiniPlayerBar(
+                                            controller = backgroundPlaybackController,
+                                            navVisible = navVisible,
+                                            onOpen = { fileId ->
+                                                destination.value =
+                                                    com.drdisagree.teledrive.core.common
+                                                        .NotificationDestinations
+                                                        .preview(fileId)
+                                            }
+                                        )
+                                    }
+                                }
                             }
-                        }
-                        if (arcFloatingPlayer == null &&
-                            backgroundPlaybackController.miniPlayerVisible(
-                                toggleOn = appPrefs.backgroundPlayback
-                            )
-                        ) {
-                            MiniPlayerBar(
+                        )
+                        if (parkedPlayback != null && floatingPlayer != null) {
+                            FloatingVideoPlayer(
                                 controller = backgroundPlaybackController,
+                                parked = parkedPlayback,
+                                player = floatingPlayer,
                                 onOpen = { fileId ->
                                     destination.value =
                                         com.drdisagree.teledrive.core.common
@@ -337,17 +386,20 @@ class MainActivity : FragmentActivity() {
 }
 
 /**
- * vc200 Item 8: the persistent now-playing bar for a parked track —
- * title, play/pause, and close (stop + release). Tapping the bar opens
- * the full player for the parked file through TeleDriveApp's
- * notification-destination seam ("preview:<fileId>", handled in
- * TeleDriveApp), and MediaPlayer then reclaims the SAME parked player
- * (position and play state preserved); reopening the file from
- * Files/Gallery/Search reclaims it the same way.
+ * vc200 Item 8, vc238 stack: the persistent now-playing bar for a
+ * parked track — title, play/pause, close (stop + release). It is
+ * an OVERLAY above the permanent nav pill (8dp gap, 64dp tall,
+ * same 12dp side margins as the pill), or at system-inset+12dp on
+ * nav-hidden screens; the app content behind it never resizes, so
+ * the nav pill cannot jump. Tapping the bar opens the full player
+ * through TeleDriveApp's notification-destination seam
+ * ("preview:<fileId>") and MediaPlayer reclaims the SAME parked
+ * player (position and play state preserved).
  */
 @Composable
-private fun MiniPlayerBar(
+internal fun MiniPlayerBar(
     controller: com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController,
+    navVisible: Boolean,
     onOpen: (String) -> Unit
 ) {
     val parked = controller.parked ?: return
@@ -360,13 +412,25 @@ private fun MiniPlayerBar(
     }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(32.dp),
+        tonalElevation = 3.dp,
+        shadowElevation = 6.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(
+                start = 12.dp,
+                end = 12.dp,
+                bottom = miniPlayerBottomPadding(navVisible)
+            )
+            .height(MiniPlayerHeight)
+            .testTag("mini-player")
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
@@ -411,29 +475,27 @@ private fun MiniPlayerBar(
 }
 
 /**
- * vc235 Arc floating player — the blueprint's PiP smart corners as an
- * in-app overlay for a parked VIDEO under the Arc video theme (the
- * system PiP window keeps its own three RemoteActions; this replaces
- * only the mini-player bar while the app is in front). A 252dp 16:9
- * rounded window parked bottom-end above the navigation bar,
- * draggable anywhere (loosely clamped so it can never be lost
- * off-screen), with gradient scrims and four corner buttons —
- * expand (top-left, reopens the full player and reclaims this same
- * player), close (top-right, stop + release), −5s / +5s (bottom
- * corners) — and a centre play/pause toggle polling the parked
- * state exactly like [MiniPlayerBar]. The PlayerView binds the
- * parked ExoPlayer with no controller of its own and detaches on
- * dispose, so reclaiming or closing never leaves a dead surface
- * attached.
+ * vc235 Arc floating player, vc238 resizable + both themes: a
+ * parked VIDEO (Arc or stock) floats as a window over the app when
+ * the Floating window switch and Background Play are both ON and
+ * the user backs out of the player. Pinch resizes (40-92% of
+ * screen width, height capped near 60%), drag moves it (clamped
+ * fully on-screen, below the status bar, bottom above the nav
+ * clearance), double-tap toggles default<->large with animation.
+ * Aspect comes from the actual video size (16:9 until known).
+ * Size/spot live on the controller, so they survive
+ * park -> expand -> Back and reset on close / app restart. Corner
+ * buttons (expand, close, -5s/+5s) and the centre play/pause keep
+ * their clicks: gestures live on the video surface layer under the
+ * buttons. System PiP on Home is a separate path, unchanged.
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun ArcFloatingPlayer(
+internal fun FloatingVideoPlayer(
     controller: com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController,
     parked: com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController.ParkedPlayback,
     player: ExoPlayer,
-    onOpen: (String) -> Unit,
-    modifier: Modifier = Modifier
+    onOpen: (String) -> Unit
 ) {
     var playing by remember(parked) { mutableStateOf(parked.isPlaying()) }
     LaunchedEffect(parked) {
@@ -442,144 +504,299 @@ private fun ArcFloatingPlayer(
             kotlinx.coroutines.delay(500L)
         }
     }
-    var dragOffset by remember(parked) { mutableStateOf(IntOffset.Zero) }
-    Box(
-        modifier = modifier
-            .navigationBarsPadding()
-            .padding(end = 12.dp, bottom = 84.dp)
-            .offset { dragOffset }
-            .width(252.dp)
-            .aspectRatio(16f / 9f)
-            .shadow(12.dp, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-            .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
-            .background(ComposeColor.Black)
-            .pointerInput(parked) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    // Loose clamp: the window may roam the screen but
-                    // never fully off it (bottom-end is home, so up
-                    // and left are the long directions).
-                    dragOffset = IntOffset(
-                        (dragOffset.x + dragAmount.x.roundToInt())
-                            .coerceIn(-size.width * 3, size.width / 2),
-                        (dragOffset.y + dragAmount.y.roundToInt())
-                            .coerceIn(-size.height * 6, size.height / 2)
-                    )
-                }
+    var videoSize by remember(player) { mutableStateOf(player.videoSize) }
+    DisposableEffect(player) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(size: VideoSize) {
+                videoSize = size
             }
-            .testTag("arc-floating-player")
-    ) {
-        AndroidView(
-            factory = { context ->
-                PlayerView(context).apply {
-                    useController = false
-                    this.player = player
-                }
-            },
-            update = { playerView ->
-                if (playerView.player !== player) playerView.player = player
-            },
-            onRelease = { playerView -> playerView.player = null },
-            modifier = Modifier.fillMaxSize()
-        )
-        // Gradient scrims so the corner buttons stay readable over
-        // bright frames.
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener) }
+    }
+    val aspect = FloatingWindowLayout.aspectOrFallback(
+        videoSize.width, videoSize.height, videoSize.pixelWidthHeightRatio
+    )
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val screenWidthDp = maxWidth.value
+        val screenHeightDp = maxHeight.value
+        val statusInsetDp = WindowInsets.statusBars
+            .asPaddingValues().calculateTopPadding().value
+        val navInsetDp = WindowInsets.navigationBars
+            .asPaddingValues().calculateBottomPadding().value
+
+        val targetFraction = controller.floatingWidthFraction
+            ?.let {
+                FloatingWindowLayout.clampWidthFraction(
+                    it, screenWidthDp, screenHeightDp, aspect
+                )
+            }
+            ?: FloatingWindowLayout.defaultWidthFraction(
+                screenWidthDp, screenHeightDp, aspect
+            )
+        // Animated only for double-tap; pinch/drag snap. The
+        // controller holds the settled target fraction.
+        val animatedFraction = remember {
+            Animatable(targetFraction)
+        }
+        var animCentre by remember {
+            mutableStateOf<Pair<Float, Float>?>(null)
+        }
+        val displayFraction = animatedFraction.value
+        val windowWidthDp = displayFraction * screenWidthDp
+        val windowHeightDp = FloatingWindowLayout.heightFor(windowWidthDp, aspect)
+
+        val settledPosition = if (
+            controller.floatingXDp != null && controller.floatingYDp != null
+        ) {
+            FloatingWindowLayout.clampPosition(
+                x = controller.floatingXDp!!,
+                y = controller.floatingYDp!!,
+                screenWidthDp = screenWidthDp,
+                screenHeightDp = screenHeightDp,
+                windowWidthDp = windowWidthDp,
+                windowHeightDp = windowHeightDp,
+                statusInsetDp = statusInsetDp,
+                navInsetDp = navInsetDp
+            )
+        } else {
+            FloatingWindowLayout.defaultPosition(
+                screenWidthDp = screenWidthDp,
+                screenHeightDp = screenHeightDp,
+                windowWidthDp = windowWidthDp,
+                windowHeightDp = windowHeightDp,
+                statusInsetDp = statusInsetDp,
+                navInsetDp = navInsetDp
+            )
+        }
+        // While a double-tap animation runs, keep the window centre
+        // fixed so it grows/shrinks in place.
+        val position = animCentre?.let { (centreX, centreY) ->
+            FloatingWindowLayout.clampPosition(
+                x = centreX - windowWidthDp / 2f,
+                y = centreY - windowHeightDp / 2f,
+                screenWidthDp = screenWidthDp,
+                screenHeightDp = screenHeightDp,
+                windowWidthDp = windowWidthDp,
+                windowHeightDp = windowHeightDp,
+                statusInsetDp = statusInsetDp,
+                navInsetDp = navInsetDp
+            )
+        } ?: settledPosition
+        // Gesture detectors are keyed on the parked playback, not on
+        // position (restarting mid-drag would drop the gesture), so
+        // they read the live position/size through updated state.
+        val currentPosition by rememberUpdatedState(position)
+        val currentWindowWidthDp by rememberUpdatedState(windowWidthDp)
+        val currentWindowHeightDp by rememberUpdatedState(windowHeightDp)
+
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 4.5f)
-                .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(ComposeColor.Black.copy(alpha = 0.55f), ComposeColor.Transparent)
+                .offset(x = position.x.dp, y = position.y.dp)
+                .width(windowWidthDp.dp)
+                .aspectRatio(aspect)
+                .shadow(12.dp, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                .background(ComposeColor.Black)
+                .testTag("arc-floating-player")
+        ) {
+            AndroidView(
+                factory = { context ->
+                    PlayerView(context).apply {
+                        useController = false
+                        this.player = player
+                    }
+                },
+                update = { playerView ->
+                    if (playerView.player !== player) playerView.player = player
+                },
+                onRelease = { playerView -> playerView.player = null },
+                modifier = Modifier.fillMaxSize()
+            )
+            // Gradient scrims so the corner buttons stay readable
+            // over bright frames.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 4.5f)
+                    .align(Alignment.TopCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                ComposeColor.Black.copy(alpha = 0.55f),
+                                ComposeColor.Transparent
+                            )
+                        )
                     )
-                )
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 4.5f)
-                .align(Alignment.BottomCenter)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(ComposeColor.Transparent, ComposeColor.Black.copy(alpha = 0.55f))
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 4.5f)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                ComposeColor.Transparent,
+                                ComposeColor.Black.copy(alpha = 0.55f)
+                            )
+                        )
                     )
+            )
+            // Gesture layer over the video, under the buttons:
+            // pinch + drag (transform) and double-tap size toggle.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(parked, aspect, screenWidthDp, screenHeightDp) {
+                        detectTransformGestures { centroid, pan, zoom, _ ->
+                            animCentre = null
+                            val result = FloatingWindowLayout.pinch(
+                                currentFraction = animatedFraction.value,
+                                currentX = currentPosition.x,
+                                currentY = currentPosition.y,
+                                centroidX = currentPosition.x +
+                                    with(density) { centroid.x.toDp().value },
+                                centroidY = currentPosition.y +
+                                    with(density) { centroid.y.toDp().value },
+                                zoom = zoom,
+                                panX = with(density) { pan.x.toDp().value },
+                                panY = with(density) { pan.y.toDp().value },
+                                screenWidthDp = screenWidthDp,
+                                screenHeightDp = screenHeightDp,
+                                aspect = aspect,
+                                statusInsetDp = statusInsetDp,
+                                navInsetDp = navInsetDp
+                            )
+                            controller.floatingWidthFraction = result.widthFraction
+                            controller.floatingXDp = result.x
+                            controller.floatingYDp = result.y
+                            scope.launch {
+                                animatedFraction.snapTo(result.widthFraction)
+                            }
+                        }
+                    }
+                    .pointerInput(parked, aspect, screenWidthDp, screenHeightDp) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                val target = FloatingWindowLayout.doubleTapTarget(
+                                    currentFraction = animatedFraction.value,
+                                    screenWidthDp = screenWidthDp,
+                                    screenHeightDp = screenHeightDp,
+                                    aspect = aspect
+                                )
+                                val centreX = currentPosition.x +
+                                    currentWindowWidthDp / 2f
+                                val centreY = currentPosition.y +
+                                    currentWindowHeightDp / 2f
+                                animCentre = centreX to centreY
+                                controller.floatingWidthFraction = target
+                                val targetWidth = target * screenWidthDp
+                                val targetHeight = FloatingWindowLayout
+                                    .heightFor(targetWidth, aspect)
+                                val targetPosition = FloatingWindowLayout
+                                    .clampPosition(
+                                        x = centreX - targetWidth / 2f,
+                                        y = centreY - targetHeight / 2f,
+                                        screenWidthDp = screenWidthDp,
+                                        screenHeightDp = screenHeightDp,
+                                        windowWidthDp = targetWidth,
+                                        windowHeightDp = targetHeight,
+                                        statusInsetDp = statusInsetDp,
+                                        navInsetDp = navInsetDp
+                                    )
+                                controller.floatingXDp = targetPosition.x
+                                controller.floatingYDp = targetPosition.y
+                                scope.launch {
+                                    animatedFraction.animateTo(
+                                        target,
+                                        tween(300)
+                                    )
+                                    animCentre = null
+                                }
+                            }
+                        )
+                    }
+                    .testTag("floating-window-surface")
+            )
+            IconButton(
+                onClick = { onOpen(parked.fileId) },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .size(40.dp)
+                    .testTag("arc-floating-expand")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Fullscreen,
+                    contentDescription = stringResource(Res.string.common_expand),
+                    tint = ComposeColor.White
                 )
-        )
-        IconButton(
-            onClick = { onOpen(parked.fileId) },
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .size(40.dp)
-                .testTag("arc-floating-expand")
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Fullscreen,
-                contentDescription = stringResource(Res.string.common_expand),
-                tint = ComposeColor.White
-            )
-        }
-        IconButton(
-            onClick = { controller.stopParked() },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .size(40.dp)
-                .testTag("arc-floating-close")
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Close,
-                contentDescription = stringResource(
-                    Res.string.player_stop_background_playback
-                ),
-                tint = ComposeColor.White
-            )
-        }
-        IconButton(
-            onClick = {
-                player.seekTo((player.currentPosition - 5_000L).coerceAtLeast(0L))
-            },
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .size(40.dp)
-                .testTag("arc-floating-back5")
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Replay5,
-                contentDescription = "Back 5 seconds",
-                tint = ComposeColor.White
-            )
-        }
-        IconButton(
-            onClick = { player.seekTo(player.currentPosition + 5_000L) },
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .size(40.dp)
-                .testTag("arc-floating-fwd5")
-        ) {
-            Icon(
-                imageVector = Icons.Filled.Forward5,
-                contentDescription = "Forward 5 seconds",
-                tint = ComposeColor.White
-            )
-        }
-        IconButton(
-            onClick = {
-                if (parked.isPlaying()) parked.pause() else parked.play()
-                playing = parked.isPlaying()
-            },
-            modifier = Modifier
-                .align(Alignment.Center)
-                .size(52.dp)
-                .testTag("arc-floating-play")
-        ) {
-            Icon(
-                imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                contentDescription = stringResource(
-                    if (playing) Res.string.player_pause else Res.string.player_play
-                ),
-                tint = ComposeColor.White,
-                modifier = Modifier.size(36.dp)
-            )
+            }
+            IconButton(
+                onClick = { controller.stopParked() },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(40.dp)
+                    .testTag("arc-floating-close")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(
+                        Res.string.player_stop_background_playback
+                    ),
+                    tint = ComposeColor.White
+                )
+            }
+            IconButton(
+                onClick = {
+                    player.seekTo((player.currentPosition - 5_000L).coerceAtLeast(0L))
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .size(40.dp)
+                    .testTag("arc-floating-back5")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Replay5,
+                    contentDescription = "Back 5 seconds",
+                    tint = ComposeColor.White
+                )
+            }
+            IconButton(
+                onClick = { player.seekTo(player.currentPosition + 5_000L) },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(40.dp)
+                    .testTag("arc-floating-fwd5")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Forward5,
+                    contentDescription = "Forward 5 seconds",
+                    tint = ComposeColor.White
+                )
+            }
+            IconButton(
+                onClick = {
+                    if (parked.isPlaying()) parked.pause() else parked.play()
+                    playing = parked.isPlaying()
+                },
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(52.dp)
+                    .testTag("arc-floating-play")
+            ) {
+                Icon(
+                    imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = stringResource(
+                        if (playing) Res.string.player_pause else Res.string.player_play
+                    ),
+                    tint = ComposeColor.White,
+                    modifier = Modifier.size(36.dp)
+                )
+            }
         }
     }
 }

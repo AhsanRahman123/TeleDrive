@@ -189,6 +189,7 @@ fun AppNavHost(
             }
         }
         composable<Route.GalleryAlbum> {
+            UnderBottomBar {
             GalleryScreen(
                 onOpenFile = { id, sequence ->
                     navController.navigateOnce(sequence.routeFor(id))
@@ -197,6 +198,7 @@ fun AppNavHost(
                 onOpenTransfers = { navController.navigateOnce(Route.Transfers) },
                 onViewThumbnailQueue = { navController.navigateOnce(Route.ThumbnailQueue) }
             )
+            }
         }
         composable<Route.Preview>(
             enterTransition = { NavigationTransitions.previewEnter() },
@@ -220,6 +222,7 @@ fun AppNavHost(
             )
         }
         composable<Route.Transfers> {
+            UnderBottomBar {
             TransfersScreen(
                 onBack = { navController.popBackStackOnce() },
                 onOpenFile = { fileId ->
@@ -231,6 +234,7 @@ fun AppNavHost(
                     )
                 }
             )
+            }
         }
         composable<Route.LocalPreview> { entry ->
             val route = entry.toRoute<Route.LocalPreview>()
@@ -241,6 +245,7 @@ fun AppNavHost(
             )
         }
         composable<Route.Search> { entry ->
+            UnderBottomBar {
             val searchRoute = entry.toRoute<Route.Search>()
             SearchScreen(
                 initialCategory = searchRoute.category?.let { name ->
@@ -254,8 +259,10 @@ fun AppNavHost(
                     navController.navigateOnce(Route.Files(folderId, fileId))
                 }
             )
+            }
         }
         composable<Route.Collection> {
+            UnderBottomBar {
             CollectionScreen(
                 onBack = { navController.popBackStackOnce() },
                 onOpenFile = { id, sequence ->
@@ -263,15 +270,22 @@ fun AppNavHost(
                 },
                 onOpenFolder = { navController.navigateOnce(Route.Files(it)) }
             )
+            }
         }
         composable<Route.NoteEditor> {
+            UnderBottomBar {
             NoteEditorScreen(onBack = { navController.popBackStackOnce() })
+            }
         }
         composable<Route.Channels> {
+            UnderBottomBar {
             ChannelsScreen(onBack = { navController.popBackStackOnce() })
+            }
         }
         composable<Route.Trash> {
+            UnderBottomBar {
             TrashScreen(onBack = { navController.popBackStackOnce() })
+            }
         }
         composable<Route.Settings> {
             UnderBottomBar {
@@ -284,6 +298,7 @@ fun AppNavHost(
             }
         }
         composable<Route.SettingsSection> { entry ->
+            UnderBottomBar {
             val route = entry.toRoute<Route.SettingsSection>()
             val section = SettingsSectionType.entries
                 .firstOrNull { it.name == route.section }
@@ -303,36 +318,51 @@ fun AppNavHost(
                     }
                 }
             )
+            }
         }
         composable<Route.ThumbnailQueue> {
+            UnderBottomBar {
             ThumbnailQueueScreen(onBack = { navController.popBackStackOnce() })
+            }
         }
         composable<Route.CacheManager> { entry ->
+            UnderBottomBar {
             val route = entry.toRoute<Route.CacheManager>()
             CacheManagerScreen(
                 onBack = { navController.popBackStackOnce() },
                 initialFilter = route.initialFilter
             )
+            }
         }
         composable<Route.DownloadedFiles> {
+            UnderBottomBar {
             DownloadedFilesScreen(onBack = { navController.popBackStackOnce() })
+            }
         }
         composable<Route.StorageByKind> {
+            UnderBottomBar {
             StorageByKindScreen(onBack = { navController.popBackStackOnce() })
+            }
         }
         composable<Route.Recent> {
+            UnderBottomBar {
             RecentScreen(
                 onBack = { navController.popBackStackOnce() },
                 onOpenFile = { id, sequence ->
                     navController.navigateOnce(sequence.routeFor(id))
                 }
             )
+            }
         }
         composable<Route.Exclusions> {
+            UnderBottomBar {
             ExclusionsScreen(onBack = { navController.popBackStackOnce() })
+            }
         }
         composable<Route.Proxy> {
+            UnderBottomBar {
             ProxyScreen(onBack = { navController.popBackStackOnce() })
+            }
         }
         }
     }
@@ -346,7 +376,15 @@ private fun tabExitFor(vertical: Boolean, forward: Boolean) =
     if (vertical) NavigationTransitions.tabExitVertical(forward)
     else NavigationTransitions.tabExit(forward)
 
-/** Read per screen, so an outgoing screen's padding stays steady while it animates away. */
+/**
+ * Read per screen, so an outgoing screen's padding stays steady while it animates away.
+ * vc238: every non-viewer route is wrapped, so the dynamic bottom-stack
+ * inset (nav pill + mini-player overlay) reaches nav-hidden screens too.
+ * With no mini-player their inset is 0, exactly as before; with the
+ * mini-player showing it is 88dp and the last row / snackbar / selection
+ * bar stacks clear of it. Preview/LocalPreview stay unwrapped: the
+ * mini-player is hidden while a full player is on screen.
+ */
 @Composable
 private fun UnderBottomBar(content: @Composable () -> Unit) {
     CompositionLocalProvider(

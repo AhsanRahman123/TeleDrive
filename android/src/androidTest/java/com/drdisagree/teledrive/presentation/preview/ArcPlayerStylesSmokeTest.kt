@@ -24,8 +24,11 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.platform.app.InstrumentationRegistry
 import com.drdisagree.teledrive.domain.model.PlayerTheme
@@ -67,12 +70,15 @@ class ArcPlayerStylesSmokeTest {
         var playPause = 0
         var timerMinutes = mutableListOf<Int>()
         var speeds = mutableListOf<Float>()
+        var seeks = mutableListOf<Long>()
+        var floatingChanges = mutableListOf<Boolean>()
     }
 
     private fun state(
-        title: String = "Test Song"
+        title: String = "Test Song",
+        isPlaying: Boolean = true
     ): AltPlayerState = AltPlayerState(
-        isPlaying = true,
+        isPlaying = isPlaying,
         ended = false,
         buffering = false,
         positionMs = 30_000L,
@@ -107,7 +113,7 @@ class ArcPlayerStylesSmokeTest {
             onPlayPause = { counter.playPause++ },
             onNext = { },
             onPrevious = { },
-            onSeekTo = { },
+            onSeekTo = { counter.seeks += it },
             onSeekBy = { },
             onToggleShuffle = { },
             onToggleRepeatAll = { },
@@ -136,7 +142,8 @@ class ArcPlayerStylesSmokeTest {
         glass: Boolean = false,
         size: DpSize? = null,
         light: Boolean = false,
-        title: String = "Test Song"
+        title: String = "Test Song",
+        isPlaying: Boolean = true
     ) {
         composeRule.setContent {
             MaterialTheme {
@@ -147,10 +154,10 @@ class ArcPlayerStylesSmokeTest {
                 }
                 if (size != null) {
                     Box(modifier = Modifier.size(size)) {
-                        ArcAudioPlayerLayout(state(title), actions(counter, tokens))
+                        ArcAudioPlayerLayout(state(title, isPlaying), actions(counter, tokens))
                     }
                 } else {
-                    ArcAudioPlayerLayout(state(title), actions(counter, tokens))
+                    ArcAudioPlayerLayout(state(title, isPlaying), actions(counter, tokens))
                 }
             }
         }
@@ -376,7 +383,11 @@ class ArcPlayerStylesSmokeTest {
      * plus the More panel and Speed/Audio/Subtitle sheets. Portrait
      * next/prev cells must be equal full-size cells (the vc236 speck).
      */
-    private fun composeArcVideo(theme: PlayerTheme, size: DpSize) {
+    private fun composeArcVideo(
+        theme: PlayerTheme,
+        size: DpSize,
+        counter: Counter? = null
+    ) {
         composeRule.setContent {
             MaterialTheme {
                 val context = LocalContext.current
@@ -409,12 +420,103 @@ class ArcPlayerStylesSmokeTest {
                         onShare = { },
                         onShowInfo = { },
                         onRename = { },
-                        onDelete = { }
+                        onDelete = { },
+                        floatingWindow = true,
+                        onFloatingWindowChange = { value ->
+                            counter?.floatingChanges?.add(value)
+                        }
                     )
                 }
             }
         }
         composeRule.waitForIdle()
+    }
+
+    /**
+     * vc238 item 1: Arc audio tap-to-seek. A tap fires change+finish
+     * in one frame; exactly one seek must commit (playing and
+     * paused), and a drag commits exactly one seek on release.
+     */
+    @Test
+    fun arcAudioSeekTapAndDragEachCommitExactlyOneSeek() {
+        val counter = Counter()
+        composeArcAudio(counter, size = DpSize(360.dp, 800.dp))
+
+        // Tap at 75% of the 180s harness track (~135s).
+        composeRule.onNodeWithTag("arc-audio-seek").performTouchInput {
+            click(Offset(width * 0.75f, height / 2f))
+        }
+        composeRule.waitForIdle()
+        assertEquals("one seek after tap: ${counter.seeks}", 1, counter.seeks.size)
+        assertTrue(
+            "tap seek ${counter.seeks[0]} near 135s",
+            counter.seeks[0] in 120_000L..150_000L
+        )
+
+        // Tap near the start (~10% = 18s): one more seek.
+        composeRule.onNodeWithTag("arc-audio-seek").performTouchInput {
+            click(Offset(width * 0.10f, height / 2f))
+        }
+        composeRule.waitForIdle()
+        assertEquals(2, counter.seeks.size)
+        assertTrue(
+            "tap seek ${counter.seeks[1]} near 18s",
+            counter.seeks[1] in 5_000L..35_000L
+        )
+
+        // Drag to ~75%: exactly one further seek, on release.
+        composeRule.onNodeWithTag("arc-audio-seek").performTouchInput {
+            swipe(
+                start = Offset(width * 0.20f, height / 2f),
+                end = Offset(width * 0.75f, height / 2f),
+                durationMillis = 400
+            )
+        }
+        composeRule.waitForIdle()
+        assertEquals("one seek after drag: ${counter.seeks}", 3, counter.seeks.size)
+        assertTrue(
+            "drag seek ${counter.seeks[2]} near 135s",
+            counter.seeks[2] in 115_000L..155_000L
+        )
+    }
+
+    @Test
+    fun arcAudioSeekTapWhilePausedCommitsOneSeek() {
+        val counter = Counter()
+        composeArcAudio(counter, size = DpSize(360.dp, 800.dp), isPlaying = false)
+        composeRule.onNodeWithTag("arc-audio-seek").performTouchInput {
+            click(Offset(width * 0.75f, height / 2f))
+        }
+        composeRule.waitForIdle()
+        assertEquals(1, counter.seeks.size)
+        assertTrue(counter.seeks[0] in 120_000L..150_000L)
+    }
+
+    /**
+     * vc238 items 3+5: portrait rail buttons carry disc backing
+     * (tags present in portrait), the More grid has the Floating
+     * window switch wired to its callback, and Back from the open
+     * More panel closes the panel only — the player stays.
+     */
+    @Test
+    fun arcVideoRailDiscsFloatingCellAndBackClosesMoreOnly() {
+        val counter = Counter()
+        composeArcVideo(PlayerTheme.LIGHT, DpSize(360.dp, 800.dp), counter)
+        composeRule.onAllNodesWithTag("arc-video-rail-volume").assertCountEquals(1)
+        composeRule.onAllNodesWithTag("arc-video-rail-camera").assertCountEquals(1)
+
+        composeRule.onNodeWithTag("arc-video-more").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Floating window").assertIsDisplayed()
+        composeRule.onNodeWithText("Floating window").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(false), counter.floatingChanges)
+
+        // Back closes the More panel only; the player remains.
+        composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Floating window").assertDoesNotExist()
+        composeRule.onNodeWithTag("arc-video-root").assertIsDisplayed()
     }
 
     @Test

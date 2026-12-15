@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -218,6 +219,10 @@ fun PlayerControls(
      * writer (the same UserPreferences value MainActivity observes). */
     pictureInPicture: Boolean = true,
     onPictureInPictureChange: (Boolean) -> Unit = {},
+    // vc238: floating window on Back (same persisted switch as
+    // Settings > Playback and the Arc More grid).
+    floatingWindow: Boolean = true,
+    onFloatingWindowChange: (Boolean) -> Unit = {},
     /** vc202 W2 note 3(d): the persisted show/hide lyrics choice + writer
      * (the same UserPreferences value on every player route). */
     lyricsVisible: Boolean = true,
@@ -340,6 +345,28 @@ fun PlayerControls(
     val anySheetOpen = showMore || showSpeeds || showSeekSteps || showAdjustments ||
             showSleepTimer || showLyrics || showLyricsSyncOffset || showQueue || showAudioTracks || showTextTracks ||
             showSubtitleSettings || showVideoScale
+    // vc238: Back from an open settings/More sheet closes the sheet
+    // only and returns to the full player — never leaves the player
+    // into the floating window / mini bar. Modal sheets composed
+    // after this handler keep their own dismiss-on-back; this is
+    // the guarantee for any sheet/panel without one.
+    BackHandler(enabled = anySheetOpen) {
+        when {
+            showMore -> showMore = false
+            showSpeeds -> showSpeeds = false
+            showSeekSteps -> showSeekSteps = false
+            showAdjustments -> showAdjustments = false
+            showSleepTimer -> showSleepTimer = false
+            showLyrics -> showLyrics = false
+            showLyricsSyncOffset -> showLyricsSyncOffset = false
+            showQueue -> showQueue = false
+            showAudioTracks -> showAudioTracks = false
+            showTextTracks -> showTextTracks = false
+            showSubtitleSettings -> showSubtitleSettings = false
+            showVideoScale -> showVideoScale = false
+        }
+        onInteraction()
+    }
     LaunchedEffect(anySheetOpen) {
         onSheetOpenChanged(anySheetOpen)
     }
@@ -1197,6 +1224,19 @@ fun PlayerControls(
                         checked = pictureInPicture,
                         onCheckedChange = {
                             onPictureInPictureChange(it)
+                            onInteraction()
+                        }
+                    )
+                    // vc238: floating window on Back — the same
+                    // persisted switch Settings > Playback shows.
+                    // ON + Background Play + Back floats the video;
+                    // OFF continues as the audio mini bar.
+                    MoreToggleRow(
+                        icon = Icons.Filled.PictureInPictureAlt,
+                        label = "Floating window",
+                        checked = floatingWindow,
+                        onCheckedChange = {
+                            onFloatingWindowChange(it)
                             onInteraction()
                         }
                     )

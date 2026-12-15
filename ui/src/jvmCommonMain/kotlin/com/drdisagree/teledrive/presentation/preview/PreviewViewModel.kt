@@ -713,6 +713,22 @@ class PreviewViewModel(
         }
     }
 
+    /** vc238: the floating-window switch (initial ON). */
+    val floatingWindow: StateFlow<Boolean> = settingsRepository.preferences
+        .map { it.floatingWindow }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    /**
+     * vc238: the in-player Floating window switch writes the SAME
+     * [com.drdisagree.teledrive.domain.model.UserPreferences.floatingWindow]
+     * Settings > Playback writes — one source of truth, two surfaces.
+     */
+    fun setFloatingWindow(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(floatingWindow = enabled) }
+        }
+    }
+
     /** vc202 W2 note 3(d): the persisted show/hide lyrics choice. */
     val showLyrics: StateFlow<Boolean> = settingsRepository.preferences
         .map { it.showLyrics }

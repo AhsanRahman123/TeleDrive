@@ -821,6 +821,13 @@ private fun ArcAudioSeek(
     onScrubChange: (Long?) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // vc238: synchronous pending holder. A tap fires onValueChange and
+    // onValueChangeFinished before recomposition delivers the new
+    // hoisted scrubMs, so finished reading the captured scrubMs saw
+    // null and committed no seek (drag worked: recomposition lands
+    // while the finger is down). The holder is written by
+    // onValueChange itself, so tap and drag each commit exactly once.
+    val pendingScrub = remember { PendingScrub() }
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -839,10 +846,14 @@ private fun ArcAudioSeek(
                     0f
                 },
                 onValueChange = { fraction ->
-                    if (enabled) onScrubChange((fraction * duration).toLong())
+                    if (enabled) {
+                        val ms = (fraction * duration).toLong()
+                        pendingScrub.onValueChange(ms)
+                        onScrubChange(ms)
+                    }
                 },
                 onValueChangeFinished = {
-                    scrubMs?.let { actions.onSeekTo(it) }
+                    pendingScrub.finish()?.let { actions.onSeekTo(it) }
                     onScrubChange(null)
                 },
                 valueRange = 0f..1f,
@@ -1110,4 +1121,26 @@ private fun ArcPillCell(
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) { content() }
+}
+
+/**
+ * vc238: synchronous scrub-commit holder for seek sliders whose
+ * displayed value is hoisted to a parent. [onValueChange] records
+ * the latest target immediately (no recomposition needed);
+ * [finish] returns it exactly once and clears, so a tap (change +
+ * finish in one frame) and a drag (many changes, one finish) each
+ * commit one seek, and a finish with no change commits nothing.
+ */
+internal class PendingScrub {
+    private var pendingMs: Long? = null
+
+    fun onValueChange(ms: Long) {
+        pendingMs = ms
+    }
+
+    fun finish(): Long? {
+        val target = pendingMs
+        pendingMs = null
+        return target
+    }
 }

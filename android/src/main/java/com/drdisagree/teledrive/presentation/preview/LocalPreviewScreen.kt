@@ -313,6 +313,16 @@ fun LocalPreviewScreen(
                             }
                         }
                     },
+                    // vc238: floating window switch, same persisted
+                    // value Settings > Playback shows.
+                    floatingWindow = localPrefs.floatingWindow,
+                    onFloatingWindowChange = { enabled ->
+                        localScope.launch {
+                            settingsRepository.update {
+                                it.copy(floatingWindow = enabled)
+                            }
+                        }
+                    },
                     // vc202 W2 note 3(d): the same persisted lyrics choice
                     // reaches this route too (it has no lyricsState, so
                     // this only keeps the player contract uniform).

@@ -287,6 +287,7 @@ fun PreviewScreen(
     val archiveInfoTarget by viewModel.archiveInfoTarget.collectAsStateWithLifecycle()
     val backgroundPlayback by viewModel.backgroundPlayback.collectAsStateWithLifecycle()
     val pictureInPicture by viewModel.pictureInPicture.collectAsStateWithLifecycle()
+    val floatingWindow by viewModel.floatingWindow.collectAsStateWithLifecycle()
     val preferredAudioLanguage by viewModel.preferredAudioLanguage.collectAsStateWithLifecycle()
     val preferredSubtitleLanguage by
     viewModel.preferredSubtitleLanguage.collectAsStateWithLifecycle()
@@ -625,6 +626,8 @@ fun PreviewScreen(
                     onBackgroundPlaybackChange = viewModel::setBackgroundPlayback,
                     allowPictureInPicture = pictureInPicture,
                     onPictureInPictureChange = viewModel::setPictureInPicture,
+                    floatingWindow = floatingWindow,
+                    onFloatingWindowChange = viewModel::setFloatingWindow,
                     preferredAudioLanguage = preferredAudioLanguage,
                     preferredSubtitleLanguage = preferredSubtitleLanguage,
                     onPreferredAudioLanguage = viewModel::setPreferredAudioLanguage,
@@ -791,6 +794,8 @@ fun PreviewScreen(
                     onBackgroundPlaybackChange = viewModel::setBackgroundPlayback,
                     allowPictureInPicture = pictureInPicture,
                     onPictureInPictureChange = viewModel::setPictureInPicture,
+                    floatingWindow = floatingWindow,
+                    onFloatingWindowChange = viewModel::setFloatingWindow,
                     lyricsVisible = showLyrics,
                     onLyricsVisibleChange = viewModel::setShowLyrics,
                     lyricsSyncOffsetMs = lyricsSyncOffsetMs,
@@ -1280,6 +1285,9 @@ private fun PreviewPage(
     onBackgroundPlaybackChange: (Boolean) -> Unit = {},
     allowPictureInPicture: Boolean = true,
     onPictureInPictureChange: (Boolean) -> Unit = {},
+    // vc238: floating window switch, threaded to the video player.
+    floatingWindow: Boolean = true,
+    onFloatingWindowChange: (Boolean) -> Unit = {},
     preferredAudioLanguage: String,
     preferredSubtitleLanguage: String,
     onPreferredAudioLanguage: (String) -> Unit,
@@ -1510,6 +1518,8 @@ private fun PreviewPage(
                     onBackgroundPlaybackChange = onBackgroundPlaybackChange,
                     allowPictureInPicture = allowPictureInPicture,
                     onPictureInPictureChange = onPictureInPictureChange,
+                    floatingWindow = floatingWindow,
+                    onFloatingWindowChange = onFloatingWindowChange,
                     previewBackgroundMode = previewBackgroundMode,
                     playerTheme = playerTheme,
                     playerPillEnabled = playerPillEnabled,
@@ -1812,6 +1822,9 @@ internal fun ArchiveEntryPreviewOverlay(
     onBackgroundPlaybackChange: (Boolean) -> Unit = {},
     allowPictureInPicture: Boolean = true,
     onPictureInPictureChange: (Boolean) -> Unit = {},
+    // vc238: floating window switch, threaded to the video player.
+    floatingWindow: Boolean = true,
+    onFloatingWindowChange: (Boolean) -> Unit = {},
     /** vc202 W2 note 3(d): the persisted show/hide lyrics choice + writer. */
     lyricsVisible: Boolean = true,
     onLyricsVisibleChange: (Boolean) -> Unit = {},
@@ -2092,6 +2105,8 @@ internal fun ArchiveEntryPreviewOverlay(
                             onBackgroundPlaybackChange = onBackgroundPlaybackChange,
                             allowPictureInPicture = allowPictureInPicture,
                             onPictureInPictureChange = onPictureInPictureChange,
+                            floatingWindow = floatingWindow,
+                            onFloatingWindowChange = onFloatingWindowChange,
                             playerTheme = playerTheme,
                             playerPillEnabled = playerPillEnabled,
                             playerIconColor = playerIconColor,
@@ -2159,6 +2174,8 @@ internal fun ArchiveEntryPreviewOverlay(
                         onBackgroundPlaybackChange = onBackgroundPlaybackChange,
                         allowPictureInPicture = allowPictureInPicture,
                         onPictureInPictureChange = onPictureInPictureChange,
+                        floatingWindow = floatingWindow,
+                        onFloatingWindowChange = onFloatingWindowChange,
                         playerTheme = playerTheme,
                         playerPillEnabled = playerPillEnabled,
                         playerIconColor = playerIconColor,

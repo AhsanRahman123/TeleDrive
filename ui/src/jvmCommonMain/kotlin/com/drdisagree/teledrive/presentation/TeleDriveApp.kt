@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -59,6 +60,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLocaleList
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.intl.Locale
 import androidx.compose.ui.text.intl.LocaleList
@@ -87,8 +89,8 @@ import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
 import com.drdisagree.teledrive.presentation.components.SessionBrokenDialog
 import com.drdisagree.teledrive.presentation.components.UpdateDialog
 import com.drdisagree.teledrive.presentation.navigation.AppNavHost
-import com.drdisagree.teledrive.presentation.navigation.BottomBarHeight
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarHeight
+import com.drdisagree.teledrive.presentation.navigation.bottomStackContentInset
 import com.drdisagree.teledrive.presentation.navigation.Route
 import com.drdisagree.teledrive.presentation.navigation.TopLevelDestination
 import com.drdisagree.teledrive.presentation.navigation.navigateOnce
@@ -109,6 +111,16 @@ fun TeleDriveApp(
     pendingShare: PendingShare,
     notificationDestination: String? = null,
     onDestinationHandled: () -> Unit = {},
+    // vc238 (Android): the mini-player overlay. [miniPlayerVisible]
+    // drives the dynamic bottom content inset; [miniPlayer] is
+    // composed as an overlay ABOVE the permanent nav pill inside
+    // the same bottom stack (never in a Column below the app, which
+    // inverted the stack and made the nav jump). The slot receives
+    // whether the nav pill is currently visible so it can sit 8dp
+    // above the pill, or at inset+12dp on nav-hidden screens.
+    // Desktop passes neither and is unchanged.
+    miniPlayerVisible: Boolean = false,
+    miniPlayer: @Composable BoxScope.(navVisible: Boolean) -> Unit = {},
     viewModel: AppViewModel = koinViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -187,7 +199,9 @@ fun TeleDriveApp(
                     notificationDestination = notificationDestination,
                     onDestinationHandled = onDestinationHandled,
                     onUpdateRequested = { viewModel.checkForUpdate(force = true) },
-                    driveMissing = viewModel.driveMissing
+                    driveMissing = viewModel.driveMissing,
+                    miniPlayerVisible = miniPlayerVisible,
+                    miniPlayer = miniPlayer
                 )
             }
             if (sessionBroken) {
@@ -219,7 +233,9 @@ private fun MainScaffold(
     notificationDestination: String?,
     onDestinationHandled: () -> Unit,
     onUpdateRequested: () -> Unit,
-    driveMissing: Flow<Unit>
+    driveMissing: Flow<Unit>,
+    miniPlayerVisible: Boolean = false,
+    miniPlayer: @Composable BoxScope.(navVisible: Boolean) -> Unit = {}
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -355,15 +371,6 @@ private fun MainScaffold(
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
         ) {
-            CompositionLocalProvider(
-                LocalBottomBarHeight provides BottomBarHeight
-            ) {
-                AppNavHost(
-                    navController = navController,
-                    startDestination = startDestination,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
             var navSlots by remember { mutableStateOf(emptyMap<Int, DpRect>()) }
             val bottomDestinations = remember {
                 TopLevelDestination.entries.filter { it.showInBottomBar }
@@ -371,12 +378,30 @@ private fun MainScaffold(
             val topLevelIndex = bottomDestinations.indexOfFirst { destination ->
                 destination.matches(backStackEntry)
             }
+            val navVisible = topLevelIndex >= 0
+            // vc238: dynamic bottom inset — nav pill (permanent,
+            // never moves) + mini-player overlay above it. Content,
+            // selection bar and snackbars read this through
+            // LocalBottomBarInset and stack clear of both. With no
+            // mini-player the values are the pre-vc238 ones.
+            CompositionLocalProvider(
+                LocalBottomBarHeight provides bottomStackContentInset(
+                    navVisible = navVisible,
+                    miniVisible = miniPlayerVisible
+                )
+            ) {
+                AppNavHost(
+                    navController = navController,
+                    startDestination = startDestination,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             var selectedNavIndex by remember { mutableIntStateOf(0) }
             LaunchedEffect(topLevelIndex) {
                 if (topLevelIndex >= 0) selectedNavIndex = topLevelIndex
             }
             AnimatedVisibility(
-                visible = topLevelIndex >= 0,
+                visible = navVisible,
                 enter = slideInVertically(barSlideSpec()) { height -> height } +
                         fadeIn(tween(BAR_SLIDE_MS)),
                 exit = slideOutVertically(barSlideSpec()) { height -> height } +
@@ -393,6 +418,10 @@ private fun MainScaffold(
                     }
                 )
             }
+            // vc238: mini-player overlay in the same bottom stack,
+            // above the nav pill. The app content behind it never
+            // resizes, so the nav pill cannot jump when it appears.
+            miniPlayer(navVisible)
         }
     }
 }
@@ -428,6 +457,7 @@ private fun FloatingNavigationBar(
         modifier = Modifier
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(horizontal = BAR_MARGIN, vertical = BAR_MARGIN)
+            .testTag("nav-pill")
     ) {
         Box(
             modifier = Modifier

@@ -1,0 +1,255 @@
+package com.drdisagree.teledrive.presentation
+
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import androidx.media3.exoplayer.ExoPlayer
+import com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+/**
+ * vc238 items 2+5 effect tests.
+ *
+ * Item 2: with a nav pill at its permanent bottom place (12dp
+ * margin, 64dp tall, above the system inset — the exact
+ * FloatingNavigationBar geometry), showing the mini-player overlay
+ * must not move the pill, and the mini bar's bottom edge sits 8dp
+ * above the pill top. On nav-hidden screens it sits at inset+12dp.
+ *
+ * Item 5: the floating window pinch-resizes and stays, double-tap
+ * toggles default<->large, and its buttons still click after
+ * resizing (expand reopens, close stops + resets the session).
+ */
+class MiniFloatingStackTest {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    private fun fakeParked(
+        controller: BackgroundPlaybackController,
+        isAudio: Boolean = true,
+        player: Any = Any()
+    ) {
+        controller.park(
+            BackgroundPlaybackController.ParkedPlayback(
+                fileId = "file-a",
+                title = "Test Song.mp3",
+                isAudio = isAudio,
+                player = player,
+                isPlaying = { true },
+                play = { },
+                pause = { },
+                release = { }
+            )
+        )
+    }
+
+    @Test
+    fun miniOverlaysAbovePermanentNavPillWith8dpGap() {
+        val controller = BackgroundPlaybackController()
+        fakeParked(controller)
+        var showMini by mutableStateOf(false)
+        composeRule.setContent {
+            MaterialTheme {
+                Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
+                    // Permanent nav pill replica geometry.
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .height(64.dp)
+                            .background(Color.Gray)
+                            .testTag("nav-pill-replica")
+                    )
+                    if (showMini) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                        ) {
+                            MiniPlayerBar(
+                                controller = controller,
+                                navVisible = true,
+                                onOpen = { }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val density = composeRule.density.density
+        val navBefore = composeRule.onNodeWithTag("nav-pill-replica")
+            .fetchSemanticsNode().boundsInRoot
+
+        showMini = true
+        composeRule.waitForIdle()
+        val navAfter = composeRule.onNodeWithTag("nav-pill-replica")
+            .fetchSemanticsNode().boundsInRoot
+        val mini = composeRule.onNodeWithTag("mini-player")
+            .fetchSemanticsNode().boundsInRoot
+
+        // Nav never jumps.
+        assertEquals(navBefore.top, navAfter.top, 1f)
+        assertEquals(navBefore.bottom, navAfter.bottom, 1f)
+        // Mini bottom = nav top - 8dp; mini is 64dp tall.
+        assertEquals(8f, (navAfter.top - mini.bottom) / density, 1.5f)
+        assertEquals(64f, mini.height / density, 1.5f)
+
+        showMini = false
+        composeRule.waitForIdle()
+        val navOff = composeRule.onNodeWithTag("nav-pill-replica")
+            .fetchSemanticsNode().boundsInRoot
+        assertEquals(navBefore.top, navOff.top, 1f)
+    }
+
+    @Test
+    fun miniOnNavHiddenScreenSitsAtInsetPlus12() {
+        val controller = BackgroundPlaybackController()
+        fakeParked(controller)
+        composeRule.setContent {
+            MaterialTheme {
+                Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                    ) {
+                        MiniPlayerBar(
+                            controller = controller,
+                            navVisible = false,
+                            onOpen = { }
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val density = composeRule.density.density
+        val mini = composeRule.onNodeWithTag("mini-player")
+            .fetchSemanticsNode().boundsInRoot
+        // Root is 800dp tall; bottom gap is nav inset + 12dp. The
+        // test activity may report a gesture inset, so assert the
+        // gap is at least 12dp and the bar is 64dp.
+        val bottomGapDp = (800f * density - mini.bottom) / density
+        assertTrue("bottom gap ${bottomGapDp}dp >= 12", bottomGapDp >= 11f)
+        assertEquals(64f, mini.height / density, 1.5f)
+    }
+
+    @Test
+    fun floatingWindowPinchDoubleTapAndButtons() {
+        val controller = BackgroundPlaybackController()
+        var openedFile: String? = null
+        composeRule.setContent {
+            MaterialTheme {
+                val context = LocalContext.current
+                val player = remember { ExoPlayer.Builder(context).build() }
+                DisposableEffect(player) {
+                    onDispose { player.release() }
+                }
+                remember {
+                    fakeParked(controller, isAudio = false, player = player)
+                    true
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    controller.parked?.let { parked ->
+                        FloatingVideoPlayer(
+                            controller = controller,
+                            parked = parked,
+                            player = player,
+                            onOpen = { openedFile = it }
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val density = composeRule.density.density
+        fun windowWidthDp(): Float = composeRule
+            .onNodeWithTag("arc-floating-player")
+            .fetchSemanticsNode().boundsInRoot.width / density
+
+        val defaultWidth = windowWidthDp()
+        assertTrue("default width ${defaultWidth}dp", defaultWidth > 150f)
+
+        // Pinch out on the video surface: window grows and stays.
+        composeRule.onNodeWithTag("floating-window-surface")
+            .performTouchInput {
+                pinch(
+                    start0 = Offset(width * 0.4f, height * 0.5f),
+                    end0 = Offset(width * 0.1f, height * 0.5f),
+                    start1 = Offset(width * 0.6f, height * 0.5f),
+                    end1 = Offset(width * 0.9f, height * 0.5f),
+                    durationMillis = 400
+                )
+            }
+        composeRule.waitForIdle()
+        val pinchedWidth = windowWidthDp()
+        assertTrue(
+            "pinched $pinchedWidth > default $defaultWidth",
+            pinchedWidth > defaultWidth + 10f
+        )
+        assertTrue(
+            "session fraction remembered",
+            controller.floatingWidthFraction != null
+        )
+
+        // Buttons still click after resizing: expand reopens.
+        composeRule.onNodeWithTag("arc-floating-expand").performClick()
+        composeRule.waitForIdle()
+        assertEquals("file-a", openedFile)
+
+        // Double-tap toggles size (large <-> default).
+        val beforeDoubleTap = windowWidthDp()
+        composeRule.onNodeWithTag("floating-window-surface")
+            .performTouchInput { doubleClick(center) }
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(500)
+        composeRule.waitForIdle()
+        val afterDoubleTap = windowWidthDp()
+        assertTrue(
+            "double-tap changed size $beforeDoubleTap -> $afterDoubleTap",
+            kotlin.math.abs(afterDoubleTap - beforeDoubleTap) > 10f
+        )
+
+        // Close stops playback and resets the session size/spot.
+        composeRule.onAllNodesWithTag("arc-floating-close").assertCountEquals(1)
+        composeRule.onNodeWithTag("arc-floating-close").performClick()
+        composeRule.waitForIdle()
+        assertNull(controller.parked)
+        assertNull(controller.floatingWidthFraction)
+        assertNull(controller.floatingXDp)
+    }
+}

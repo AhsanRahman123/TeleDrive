@@ -1,6 +1,7 @@
 package com.drdisagree.teledrive.presentation.preview
 
 import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -10,16 +11,21 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -158,6 +164,11 @@ fun ArcVideoControls(
     onBackgroundPlaybackChange: (Boolean) -> Unit = {},
     pictureInPicture: Boolean = true,
     onPictureInPictureChange: (Boolean) -> Unit = {},
+    // vc238: floating window on Back (same persisted switch as
+    // Settings > Playback). ON + Background Play + Back from video
+    // floats a resizable window; OFF leaves the audio mini bar.
+    floatingWindow: Boolean = true,
+    onFloatingWindowChange: (Boolean) -> Unit = {},
     // Host callbacks (Arc owns the header, so file actions live here).
     // Null = the route has no such action and the cell is hidden.
     onBack: () -> Unit = {},
@@ -235,6 +246,29 @@ fun ArcVideoControls(
     val anySheetOpen = showQueue || showSubtitles || showAudioTracks ||
         showSubtitleSettings || showSpeeds || showTimer || showEqualizer ||
         showMore || showAbRepeat || showAddToPlaylist
+    // vc238: Back from an open settings/More sheet closes the sheet
+    // only and returns to the full player — it must never leave the
+    // player (which would park it into the floating window / mini
+    // bar). The More panel is a custom overlay with no back handling
+    // of its own, so without this the host's BackHandler popped the
+    // whole player. Modal sheets composed after this handler keep
+    // their own dismiss-on-back (later registration wins); this
+    // handler covers the panel and any sheet that does not.
+    BackHandler(enabled = anySheetOpen) {
+        when {
+            showMore -> showMore = false
+            showAbRepeat -> showAbRepeat = false
+            showAddToPlaylist -> showAddToPlaylist = false
+            showEqualizer -> showEqualizer = false
+            showTimer -> showTimer = false
+            showSpeeds -> showSpeeds = false
+            showAudioTracks -> showAudioTracks = false
+            showSubtitleSettings -> showSubtitleSettings = false
+            showSubtitles -> showSubtitles = false
+            showQueue -> showQueue = false
+        }
+        onInteraction()
+    }
     LaunchedEffect(anySheetOpen) { onSheetOpenChanged(anySheetOpen) }
     DisposableEffect(Unit) {
         onDispose { onSheetOpenChanged(false) }
@@ -376,21 +410,39 @@ fun ArcVideoControls(
         exit = fadeOut(),
         modifier = modifier.fillMaxSize()
     ) {
-        Box(modifier = Modifier.fillMaxSize().testTag("arc-video-root")) {
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize().testTag("arc-video-root")
+        ) {
             // Top/bottom scrims: plateau gradients. The alpha holds
             // across the whole chrome band (title row, side rail,
             // control row, seek, times, pill) and only fades past it,
             // so free-standing glyphs never sit on the faded tail over
-            // a bright frame.
+            // a bright frame. vc238: landscape gets its own geometry
+            // (arcScrimGeometry) — the portrait 210/300dp scrims
+            // overlapped across a ~360dp landscape frame and fogged
+            // the whole picture; landscape keeps the plateau only
+            // over the chrome with a clear zero-alpha middle band.
+            // Portrait geometry is byte-identical to before.
+            val scrimGeometry = arcScrimGeometry(
+                isLandscape = isLandscape,
+                maxHeightDp = maxHeight.value,
+                statusInsetDp = WindowInsets.statusBars
+                    .asPaddingValues().calculateTopPadding().value,
+                navInsetDp = WindowInsets.navigationBars
+                    .asPaddingValues().calculateBottomPadding().value
+            )
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(210.dp)
+                    .height(scrimGeometry.topHeightDp.dp)
                     .background(
                         Brush.verticalGradient(
                             0f to tokens.scrimTop,
-                            0.72f to tokens.scrimTop.copy(alpha = tokens.scrimTop.alpha * 0.88f),
+                            scrimGeometry.topPlateauFraction to tokens.scrimTop.copy(
+                                alpha = tokens.scrimTop.alpha *
+                                    scrimGeometry.topPlateauAlphaScale
+                            ),
                             1f to tokens.scrimTop.copy(alpha = 0f)
                         )
                     )
@@ -399,11 +451,15 @@ fun ArcVideoControls(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(300.dp)
+                    .height(scrimGeometry.bottomHeightDp.dp)
                     .background(
                         Brush.verticalGradient(
                             0f to tokens.scrimBottom.copy(alpha = 0f),
-                            0.30f to tokens.scrimBottom.copy(alpha = tokens.scrimBottom.alpha * 0.92f),
+                            scrimGeometry.bottomFadeFraction to
+                                tokens.scrimBottom.copy(
+                                    alpha = tokens.scrimBottom.alpha *
+                                        scrimGeometry.bottomPlateauAlphaScale
+                                ),
                             1f to tokens.scrimBottom
                         )
                     )
@@ -497,6 +553,13 @@ fun ArcVideoControls(
                         .padding(top = 104.dp, end = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    // vc238: disc backing on the portrait rail. The
+                    // rail straddles the top scrim's fade tail, so
+                    // bare glyphs vanished over a dark letterbox
+                    // (light form) or a bright frame (dark form).
+                    // discSurface (alpha >= 0.88) + border reads on
+                    // both extremes in every theme; scrim alpha and
+                    // height are untouched, transparency unchanged.
                     ArcIconButton(
                         icon = if (muted) {
                             Icons.AutoMirrored.Filled.VolumeOff
@@ -505,6 +568,9 @@ fun ArcVideoControls(
                         },
                         description = if (muted) "Unmute" else "Mute",
                         tint = if (muted) accent else glyph,
+                        testTag = "arc-video-rail-volume",
+                        backing = tokens.discSurface,
+                        borderColor = tokens.border,
                         onClick = {
                             onInteraction()
                             muted = !muted
@@ -515,6 +581,9 @@ fun ArcVideoControls(
                         icon = Icons.Filled.PhotoCamera,
                         description = "Screenshot",
                         tint = glyph,
+                        testTag = "arc-video-rail-camera",
+                        backing = tokens.discSurface,
+                        borderColor = tokens.border,
                         onClick = { onInteraction(); onScreenshotRequest() }
                     )
                 }
@@ -597,15 +666,19 @@ fun ArcVideoControls(
                 }
 
                 val shownPosition = scrubTarget?.toLong() ?: position
+                // vc238: synchronous pending holder, same tap race
+                // as Arc audio — a tap's finish can run before
+                // recomposition delivers the new scrubTarget.
+                val pendingScrub = remember(player) { PendingScrub() }
                 Slider(
                     value = scrubTarget ?: position.toFloat(),
                     onValueChange = { value ->
                         onInteraction()
                         scrubTarget = value
+                        pendingScrub.onValueChange(value.toLong())
                     },
                     onValueChangeFinished = {
-                        scrubTarget?.let { target ->
-                            val millis = target.toLong()
+                        pendingScrub.finish()?.let { millis ->
                             position = millis
                             pendingSeek = millis
                             player.seekTo(millis)
@@ -847,6 +920,16 @@ fun ArcVideoControls(
                             ) {
                                 onInteraction()
                                 onBackgroundPlaybackChange(!backgroundPlayback)
+                            }
+                        )
+                        add(
+                            ArcMoreCell(
+                                icon = Icons.Filled.PictureInPictureAlt,
+                                label = "Floating window",
+                                active = floatingWindow
+                            ) {
+                                onInteraction()
+                                onFloatingWindowChange(!floatingWindow)
                             }
                         )
                         add(
@@ -1368,6 +1451,8 @@ private fun ArcIconButton(
     description: String,
     tint: Color,
     testTag: String? = null,
+    backing: Color? = null,
+    borderColor: Color? = null,
     onClick: () -> Unit
 ) {
     Box(
@@ -1375,6 +1460,16 @@ private fun ArcIconButton(
             .size(40.dp)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .clip(CircleShape)
+            .then(
+                if (backing != null) Modifier.background(backing) else Modifier
+            )
+            .then(
+                if (borderColor != null) {
+                    Modifier.border(1.dp, borderColor, CircleShape)
+                } else {
+                    Modifier
+                }
+            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -1581,3 +1676,95 @@ internal fun arcPillCentreButtonWidthDp(pillWidthDp: Float, landscape: Boolean):
 
 private const val ARC_PROGRESS_INTERVAL_MS = 250L
 private const val ARC_SEEK_TOLERANCE_MS = 500L
+
+/**
+ * vc238 landscape-fog fix: scrim heights/stops for the Arc video
+ * chrome. Portrait returns the exact pre-vc238 geometry
+ * (210dp top, plateau stop 0.72, alpha scale 0.88; 300dp bottom,
+ * fade stop 0.30, alpha scale 0.92) so portrait rendering is
+ * byte-identical. Landscape sizes the plateau to the chrome only —
+ * top plateau statusInset+68dp (title + top bar), bottom plateau
+ * navInset+196dp (the 192dp bottom block) — with a short fade
+ * (26/30dp). If the two scrims would still meet, the fades shrink
+ * proportionally (plateaus never do; a 2dp fade floor keeps the
+ * gradient stops strictly inside (0,1)), leaving a clear
+ * zero-alpha middle band. Alpha floors are unchanged: the fog was
+ * geometry, not alpha.
+ */
+internal data class ArcScrimGeometry(
+    val topHeightDp: Float,
+    val topPlateauFraction: Float,
+    val topPlateauAlphaScale: Float,
+    val bottomHeightDp: Float,
+    val bottomFadeFraction: Float,
+    val bottomPlateauAlphaScale: Float
+)
+
+internal fun arcScrimGeometry(
+    isLandscape: Boolean,
+    maxHeightDp: Float,
+    statusInsetDp: Float,
+    navInsetDp: Float
+): ArcScrimGeometry {
+    if (!isLandscape) {
+        return ArcScrimGeometry(
+            topHeightDp = 210f,
+            topPlateauFraction = 0.72f,
+            topPlateauAlphaScale = 0.88f,
+            bottomHeightDp = 300f,
+            bottomFadeFraction = 0.30f,
+            bottomPlateauAlphaScale = 0.92f
+        )
+    }
+    var topPlateau = statusInsetDp + 68f
+    var bottomPlateau = navInsetDp + 196f
+    var fadeTop = 26f
+    var fadeBottom = 30f
+    val clearBand = 24f
+    val excess = topPlateau + fadeTop + bottomPlateau + fadeBottom -
+        (maxHeightDp - clearBand)
+    if (excess > 0f) {
+        val totalFade = fadeTop + fadeBottom
+        val shrink = excess.coerceAtMost(totalFade - 4f)
+        fadeTop -= shrink * (fadeTop / totalFade)
+        fadeBottom -= shrink * (fadeBottom / totalFade)
+        fadeTop = fadeTop.coerceAtLeast(2f)
+        fadeBottom = fadeBottom.coerceAtLeast(2f)
+        // Extreme insets: even floored fades can eat the clear
+        // band — pin both to the floor so at least 20dp stays clear.
+        if (topPlateau + fadeTop + bottomPlateau + fadeBottom >
+            maxHeightDp - 20f
+        ) {
+            fadeTop = 2f
+            fadeBottom = 2f
+        }
+        // Last resort (huge status + nav insets on a short frame):
+        // give up plateau slack above the chrome minimums
+        // (status+61 top bar, nav+192 bottom block) before giving
+        // up the clear band.
+        val stillExcess = topPlateau + fadeTop + bottomPlateau +
+            fadeBottom - (maxHeightDp - 20f)
+        if (stillExcess > 0f) {
+            val topSlack = (topPlateau - (statusInsetDp + 61f))
+                .coerceAtLeast(0f)
+            val bottomSlack = (bottomPlateau - (navInsetDp + 192f))
+                .coerceAtLeast(0f)
+            val totalSlack = topSlack + bottomSlack
+            if (totalSlack > 0f) {
+                val shrink = stillExcess.coerceAtMost(totalSlack)
+                topPlateau -= shrink * (topSlack / totalSlack)
+                bottomPlateau -= shrink * (bottomSlack / totalSlack)
+            }
+        }
+    }
+    val topHeight = topPlateau + fadeTop
+    val bottomHeight = bottomPlateau + fadeBottom
+    return ArcScrimGeometry(
+        topHeightDp = topHeight,
+        topPlateauFraction = (topPlateau / topHeight).coerceIn(0.005f, 0.995f),
+        topPlateauAlphaScale = 0.88f,
+        bottomHeightDp = bottomHeight,
+        bottomFadeFraction = (fadeBottom / bottomHeight).coerceIn(0.005f, 0.995f),
+        bottomPlateauAlphaScale = 0.92f
+    )
+}

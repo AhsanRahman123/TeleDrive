@@ -101,6 +101,13 @@ data class UserPreferences(
      * PiP already exists and is used; the toggle must not change
      * behaviour for anyone who never touches it. */
     val pictureInPicture: Boolean = true,
+    /** vc238: floating window on Back from video (Android). ON +
+     * Background Play ON + Back = resizable floating window; OFF =
+     * audio mini bar above the nav pill. One persisted switch shown
+     * in Settings > Playback and inside the player's settings.
+     * Initial ON (he likes the floating window). System PiP on Home
+     * is separate ([pictureInPicture]) and unchanged. */
+    val floatingWindow: Boolean = true,
     /** vc202 W2 note 3(d): show lyrics on the audio stage; persisted like the other player preferences. */
     val showLyrics: Boolean = true,
     /** vc203 (report 82 note 15): lyrics sync offset in ms, set from the

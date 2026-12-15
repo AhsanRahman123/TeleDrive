@@ -154,6 +154,10 @@ fun MediaPlayer(
     /** vc202 W7 (note 12): writer for the in-player Picture-in-picture
      * switch (the same UserPreferences value [allowPictureInPicture] reads). */
     onPictureInPictureChange: (Boolean) -> Unit = {},
+    /** vc238: floating window on Back from video (initial ON); writer
+     * for the in-player switch, same persisted value Settings reads. */
+    floatingWindow: Boolean = true,
+    onFloatingWindowChange: (Boolean) -> Unit = {},
     previewBackgroundMode: PreviewBackgroundMode = PreviewBackgroundMode.THEME,
     playerTheme: PlayerTheme = PlayerTheme.DARK,
     playerPillEnabled: Boolean = true,
@@ -1560,6 +1564,8 @@ fun MediaPlayer(
                 onBackgroundPlaybackChange = onBackgroundPlaybackChange,
                 pictureInPicture = allowPictureInPicture,
                 onPictureInPictureChange = onPictureInPictureChange,
+                floatingWindow = floatingWindow,
+                onFloatingWindowChange = onFloatingWindowChange,
                 onBack = onBack,
                 title = title,
                 isFavourite = isFavourite,
@@ -1620,6 +1626,8 @@ fun MediaPlayer(
                 onBackgroundPlaybackChange = onBackgroundPlaybackChange,
                 pictureInPicture = allowPictureInPicture,
                 onPictureInPictureChange = onPictureInPictureChange,
+                floatingWindow = floatingWindow,
+                onFloatingWindowChange = onFloatingWindowChange,
                 lyricsVisible = lyricsVisible,
                 onLyricsVisibleChange = onLyricsVisibleChange,
                 lyricsSyncOffsetMs = lyricsSyncOffsetMs,

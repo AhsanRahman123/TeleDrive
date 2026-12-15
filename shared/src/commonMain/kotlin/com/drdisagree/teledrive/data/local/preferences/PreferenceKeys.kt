@@ -85,6 +85,7 @@ object PreferenceKeys {
 
     val BACKGROUND_PLAYBACK = booleanPreferencesKey("background_playback")
     val PICTURE_IN_PICTURE = booleanPreferencesKey("picture_in_picture")
+    val FLOATING_WINDOW = booleanPreferencesKey("floating_window")
     val SHOW_LYRICS = booleanPreferencesKey("show_lyrics")
     val LYRICS_SYNC_OFFSET_MS = longPreferencesKey("lyrics_sync_offset_ms")
     val LYRICS_SOURCE_ORDER = stringPreferencesKey("lyrics_source_order")
