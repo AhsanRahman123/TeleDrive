@@ -337,7 +337,6 @@ class ArcPlayerStylesSmokeTest {
                     ArcVideoControls(
                         player = player,
                         session = session,
-                        hasPreviousFile = true,
                         hasNextFile = true,
                         queueItems = listOf("movie.mp4", "second.mp4"),
                         currentQueueIndex = 0,
@@ -393,7 +392,6 @@ class ArcPlayerStylesSmokeTest {
                     ArcVideoControls(
                         player = player,
                         session = session,
-                        hasPreviousFile = true,
                         hasNextFile = true,
                         queueItems = listOf("movie.mp4", "second.mp4"),
                         currentQueueIndex = 0,
