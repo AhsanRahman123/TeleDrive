@@ -235,8 +235,12 @@ class MiniFloatingStackTest {
 
         // Double-tap toggles size (large <-> default).
         val beforeDoubleTap = windowWidthDp()
+        // Off-centre: the centre is the play button, not the
+        // gesture layer.
         composeRule.onNodeWithTag("floating-window-surface")
-            .performTouchInput { doubleClick(center) }
+            .performTouchInput {
+                doubleClick(Offset(width * 0.25f, height * 0.35f))
+            }
         composeRule.waitForIdle()
         composeRule.mainClock.advanceTimeBy(500)
         composeRule.waitForIdle()
