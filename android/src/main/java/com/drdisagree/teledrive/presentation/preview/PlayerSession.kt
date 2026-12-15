@@ -31,6 +31,14 @@ class PlayerSession {
     var abRepeatB by mutableLongStateOf(-1L)
     var endOfVideoTimer by mutableStateOf(false)
 
+    // vc238 item 10: the sleep-timer preset last armed (minutes, 0 =
+    // none/custom) so the timer radio remembers it; and the file the
+    // per-file Arc state (AB points, end-of-video timer) belongs to, so
+    // switching files resets those points while rotation (same file,
+    // configChanges) keeps them — mirror included.
+    var sleepTimerPresetMinutes by mutableIntStateOf(0)
+    var arcStateFileId by mutableStateOf<String?>(null)
+
     // VLC-style manual scale preset: an exact picture size calculated from the stage,
     // picked from a list — the replacement for the removed pinch zoom. Session-held
     // like the resize mode; reset to Best fit on track change.

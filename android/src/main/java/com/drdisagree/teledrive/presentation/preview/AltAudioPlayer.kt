@@ -69,6 +69,7 @@ internal data class AltPlayerState(
     val speed: Float,
     val volume: Float,
     val sleepDeadlineMs: Long,
+    val sleepTimerPresetMinutes: Int = 0,
     /** vc218 D26: the persisted background-playback setting, shown and
      * flipped by every style's own menu (the stock chips row's toggle). */
     val backgroundPlayback: Boolean,
@@ -338,7 +339,10 @@ internal fun AltAudioPlayer(
                         // (nor replay a single-item repeat-all queue).
                         endOfSongTimerState.value = false
                         player.pause()
-                    } else if (session.repeatAll && queueItems.size == 1) {
+                    } else if (session.repeatAll && queueItems.size <= 1) {
+                        // vc238 item 10: Loop-all with no queue
+                        // (archive/local single) restarts the file
+                        // instead of highlighting a dead state.
                         player.seekTo(0)
                         player.play()
                     } else {
@@ -392,11 +396,13 @@ internal fun AltAudioPlayer(
         if (remaining <= 0L) {
             activePlayer.pause()
             session.sleepTimerDeadlineMillis = 0L
+            session.sleepTimerPresetMinutes = 0
         } else {
             delay(remaining)
             if (session.sleepTimerDeadlineMillis == sleepDeadline) {
                 activePlayer.pause()
                 session.sleepTimerDeadlineMillis = 0L
+                session.sleepTimerPresetMinutes = 0
             }
         }
     }
@@ -460,6 +466,7 @@ internal fun AltAudioPlayer(
         speed = session.speed,
         volume = volume,
         sleepDeadlineMs = sleepDeadline,
+        sleepTimerPresetMinutes = session.sleepTimerPresetMinutes,
         backgroundPlayback = allowBackgroundPlayback,
         queueItems = queueItems,
         currentQueueIndex = currentQueueIndex,
@@ -517,30 +524,49 @@ internal fun AltAudioPlayer(
             }
         },
         onToggleRepeatOne = {
-            player?.let {
-                val next = it.repeatMode != Player.REPEAT_MODE_ONE
-                it.repeatMode = if (next) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                repeatOne = next
-                if (next) session.repeatAll = false
+            val live = player
+            val next = if (live != null) {
+                live.repeatMode != Player.REPEAT_MODE_ONE
+            } else {
+                !repeatOne
+            }
+            live?.repeatMode =
+                if (next) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            repeatOne = next
+            if (next) {
+                session.repeatAll = false
+                // End-of-song timer vs loop-one: loop-one wins here.
+                endOfSongTimerState.value = false
             }
         },
         onSetSpeed = { value ->
-            player?.let {
+            // vc238 item 10: a pre-player speed tap still applies —
+            // write the session; LaunchedEffect(player) applies it
+            // when the player is built.
+            val live = player
+            if (live != null) {
                 SpeedCommitter(
                     writeSession = { v -> session.speed = v },
                     writePlayer = { v ->
-                        it.setPlaybackSpeed(v)
-                        it.playbackParameters.speed
+                        live.setPlaybackSpeed(v)
+                        live.playbackParameters.speed
                     }
                 ).commit(value)
+            } else {
+                session.speed = value
             }
         },
         onSetVolume = { value -> player?.volume = value.coerceIn(0f, 1f) },
         onSetSleepTimerMinutes = { minutes ->
+            endOfSongTimerState.value = false
+            session.sleepTimerPresetMinutes = minutes
             session.sleepTimerDeadlineMillis =
                 sleepTimerDeadlineFor(System.currentTimeMillis(), minutes)
         },
-        onClearSleepTimer = { session.sleepTimerDeadlineMillis = 0L },
+        onClearSleepTimer = {
+            session.sleepTimerDeadlineMillis = 0L
+            session.sleepTimerPresetMinutes = 0
+        },
         onToggleBackgroundPlayback = {
             onBackgroundPlaybackChange(!allowBackgroundPlayback)
         },
@@ -564,7 +590,10 @@ internal fun AltAudioPlayer(
                     )
                     .setPreferredAudioLanguage(track.language.ifEmpty { null })
                     .build()
-                onPreferredAudioLanguage(track.language)
+                // Unlabelled track: "" would persist as a disable.
+                if (track.language.isNotEmpty()) {
+                    onPreferredAudioLanguage(track.language)
+                }
             }
         },
         onSetSeekStepSeconds = { seconds ->
@@ -579,7 +608,18 @@ internal fun AltAudioPlayer(
         onShowInfo = onShowInfo,
         onRename = onRename,
         onDelete = onDelete,
-        onSetEndOfSongTimer = { armed -> endOfSongTimerState.value = armed }
+        onSetEndOfSongTimer = { armed ->
+            endOfSongTimerState.value = armed
+            if (armed) {
+                session.sleepTimerDeadlineMillis = 0L
+                session.sleepTimerPresetMinutes = 0
+                // End-of-song vs loop-one conflict: timer wins here.
+                if (repeatOne) {
+                    repeatOne = false
+                    player?.repeatMode = Player.REPEAT_MODE_OFF
+                }
+            }
+        }
     )
 
     when (style) {

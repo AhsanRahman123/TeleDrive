@@ -232,6 +232,18 @@ fun ArcVideoControls(
         )
     }
 
+    // vc238 item 10: Back closes the More/AB panel first, never the player.
+    androidx.activity.compose.BackHandler(enabled = showMore) { showMore = false }
+    androidx.activity.compose.BackHandler(enabled = showAbRepeat) { showAbRepeat = false }
+
+    // vc238 item 10: re-attach the equalizer when the audio session
+    // changes under an enabled EQ (player rebuild), instead of leaving
+    // effects on the dead session until the sheet is reopened.
+    LaunchedEffect(player) {
+        val sessionId = (player as? ExoPlayer)?.audioSessionId ?: 0
+        if (ArcEqualizer.enabled && sessionId != 0) ArcEqualizer.attach(sessionId)
+    }
+
     val anySheetOpen = showQueue || showSubtitles || showAudioTracks ||
         showSubtitleSettings || showSpeeds || showTimer || showEqualizer ||
         showMore || showAbRepeat || showAddToPlaylist
@@ -445,13 +457,15 @@ fun ArcVideoControls(
                         tint = glyph,
                         onClick = { onInteraction(); onBack() }
                     )
-                    ArcIconButton(
-                        icon = Icons.AutoMirrored.Filled.QueueMusic,
-                        description = "Playing queue",
-                        tint = glyph,
-                        testTag = "arc-video-queue-btn",
-                        onClick = { onInteraction(); showQueue = true }
-                    )
+                    if (queueItems.isNotEmpty()) {
+                        ArcIconButton(
+                            icon = Icons.AutoMirrored.Filled.QueueMusic,
+                            description = "Playing queue",
+                            tint = glyph,
+                            testTag = "arc-video-queue-btn",
+                            onClick = { onInteraction(); showQueue = true }
+                        )
+                    }
                     Spacer(Modifier.weight(1f))
                     if (isLandscape) {
                         ArcIconButton(
@@ -563,13 +577,15 @@ fun ArcVideoControls(
                             testTag = "arc-video-cc",
                             onClick = { onInteraction(); showSubtitles = true }
                         )
-                        ArcControlButton(
-                            icon = Icons.Filled.Headphones,
-                            description = "Audio track",
-                            tint = if (nonDefaultAudioTrack) accent else glyph,
-                            testTag = "arc-video-audio-track",
-                            onClick = { onInteraction(); showAudioTracks = true }
-                        )
+                        if (audioTracks.isNotEmpty()) {
+                            ArcControlButton(
+                                icon = Icons.Filled.Headphones,
+                                description = "Audio track",
+                                tint = if (nonDefaultAudioTrack) accent else glyph,
+                                testTag = "arc-video-audio-track",
+                                onClick = { onInteraction(); showAudioTracks = true }
+                            )
+                        }
                         if (onEnterPip != null && pictureInPicture) {
                             ArcControlButton(
                                 icon = Icons.Filled.PictureInPictureAlt,
@@ -882,7 +898,7 @@ fun ArcVideoControls(
                                 icon = null,
                                 glyphText = "A-B",
                                 label = "AB Repeat",
-                                active = abRepeatA >= 0L
+                                active = abRepeatActive(abRepeatA, abRepeatB)
                             ) {
                                 onInteraction(); showMore = false; showAbRepeat = true
                             }
@@ -893,43 +909,59 @@ fun ArcVideoControls(
                                 label = "Mirror",
                                 active = mirror
                             ) {
-                                onInteraction(); mirror = !mirror
+                                // vc238 item 7: close the panel so the
+                                // flip is visible at once.
+                                onInteraction(); mirror = !mirror; showMore = false
                             }
                         )
                         add(
                             ArcMoreCell(
                                 icon = if (repeatOne) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                                label = when {
-                                    repeatOne -> "Loop one"
-                                    repeatAll -> "Loop all"
-                                    else -> "Loop"
+                                label = when (arcLoopMode(repeatAll, repeatOne)) {
+                                    ArcLoopMode.ONE -> "Loop one"
+                                    ArcLoopMode.ALL -> "Loop all"
+                                    ArcLoopMode.OFF -> "Loop"
                                 },
-                                active = repeatOne || repeatAll
+                                active = arcLoopMode(repeatAll, repeatOne) != ArcLoopMode.OFF
                             ) {
                                 onInteraction()
-                                when {
-                                    !repeatAll && !repeatOne -> repeatAll = true
-                                    repeatAll -> {
+                                // One state only: a dual repeatAll+repeatOne
+                                // clears on this tap (nextArcLoopMode).
+                                when (nextArcLoopMode(repeatAll, repeatOne)) {
+                                    ArcLoopMode.ALL -> {
+                                        repeatAll = true
+                                        repeatOne = false
+                                        player.repeatMode = Player.REPEAT_MODE_OFF
+                                    }
+                                    ArcLoopMode.ONE -> {
                                         repeatAll = false
                                         repeatOne = true
+                                        // End-of-video timer vs loop-one:
+                                        // loop-one wins, timer disarms.
+                                        endOfVideoTimer = false
                                         player.repeatMode = Player.REPEAT_MODE_ONE
                                     }
-                                    else -> {
+                                    ArcLoopMode.OFF -> {
+                                        repeatAll = false
                                         repeatOne = false
                                         player.repeatMode = Player.REPEAT_MODE_OFF
                                     }
                                 }
                             }
                         )
-                        add(
-                            ArcMoreCell(
-                                icon = Icons.Filled.Shuffle,
-                                label = "Shuffle",
-                                active = shuffle
-                            ) {
-                                onInteraction(); shuffle = !shuffle
-                            }
-                        )
+                        // vc238 item 10: shuffle on archive/local/single
+                        // queues can do nothing — hide it truthfully.
+                        if (arcShuffleCapable(queueItems.size)) {
+                            add(
+                                ArcMoreCell(
+                                    icon = Icons.Filled.Shuffle,
+                                    label = "Shuffle",
+                                    active = shuffle
+                                ) {
+                                    onInteraction(); shuffle = !shuffle
+                                }
+                            )
+                        }
                         if (onShowInfo != null) {
                             add(
                                 ArcMoreCell(Icons.Filled.Info, "Properties", false) {
@@ -973,7 +1005,15 @@ fun ArcVideoControls(
                                 }
                             )
                             add(
-                                ArcMoreCell(Icons.Filled.PlaylistAdd, "Add to playlist", false) {
+                                ArcMoreCell(
+                                    Icons.Filled.PlaylistAdd,
+                                    if (isFavourite == true) {
+                                        "Remove from Favorites"
+                                    } else {
+                                        "Favorites"
+                                    },
+                                    isFavourite == true
+                                ) {
                                     onInteraction(); showMore = false; showAddToPlaylist = true
                                 }
                             )
@@ -1034,7 +1074,9 @@ fun ArcVideoControls(
                                 }
                             }
                         }
-                        if (nightDim > 0f) {
+                        // vc238 item 10: slider always shown — dragging
+                        // to 0 used to remove it (the trap).
+                        run {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1106,16 +1148,25 @@ fun ArcVideoControls(
                             ArcAbButton(
                                 label = "Set B",
                                 value = if (abRepeatB >= 0L) formatArcTime(abRepeatB) else "--:--",
-                                active = abRepeatB >= 0L,
+                                active = abRepeatActive(abRepeatA, abRepeatB),
                                 tokens = tokens,
                                 glyph = glyph,
                                 accent = accent,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f),
+                                enabled = abSetBEnabled(
+                                    abRepeatA, player.currentPosition.coerceAtLeast(0)
+                                )
                             ) {
                                 onInteraction()
                                 val now = player.currentPosition.coerceAtLeast(0)
-                                if (abRepeatA >= 0L && now > abRepeatA) abRepeatB = now
+                                if (abSetBEnabled(abRepeatA, now)) abRepeatB = now
                             }
+                        }
+                        abSetBHint(
+                            abRepeatA, player.currentPosition.coerceAtLeast(0)
+                        )?.let { hint ->
+                            Spacer(Modifier.height(10.dp))
+                            Text(text = hint, fontSize = 13.sp, color = tokens.secondary)
                         }
                         Spacer(Modifier.height(12.dp))
                         Row(
@@ -1158,9 +1209,18 @@ fun ArcVideoControls(
             currentIndex = currentQueueIndex,
             shuffle = shuffle,
             repeatAll = repeatAll,
-            showDragHandles = false,
             onToggleShuffle = { onInteraction(); shuffle = !shuffle },
-            onToggleRepeatAll = { onInteraction(); repeatAll = !repeatAll },
+            onToggleRepeatAll = {
+                onInteraction()
+                when (toggledRepeatAll(repeatAll, repeatOne)) {
+                    ArcLoopMode.ALL -> {
+                        repeatAll = true
+                        repeatOne = false
+                        player.repeatMode = Player.REPEAT_MODE_OFF
+                    }
+                    else -> repeatAll = false
+                }
+            },
             onSelect = { index ->
                 onInteraction()
                 onSelectQueueItem(index)
@@ -1214,7 +1274,12 @@ fun ArcVideoControls(
                             .setPreferredTextLanguage(track.language.ifEmpty { null })
                             .build()
                         subtitlesOn = true
-                        onPreferredSubtitleLanguage(track.language)
+                        // vc238 item 10: an unlabelled track has no
+                        // language to persist; writing "" persisted
+                        // "subtitles disabled" for the next file.
+                        if (track.language.isNotEmpty()) {
+                            onPreferredSubtitleLanguage(track.language)
+                        }
                     }
                 }
                 ArcSheetRow(
@@ -1291,7 +1356,9 @@ fun ArcVideoControls(
                             .setPreferredAudioLanguage(track.language.ifEmpty { null })
                             .build()
                         audioDisabled = false
-                        onPreferredAudioLanguage(track.language)
+                        if (track.language.isNotEmpty()) {
+                            onPreferredAudioLanguage(track.language)
+                        }
                     }
                 }
             }
@@ -1319,20 +1386,29 @@ fun ArcVideoControls(
             onPickMinutes = { minutes ->
                 onInteraction()
                 endOfVideoTimer = false
+                session.sleepTimerPresetMinutes = minutes
                 sleepTimerDeadlineMillis =
                     sleepTimerDeadlineFor(System.currentTimeMillis(), minutes)
             },
             onPickEndOfTrack = {
                 onInteraction()
                 sleepTimerDeadlineMillis = 0L
+                session.sleepTimerPresetMinutes = 0
                 endOfVideoTimer = true
+                // End-of-video vs loop-one conflict: timer wins here.
+                if (repeatOne) {
+                    repeatOne = false
+                    player.repeatMode = Player.REPEAT_MODE_OFF
+                }
             },
             onTurnOff = {
                 onInteraction()
                 sleepTimerDeadlineMillis = 0L
+                session.sleepTimerPresetMinutes = 0
                 endOfVideoTimer = false
             },
-            onDismiss = { showTimer = false }
+            onDismiss = { showTimer = false },
+            armedPresetMinutes = session.sleepTimerPresetMinutes
         )
     }
 
@@ -1474,13 +1550,15 @@ private fun ArcAbButton(
     glyph: Color,
     accent: Color,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Column(
         modifier = modifier
+            .alpha(if (enabled) 1f else 0.4f)
             .clip(RoundedCornerShape(50))
             .background(if (active) accent else tokens.content.copy(alpha = 0.10f))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

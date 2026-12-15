@@ -56,9 +56,14 @@ fun steppedSpeed(current: Float, direction: Int, speeds: List<Float> = PLAYER_SP
     }
 }
 
-/** Parse a custom-input value; null when the text is not a usable number. */
+/**
+ * Parse a custom-input value; null when the text is not a usable number
+ * OR is outside [MIN_SPEED]..[MAX_SPEED] (vc238 item 10: out-of-range
+ * input is an error the sheet shows, never a silent clamp to a speed
+ * the user did not type).
+ */
 fun parseCustomSpeed(text: String): Float? =
-    text.trim().toFloatOrNull()?.takeIf { it.isFinite() }
+    text.trim().toFloatOrNull()?.takeIf { it.isFinite() && it in MIN_SPEED..MAX_SPEED }
 
 fun speedLabel(speed: Float): String =
     if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x"

@@ -3,6 +3,9 @@ package com.drdisagree.teledrive.presentation.preview
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.Virtualizer
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 /**
  * vc237: Arc equalizer engine, split out of the sheet so every platform
@@ -117,7 +120,9 @@ internal data class ArcEqualizerSnapshot(
 internal class ArcEqualizerController(
     private val factory: ArcEqualizerEffectFactory
 ) {
-    private var enabled: Boolean = false
+    // vc238 item 10: compose state, so the More/action cells tint from
+    // the live value instead of a stale read (audio cell never lit).
+    private var enabled: Boolean by mutableStateOf(false)
     private var presetIndex: Int = -1
     private var bandLevels: ShortArray = ShortArray(0)
     private var bassStrength: Short = 0

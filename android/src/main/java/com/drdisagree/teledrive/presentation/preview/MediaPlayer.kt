@@ -15,6 +15,7 @@ import android.provider.MediaStore
 import android.util.Log
 import android.view.PixelCopy
 import android.view.SurfaceView
+import android.view.TextureView
 import android.widget.Toast
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
@@ -49,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -518,6 +520,19 @@ fun MediaPlayer(
     // The manual scale preset is per-track: a new file always starts at Best fit.
     LaunchedEffect(fileId) { session.resetVideoScale() }
 
+    // vc238 item 10: AB points and the end-of-video timer belong to one
+    // file. Switching files resets them; rotation (same file id, the
+    // activity is not recreated) keeps them and the mirror.
+    LaunchedEffect(fileId) {
+        val previous = session.arcStateFileId
+        if (previous != null && previous != fileId) {
+            session.abRepeatA = -1L
+            session.abRepeatB = -1L
+            session.endOfVideoTimer = false
+        }
+        session.arcStateFileId = fileId
+    }
+
     // vc203 (report 82 note 12e): the audio controls band's height is a
     // FIXED, calculated constant (AudioPlayerLayout.kt) — the stage
     // reserves exactly it and the band is exactly it. vc191/vc202
@@ -622,7 +637,10 @@ fun MediaPlayer(
                         // never advance the queue.
                         session.endOfVideoTimer = false
                         player.pause()
-                    } else if (session.repeatAll && queueItems.size == 1) {
+                    } else if (session.repeatAll && queueItems.size <= 1) {
+                        // vc238 item 10: Loop-all with no queue
+                        // (archive/local single) restarts the file
+                        // instead of highlighting a dead state.
                         player.seekTo(0)
                         player.play()
                     } else {
@@ -1107,14 +1125,48 @@ fun MediaPlayer(
     // frame copies as all-black; that is reported honestly instead of
     // saving a black picture and claiming success.
     val captureArcScreenshot: () -> Unit = {
-        val surfaceView = playerViewRef?.videoSurfaceView as? SurfaceView
-        if (surfaceView == null || surfaceView.width <= 0 || surfaceView.height <= 0) {
+        // vc238 item 7: Arc renders on a TextureView (mirror needs a
+        // transformable surface), so capture reads its bitmap; the stock
+        // SurfaceView keeps the PixelCopy path. A mirrored frame is
+        // flipped back so the saved picture matches what he saw.
+        val textureView = playerViewRef?.videoSurfaceView as? TextureView
+        val textureBitmap = textureView
+            ?.takeIf { it.width > 0 && it.height > 0 }
+            ?.let { runCatching { it.bitmap }.getOrNull() }
+        if (textureBitmap != null) {
+            val shown = if (arcMirror) flipBitmapHorizontally(textureBitmap) else textureBitmap
+            when {
+                isBitmapAllBlack(shown) -> Toast.makeText(
+                    context,
+                    "Screenshot could not be captured: the frame is black or protected",
+                    Toast.LENGTH_LONG
+                ).show()
+                saveScreenshotToPictures(context, shown) -> Toast.makeText(
+                    context,
+                    "Screenshot has been saved to Pictures/Screenshot",
+                    Toast.LENGTH_LONG
+                ).show()
+                else -> Toast.makeText(
+                    context,
+                    "Screenshot could not be saved to Pictures/Screenshot",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        val surfaceView = if (textureBitmap != null) {
+            null
+        } else {
+            playerViewRef?.videoSurfaceView as? SurfaceView
+        }
+        if (textureBitmap == null &&
+            (surfaceView == null || surfaceView.width <= 0 || surfaceView.height <= 0)
+        ) {
             Toast.makeText(
                 context,
                 "Screenshot could not be captured",
                 Toast.LENGTH_LONG
             ).show()
-        } else {
+        } else if (surfaceView != null) {
             val bitmap = Bitmap.createBitmap(
                 surfaceView.width, surfaceView.height, Bitmap.Config.ARGB_8888
             )
@@ -1176,9 +1228,19 @@ fun MediaPlayer(
             )
         }
         if (!audioOnly && player != null) {
+            // vc238 item 7: Arc video renders on a TextureView — the
+            // default SurfaceView plane ignores the graphicsLayer mirror
+            // flip, which is why Mirror looked dead. Keyed on arcVideo so
+            // switching Arc/stock recreates the surface; the stock
+            // SurfaceView path is byte-identical to before. Dexter
+            // smoothness / PiP on TextureView is a phone-verify flag.
+            key(arcVideo) {
             AndroidView(
                 factory = { viewContext ->
                     PlayerView(viewContext).apply {
+                        if (arcVideo) {
+                            setSurfaceType(PlayerView.SURFACE_TYPE_TEXTURE_VIEW)
+                        }
                         useController = false
                         this.player = player
                         // vc189 Note 29: the aspect mode is set at CREATION,
@@ -1250,6 +1312,7 @@ fun MediaPlayer(
                         translationY = pinchZoom.offsetY
                     }
             )
+            }
         }
         if (!audioOnly && !sized) {
             Box(
@@ -2038,6 +2101,12 @@ private fun PlaybackException.failedDecoderName(): String? =
                 else -> null
             }
         }
+
+/** vc238 item 7: horizontal flip so a mirrored screenshot matches the screen. */
+internal fun flipBitmapHorizontally(source: Bitmap): Bitmap {
+    val matrix = android.graphics.Matrix().apply { postScale(-1f, 1f) }
+    return Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+}
 
 /**
  * vc235 Arc screenshot: sampled all-black check. PixelCopy of a
