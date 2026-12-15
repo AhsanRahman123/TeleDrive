@@ -43,7 +43,7 @@ import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
 import net.lingala.zip4j.ZipFile
 import java.io.File
@@ -86,8 +86,11 @@ class PreviewContentResolver(
         )
     }
 
-    fun resolve(file: DriveFile): Flow<PreviewContent> = flow {
-        emit(PreviewContent.Loading)
+    fun resolve(file: DriveFile): Flow<PreviewContent> = channelFlow {
+        // channelFlow: fetch progress arrives from the gate's
+        // forwarding coroutine, so emissions must be trySend-safe
+        // across coroutines (plain flow{} emit invariant).
+        trySend(PreviewContent.Loading)
         val localPath = file.localPath?.takeIf { File(it).exists() }
         if (localPath != null) {
             val content = fromLocal(file, localPath)
@@ -95,7 +98,7 @@ class PreviewContentResolver(
             // remote: entry extraction re-lists the online copy and picks by name +
             // occurrence in the same central-directory order, so its rows are tappable.
             // A local-ONLY zip stays remote = false with the existing local-only message.
-            emit(
+            trySend(
                 if (content is PreviewContent.Archive &&
                     (content.format == "ZIP" || content.format == "CBZ" ||
                         content.format == "7Z") &&
@@ -106,27 +109,27 @@ class PreviewContentResolver(
                     content
                 }
             )
-            return@flow
+            return@channelFlow
         }
 
         val remoteFileId = file.remoteFileId
         if (!file.hasRemoteCopy || remoteFileId == null) {
-            emit(PreviewContent.Failed(Res.string.preview_no_copy_available))
-            return@flow
+            trySend(PreviewContent.Failed(Res.string.preview_no_copy_available))
+            return@channelFlow
         }
 
         // A ZIP with no local copy is browsed straight from its online copy with ranged reads;
         // the whole archive is never downloaded just to list it.
         if (isZipFile(file)) {
-            emit(remoteArchive(file))
-            return@flow
+            trySend(remoteArchive(file))
+            return@channelFlow
         }
 
         // vc189 (Note 2): a remote-only 7z browses the same way — the service
         // reads its header through ranged reads and lists it from there.
         if (isSevenZFile(file)) {
-            emit(remoteArchive(file, formatLabel = "7Z"))
-            return@flow
+            trySend(remoteArchive(file, formatLabel = "7Z"))
+            return@channelFlow
         }
 
         val prefs = settingsRepository.preferences.first()
@@ -142,7 +145,7 @@ class PreviewContentResolver(
             if (mediaParts.size == parts.size &&
                 (!file.isEncrypted || wrappedKeyRepository.exists(CryptoKeys.CONTENT))
             ) {
-                emit(
+                trySend(
                     PreviewContent.StreamedMedia(
                         remoteFileId = remoteFileId,
                         isAudio = file.category == FileCategory.AUDIO,
@@ -152,13 +155,13 @@ class PreviewContentResolver(
                         messageId = file.messageId
                     )
                 )
-                return@flow
+                return@channelFlow
             }
         }
 
         if (prefs.streamBeforeDownload && isMedia && parts.isEmpty()) {
             if (!file.isEncrypted) {
-                emit(
+                trySend(
                     PreviewContent.StreamedMedia(
                         remoteFileId = remoteFileId,
                         isAudio = file.category == FileCategory.AUDIO,
@@ -166,11 +169,11 @@ class PreviewContentResolver(
                         messageId = file.messageId
                     )
                 )
-                return@flow
+                return@channelFlow
             }
 
             if (wrappedKeyRepository.exists(CryptoKeys.CONTENT)) {
-                emit(
+                trySend(
                     PreviewContent.StreamedMedia(
                         remoteFileId = remoteFileId,
                         isAudio = file.category == FileCategory.AUDIO,
@@ -188,7 +191,7 @@ class PreviewContentResolver(
                         messageId = file.messageId
                     )
                 )
-                return@flow
+                return@channelFlow
             }
         }
 
@@ -208,8 +211,8 @@ class PreviewContentResolver(
             sizeBytes = file.sizeBytes
         )
         if (!autoFetchable) {
-            emit(PreviewContent.RequiresDownload(file.sizeBytes))
-            return@flow
+            trySend(PreviewContent.RequiresDownload(file.sizeBytes))
+            return@channelFlow
         }
 
         // vc238 item 13: the fetch runs through the hardened corridor
@@ -221,7 +224,7 @@ class PreviewContentResolver(
         var fetched = false
         val cached = fetchToCache(file) { progress ->
             fetched = true
-            emit(
+            trySend(
                 PreviewContent.DownloadProgress(
                     transferred = progress.transferred,
                     total = progress.total,
@@ -232,7 +235,7 @@ class PreviewContentResolver(
             )
         }
         if (cached == null) {
-            emit(
+            trySend(
                 PreviewContent.Failed(
                     Res.string.preview_fetch_failed,
                     retryable = true
@@ -243,7 +246,7 @@ class PreviewContentResolver(
             // straight to content, so the cached HTML success path
             // emits exactly what it emitted before item 13.
             if (fetched) {
-                emit(
+                trySend(
                     PreviewContent.DownloadProgress(
                         transferred = file.sizeBytes,
                         total = file.sizeBytes,
@@ -251,12 +254,12 @@ class PreviewContentResolver(
                     )
                 )
             }
-            emit(fromLocal(file, cached.absolutePath))
+            trySend(fromLocal(file, cached.absolutePath))
         }
     }
         .catch { failure ->
             SafeLog.w(TAG, "Preview failed", failure)
-            emit(PreviewContent.Failed(Res.string.preview_fetch_failed))
+            trySend(PreviewContent.Failed(Res.string.preview_fetch_failed))
         }
         .flowOn(dispatchers.io)
 

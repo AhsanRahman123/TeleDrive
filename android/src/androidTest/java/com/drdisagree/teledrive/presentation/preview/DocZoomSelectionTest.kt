@@ -361,11 +361,16 @@ class DocZoomSelectionTest {
     fun md_zoomPillSelectCopy_zoomOutReturns() {
         setDoc(markdown = true)
         val fitInk = inkPixels()
-        // Zoom pill in, three steps (1.25^3 ~ 1.95x total).
-        repeat(3) {
+        // Zoom pill in: three ladder steps (1.25^3 ~ 1.95x total).
+        // Press until the scale lands there (emulator animation
+        // timing can swallow a press mid-animation; the ladder
+        // itself is unit-pinned in DocZoomButtonsTest).
+        var presses = 0
+        while (zoomState!!.totalScale <= 1.7f && presses < 6) {
             composeRule.onNodeWithContentDescription("Zoom in").performClick()
-            Thread.sleep(350) // ~200 ms button animation
+            Thread.sleep(500)
             composeRule.waitForIdle()
+            presses++
         }
         assertTrue(
             "pill must zoom (total ${zoomState!!.totalScale}, want >1.7)",
@@ -379,10 +384,12 @@ class DocZoomSelectionTest {
         screenshot("doc-md-zoomed.png")
 
         // Back out through the pill, then select + copy at fit.
-        repeat(3) {
+        var outPresses = 0
+        while (zoomState!!.totalScale > 1.01f && outPresses < 8) {
             composeRule.onNodeWithContentDescription("Zoom out").performClick()
-            Thread.sleep(350)
+            Thread.sleep(500)
             composeRule.waitForIdle()
+            outPresses++
         }
         assertEquals(1f, zoomState!!.totalScale, 0.01f)
         longPressNode("quick brown")

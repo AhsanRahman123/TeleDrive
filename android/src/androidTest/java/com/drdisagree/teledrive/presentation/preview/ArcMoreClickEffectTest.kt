@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -125,7 +126,7 @@ class ArcMoreClickEffectTest {
         openMore()
         // B truth: the playlist row reads Favorites (never the absent
         // "Add to playlist" label) when a favourite action exists.
-        composeRule.onNodeWithText("Favorites").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Favorites")[0].assertIsDisplayed()
         composeRule.onNodeWithText("Add to playlist").assertDoesNotExist()
 
         composeRule.onNodeWithText("Share").performScrollTo().performClick()

@@ -137,9 +137,8 @@ suspend fun previewFetchWithWatchdog(
             // must close the channel with that exception (caught
             // below as Threw, so the corridor falls back), not cancel
             // this scope and escape the corridor entirely.
-            val producerScope = CoroutineScope(
-                coroutineContext + SupervisorJob(coroutineContext[Job])
-            )
+            val producerJob = SupervisorJob(coroutineContext[Job])
+            val producerScope = CoroutineScope(coroutineContext + producerJob)
             var events: ReceiveChannel<TelegramDownloadEvent>? = null
             try {
                 emit(
@@ -202,6 +201,7 @@ suspend fun previewFetchWithWatchdog(
             } finally {
                 events?.cancel()
                 producerScope.cancel()
+                producerJob.complete()
             }
         }
 
@@ -302,9 +302,9 @@ class PreviewFetchGate(private val scope: CoroutineScope) {
                 // Supervised: a failed fetch reports through await()
                 // to its callers only, never into the gate scope, so
                 // one bad file cannot wedge or crash the next.
+                val supervisor = SupervisorJob(scope.coroutineContext[Job])
                 val supervised = CoroutineScope(
-                    scope.coroutineContext +
-                        SupervisorJob(scope.coroutineContext[Job])
+                    scope.coroutineContext + supervisor
                 )
                 // LAZY: the body reads `self`, so it must not run
                 // before the entry exists — an eager async on the IO
@@ -317,6 +317,9 @@ class PreviewFetchGate(private val scope: CoroutineScope) {
                         block { update -> progress.tryEmit(update) }
                     }
                 }
+                // Complete the supervisor with the fetch so the gate
+                // never leaks an active job into its scope.
+                deferred.invokeOnCompletion { supervisor.complete() }
                 self = Entry(deferred, progress)
                 entries[key] = self
                 entry = self

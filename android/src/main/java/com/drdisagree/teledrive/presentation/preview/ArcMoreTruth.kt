@@ -60,6 +60,7 @@ internal fun arcShuffleCapable(queueSize: Int): Boolean = queueSize > 1
  * read 1.3, not 1.3000001), clamped to the speed invariant.
  */
 internal fun steppedArcSpeed(speed: Float, direction: Int): Float {
+    if (direction == 0) return clampSpeed(speed)
     val tenths = (speed * 10f).roundToInt() + direction.coerceIn(-1, 1)
     return clampSpeed(tenths / 10f)
 }

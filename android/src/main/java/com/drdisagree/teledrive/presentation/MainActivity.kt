@@ -53,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -555,13 +556,17 @@ internal fun FloatingVideoPlayer(
             )
         // Animated only for double-tap; pinch/drag snap. The
         // controller holds the settled target fraction.
-        val animatedFraction = remember {
-            Animatable(targetFraction)
+        // Synchronous state, not Animatable.snapTo in a launched
+        // coroutine: pinch steps must land in the same frame they
+        // are read back for the next step, or zoom accumulates
+        // against a stale fraction (vc238 CI pinch proof).
+        var displayFractionState by remember(parked) {
+            mutableFloatStateOf(targetFraction)
         }
         var animCentre by remember {
             mutableStateOf<Pair<Float, Float>?>(null)
         }
-        val displayFraction = animatedFraction.value
+        val displayFraction = displayFractionState
         val windowWidthDp = displayFraction * screenWidthDp
         val windowHeightDp = FloatingWindowLayout.heightFor(windowWidthDp, aspect)
 
@@ -671,7 +676,7 @@ internal fun FloatingVideoPlayer(
                         detectTransformGestures { centroid, pan, zoom, _ ->
                             animCentre = null
                             val result = FloatingWindowLayout.pinch(
-                                currentFraction = animatedFraction.value,
+                                currentFraction = displayFractionState,
                                 currentX = currentPosition.x,
                                 currentY = currentPosition.y,
                                 centroidX = currentPosition.x +
@@ -690,16 +695,14 @@ internal fun FloatingVideoPlayer(
                             controller.floatingWidthFraction = result.widthFraction
                             controller.floatingXDp = result.x
                             controller.floatingYDp = result.y
-                            scope.launch {
-                                animatedFraction.snapTo(result.widthFraction)
-                            }
+                            displayFractionState = result.widthFraction
                         }
                     }
                     .pointerInput(parked, aspect, screenWidthDp, screenHeightDp) {
                         detectTapGestures(
                             onDoubleTap = {
                                 val target = FloatingWindowLayout.doubleTapTarget(
-                                    currentFraction = animatedFraction.value,
+                                    currentFraction = displayFractionState,
                                     screenWidthDp = screenWidthDp,
                                     screenHeightDp = screenHeightDp,
                                     aspect = aspect
@@ -727,10 +730,10 @@ internal fun FloatingVideoPlayer(
                                 controller.floatingXDp = targetPosition.x
                                 controller.floatingYDp = targetPosition.y
                                 scope.launch {
-                                    animatedFraction.animateTo(
+                                    Animatable(displayFractionState).animateTo(
                                         target,
                                         tween(300)
-                                    )
+                                    ) { displayFractionState = value }
                                     animCentre = null
                                 }
                             }

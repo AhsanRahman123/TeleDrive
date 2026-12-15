@@ -143,7 +143,12 @@ class ArcMoreTruthTest {
         )
         val dir = roots.firstOrNull { it.isDirectory }
             ?: error("Arc layout sources not found from ${File(".").absolutePath}")
-        val arcSources = dir.listFiles { f -> f.name.startsWith("Arc") && f.extension == "kt" }
+        // ArcMoreTruth.kt owns the absent-label list itself; every
+        // other Arc source must not offer those labels.
+        val arcSources = dir.listFiles { f ->
+            f.name.startsWith("Arc") && f.extension == "kt" &&
+                f.name != "ArcMoreTruth.kt"
+        }
             .orEmpty()
         assertTrue("Arc sources found", arcSources.isNotEmpty())
         for (file in arcSources) {

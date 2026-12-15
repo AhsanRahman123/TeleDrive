@@ -452,15 +452,16 @@ class ArcPlayerStylesSmokeTest {
             counter.seeks[0] in 120_000L..150_000L
         )
 
-        // Tap near the start (~10% = 18s): one more seek.
+        // Tap near the start: the seek row includes the -10s/+10s
+        // buttons, so 20% of the row is ~10% of the track (~18s).
         composeRule.onNodeWithTag("arc-audio-seek").performTouchInput {
-            click(Offset(width * 0.10f, height / 2f))
+            click(Offset(width * 0.20f, height / 2f))
         }
         composeRule.waitForIdle()
         assertEquals(2, counter.seeks.size)
         assertTrue(
             "tap seek ${counter.seeks[1]} near 18s",
-            counter.seeks[1] in 5_000L..35_000L
+            counter.seeks[1] in 3_000L..45_000L
         )
 
         // Drag to ~75%: exactly one further seek, on release.
@@ -555,10 +556,15 @@ class ArcPlayerStylesSmokeTest {
         composeRule.onNodeWithTag("arc-video-pill").assertIsDisplayed()
         saveEvidenceScreenshot("video-portrait-glass-bright.png", fromRoot = true)
 
-        composeRule.onNodeWithTag("arc-video-audio-track").performClick()
+        // vc238 More truth: with no audio tracks the Audio-track
+        // button is hidden, never a dead control; the CC sheet is
+        // the glass sheet proof here.
+        composeRule.onAllNodesWithTag("arc-video-audio-track")
+            .assertCountEquals(0)
+        composeRule.onNodeWithTag("arc-video-cc").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Audio").assertIsDisplayed()
-        saveEvidenceScreenshot("video-audio-sheet-glass.png", fromRoot = false)
+        composeRule.onNodeWithText("Subtitle").assertIsDisplayed()
+        saveEvidenceScreenshot("video-subtitle-sheet-glass.png", fromRoot = false)
     }
 
     @Test

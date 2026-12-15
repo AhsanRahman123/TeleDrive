@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -218,7 +219,10 @@ class ArcSheetLandscapeTransportTest {
         composeArcAudio(Counter(), PlayerTokenVariant.DARK)
         openOverflow()
         // Portrait regression: every row on screen at once.
-        composeRule.onNodeWithText("Add to playlist").assertIsDisplayed()
+        // vc238 B truth: the row reads Favorites; "Add to playlist"
+        // is an absent-by-design label.
+        composeRule.onAllNodesWithText("Favorites")[0].assertIsDisplayed()
+        composeRule.onNodeWithText("Add to playlist").assertDoesNotExist()
         composeRule.onNodeWithTag("arc-overflow-lyrics").assertIsDisplayed()
         composeRule.onNodeWithTag("arc-overflow-background").assertIsDisplayed()
         composeRule.onNodeWithTag("arc-overflow-volume").assertIsDisplayed()
@@ -235,11 +239,15 @@ class ArcSheetLandscapeTransportTest {
         composeRule.onNodeWithTag("arc-overflow-lyrics").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("arc-sheet-title").assertIsDisplayed()
-        val root = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        // The sheet is its own window (two roots), so pin the title
+        // inside the landscape window height directly.
         val title = composeRule.onNodeWithTag("arc-sheet-title")
             .fetchSemanticsNode().boundsInRoot
-        assertTrue(title.top >= root.top)
-        assertTrue(title.bottom <= root.bottom)
+        assertTrue("title top ${title.top}", title.top >= 0f)
+        assertTrue(
+            "title bottom ${title.bottom} within window",
+            title.bottom <= 1080f + 1f
+        )
     }
 
     @Test
@@ -294,9 +302,20 @@ class ArcSheetLandscapeTransportTest {
         openOverflow()
         // Tap the scrim far from the centred, capped sheet (offset
         // from the sheet body, landing top-left of the window).
-        composeRule.onNodeWithTag(ARC_SHEET_SCROLL_TAG).performTouchInput {
-            click(androidx.compose.ui.geometry.Offset(-400f, -400f))
-        }
+        // Tap the window's top-left corner, far from the centred
+        // capped sheet: the scrim owns that point.
+        val sheetBounds = composeRule
+            .onAllNodesWithTag(ARC_SHEET_SCROLL_TAG)[0]
+            .fetchSemanticsNode().boundsInRoot
+        composeRule.onAllNodesWithTag(ARC_SHEET_SCROLL_TAG)[0]
+            .performTouchInput {
+                click(
+                    androidx.compose.ui.geometry.Offset(
+                        -sheetBounds.left + 24f,
+                        -sheetBounds.top + 24f
+                    )
+                )
+            }
         composeRule.waitForIdle()
         assertEquals(
             0,

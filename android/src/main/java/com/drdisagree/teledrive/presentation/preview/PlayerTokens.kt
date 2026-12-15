@@ -229,7 +229,9 @@ data class PlayerTokens(
             val surface = custom("surface")?.let { picked ->
                 picked.copy(alpha = picked.alpha.coerceIn(baseSurface.alpha, 0.88f))
             } ?: baseSurface
-            val discSurface = surface.copy(alpha = (surface.alpha + 0.12f).coerceAtMost(0.90f))
+            val discSurface = surface.copy(
+                alpha = maxOf(surface.alpha + 0.12f, 0.88f).coerceAtMost(0.92f)
+            )
 
             val surfaceArgb = surface.toArgb().toLong() and 0xFFFFFFFFL
             val defaultContent = if (lightForm) {

@@ -74,9 +74,10 @@ class ArchiveAltPlayerPolicyTest {
     fun `previous wraps to the last entry only under repeat all`() {
         assertEquals(3, archivePlayerPreviousTarget(0, 4, repeatAll = true))
         assertNull(archivePlayerPreviousTarget(0, 1, repeatAll = false))
-        // A single-entry archive wraps onto itself under repeat-all —
-        // the Files pager's rule (lastIndex == 0) exactly.
-        assertEquals(0, archivePlayerPreviousTarget(0, 1, repeatAll = true))
+        // vc238 item 12: a single entry has no previous FILE target
+        // even under repeat-all — Previous restarts it in place
+        // (null target = restart branch), never reloads itself.
+        assertNull(archivePlayerPreviousTarget(0, 1, repeatAll = true))
     }
 
     @Test
