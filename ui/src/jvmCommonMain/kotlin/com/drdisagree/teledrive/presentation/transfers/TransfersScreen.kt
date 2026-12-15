@@ -82,6 +82,8 @@ import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.domain.model.TransferType
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.common.add
+import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
+import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearance
 import com.drdisagree.teledrive.presentation.components.CollectionShortcuts
 import com.drdisagree.teledrive.presentation.components.ConfirmDialog
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
@@ -545,7 +547,18 @@ fun TransfersScreen(
                     onSelectAll = { selectedTransferIds = selectedTransferIds + visibleIds; true }
                 )
                 .keyboardCollection(keyboard, rows.count { it != null }, shortcuts),
-            contentPadding = padding.add(horizontal = space.lg, top = space.lg, bottom = space.lg),
+            // vc238 slice E: this list reserved NO bottom inset, so its
+            // last rows rested under the nav pill and the transfer bubble
+            // docked above it (Pranto's 2026-12-16 screenshot). Reserve
+            // the bottom-bar inset plus the bubble dock clearance, like
+            // Files/Gallery/Home, so the last row scrolls fully clear of
+            // the whole floating stack.
+            contentPadding = padding.add(
+                horizontal = space.lg,
+                top = space.lg,
+                bottom = space.lg + LocalBottomBarInset.current +
+                    transferBubbleDockClearance(LocalBottomBarInset.current)
+            ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
 ) {
             item(key = "transfer-toolbar") {

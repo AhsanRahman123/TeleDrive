@@ -223,6 +223,7 @@ import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollection
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
+import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearance
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
 import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.presentation.common.rememberPosition
@@ -1420,7 +1421,9 @@ fun GalleryScreen(
                     albums = state.albums,
                     columns = state.albumGridSize,
                     viewMode = state.viewMode,
-                    bottomPadding = padding.calculateBottomPadding() + LocalBottomBarInset.current,
+                    bottomPadding = padding.calculateBottomPadding() +
+                        LocalBottomBarInset.current +
+                        transferBubbleDockClearance(LocalBottomBarInset.current),
                     onOpenAlbum = onOpenAlbum,
                     onZoomIn = viewModel::zoomAlbumsIn,
                     onZoomOut = viewModel::zoomAlbumsOut,
@@ -1577,7 +1580,9 @@ fun GalleryScreen(
                             start = 8.dp,
                             end = 8.dp,
                             top = 8.dp,
-                            bottom = 8.dp + padding.calculateBottomPadding() + LocalBottomBarInset.current
+                            bottom = 8.dp + padding.calculateBottomPadding() +
+                                LocalBottomBarInset.current +
+                                transferBubbleDockClearance(LocalBottomBarInset.current)
                         )
                     ) {
                         items(
@@ -1674,7 +1679,9 @@ fun GalleryScreen(
                             start = 12.dp,
                             end = 12.dp,
                             top = 12.dp,
-                            bottom = 12.dp + padding.calculateBottomPadding() + LocalBottomBarInset.current
+                            bottom = 12.dp + padding.calculateBottomPadding() +
+                                LocalBottomBarInset.current +
+                                transferBubbleDockClearance(LocalBottomBarInset.current)
                         ),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)

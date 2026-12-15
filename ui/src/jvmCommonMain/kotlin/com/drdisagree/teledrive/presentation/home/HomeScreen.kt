@@ -113,6 +113,7 @@ import com.drdisagree.teledrive.presentation.components.label
 import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollection
 import com.drdisagree.teledrive.presentation.gallery.GalleryTab
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
+import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearance
 import com.drdisagree.teledrive.presentation.platform.LocalPermissionRequester
 import com.drdisagree.teledrive.presentation.platform.LocalPlatformCapabilities
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
@@ -313,14 +314,17 @@ fun HomeScreen(
             contentPadding = padding.add(
                 horizontal = 16.dp,
                 top = 8.dp,
-                // vc208 F2: floating-layer clearance. The old 24 dp + the
-                // 88 dp nav-pill inset (112 total) stopped short of the
-                // transfer strip's top edge, which floats 146 dp above the
-                // window bottom (100 lift + 10 margin + 36 bar in
-                // TransferWidgetOverlay), so Home's last section could rest
-                // half under the strip. 64 + 88 = 152 clears the strip, the
-                // pill and the system-bar zone alike.
-                bottom = 64.dp + LocalBottomBarInset.current
+                // vc208 F2: floating-layer clearance (64 + 88 = 152
+                // cleared the transfer strip's top edge at 146 dp).
+                // vc238 slice E: the bubble's default dock is taller —
+                // its top floats 252 dp above the window bottom (100 lift
+                // + 88 FAB zone + 64 bubble) — so reserve the bubble dock
+                // clearance above the inset (168 + 88 = 256), keeping the
+                // old 64 dp floor in the rail form.
+                bottom = maxOf(
+                    64.dp,
+                    transferBubbleDockClearance(LocalBottomBarInset.current)
+                ) + LocalBottomBarInset.current
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
