@@ -33,7 +33,6 @@ import com.drdisagree.teledrive.core.files.MimeTypes
 import com.drdisagree.teledrive.core.media.ApkIconExtractor
 import com.drdisagree.teledrive.core.media.MediaPart
 import com.drdisagree.teledrive.core.telegram.TelegramClient
-import com.drdisagree.teledrive.core.telegram.TelegramDownloadEvent
 import com.drdisagree.teledrive.data.local.dao.CacheDao
 import com.drdisagree.teledrive.data.local.dao.FilePartDao
 import com.drdisagree.teledrive.data.local.entity.CacheEntryEntity
@@ -213,12 +212,38 @@ class PreviewContentResolver(
             return@flow
         }
 
-        val cached = fetchToCache(file) { transferred, total ->
-            emit(PreviewContent.DownloadProgress(transferred, total))
+        // vc238 item 13: the fetch runs through the hardened corridor
+        // (PreviewFetch.kt) — stage progress immediately, byte-progress
+        // watchdog, direct fallback, both-zero clear+retry, one
+        // foreground fetch single-flighted per file. A failure is a
+        // plain message with a Retry action, never an endless
+        // "Preparing 0 B".
+        val cached = fetchToCache(file) { progress ->
+            emit(
+                PreviewContent.DownloadProgress(
+                    transferred = progress.transferred,
+                    total = progress.total,
+                    stage = progress.stage,
+                    speedBytesPerSec = progress.speedBytesPerSec,
+                    elapsedMs = progress.elapsedMs
+                )
+            )
         }
         if (cached == null) {
-            emit(PreviewContent.Failed(Res.string.preview_fetch_failed))
+            emit(
+                PreviewContent.Failed(
+                    Res.string.preview_fetch_failed,
+                    retryable = true
+                )
+            )
         } else {
+            emit(
+                PreviewContent.DownloadProgress(
+                    transferred = file.sizeBytes,
+                    total = file.sizeBytes,
+                    stage = PreviewFetchStage.READING
+                )
+            )
             emit(fromLocal(file, cached.absolutePath))
         }
     }
@@ -542,9 +567,22 @@ class PreviewContentResolver(
         PreviewContent.Failed(Res.string.preview_archive_failed)
     }
 
+    /**
+     * vc238 item 13: one foreground preview fetch at a time,
+     * single-flighted per file (PreviewFetchGate). The gate scope is
+     * the resolver's own so a joined fetch survives one collector
+     * leaving; it is cancelled when the last interested collector
+     * leaves, so a swiped-away page cannot wedge the next file.
+     */
+    private val fetchGate = PreviewFetchGate(
+        kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + dispatchers.io
+        )
+    )
+
     private suspend fun fetchToCache(
         file: DriveFile,
-        onProgress: suspend (Long, Long) -> Unit
+        onProgress: suspend (PreviewFetchProgress) -> Unit
     ): File? {
         val previewDir = File(storagePaths.cacheDir, "previews").apply { mkdirs() }
         val target = File(previewDir, "${file.id}-${file.name}")
@@ -562,21 +600,70 @@ class PreviewContentResolver(
             target.delete()
         }
 
-        var tdlibPath: String? = null
-        telegramClient.downloadDocument(
-            remoteFileId = file.remoteFileId ?: return null,
-            chatId = file.chatId,
-            messageId = file.messageId
-        ).collect { event ->
-                when (event) {
-                    is TelegramDownloadEvent.Progress ->
-                        onProgress(event.transferredBytes, event.totalBytes)
-
-                    is TelegramDownloadEvent.Completed -> tdlibPath = event.localPath
-                }
+        val remoteFileId = file.remoteFileId ?: return null
+        // vc238 item 13: through the gate (one foreground fetch,
+        // per-file single-flight, neighbours queue) and the watchdog
+        // corridor (managed -> direct fallback -> both-zero clear +
+        // retry -> Failed). Before this, the raw managed flow was
+        // collected with no bound: Progress(0) plus silence hung the
+        // preview forever.
+        return fetchGate.run(
+            key = file.id,
+            totalBytes = file.sizeBytes,
+            onProgress = onProgress
+        ) { emitProgress ->
+            // A joined/queued fetch may find the cache already filled
+            // by the fetch it waited behind.
+            if (target.exists() && target.length() > 0 &&
+                (file.sizeBytes <= 0 || target.length() == file.sizeBytes)
+            ) {
+                cacheDao.touch(target.absolutePath, System.currentTimeMillis())
+                return@run target
             }
-        val source = tdlibPath?.let(::File)?.takeIf { it.exists() } ?: return null
+            val outcome = previewFetchWithWatchdog(
+                totalBytes = file.sizeBytes,
+                attempt = { managed ->
+                    telegramClient.downloadDocument(
+                        remoteFileId = remoteFileId,
+                        chatId = if (managed) file.chatId else null,
+                        messageId = if (managed) file.messageId else null
+                    )
+                },
+                clearManaged = {
+                    telegramClient.removeManagedDownload(
+                        remoteFileId,
+                        file.chatId,
+                        file.messageId
+                    )
+                },
+                onProgress = emitProgress
+            )
+            val tdlibPath = (outcome as? PreviewFetchOutcome.Completed)?.localPath
+            val source = tdlibPath?.let(::File)?.takeIf { it.exists() }
+                ?: return@run null
+            emitProgress(
+                PreviewFetchProgress(
+                    stage = if (file.isEncrypted) {
+                        PreviewFetchStage.DECRYPTING
+                    } else {
+                        PreviewFetchStage.COPYING
+                    },
+                    transferred = file.sizeBytes,
+                    total = file.sizeBytes,
+                    speedBytesPerSec = null,
+                    elapsedMs = 0L
+                )
+            )
+            copyFetchedToCache(file, source, target, remoteFileId)
+        }
+    }
 
+    private suspend fun copyFetchedToCache(
+        file: DriveFile,
+        source: File,
+        target: File,
+        remoteFileId: String
+    ): File? {
         val success = runCatching {
             if (file.isEncrypted) {
                 val key = wrappedKeyRepository.get(CryptoKeys.CONTENT)

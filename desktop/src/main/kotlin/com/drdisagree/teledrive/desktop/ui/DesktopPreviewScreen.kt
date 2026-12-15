@@ -144,6 +144,7 @@ import com.drdisagree.teledrive.presentation.components.RenameDialog
 import com.drdisagree.teledrive.presentation.platform.LocalFileRevealer
 import com.drdisagree.teledrive.presentation.platform.LocalUrlOpener
 import com.drdisagree.teledrive.presentation.preview.PreviewContent
+import com.drdisagree.teledrive.presentation.preview.PreviewFetchStage
 import com.drdisagree.teledrive.presentation.preview.PreviewViewModel
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_actions
@@ -172,6 +173,12 @@ import com.drdisagree.teledrive.resources.preview_move_to_trash
 import com.drdisagree.teledrive.resources.preview_next
 import com.drdisagree.teledrive.resources.preview_no_preview
 import com.drdisagree.teledrive.resources.preview_preparing
+import com.drdisagree.teledrive.resources.preview_stage_queued
+import com.drdisagree.teledrive.resources.preview_stage_fetching
+import com.drdisagree.teledrive.resources.preview_stage_retrying
+import com.drdisagree.teledrive.resources.preview_stage_copying
+import com.drdisagree.teledrive.resources.preview_stage_decrypting
+import com.drdisagree.teledrive.resources.preview_stage_reading
 import com.drdisagree.teledrive.resources.preview_previous
 import com.drdisagree.teledrive.resources.preview_progress_bytes
 import com.drdisagree.teledrive.resources.preview_remove_favorites
@@ -1146,7 +1153,27 @@ private fun PreviewPane(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(bottom = 20.dp)
                 )
-                if (current.total > 0) {
+                // vc238 item 13: stage-bearing progress, same corridor.
+                Text(
+                    text = stringResource(
+                        when (current.stage) {
+                            PreviewFetchStage.QUEUED -> Res.string.preview_stage_queued
+                            PreviewFetchStage.FETCHING -> Res.string.preview_stage_fetching
+                            PreviewFetchStage.RETRYING -> Res.string.preview_stage_retrying
+                            PreviewFetchStage.COPYING -> Res.string.preview_stage_copying
+                            PreviewFetchStage.DECRYPTING -> Res.string.preview_stage_decrypting
+                            PreviewFetchStage.READING -> Res.string.preview_stage_reading
+                        }
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+                if (current.total > 0 &&
+                    (current.stage == PreviewFetchStage.FETCHING ||
+                        current.stage == PreviewFetchStage.RETRYING)
+                ) {
                     LinearWavyProgressIndicator(
                         progress = {
                             (current.transferred.toFloat() / current.total).coerceIn(0f, 1f)
@@ -1649,7 +1676,14 @@ private fun PreviewPane(
                 }
             }
 
-            is PreviewContent.Failed -> ErrorState(message = stringResource(current.messageRes))
+            is PreviewContent.Failed -> ErrorState(
+                message = current.messageText ?: stringResource(current.messageRes),
+                onRetry = if (current.retryable) {
+                    { viewModel.retryPreview(file.id) }
+                } else {
+                    null
+                }
+            )
         }
 
         // The same player subtree now handles both local and streamed sources. Only the MRL
