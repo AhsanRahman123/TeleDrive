@@ -100,6 +100,22 @@ class ArcVideoChromeTest {
                                 argbContrastRatio(argb(chrome.accent), behind) >= 3.5
                             )
                         }
+                        // vc238 portrait rail discs: volume/camera sit
+                        // on discSurface + border past the scrim fade,
+                        // so glyph and active accent must read on the
+                        // disc itself over both scene extremes.
+                        assertTrue("disc alpha floor $where", t.discSurface.alpha >= 0.88f)
+                        assertTrue(
+                            "glyph on rail disc $where",
+                            glyphReadsOnAnyScene(argb(chrome.glyph), argb(t.discSurface))
+                        )
+                        for (scene in listOf(ARGB_WHITE, ARGB_BLACK)) {
+                            val behindDisc = compositeArgbOver(argb(t.discSurface), scene)
+                            assertTrue(
+                                "accent on rail disc $where scene=$scene",
+                                argbContrastRatio(argb(chrome.accent), behindDisc) >= 3.5
+                            )
+                        }
                         // Backing floors + visible border on both extremes.
                         assertTrue("pill alpha floor $where", t.surface.alpha >= 0.82f)
                         assertTrue("top scrim floor $where", t.scrimTop.alpha >= 0.78f)
