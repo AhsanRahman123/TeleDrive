@@ -1,6 +1,5 @@
 package com.drdisagree.teledrive.presentation.components
 
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -9,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -25,17 +23,9 @@ import com.drdisagree.teledrive.resources.info_yes
 import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.presentation.common.Formatters
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FolderInfoSheet(folder: DriveFolder, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 8.dp)
-        ) {
-            Text(text = folder.name, style = MaterialTheme.typography.titleLarge)
-            Spacer(Modifier.height(16.dp))
+    InfoSheetScaffold(title = folder.name, onDismiss = onDismiss) {
 
             FolderInfoRow(
                 label = stringResource(Res.string.info_contents),
@@ -60,7 +50,6 @@ fun FolderInfoSheet(folder: DriveFolder, onDismiss: () -> Unit) {
             )
 
             Spacer(Modifier.height(24.dp))
-        }
     }
 }
 

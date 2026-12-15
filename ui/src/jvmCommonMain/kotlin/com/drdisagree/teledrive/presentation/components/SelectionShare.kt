@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.components
 
+import com.drdisagree.teledrive.core.files.MimeTypes
 import com.drdisagree.teledrive.core.telegram.telegramMessageLink
 import com.drdisagree.teledrive.domain.model.DriveFile
 
@@ -85,5 +86,46 @@ fun planCopyLinks(files: List<DriveFile>): CopyLinksPlan {
     return CopyLinksPlan(
         links = distinct.mapNotNull { it.telegramMessageLink() }.distinct(),
         leftOutNames = distinct.filter { it.telegramMessageLink() == null }.map { it.name }
+    )
+}
+
+/**
+ * vc238 item 8: the single-file player Share, planned by the same
+ * doctrine as [planSelectionShare] — never silence. A local copy that
+ * actually exists shares as a file (resolved mime); a remote-only file
+ * (or a stale local path) shares its t.me/c link; a file with neither
+ * produces an honest failure message for the snackbar. The existence
+ * check is the caller's (platform file IO), the decision is pure here.
+ */
+enum class SingleShareKind { FILE, LINK, UNAVAILABLE }
+
+data class SingleSharePlan(
+    val kind: SingleShareKind,
+    val localPath: String? = null,
+    val mimeType: String = "*/*",
+    val link: String? = null,
+    val failureMessage: String? = null
+)
+
+fun planSingleShare(file: DriveFile, localFileExists: Boolean): SingleSharePlan {
+    val localPath = file.localPath
+    if (localPath != null && localFileExists) {
+        val resolved = MimeTypes.resolve(file.name, file.mimeType)
+        return SingleSharePlan(
+            kind = SingleShareKind.FILE,
+            localPath = localPath,
+            mimeType = resolved.takeUnless { it == MimeTypes.GENERIC } ?: "*/*"
+        )
+    }
+    // Reuse the selection planner for the link half so the two share
+    // paths can never disagree about what a remote-only file shares.
+    val link = planSelectionShare(listOf(file.copy(localPath = null))).links.firstOrNull()
+    if (link != null) {
+        return SingleSharePlan(kind = SingleShareKind.LINK, link = link)
+    }
+    return SingleSharePlan(
+        kind = SingleShareKind.UNAVAILABLE,
+        failureMessage = "Could not share ${file.name}: no local copy or Telegram link yet. " +
+            "Download it first, then share."
     )
 }

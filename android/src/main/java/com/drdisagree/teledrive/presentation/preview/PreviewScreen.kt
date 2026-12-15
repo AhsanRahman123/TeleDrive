@@ -134,6 +134,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import com.drdisagree.teledrive.core.files.MimeTypes
+import com.drdisagree.teledrive.presentation.components.SingleShareKind
+import com.drdisagree.teledrive.presentation.components.planSingleShare
 import com.drdisagree.teledrive.core.telegram.telegramMessageLink
 import com.drdisagree.teledrive.core.files.TextArrowInsetPolicy
 import com.drdisagree.teledrive.core.media.PipController
@@ -571,7 +573,7 @@ fun PreviewScreen(
                     // vc235 Arc: share / rename reach the Arc layouts
                     // through the same host actions the overflow menu
                     // uses (shareFile chooser, RenameDialog target).
-                    onShare = { shareFile(context, file, shareChooserTitle) },
+                    onShare = { shareFile(context, file, shareChooserTitle, showSnackbarMessage) },
                     onRename = { renameTarget = file },
                     onShowInfo = { viewModel.showInfo(file) },
                     onToggleFavorite = {
@@ -726,7 +728,7 @@ fun PreviewScreen(
                     } else {
                         null
                     },
-                    onShareCopy = { shareFile(context, currentFile, shareChooserTitle) },
+                    onShareCopy = { shareFile(context, currentFile, shareChooserTitle, showSnackbarMessage) },
                     onCopy = { copyTarget = currentFile },
                     onMove = { moveTarget = currentFile },
                     onUpload = { viewModel.upload(currentFile) },
@@ -3834,24 +3836,62 @@ internal fun openFileWith(
     }
 }
 
-private fun shareFile(context: Context, file: DriveFile, chooserTitle: String) {
-    val localPath = file.localPath ?: return
-    val uri = FileProvider.getUriForFile(
-        context,
-        "${context.packageName}.fileprovider",
-        File(localPath)
-    )
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = file.mimeType
-        putExtra(Intent.EXTRA_STREAM, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+/**
+ * vc238 item 8: player Share never ends in silence. The decision is
+ * [planSingleShare] (the selection-share planner's doctrine): a local
+ * copy that exists shares as a file via FileProvider with the resolved
+ * mime and ClipData (receivers that read the clip grant get access); a
+ * remote-only file shares its t.me/c link as text; anything else, and
+ * any platform failure, speaks on the snackbar instead of returning
+ * silently (the old `localPath ?: return`).
+ */
+private fun shareFile(
+    context: Context,
+    file: DriveFile,
+    chooserTitle: String,
+    onFailureMessage: (String) -> Unit
+) {
+    val localExists = file.localPath?.let { path ->
+        path.startsWith("content://") || path.startsWith("file://") ||
+            runCatching { File(path).isFile }.getOrDefault(false)
+    } ?: false
+    val plan = planSingleShare(file, localExists)
+    runCatching {
+        when (plan.kind) {
+            SingleShareKind.FILE -> {
+                val path = plan.localPath ?: error("file plan without a path")
+                val uri = when {
+                    path.startsWith("content://") || path.startsWith("file://") ->
+                        Uri.parse(path)
+                    else -> FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        File(path)
+                    )
+                }
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = plan.mimeType
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_TITLE, file.name)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    clipData = ClipData.newUri(context.contentResolver, file.name, uri)
+                }
+                context.startActivity(Intent.createChooser(intent, chooserTitle))
+            }
+            SingleShareKind.LINK -> {
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, plan.link)
+                    putExtra(Intent.EXTRA_TITLE, file.name)
+                }
+                context.startActivity(Intent.createChooser(intent, chooserTitle))
+            }
+            SingleShareKind.UNAVAILABLE ->
+                onFailureMessage(plan.failureMessage ?: "Could not share ${file.name}")
+        }
+    }.onFailure {
+        onFailureMessage("Could not share ${file.name}")
     }
-    context.startActivity(
-        Intent.createChooser(
-            intent,
-            chooserTitle
-        )
-    )
 }
 
 val PreviewTopBarHeight = 64.dp
