@@ -235,6 +235,8 @@ class SettingsRepositoryImpl(
                 ?: defaults.backgroundPlayback,
             pictureInPicture = this[PreferenceKeys.PICTURE_IN_PICTURE]
                 ?: defaults.pictureInPicture,
+            floatingWindow = this[PreferenceKeys.FLOATING_WINDOW]
+                ?: defaults.floatingWindow,
             showLyrics = this[PreferenceKeys.SHOW_LYRICS]
                 ?: defaults.showLyrics,
             lyricsSyncOffsetMs = this[PreferenceKeys.LYRICS_SYNC_OFFSET_MS]
@@ -343,6 +345,7 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.ARCHIVE_SORT_DIRECTION] = prefs.archiveSortDirection.name
         this[PreferenceKeys.BACKGROUND_PLAYBACK] = prefs.backgroundPlayback
         this[PreferenceKeys.PICTURE_IN_PICTURE] = prefs.pictureInPicture
+        this[PreferenceKeys.FLOATING_WINDOW] = prefs.floatingWindow
         this[PreferenceKeys.SHOW_LYRICS] = prefs.showLyrics
         this[PreferenceKeys.LYRICS_SYNC_OFFSET_MS] = prefs.lyricsSyncOffsetMs
         this[PreferenceKeys.LYRICS_SOURCE_ORDER] = prefs.lyricsSourceOrder

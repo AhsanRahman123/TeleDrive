@@ -137,6 +137,35 @@ class BackgroundPlaybackTest {
     }
 
     @Test
+    fun floatingWindowSessionSurvivesParkExpandBackAndResetsOnClose() {
+        // vc238: pinch/drag size+spot survive park -> expand
+        // (reclaim) -> Back (park again); closing resets to default.
+        val controller = BackgroundPlaybackController()
+        val handle = FakeHandle()
+        controller.park(handle.parked("file-a"))
+        controller.floatingWidthFraction = 0.92f
+        controller.floatingXDp = 20f
+        controller.floatingYDp = 120f
+
+        // Expand: reclaim hands the player back; session state stays.
+        val reclaimed = controller.reclaim("file-a")
+        assertEquals("file-a", reclaimed?.fileId)
+        assertEquals(0.92f, controller.floatingWidthFraction)
+        assertEquals(20f, controller.floatingXDp)
+        assertEquals(120f, controller.floatingYDp)
+
+        // Back again: park the same playback; still remembered.
+        controller.park(handle.parked("file-a"))
+        assertEquals(0.92f, controller.floatingWidthFraction)
+
+        // Close: session resets, next video starts at default.
+        controller.stopParked()
+        assertNull(controller.floatingWidthFraction)
+        assertNull(controller.floatingXDp)
+        assertNull(controller.floatingYDp)
+    }
+
+    @Test
     fun reclaimForAnotherFileReturnsNullAndKeepsTheParkedTrack() {
         val controller = BackgroundPlaybackController()
         val handle = FakeHandle()

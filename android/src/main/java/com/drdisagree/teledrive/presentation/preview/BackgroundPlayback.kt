@@ -77,6 +77,23 @@ class BackgroundPlaybackController {
         private set
 
     /**
+     * vc238 floating-window session state: the size/spot the user
+     * pinched/dragged the window to. Lives here (not in the
+     * composable) so it survives park -> expand -> Back cycles;
+     * reset when playback is closed/stopped and on app restart
+     * (this controller is in-memory only). Null = default size/spot.
+     */
+    var floatingWidthFraction: Float? by mutableStateOf(null)
+    var floatingXDp: Float? by mutableStateOf(null)
+    var floatingYDp: Float? by mutableStateOf(null)
+
+    fun resetFloatingWindow() {
+        floatingWidthFraction = null
+        floatingXDp = null
+        floatingYDp = null
+    }
+
+    /**
      * A full player for [fileId] appeared. A parked playback for a
      * DIFFERENT file is stopped and released: the user has moved on to
      * something else, so the parked track must not keep playing under it.
@@ -123,6 +140,10 @@ class BackgroundPlaybackController {
     fun stopParked() {
         parked?.release()
         parked = null
+        // vc238: closing the floating window / mini bar ends the
+        // session — the next parked video starts at the default
+        // size and spot again.
+        resetFloatingWindow()
     }
 
     /** The mini-player visibility predicate, evaluated against live state. */

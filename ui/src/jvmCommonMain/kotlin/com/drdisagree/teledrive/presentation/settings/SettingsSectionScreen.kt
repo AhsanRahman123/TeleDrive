@@ -1782,6 +1782,21 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                 }
             )
         }
+        // vc238: floating window on Back from video. Same persisted
+        // switch as the in-player settings; Android-only surface
+        // (desktop has no floating window / mini-player).
+        add(visible = isAndroid) {
+            SettingsSwitchRow(
+                title = "Floating window",
+                subtitle = "Back from a video keeps it playing in a " +
+                    "small window you can pinch and drag. Off: it " +
+                    "continues as an audio bar above the bottom menu",
+                checked = prefs.floatingWindow,
+                onChange = { value ->
+                    viewModel.update { it.copy(floatingWindow = value) }
+                }
+            )
+        }
     }
     // vc210: the user's own online-lyrics source control — enable/disable
     // each source and change the try-order; persisted via
