@@ -81,6 +81,16 @@ fun largeTextRestoreOffsetPx(fraction: Float, newItemHeightPx: Int): Int =
     (fraction.coerceIn(0f, 1f) * newItemHeightPx).toInt()
         .coerceIn(0, maxOf(0, newItemHeightPx - 1))
 
+/**
+ * vc238 item 14: the large-text pill steps the same ladder as the
+ * small document (first press after a pinch snaps to a rung, in+out
+ * reverses), capped at the persisted font-scale range instead of
+ * the transform total range.
+ */
+fun largeTextLadderTotal(currentScale: Float, zoomIn: Boolean): Float =
+    docLadderTotal(currentScale, zoomIn)
+        .coerceIn(TEXT_PREVIEW_SCALE_MIN, TEXT_PREVIEW_SCALE_MAX)
+
 @Composable
 fun LargeTextPreview(
     text: String,
@@ -181,6 +191,8 @@ fun LargeTextPreview(
         modifier = modifier
             .fillMaxSize()
             .onGloballyPositioned { rootCoordinates = it }
+            // Tap-empty-clears in the Final pass (chrome taps never clear).
+            .docSelectionTapClear(selection) { it }
             .pointerInput(selection) {
                 // One gesture owner, Initial pass, observe-first: a
                 // scroll or pinch is never consumed; only a handle
@@ -193,8 +205,13 @@ fun LargeTextPreview(
                     )
                     val downPosition = firstDown.position
                     val downTime = firstDown.uptimeMillis
-                    var handleDrag: Boolean? = selection.handleTips()
-                        ?.let { (startTip, endTip) ->
+                    // A press on the Copy / Select-all pill is chrome.
+                    val chromeOwned = selection.isOnPill(downPosition)
+                    var handleDrag: Boolean? = if (chromeOwned) {
+                        null
+                    } else {
+                        selection.handleTips()
+                    }?.let { (startTip, endTip) ->
                             when {
                                 docHandleHit(downPosition, startTip, density) -> true
                                 docHandleHit(downPosition, endTip, density) -> false
@@ -209,7 +226,8 @@ fun LargeTextPreview(
                         val remaining = viewConfiguration.longPressTimeoutMillis -
                             (lastTime - downTime)
                         val event = if (selectionOwned || handleDrag != null ||
-                            yielded || maxPressed > 1 || remaining <= 0
+                            yielded || chromeOwned || maxPressed > 1 ||
+                            remaining <= 0
                         ) {
                             awaitPointerEvent(PointerEventPass.Initial)
                         } else {
@@ -240,6 +258,7 @@ fun LargeTextPreview(
                         }
                         val position = pressed.first().position
                         when {
+                            chromeOwned && pressed.size == 1 -> Unit
                             handleDrag != null -> {
                                 selection.moveHandle(handleDrag == true, position)
                                 event.changes.forEach { it.consume() }
@@ -253,15 +272,7 @@ fun LargeTextPreview(
                         }
                     }
                     selection.hideMagnifier()
-                    if (!yielded && !selectionOwned && handleDrag == null &&
-                        maxPressed == 1 &&
-                        lastTime - downTime <
-                        viewConfiguration.longPressTimeoutMillis &&
-                        selection.isActive &&
-                        !selection.isOnText(downPosition)
-                    ) {
-                        selection.clear()
-                    }
+                    // Tap-empty-clears: Final-pass observer above.
                 }
             }
     ) {

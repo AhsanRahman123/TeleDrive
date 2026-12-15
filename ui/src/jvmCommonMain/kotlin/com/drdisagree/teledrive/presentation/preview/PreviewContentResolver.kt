@@ -218,7 +218,9 @@ class PreviewContentResolver(
         // foreground fetch single-flighted per file. A failure is a
         // plain message with a Retry action, never an endless
         // "Preparing 0 B".
+        var fetched = false
         val cached = fetchToCache(file) { progress ->
+            fetched = true
             emit(
                 PreviewContent.DownloadProgress(
                     transferred = progress.transferred,
@@ -237,13 +239,18 @@ class PreviewContentResolver(
                 )
             )
         } else {
-            emit(
-                PreviewContent.DownloadProgress(
-                    transferred = file.sizeBytes,
-                    total = file.sizeBytes,
-                    stage = PreviewFetchStage.READING
+            // READING only after a real fetch: a cache hit goes
+            // straight to content, so the cached HTML success path
+            // emits exactly what it emitted before item 13.
+            if (fetched) {
+                emit(
+                    PreviewContent.DownloadProgress(
+                        transferred = file.sizeBytes,
+                        total = file.sizeBytes,
+                        stage = PreviewFetchStage.READING
+                    )
                 )
-            )
+            }
             emit(fromLocal(file, cached.absolutePath))
         }
     }
@@ -597,7 +604,10 @@ class PreviewContentResolver(
                 cacheDao.touch(target.absolutePath, System.currentTimeMillis())
                 return target
             }
-            target.delete()
+            // A partial copy is deleted INSIDE the gate below, never
+            // here: a second resolve for the same file arriving while
+            // the first is mid-copy must not delete the file being
+            // written (single-flight starts at the gate).
         }
 
         val remoteFileId = file.remoteFileId ?: return null
@@ -620,6 +630,9 @@ class PreviewContentResolver(
                 cacheDao.touch(target.absolutePath, System.currentTimeMillis())
                 return@run target
             }
+            // Partial copy from an interrupted fetch: remove it now,
+            // inside the gate, before the corridor refills it.
+            if (target.exists()) target.delete()
             val outcome = previewFetchWithWatchdog(
                 totalBytes = file.sizeBytes,
                 attempt = { managed ->

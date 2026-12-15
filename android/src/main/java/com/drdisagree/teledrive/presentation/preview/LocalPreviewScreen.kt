@@ -381,10 +381,10 @@ fun LocalPreviewScreen(
 
                 // vc237: the local document viewer reaches parity with
                 // the Files route — browser-grade transform zoom (fixed
-                // layout, no reflow), SelectionContainer word selection
-                // with handles + Copy toolbar glued through the zoom,
-                // tappable links, markdown rendering, and the chunked
-                // large-text renderer for big files.
+                // layout, no reflow), app-owned word selection with
+                // handles + Copy pill glued through the zoom (vc238
+                // item 15), tappable links, markdown rendering, and
+                // the chunked large-text renderer for big files.
                 is PreviewContent.PlainText -> Box(modifier = Modifier.fillMaxSize()) {
                     val isMarkdown = MimeTypes.isMarkdown(
                         MimeTypes.fromFileName(displayName),
@@ -441,13 +441,13 @@ fun LocalPreviewScreen(
                         TextZoomButtons(
                             scale = localPrefs.textPreviewScale,
                             onZoomIn = {
-                                val next = textZoomIn(localPrefs.textPreviewScale)
+                                val next = largeTextLadderTotal(localPrefs.textPreviewScale, true)
                                 localScope.launch {
                                     settingsRepository.update { it.copy(textPreviewScale = next) }
                                 }
                             },
                             onZoomOut = {
-                                val next = textZoomOut(localPrefs.textPreviewScale)
+                                val next = largeTextLadderTotal(localPrefs.textPreviewScale, false)
                                 localScope.launch {
                                     settingsRepository.update { it.copy(textPreviewScale = next) }
                                 }

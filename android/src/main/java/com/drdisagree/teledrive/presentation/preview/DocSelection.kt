@@ -11,13 +11,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDown
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -120,9 +128,24 @@ fun docSelectionCopyText(
  * Empty space inside a full-width node past a short line is NOT
  * text — that tap clears (the vc237 TXT defect).
  */
-fun docTapOnText(point: Offset, bounds: Rect, lineRightPx: Float): Boolean =
-    point.x >= bounds.left && point.x <= bounds.left + lineRightPx &&
+fun docTapOnText(
+    point: Offset,
+    bounds: Rect,
+    lineRightPx: Float,
+    lineLeftPx: Float = 0f
+): Boolean =
+    point.x >= bounds.left + lineLeftPx &&
+        point.x <= bounds.left + lineRightPx &&
         point.y >= bounds.top && point.y <= bounds.bottom
+
+/**
+ * The character whose box an exclusive END offset's handle tip sits
+ * on: the last selected character, never the first unselected one
+ * (using the end offset's own character put the tip one character
+ * too far, on the wrong line when the selection ended at a wrap).
+ */
+fun docEndCharIndex(endOffset: Int, textLength: Int): Int =
+    (endOffset - 1).coerceIn(0, maxOf(0, textLength - 1))
 
 /** Constant handle radius in px for [density] — never zoom-scaled. */
 fun docHandleRadiusPx(density: Float): Float = 11f * density
@@ -230,6 +253,17 @@ class DocSelectionController : SelectableTextHost {
     /** Whole-document text for Select all, when the host has it. */
     var wholeDocumentText: (() -> String)? = null
 
+    /**
+     * The Copy / Select-all pill's bounds in host (screen) space,
+     * registered by the overlay. A press starting on the pill is
+     * chrome, never document: it must not clear, re-select, pan or
+     * drag a handle underneath the pill.
+     */
+    var pillBounds: Rect? = null
+
+    fun isOnPill(screenPoint: Offset): Boolean =
+        pillBounds?.contains(screenPoint) == true
+
     val isActive: Boolean get() = anchor != null && focus != null
 
     override fun register(node: SelectableTextNode) {
@@ -239,7 +273,15 @@ class DocSelectionController : SelectableTextHost {
 
     override fun unregister(node: SelectableTextNode) {
         nodes.remove(node.id)
-        if (anchor?.nodeId == node.id || focus?.nodeId == node.id) clear()
+        // A whole-document Select all survives its anchor chunk
+        // scrolling out of composition: the copy text is already
+        // captured and the pill falls back to a fixed spot. Any
+        // other selection whose endpoint leaves composition ends.
+        if (wholeDocumentCopy == null &&
+            (anchor?.nodeId == node.id || focus?.nodeId == node.id)
+        ) {
+            clear()
+        }
         version++
     }
 
@@ -298,7 +340,10 @@ class DocSelectionController : SelectableTextHost {
         val bounds = nodeBounds(node) ?: return false
         val local = contentPoint - origin
         val line = layout.getLineForVerticalPosition(local.y)
-        return docTapOnText(contentPoint, bounds, layout.getLineRight(line))
+        return docTapOnText(
+            contentPoint, bounds,
+            layout.getLineRight(line), layout.getLineLeft(line)
+        )
     }
 
     /**
@@ -415,12 +460,23 @@ class DocSelectionController : SelectableTextHost {
     }
 
     /** Character box (content space) at an endpoint. */
-    fun charBox(endpoint: DocNodeOffset): Rect? {
+    fun charBox(endpoint: DocNodeOffset): Rect? =
+        charBoxAt(endpoint, endpoint.offset)
+
+    /** Box of the last selected character before an exclusive end. */
+    fun endCharBox(endpoint: DocNodeOffset): Rect? {
+        val node = nodes[endpoint.nodeId] ?: return null
+        return charBoxAt(
+            endpoint, docEndCharIndex(endpoint.offset, node.text.length)
+        )
+    }
+
+    private fun charBoxAt(endpoint: DocNodeOffset, charIndex: Int): Rect? {
         val node = nodes[endpoint.nodeId] ?: return null
         val layout = node.layout ?: return null
         val origin = contentOriginOf(node) ?: return null
         if (node.text.isEmpty()) return Rect(origin, origin)
-        val at = endpoint.offset.coerceIn(0, node.text.length - 1)
+        val at = charIndex.coerceIn(0, node.text.length - 1)
         val box = layout.getBoundingBox(at)
         return Rect(
             origin.x + box.left, origin.y + box.top,
@@ -433,7 +489,7 @@ class DocSelectionController : SelectableTextHost {
         if (wholeDocumentCopy != null) return null
         val (start, end) = orderedEndpoints() ?: return null
         val startBox = charBox(start) ?: return null
-        val endBox = charBox(end) ?: return null
+        val endBox = endCharBox(end) ?: return null
         val scale = contentScale()
         // charBox is content space; screenPointOf maps its corner.
         val startTip = screenPointOf(Offset(startBox.left, startBox.bottom))
@@ -446,7 +502,7 @@ class DocSelectionController : SelectableTextHost {
     fun selectionCentreScreen(): Offset? {
         val (start, end) = orderedEndpoints() ?: return null
         val startBox = charBox(start) ?: return null
-        val endBox = charBox(end) ?: return null
+        val endBox = endCharBox(end) ?: return null
         val centre = Offset(
             (startBox.left + endBox.right) / 2f,
             (startBox.top + endBox.bottom) / 2f
@@ -458,7 +514,7 @@ class DocSelectionController : SelectableTextHost {
     fun selectionScreenBounds(): Rect? {
         val (start, end) = orderedEndpoints() ?: return null
         val startBox = charBox(start) ?: return null
-        val endBox = charBox(end) ?: return null
+        val endBox = endCharBox(end) ?: return null
         val topLeft = screenPointOf(Offset(startBox.left, startBox.top))
         val bottomRight = screenPointOf(Offset(endBox.right, endBox.bottom))
         return Rect(topLeft, bottomRight)
@@ -515,7 +571,8 @@ class DocSelectionController : SelectableTextHost {
  * Copy / Select all pill clamped below [headerInsetPx]. It never
  * intercepts touches except on the pill itself; the host's gesture
  * owner drives selection, so pinch/pan/scroll arbitration stays in
- * one place.
+ * one place. The pill registers its bounds on the controller so a
+ * press on it is chrome, never document.
  */
 @Composable
 fun DocSelectionOverlay(
@@ -525,7 +582,10 @@ fun DocSelectionOverlay(
 ) {
     // Read version so register/layout changes redraw the overlay.
     @Suppress("UNUSED_VARIABLE") val version = controller.version
-    if (!controller.isActive) return
+    if (!controller.isActive) {
+        controller.pillBounds = null
+        return
+    }
     val density = LocalDensity.current
     val highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
     val handleColor = MaterialTheme.colorScheme.primary
@@ -534,10 +594,18 @@ fun DocSelectionOverlay(
     val clipboard = LocalClipboardManager.current
 
     var overlaySize by remember { mutableStateOf(IntSize.Zero) }
+    var overlayCoordinates by remember {
+        mutableStateOf<LayoutCoordinates?>(null)
+    }
+    var pillSize by remember { mutableStateOf(IntSize.Zero) }
+    DisposableEffect(controller) {
+        onDispose { controller.pillBounds = null }
+    }
     Box(
         modifier = modifier
             .fillMaxSize()
             .onSizeChanged { overlaySize = it }
+            .onGloballyPositioned { overlayCoordinates = it }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             for (path in controller.highlightPaths()) {
@@ -562,12 +630,26 @@ fun DocSelectionOverlay(
                 }
             }
             // Magnifier: a lens above the finger showing the text
-            // around the finger's character, centred on that character.
+            // around the finger's character, centred on that
+            // character at ANY zoom. The layout is drawn at its
+            // screen origin scaled by the content scale first (that
+            // is where the glyphs actually are on screen), then
+            // magnified around the character centre into the lens;
+            // without the content-scale step the lens showed the
+            // wrong text as soon as the document was zoomed.
             controller.magnifierData()?.let { (node, screenOrigin, charCentre) ->
                 val layout = node.layout ?: return@let
                 val lensRadius = 44.dp.toPx()
-                val lensCentre = docMagnifierCentre(
+                val rawCentre = docMagnifierCentre(
                     charCentre, lensRadius, liftPx = 64.dp.toPx()
+                )
+                val lensCentre = Offset(
+                    rawCentre.x.coerceIn(
+                        lensRadius, maxOf(lensRadius, size.width - lensRadius)
+                    ),
+                    rawCentre.y.coerceIn(
+                        lensRadius, maxOf(lensRadius, size.height - lensRadius)
+                    )
                 )
                 val lensPath = Path().apply {
                     addOval(
@@ -583,6 +665,8 @@ fun DocSelectionOverlay(
                         translate(lensCentre.x, lensCentre.y)
                         scale(1.6f, 1.6f, pivot = Offset.Zero)
                         translate(-charCentre.x, -charCentre.y)
+                        val contentScale = controller.contentScale()
+                        scale(contentScale, contentScale, pivot = screenOrigin)
                     }) {
                         drawText(
                             textLayoutResult = layout,
@@ -595,60 +679,150 @@ fun DocSelectionOverlay(
             }
         }
 
+        // Pill bounds: the selection's, or — for a whole-document
+        // Select all whose anchor chunk scrolled away — a fixed
+        // spot above the bottom edge, so Copy stays reachable.
         val bounds = controller.selectionScreenBounds()
-        if (bounds != null) {
-            // Pill size is measured once composed; position uses the
-            // nominal size the layout below produces.
-            val pillWidthPx = with(density) { 176.dp.toPx() }
-            val pillHeightPx = with(density) { 44.dp.toPx() }
-            Box(
-                modifier = Modifier.fillMaxSize()
+            ?: if (controller.wholeDocumentCopy != null &&
+                overlaySize != IntSize.Zero
             ) {
-                val position = docToolbarPosition(
-                    selectionTopLeft = bounds.topLeft,
-                    selectionBottomRight = bounds.bottomRight,
-                    pillSize = IntSize(
-                        pillWidthPx.roundToInt(),
-                        pillHeightPx.roundToInt()
-                    ),
-                    viewportSize = overlaySize,
-                    headerInsetPx = headerInsetPx
+                val cx = overlaySize.width / 2f
+                val cy = overlaySize.height - with(density) { 120.dp.toPx() }
+                Rect(cx, cy, cx, cy)
+            } else {
+                null
+            }
+        if (bounds != null) {
+            val measured = if (pillSize != IntSize.Zero) {
+                pillSize
+            } else {
+                IntSize(
+                    with(density) { 176.dp.toPx() }.roundToInt(),
+                    with(density) { 44.dp.toPx() }.roundToInt()
                 )
-                Surface(
-                    shape = MaterialTheme.shapes.large,
-                    color = surfaceColor,
-                    tonalElevation = 4.dp,
-                    modifier = Modifier.offset {
+            }
+            val position = docToolbarPosition(
+                selectionTopLeft = bounds.topLeft,
+                selectionBottomRight = bounds.bottomRight,
+                pillSize = measured,
+                viewportSize = overlaySize,
+                headerInsetPx = headerInsetPx
+            )
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = surfaceColor,
+                tonalElevation = 4.dp,
+                modifier = Modifier
+                    .offset {
                         IntOffset(
                             position.x.roundToInt().coerceAtLeast(0),
                             position.y.roundToInt()
                         )
                     }
-                ) {
-                    Row {
-                        Text(
-                            text = stringResource(Res.string.preview_pdf_copy),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = onSurfaceColor,
-                            modifier = Modifier
-                                .clickable {
-                                    clipboard.setText(
-                                        AnnotatedString(controller.copyText())
-                                    )
-                                    controller.clear()
-                                }
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                        )
-                        Text(
-                            text = stringResource(Res.string.common_select_all),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = onSurfaceColor,
-                            modifier = Modifier
-                                .clickable { controller.selectAll() }
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                        )
+                    .onSizeChanged { pillSize = it }
+                    .onGloballyPositioned { pill ->
+                        val overlay = overlayCoordinates
+                        if (overlay != null && pill.isAttached &&
+                            overlay.isAttached
+                        ) {
+                            val topLeft =
+                                pill.positionInRoot() - overlay.positionInRoot()
+                            controller.pillBounds = Rect(
+                                topLeft.x, topLeft.y,
+                                topLeft.x + pill.size.width,
+                                topLeft.y + pill.size.height
+                            )
+                        }
                     }
+            ) {
+                Row {
+                    Text(
+                        text = stringResource(Res.string.preview_pdf_copy),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = onSurfaceColor,
+                        modifier = Modifier
+                            .clickable {
+                                clipboard.setText(
+                                    AnnotatedString(controller.copyText())
+                                )
+                                controller.clear()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                    Text(
+                        text = stringResource(Res.string.common_select_all),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = onSurfaceColor,
+                        modifier = Modifier
+                            .clickable { controller.selectAll() }
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
                 }
+            }
+        } else {
+            controller.pillBounds = null
+        }
+    }
+}
+
+/**
+ * Tap-empty-clears, observed in the FINAL pointer pass: by then a
+ * tap claimed by chrome (the selection pill, zoom buttons, header
+ * actions — anything clickable above the document) is consumed and
+ * never clears, while an unclaimed tap on empty space clears and a
+ * tap on text (links included) keeps. The hosts' Initial-pass
+ * gesture owners cannot make that distinction: at Initial time the
+ * click has not consumed anything yet, so a zoom-button tap over
+ * empty space used to clear the selection it was about to anchor on.
+ * [screenToContent] maps the tap into the controller's space.
+ */
+fun Modifier.docSelectionTapClear(
+    controller: DocSelectionController,
+    screenToContent: (Offset) -> Offset
+): Modifier = pointerInput(controller) {
+    awaitPointerEventScope {
+        while (true) {
+            val downEvent = awaitPointerEvent(PointerEventPass.Final)
+            val down = downEvent.changes.firstOrNull { it.changedToDown() }
+                ?: continue
+            val downPosition = down.position
+            val downTime = down.uptimeMillis
+            var claimed = down.isConsumed
+            var multiTouch = false
+            var movedBeyondSlop = false
+            var upTime: Long? = null
+            while (upTime == null) {
+                val event = awaitPointerEvent(PointerEventPass.Final)
+                for (change in event.changes) {
+                    if (change.id != down.id) {
+                        if (change.changedToDown()) multiTouch = true
+                        continue
+                    }
+                    if (change.isConsumed) claimed = true
+                    if ((change.position - downPosition).getDistance() >
+                        viewConfiguration.touchSlop
+                    ) {
+                        movedBeyondSlop = true
+                    }
+                    if (change.changedToUp()) upTime = change.uptimeMillis
+                }
+            }
+            val releasedAt = upTime ?: continue
+            if (claimed || multiTouch || movedBeyondSlop) continue
+            if (releasedAt - downTime >=
+                viewConfiguration.longPressTimeoutMillis
+            ) {
+                continue
+            }
+            if (!controller.isActive) continue
+            if (controller.isOnPill(downPosition)) continue
+            val onHandle = controller.handleTips()?.let { (startTip, endTip) ->
+                docHandleHit(downPosition, startTip, density) ||
+                    docHandleHit(downPosition, endTip, density)
+            } == true
+            if (onHandle) continue
+            if (!controller.isOnText(screenToContent(downPosition))) {
+                controller.clear()
             }
         }
     }

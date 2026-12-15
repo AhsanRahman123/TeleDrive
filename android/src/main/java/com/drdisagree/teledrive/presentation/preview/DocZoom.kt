@@ -370,6 +370,14 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
 
     private var animationJob: Job? = null
 
+    /**
+     * The total an in-flight button animation is heading to. A rapid
+     * second press ladders from HERE, not from the mid-animation
+     * total — otherwise two quick presses land on the same rung as
+     * one (the second press re-targets the rung already in flight).
+     */
+    private var pendingTargetTotal: Float? = null
+
     /** The button-zoom focal: selection centre, else visible centre. */
     fun buttonFocal(): Offset =
         selectionCentre?.invoke() ?: Offset(
@@ -392,6 +400,7 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
 
     private fun stepTo(targetTotal: Float) {
         cancelAnimation()
+        pendingTargetTotal = null
         val step = docZoomTo(
             scale, offset, targetTotal / baseScale, buttonFocal(),
             baseScale, contentSize, viewportSize
@@ -409,6 +418,7 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
     /** Back to the page exactly as laid out, keeping the reading position. */
     fun resetToFit() {
         cancelAnimation()
+        pendingTargetTotal = null
         scale = 1f
         offset = docClampOffset(Offset(0f, offset.y), 1f, contentSize, viewportSize)
     }
@@ -416,6 +426,7 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
     fun cancelAnimation() {
         animationJob?.cancel()
         animationJob = null
+        pendingTargetTotal = null
     }
 
     /**
@@ -425,13 +436,15 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
      * [cancelAnimation] from the surface.
      */
     fun animateZoom(scope: kotlinx.coroutines.CoroutineScope, zoomIn: Boolean) {
-        val targetTotal = docLadderTotal(totalScale, zoomIn)
+        val targetTotal = docLadderTotal(pendingTargetTotal ?: totalScale, zoomIn)
         animateTo(scope, targetTotal / baseScale, buttonFocal())
+        pendingTargetTotal = targetTotal
     }
 
     /** Animated tap-percent reset back to fit, reading position kept. */
     fun animateResetToFit(scope: kotlinx.coroutines.CoroutineScope) {
         cancelAnimation()
+        pendingTargetTotal = baseScale
         val startScale = scale
         val startOffset = offset
         val targetOffset = docClampOffset(
@@ -453,6 +466,7 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
             }
             scale = 1f
             offset = targetOffset
+            pendingTargetTotal = null
         }
     }
 
@@ -477,6 +491,7 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
                 scale = step.scale
                 offset = step.offset
             }
+            pendingTargetTotal = null
         }
     }
 }
@@ -551,15 +566,26 @@ fun DocZoomSurface(
             .clipToBounds()
             .onGloballyPositioned { rootCoordinates = it }
             .onSizeChanged { state.viewportSize = it }
+            // Tap-empty-clears in the Final pass, so a tap claimed
+            // by chrome above the document never clears (DocSelection).
+            .docSelectionTapClear(selection) { point ->
+                docScreenToContent(point, state.scale, state.offset)
+            }
             .pointerInput(state) {
                 awaitEachGesture {
                     val firstDown = awaitFirstDown(
                         requireUnconsumed = false,
                         PointerEventPass.Initial
                     )
-                    flingJob?.cancel()
-                    state.cancelAnimation()
                     val downPosition = firstDown.position
+                    // A press on the Copy / Select-all pill is chrome:
+                    // it drains here and never pans, selects or clears
+                    // the document underneath it.
+                    val chromeOwned = selection.isOnPill(downPosition)
+                    if (!chromeOwned) {
+                        flingJob?.cancel()
+                        state.cancelAnimation()
+                    }
                     val downTimeMillis = firstDown.uptimeMillis
                     var lastEventTimeMillis = downTimeMillis
                     var prevPressedCount = 1
@@ -569,8 +595,11 @@ fun DocZoomSurface(
                     var selectionOwned = false
                     // vc238 item 15: a press starting on a selection
                     // handle drags that endpoint (true = start).
-                    var handleDrag: Boolean? = selection.handleTips()
-                        ?.let { (startTip, endTip) ->
+                    var handleDrag: Boolean? = if (chromeOwned) {
+                        null
+                    } else {
+                        selection.handleTips()
+                    }?.let { (startTip, endTip) ->
                             when {
                                 docHandleHit(downPosition, startTip, density) -> true
                                 docHandleHit(downPosition, endTip, density) -> false
@@ -578,6 +607,7 @@ fun DocZoomSurface(
                             }
                         }
                     fun beginSelection() {
+                        if (chromeOwned) return
                         // Long-press: own word selection, or clear on
                         // empty space. The drag then extends it.
                         val contentPoint = docScreenToContent(
@@ -602,7 +632,7 @@ fun DocZoomSurface(
                     // restricted-scope awaitPointerEvent.
                     try {
                         var (event, yielded) = docZoomNextEvent(
-                            owned = selectionOwned || panOwned ||
+                            owned = selectionOwned || panOwned || chromeOwned ||
                                 maxPressedCount > 1,
                             remainingMillis =
                                 viewConfiguration.longPressTimeoutMillis -
@@ -633,6 +663,8 @@ fun DocZoomSurface(
                                     handleDrag = null
                                     selection.hideMagnifier()
                                 }
+                            } else if (chromeOwned && pressed.size == 1) {
+                                // Pill press: drain, spend nothing.
                             } else if (handleDrag != null && pressed.size == 1) {
                                 val contentPoint = docScreenToContent(
                                     pressed.first().position,
@@ -702,7 +734,7 @@ fun DocZoomSurface(
                             }
                             prevPressedCount = pressed.size
                             val next = docZoomNextEvent(
-                                owned = selectionOwned || panOwned ||
+                                owned = selectionOwned || panOwned || chromeOwned ||
                                     handleDrag != null || maxPressedCount > 1,
                                 remainingMillis =
                                     viewConfiguration.longPressTimeoutMillis -
@@ -715,24 +747,10 @@ fun DocZoomSurface(
                         throw e
                     }
                     selection.hideMagnifier()
-                    // vc238 item 15: a quick tap on empty space
-                    // anywhere — short-line end, between blocks,
-                    // below the document — clears the selection. A
-                    // tap on text keeps it (and a link tap opens
-                    // through LinkTapText's observer, untouched).
-                    if (!panOwned && !selectionOwned && handleDrag == null &&
-                        maxPressedCount == 1 && withinSlop &&
-                        lastEventTimeMillis - downTimeMillis <
-                        viewConfiguration.longPressTimeoutMillis &&
-                        selection.isActive
-                    ) {
-                        val contentPoint = docScreenToContent(
-                            downPosition, state.scale, state.offset
-                        )
-                        if (!selection.isOnText(contentPoint)) {
-                            selection.clear()
-                        }
-                    }
+                    // Tap-empty-clears lives in the Final-pass
+                    // observer on this surface (docSelectionTapClear):
+                    // only an unclaimed tap clears, so the pill, zoom
+                    // buttons and header never clear by being tapped.
                     // Fling: a released pan keeps its velocity as a
                     // decaying offset over the same clamp, dying at the
                     // content edge. A selection gesture never flings.

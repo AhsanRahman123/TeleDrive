@@ -1678,11 +1678,10 @@ private fun PreviewPage(
                 // vc237: browser-grade zoom — the document is laid out
                 // once at the viewport width and pinch/pan transform it
                 // as-is (no reflow, same line breaks at every zoom).
-                // vc212: the selection container wraps the whole
-                // document inside the transform layer, so long-press
-                // gives word selection + handles + the Copy toolbar
-                // (vc214 AppTextToolbar), Select all spans the whole
-                // document, and the highlight rides the zoom glued.
+                // vc238 item 15: app-owned selection in screen space
+                // (DocSelection) — long-press word selection, constant
+                // handles, own Copy / Select-all pill, highlight glued
+                // through the zoom.
                 DocZoomSurface(
                     state = docZoom,
                     contentPadding = previewTextContentPadding(),
@@ -1731,8 +1730,8 @@ private fun PreviewPage(
             if (isLargeText(content.text) && soleUrlOf(content.text) == null) {
                 TextZoomButtons(
                     scale = textScale,
-                    onZoomIn = { textScale = textZoomIn(textScale) },
-                    onZoomOut = { textScale = textZoomOut(textScale) },
+                    onZoomIn = { textScale = largeTextLadderTotal(textScale, true) },
+                    onZoomOut = { textScale = largeTextLadderTotal(textScale, false) },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()
@@ -2369,9 +2368,9 @@ internal fun ArchiveEntryPreviewOverlay(
                             }
                         ) {
                         // vc212: in-archive small documents get the
-                        // same selection container as the Files route —
-                        // copy OUT of an archive document is Pranto's
-                        // study workflow (editing inside the archive is
+                        // same selection as the Files route — copy OUT
+                        // of an archive document is Pranto's study
+                        // workflow (editing inside the archive is
                         // impossible and accepted).
                         // vc214 (item 1): plain text here now goes
                         // through LinkedText, exactly like the Files
@@ -2379,8 +2378,7 @@ internal fun ArchiveEntryPreviewOverlay(
                         // in-archive TXT links were not tappable at
                         // all and the two routes behaved differently;
                         // both now carry styled-span links with the
-                        // observe-only tap observer, and selection is
-                        // the SelectionContainer's everywhere.
+                        // observe-only tap observer.
                         // vc238 item 15: app-owned selection; notice
                         // outside selection, exact copy separators.
                         Column {
@@ -2470,8 +2468,20 @@ internal fun ArchiveEntryPreviewOverlay(
             } else {
                 TextZoomButtons(
                     scale = overlayTextScale,
-                    onZoomIn = { overlayTextScale = textZoomIn(overlayTextScale) },
-                    onZoomOut = { overlayTextScale = textZoomOut(overlayTextScale) },
+                    onZoomIn = {
+                        overlayTextScale = if (isLargeText(preview.text)) {
+                            largeTextLadderTotal(overlayTextScale, true)
+                        } else {
+                            textZoomIn(overlayTextScale)
+                        }
+                    },
+                    onZoomOut = {
+                        overlayTextScale = if (isLargeText(preview.text)) {
+                            largeTextLadderTotal(overlayTextScale, false)
+                        } else {
+                            textZoomOut(overlayTextScale)
+                        }
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()

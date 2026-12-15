@@ -72,6 +72,25 @@ class DocSelectionTest {
     }
 
     @Test
+    fun `markdown plain text with leading blanks has no leading separator`() {
+        assertEquals("Title", markdownPlainText("\n\n# Title"))
+        assertEquals(
+            "Title\n\nBody",
+            markdownPlainText("\n\n# Title\n\nBody")
+        )
+    }
+
+    @Test
+    fun `end handle sits on the last selected character`() {
+        // Exclusive end offset 11 in a 17-char node: the tip belongs
+        // to character 10, not the first unselected character 11.
+        assertEquals(10, docEndCharIndex(11, 17))
+        assertEquals(16, docEndCharIndex(17, 17))
+        assertEquals(0, docEndCharIndex(0, 17))
+        assertEquals(0, docEndCharIndex(1, 1))
+    }
+
+    @Test
     fun `tap empty anywhere clears and tap on text keeps`() {
         // Node bounds 0..1000 x 0..100, the line's text ends at x=300
         // (a short line inside a full-width node: the vc237 TXT case).
@@ -83,6 +102,20 @@ class DocSelectionTest {
         assertFalse(docTapOnText(Offset(150f, 500f), bounds, lineRightPx = 300f))
         // Between blocks (outside every node): clears.
         assertFalse(docTapOnText(Offset(150f, 150f), bounds, lineRightPx = 300f))
+        // Indented line (list item): the indent before the first
+        // character is empty space, not text.
+        assertFalse(
+            docTapOnText(
+                Offset(50f, 50f), bounds,
+                lineRightPx = 300f, lineLeftPx = 100f
+            )
+        )
+        assertTrue(
+            docTapOnText(
+                Offset(150f, 50f), bounds,
+                lineRightPx = 300f, lineLeftPx = 100f
+            )
+        )
     }
 
     @Test

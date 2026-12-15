@@ -4,6 +4,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import kotlin.math.abs
 
@@ -142,6 +146,39 @@ class DocZoomButtonsTest {
             startScale, startOffset, 1.25f, 1f, focal, 1f, tall, viewport
         )
         assertEquals(1.25f, end.scale, 0.0001f)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `rapid double press accumulates two rungs`() = runTest {
+        val state = DocZoomState(1f)
+        state.viewportSize = viewport
+        state.contentSize = tall
+        state.animateZoom(this, zoomIn = true)
+        // Second press before the first animation lands: it must
+        // ladder from the pending rung, not re-target the same one.
+        state.animateZoom(this, zoomIn = true)
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(1.5625f, state.totalScale, 0.001f)
+        // And a rapid in+out pair reverses exactly.
+        state.animateZoom(this, zoomIn = true)
+        state.animateZoom(this, zoomIn = false)
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals(1.5625f, state.totalScale, 0.001f)
+    }
+
+    @Test
+    fun `large text ladder snaps caps and reverses`() {
+        // After a pinch to 219% the pill snaps to rungs, capped at
+        // the font-scale maximum (300%), never 219 x 1.25.
+        assertEquals(2.4414062f, largeTextLadderTotal(2.19f, true), 0.0001f)
+        assertEquals(1.953125f, largeTextLadderTotal(2.19f, false), 0.0001f)
+        assertEquals(3f, largeTextLadderTotal(2.4414062f, true), 0.0001f)
+        assertEquals(2.4414062f, largeTextLadderTotal(3f, false), 0.0001f)
+        assertEquals(0.7f, largeTextLadderTotal(0.8f, false), 0.0001f)
+        assertEquals(0.8f, largeTextLadderTotal(0.7f, true), 0.0001f)
     }
 
     @Test

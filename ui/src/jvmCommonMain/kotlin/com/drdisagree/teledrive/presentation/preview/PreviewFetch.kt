@@ -9,6 +9,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
@@ -58,7 +59,7 @@ data class PreviewFetchProgress(
     val stage: PreviewFetchStage,
     val transferred: Long,
     val total: Long,
-    /** Bytes/sec since the first byte; null until that is true. */
+    /** Average bytes/sec since the fetch started; null until bytes move. */
     val speedBytesPerSec: Long?,
     val elapsedMs: Long
 )
@@ -78,7 +79,7 @@ private sealed interface FetchAttempt {
     data class Completed(val localPath: String) : FetchAttempt
     data class Stalled(val highestBytes: Long) : FetchAttempt
     data class Ended(val highestBytes: Long) : FetchAttempt
-    data object Threw : FetchAttempt
+    data class Threw(val highestBytes: Long) : FetchAttempt
 }
 
 /**
@@ -125,24 +126,40 @@ suspend fun previewFetchWithWatchdog(
     @OptIn(FlowPreview::class)
     suspend fun runAttempt(managed: Boolean, retrying: Boolean): FetchAttempt =
         coroutineScope {
-            emit(
-                if (retrying) PreviewFetchStage.RETRYING else PreviewFetchStage.FETCHING,
-                highestOverall,
-                totalBytes
-            )
-            val events: ReceiveChannel<TelegramDownloadEvent> =
-                attempt(managed).produceIn(this)
-            var highest = -1L
+            // Zero until a byte proves otherwise: an attempt that
+            // emits NOTHING at all is the same zero-byte wedge as
+            // Progress(0) plus silence, and must reach the both-zero
+            // clear+retry gate (a -1 sentinel here skipped it).
+            var highest = 0L
             var total = totalBytes
             var lastByteProgressAt = nowMs()
+            // The producer is supervised: a download flow that THROWS
+            // must close the channel with that exception (caught
+            // below as Threw, so the corridor falls back), not cancel
+            // this scope and escape the corridor entirely.
+            val producerScope = CoroutineScope(
+                coroutineContext + SupervisorJob(coroutineContext[Job])
+            )
+            var events: ReceiveChannel<TelegramDownloadEvent>? = null
             try {
+                emit(
+                    if (retrying) {
+                        PreviewFetchStage.RETRYING
+                    } else {
+                        PreviewFetchStage.FETCHING
+                    },
+                    highestOverall,
+                    totalBytes
+                )
+                val channel = attempt(managed).produceIn(producerScope)
+                events = channel
                 while (true) {
                     val window = if (highest > 0) stallWindowMs else firstByteWindowMs
                     val remaining = window - (nowMs() - lastByteProgressAt)
                     if (remaining <= 0) {
                         return@coroutineScope FetchAttempt.Stalled(highest)
                     }
-                    val event = withTimeoutOrNull(remaining) { events.receive() }
+                    val event = withTimeoutOrNull(remaining) { channel.receive() }
                         ?: return@coroutineScope FetchAttempt.Stalled(highest)
                     when (event) {
                         is TelegramDownloadEvent.Completed ->
@@ -181,34 +198,39 @@ suspend fun previewFetchWithWatchdog(
                 FetchAttempt.Ended(highest)
             } catch (e: Exception) {
                 SafeLog.w("PreviewFetch", "Preview download attempt threw", e)
-                FetchAttempt.Threw
+                FetchAttempt.Threw(highest)
             } finally {
-                events.cancel()
+                events?.cancel()
+                producerScope.cancel()
             }
         }
 
+    fun highestOf(attempt: FetchAttempt): Long = when (attempt) {
+        is FetchAttempt.Completed -> Long.MAX_VALUE
+        is FetchAttempt.Stalled -> attempt.highestBytes
+        is FetchAttempt.Ended -> attempt.highestBytes
+        is FetchAttempt.Threw -> attempt.highestBytes
+    }
+
+    // Any non-completion of the managed route — stall, silent end or
+    // a thrown TDLib error — falls back to the direct route; the
+    // corridor is bounded at three attempts whatever the failure mode.
     val managed = runAttempt(managed = true, retrying = false)
-    when (managed) {
-        is FetchAttempt.Completed -> return PreviewFetchOutcome.Completed(managed.localPath)
-        FetchAttempt.Threw -> return PreviewFetchOutcome.Failed
-        is FetchAttempt.Ended -> return PreviewFetchOutcome.Failed
-        is FetchAttempt.Stalled -> Unit
+    if (managed is FetchAttempt.Completed) {
+        return PreviewFetchOutcome.Completed(managed.localPath)
     }
     SafeLog.w(
         "PreviewFetch",
-        "Managed preview download stalled at ${managed.highestBytes} bytes; " +
-            "trying the direct path"
+        "Managed preview download did not complete " +
+            "(${highestOf(managed)} bytes); trying the direct path"
     )
     val direct = runAttempt(managed = false, retrying = true)
-    when (direct) {
-        is FetchAttempt.Completed -> return PreviewFetchOutcome.Completed(direct.localPath)
-        FetchAttempt.Threw -> return PreviewFetchOutcome.Failed
-        is FetchAttempt.Ended -> return PreviewFetchOutcome.Failed
-        is FetchAttempt.Stalled -> Unit
+    if (direct is FetchAttempt.Completed) {
+        return PreviewFetchOutcome.Completed(direct.localPath)
     }
     // Both-zero gate: only a proven zero-byte wedge on BOTH routes may
     // clear the managed entry. Any byte anywhere forbids it.
-    if (managed.highestBytes != 0L || direct.highestBytes != 0L) {
+    if (highestOf(managed) != 0L || highestOf(direct) != 0L) {
         return PreviewFetchOutcome.Failed
     }
     SafeLog.w(
@@ -250,6 +272,8 @@ class PreviewFetchGate(private val scope: CoroutineScope) {
         val progress: MutableSharedFlow<PreviewFetchProgress>
     ) {
         var refCount: Int = 0
+
+        @Volatile
         var started: Boolean = false
     }
 
@@ -282,7 +306,12 @@ class PreviewFetchGate(private val scope: CoroutineScope) {
                     scope.coroutineContext +
                         SupervisorJob(scope.coroutineContext[Job])
                 )
-                val deferred = supervised.async {
+                // LAZY: the body reads `self`, so it must not run
+                // before the entry exists — an eager async on the IO
+                // dispatcher could win that race and crash the fetch.
+                val deferred = supervised.async(
+                    start = kotlinx.coroutines.CoroutineStart.LAZY
+                ) {
                     foregroundMutex.withLock {
                         self.started = true
                         block { update -> progress.tryEmit(update) }
@@ -293,6 +322,9 @@ class PreviewFetchGate(private val scope: CoroutineScope) {
                 entry = self
             }
             entry.refCount++
+            // No-op for a joined entry (already started); starts a
+            // fresh one now that it is registered and refcounted.
+            entry.deferred.start()
         }
         if (!entry.started) {
             onProgress(

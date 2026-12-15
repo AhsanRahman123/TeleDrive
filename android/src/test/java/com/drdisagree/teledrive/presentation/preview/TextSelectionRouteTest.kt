@@ -42,6 +42,12 @@ class TextSelectionRouteTest {
     private val previewScreen by lazy {
         source("android/src/main/java/com/drdisagree/teledrive/presentation/preview/PreviewScreen.kt")
     }
+    private val docSelection by lazy {
+        source("android/src/main/java/com/drdisagree/teledrive/presentation/preview/DocSelection.kt")
+    }
+    private val docZoom by lazy {
+        source("android/src/main/java/com/drdisagree/teledrive/presentation/preview/DocZoom.kt")
+    }
 
     @Test
     fun `plain text renders through a selectable Text with link annotations, never ClickableText`() {
@@ -156,5 +162,20 @@ class TextSelectionRouteTest {
         assertTrue("expected >= 2 DocZoomSurface uses, found $count", count >= 2)
         // Text nodes register with the host through LinkTapText.
         assertTrue(linkTapText.contains("rememberSelectableTextNode"))
+    }
+
+    @Test
+    fun `vc238 tap-empty-clear observes the Final pass so chrome taps never clear`() {
+        // Initial-pass tap-clear cannot tell a zoom-pill / Copy-pill
+        // tap from an empty-space tap (the click has not consumed
+        // anything yet); the Final pass can.
+        assertTrue(docSelection.contains("PointerEventPass.Final"))
+        assertTrue(docSelection.contains("fun Modifier.docSelectionTapClear"))
+        assertTrue(docZoom.contains("docSelectionTapClear(selection)"))
+        assertTrue(largeTextPreview.contains("docSelectionTapClear(selection)"))
+        // The pill registers its bounds; presses on it are chrome.
+        assertTrue(docSelection.contains("controller.pillBounds"))
+        assertTrue(docZoom.contains("selection.isOnPill(downPosition)"))
+        assertTrue(largeTextPreview.contains("selection.isOnPill(downPosition)"))
     }
 }

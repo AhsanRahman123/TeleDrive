@@ -6,8 +6,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.TextLayoutResult
 
 /**
@@ -39,6 +41,9 @@ class SelectableTextNode(
 ) {
     var layout: TextLayoutResult? = null
     var coordinates: LayoutCoordinates? = null
+
+    /** Last root position, to spot scroll/pan movement. */
+    var lastRootPosition: Offset? = null
 }
 
 interface SelectableTextHost {
@@ -91,6 +96,15 @@ fun rememberSelectableTextNode(
     }
     val modifier = Modifier.onGloballyPositioned { coordinates ->
         node.coordinates = coordinates
+        // Movement (large-text scroll, document pan) must redraw the
+        // screen-space overlay or highlight/handles/pill stay behind
+        // while the text moves under them: coordinates are not
+        // snapshot state, so the host version is the invalidation.
+        val position = coordinates.positionInRoot()
+        if (node.lastRootPosition != position) {
+            node.lastRootPosition = position
+            host.layoutChanged(node)
+        }
     }
     val onLayout: (TextLayoutResult) -> Unit = { layout ->
         if (node.layout !== layout) {

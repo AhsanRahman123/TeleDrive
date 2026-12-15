@@ -121,12 +121,19 @@ fun parseMarkdownInline(line: String, depth: Int = 0): List<MarkdownInline> {
 fun markdownPlainText(text: String): String {
     val out = StringBuilder()
     var separator = ""
+    var emitted = false
     for (block in parseMarkdownBlocks(text)) {
         val plain = markdownBlockPlainText(block)
         if (plain == null) {
             separator = "\n\n"
         } else {
-            out.append(separator).append(plain)
+            // No leading separator: the rendered-node join starts at
+            // the first node and never prepends its separator, so a
+            // document opening with blank lines copies identically
+            // on the small and large routes.
+            if (emitted) out.append(separator)
+            out.append(plain)
+            emitted = true
             separator = "\n"
         }
     }

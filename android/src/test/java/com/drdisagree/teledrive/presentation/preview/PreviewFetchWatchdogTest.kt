@@ -160,6 +160,76 @@ class PreviewFetchWatchdogTest {
     }
 
     @Test
+    fun `planted total silence with no event at all still clears and retries`() =
+        runTest {
+            // No Progress(0), no event of any kind: the same zero-byte
+            // wedge, and it must reach the both-zero clear+retry gate.
+            val attempts = mutableListOf<Boolean>()
+            var clears = 0
+            val outcome = previewFetchWithWatchdog(
+                totalBytes = 50_000L,
+                firstByteWindowMs = 18_000L,
+                stallWindowMs = 60_000L,
+                nowMs = { testScheduler.currentTime },
+                attempt = { managed ->
+                    attempts += managed
+                    flow { awaitCancellation() }
+                },
+                clearManaged = { clears++ },
+                onProgress = {}
+            )
+            assertEquals(listOf(true, false, true), attempts)
+            assertEquals(1, clears)
+            assertEquals(PreviewFetchOutcome.Failed, outcome)
+        }
+
+    @Test
+    fun `managed route throwing falls back to direct`() = runTest {
+        var clears = 0
+        val outcome = previewFetchWithWatchdog(
+            totalBytes = 50_000L,
+            firstByteWindowMs = 18_000L,
+            stallWindowMs = 60_000L,
+            nowMs = { testScheduler.currentTime },
+            attempt = { managed ->
+                if (managed) {
+                    flow { error("tdlib boom") }
+                } else {
+                    flow {
+                        emit(TelegramDownloadEvent.Completed("/tmp/b.txt", 50_000L))
+                    }
+                }
+            },
+            clearManaged = { clears++ },
+            onProgress = {}
+        )
+        assertEquals(PreviewFetchOutcome.Completed("/tmp/b.txt"), outcome)
+        assertEquals(0, clears)
+    }
+
+    @Test
+    fun `both routes ending at zero bytes clears once and retries once`() =
+        runTest {
+            val attempts = mutableListOf<Boolean>()
+            var clears = 0
+            val outcome = previewFetchWithWatchdog(
+                totalBytes = 50_000L,
+                firstByteWindowMs = 18_000L,
+                stallWindowMs = 60_000L,
+                nowMs = { testScheduler.currentTime },
+                attempt = { managed ->
+                    attempts += managed
+                    flow { emit(TelegramDownloadEvent.Progress(0L, 50_000L)) }
+                },
+                clearManaged = { clears++ },
+                onProgress = {}
+            )
+            assertEquals(listOf(true, false, true), attempts)
+            assertEquals(1, clears)
+            assertEquals(PreviewFetchOutcome.Failed, outcome)
+        }
+
+    @Test
     fun `gate single-flights per file and serialises across files`() = runTest {
         val gate = PreviewFetchGate(CoroutineScope(coroutineContext))
         var runs = 0
