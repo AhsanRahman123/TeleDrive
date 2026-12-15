@@ -298,7 +298,14 @@ private fun MainScaffold(
         if (target.startsWith(NotificationDestinations.PREVIEW_PREFIX)) {
             val fileId = target.removePrefix(NotificationDestinations.PREVIEW_PREFIX)
             if (fileId.isNotEmpty()) {
-                navController.navigate(Route.Preview(fileId = fileId))
+                // vc238 item 6: reopen walks the original queue when it is
+                // still remembered (Videos-only stays Videos-only); the
+                // bare fallback fails closed in PreviewViewModel.
+                navController.navigate(
+                    com.drdisagree.teledrive.presentation.preview.PreviewQueueMemory
+                        .recall(fileId)?.routeFor(fileId)
+                        ?: Route.Preview(fileId = fileId)
+                )
             }
             onDestinationHandled()
             return@LaunchedEffect

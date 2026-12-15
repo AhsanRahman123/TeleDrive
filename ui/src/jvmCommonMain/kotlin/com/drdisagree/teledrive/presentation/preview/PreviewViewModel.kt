@@ -283,6 +283,17 @@ class PreviewViewModel(
                 else -> FileQuerySpec(
                     folderId = target.folderId,
                     filterByFolder = true,
+                    // vc238 item 6: a bare route (mini/floating/
+                    // notification/Transfers reopen, no sequence carried)
+                    // fails CLOSED: a media target scopes to its category
+                    // in its folder; a non-media target keeps the mixed
+                    // folder listing. Listing routes never reach here
+                    // without their sort/categories/ordered ids.
+                    categories = if (isBarePreviewRoute(route)) {
+                        bareRouteQueueCategories(target.category)
+                    } else {
+                        emptyList()
+                    },
                     showHidden = target.isHidden,
                     showArchived = target.isArchived,
                     sortField = prefs.sortField,
@@ -307,10 +318,11 @@ class PreviewViewModel(
                 files = siblings,
                 targetId = target.id,
                 kind = queueKind,
-                categories = if (route.mediaOnly) {
-                    listOf(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO)
-                } else {
-                    categories
+                categories = when {
+                    route.mediaOnly ->
+                        listOf(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO)
+                    isBarePreviewRoute(route) -> bareRouteQueueCategories(target.category)
+                    else -> categories
                 }
             )
             val ordered = if (scoped.any { it.id == target.id }) scoped else listOf(target)
@@ -318,6 +330,10 @@ class PreviewViewModel(
             // Note 37: a shuffle entry point (Gallery audio Shuffle all) marks
             // the route; the queue starts at the opened file, rest shuffled.
             val files = applyShuffleQueue(ordered, target.id, route.shuffleQueue)
+            // vc238 item 6: remember this exact queue so a background
+            // park/reopen (mini/floating/notification/Transfers) walks
+            // the original sequence instead of a re-derived wider one.
+            PreviewQueueMemory.remember(files.map { it.id })
             _uiState.update {
                 it.copy(
                     files = files,

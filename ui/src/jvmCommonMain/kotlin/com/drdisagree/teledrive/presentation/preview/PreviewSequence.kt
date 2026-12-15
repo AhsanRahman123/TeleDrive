@@ -159,3 +159,57 @@ internal fun enforceQueueScope(
             (kind?.matches(file) ?: (file.category in categories))
     }
 }
+
+/**
+ * vc238 item 6: a BARE preview route carries no listing at all — the
+ * mini-player / floating player / notification / Transfers reopen paths
+ * build `Route.Preview(fileId)` and nothing else. Every listing route
+ * carries at least its sort (PreviewSequence.routeFor always writes it),
+ * its categories, or its ordered ids, so "no sort, no categories, no
+ * ordered ids, not mediaOnly" identifies exactly the scope-losing routes.
+ */
+internal fun isBarePreviewRoute(route: Route.Preview): Boolean =
+    route.sortField == null && !route.mediaOnly &&
+        route.categories.isNullOrBlank() && route.orderedFileIds.isNullOrBlank() &&
+        route.kind == null
+
+/**
+ * vc238 item 6: fail closed on a bare route. A media target (image /
+ * video / audio) scopes to its own category inside its folder, so a
+ * reopened Videos queue can never walk onto audio or documents. A
+ * non-media target keeps the mixed folder listing it would have come
+ * from (empty = mixed, the Files/Collections behaviour). The original
+ * sequence, when [PreviewQueueMemory] still holds it, wins over both.
+ */
+internal fun bareRouteQueueCategories(targetCategory: FileCategory): List<FileCategory> =
+    when (targetCategory) {
+        FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO ->
+            listOf(targetCategory)
+        else -> emptyList()
+    }
+
+/**
+ * vc238 item 6: the last viewer queue, remembered so background park /
+ * reopen (mini-player, floating player, notification, Transfers) walks
+ * the ORIGINAL sequence — Videos-only stays Videos-only — instead of
+ * re-deriving a wider folder queue from a bare route. Process death
+ * loses it; that reopen falls back to the fail-closed bare scope above,
+ * never to everything. One queue at a time, matching the one parked
+ * player the background controller holds.
+ */
+internal object PreviewQueueMemory {
+    @Volatile
+    private var queueIds: List<String> = emptyList()
+
+    fun remember(ids: List<String>) {
+        if (ids.isNotEmpty()) queueIds = ids.distinct()
+    }
+
+    /** The remembered sequence iff [fileId] belongs to it. */
+    fun recall(fileId: String): PreviewSequence? =
+        queueIds.takeIf { fileId in it }?.let { PreviewSequence(orderedFileIds = it) }
+
+    fun clear() {
+        queueIds = emptyList()
+    }
+}
