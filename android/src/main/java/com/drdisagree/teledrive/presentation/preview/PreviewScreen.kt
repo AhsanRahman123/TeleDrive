@@ -194,6 +194,13 @@ import com.drdisagree.teledrive.core.media.ArchiveEntryThumbnailStore
 import com.drdisagree.teledrive.core.media.ArchiveThumbnailEntryRef
 import com.drdisagree.teledrive.core.media.ArchiveThumbState
 import com.drdisagree.teledrive.resources.Res
+import com.drdisagree.teledrive.resources.preview_stage_queued
+import com.drdisagree.teledrive.resources.preview_stage_fetching
+import com.drdisagree.teledrive.resources.preview_stage_retrying
+import com.drdisagree.teledrive.resources.preview_stage_copying
+import com.drdisagree.teledrive.resources.preview_stage_decrypting
+import com.drdisagree.teledrive.resources.preview_stage_reading
+import com.drdisagree.teledrive.resources.preview_progress_speed
 import com.drdisagree.teledrive.resources.common_actions
 import com.drdisagree.teledrive.resources.common_back
 import com.drdisagree.teledrive.resources.common_cancel
@@ -2340,7 +2347,18 @@ internal fun ArchiveEntryPreviewOverlay(
                             overlaySession.repeatAll,
                         queueItems = queueItems,
                         currentQueueIndex = pagerPosition,
-                        onSelectQueueItem = selectArchiveEntry,
+                        onSelectQueueItem = { index ->
+                            if (index in 0 until pagerCount) {
+                                if (overlaySession.shuffle &&
+                                    index != pagerPosition
+                                ) {
+                                    overlaySession.pushShuffleHistory(
+                                        pagerPosition
+                                    )
+                                }
+                                onPageSelected(index)
+                            }
+                        },
                         // vc186 A3: the actual fix for "hide controls broken
                         // in in-zip videos" — real visibility state in, real
                         // change callback out (see overlayControlsVisible).

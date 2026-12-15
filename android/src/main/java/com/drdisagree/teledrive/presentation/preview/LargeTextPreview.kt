@@ -23,6 +23,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -222,26 +224,31 @@ fun LargeTextPreview(
                     var yielded = false
                     var maxPressed = 1
                     var lastTime = downTime
-                    while (true) {
+                    // Same shape as PdfPreview's nextEvent(): the
+                    // long-press timeout raced against the next event
+                    // inside a local AwaitPointerEventScope extension.
+                    suspend fun AwaitPointerEventScope.nextEvent(): PointerEvent {
                         val remaining = viewConfiguration.longPressTimeoutMillis -
                             (lastTime - downTime)
-                        val event = if (selectionOwned || handleDrag != null ||
+                        if (selectionOwned || handleDrag != null ||
                             yielded || chromeOwned || maxPressed > 1 ||
                             remaining <= 0
                         ) {
-                            awaitPointerEvent(PointerEventPass.Initial)
-                        } else {
-                            withTimeoutOrNull(remaining) {
-                                awaitPointerEvent(PointerEventPass.Initial)
-                            } ?: run {
-                                // Stationary long-press: own selection.
-                                if (!selection.selectWordAt(downPosition)) {
-                                    selection.clear()
-                                }
-                                selectionOwned = true
-                                awaitPointerEvent(PointerEventPass.Initial)
-                            }
+                            return awaitPointerEvent(PointerEventPass.Initial)
                         }
+                        val ev = withTimeoutOrNull(remaining) {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                        }
+                        if (ev != null) return ev
+                        // Stationary long-press: own selection.
+                        if (!selection.selectWordAt(downPosition)) {
+                            selection.clear()
+                        }
+                        selectionOwned = true
+                        return awaitPointerEvent(PointerEventPass.Initial)
+                    }
+                    while (true) {
+                        val event = nextEvent()
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.size > maxPressed) maxPressed = pressed.size
                         lastTime = maxOf(

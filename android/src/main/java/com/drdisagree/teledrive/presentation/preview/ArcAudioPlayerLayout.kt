@@ -317,8 +317,7 @@ internal fun ArcAudioPlayerLayout(
                                 sleepRemaining = sleepRemaining,
                                 timerArmed = timerArmed,
                                 showFavorites = actions.onToggleFavourite != null,
-                                showFavorites = actions.onToggleFavourite != null,
-                        onAdd = { showAddSheet = true },
+                                onAdd = { showAddSheet = true },
                                 onTimer = { showTimerSheet = true },
                                 onEqualizer = { showEqualizerSheet = true },
                                 onSpeed = { showSpeedSheet = true }
@@ -379,6 +378,7 @@ internal fun ArcAudioPlayerLayout(
                         activeTint = activeTint,
                         sleepRemaining = sleepRemaining,
                         timerArmed = timerArmed,
+                        showFavorites = actions.onToggleFavourite != null,
                         onAdd = { showAddSheet = true },
                         onTimer = { showTimerSheet = true },
                         onEqualizer = { showEqualizerSheet = true },

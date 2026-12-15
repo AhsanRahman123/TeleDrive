@@ -1279,10 +1279,15 @@ fun MediaPlayer(
             key(arcVideo) {
             AndroidView(
                 factory = { viewContext ->
-                    PlayerView(viewContext).apply {
-                        if (arcVideo) {
-                            setSurfaceType(PlayerView.SURFACE_TYPE_TEXTURE_VIEW)
-                        }
+                    (if (arcVideo) {
+                        // media3 exposes surface_type only via XML.
+                        android.view.LayoutInflater.from(viewContext).inflate(
+                            com.drdisagree.teledrive.R.layout.player_view_texture,
+                            null
+                        ) as PlayerView
+                    } else {
+                        PlayerView(viewContext)
+                    }).apply {
                         useController = false
                         this.player = player
                         // vc189 Note 29: the aspect mode is set at CREATION,
