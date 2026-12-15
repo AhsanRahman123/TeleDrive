@@ -14,6 +14,8 @@ import com.drdisagree.teledrive.domain.model.BackupState
 import com.drdisagree.teledrive.domain.model.DriveFile
 import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.domain.model.FileCategory
+import com.drdisagree.teledrive.presentation.preview.ArchiveEntry
+import com.drdisagree.teledrive.presentation.preview.ArchiveEntryInfo
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -67,6 +69,34 @@ class InfoSheetLandscapeTest {
                             trashedAt = null,
                             createdAt = 0L,
                             modifiedAt = 0L
+                        ),
+                        onDismiss = { dismissed = true }
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("Close").performClick()
+        rule.waitForIdle()
+        assertTrue(dismissed)
+    }
+
+    @Test
+    fun `archive entry info Close dismisses`() {
+        var dismissed = false
+        rule.setContent {
+            MaterialTheme {
+                Box(Modifier.size(width = 800.dp, height = 360.dp)) {
+                    ArchiveEntryInfoSheet(
+                        info = ArchiveEntryInfo(
+                            entry = ArchiveEntry(
+                                name = "Dexter.S01E01.mkv",
+                                sizeBytes = 1_500_000_000L,
+                                compressedBytes = 1_400_000_000L,
+                                isDirectory = false
+                            ),
+                            archiveName = "Dexter.zip",
+                            archiveFormat = "ZIP"
                         ),
                         onDismiss = { dismissed = true }
                     )
