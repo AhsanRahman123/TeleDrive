@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Description
@@ -53,6 +52,7 @@ import com.drdisagree.teledrive.core.files.MimeTypes
 import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
 import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.presentation.common.LinkedText
+import com.drdisagree.teledrive.presentation.common.SelectableSeparator
 import com.drdisagree.teledrive.presentation.common.LocalShowSnackbarMessage
 import com.drdisagree.teledrive.presentation.common.MarkdownText
 import com.drdisagree.teledrive.presentation.common.scaledBy
@@ -405,15 +405,17 @@ fun LocalPreviewScreen(
                             state = localDocZoom,
                             contentPadding = PaddingValues(space.lg)
                         ) {
-                            SelectionContainer {
-                                Column {
-                                    if (isMarkdown) {
-                                        MarkdownText(
-                                            text = current.text,
-                                            textScale = localPrefs.textPreviewScale,
-                                            onOpenUrl = { url -> openLocalUrl(context, url) }
-                                        )
-                                    } else {
+                            // vc238 item 15: app-owned selection;
+                            // notice outside selection.
+                            Column {
+                                if (isMarkdown) {
+                                    MarkdownText(
+                                        text = current.text,
+                                        textScale = localPrefs.textPreviewScale,
+                                        onOpenUrl = { url -> openLocalUrl(context, url) }
+                                    )
+                                } else {
+                                    SelectableSeparator("") {
                                         LinkedText(
                                             text = current.text,
                                             style = MaterialTheme.typography.bodySmall
@@ -424,13 +426,13 @@ fun LocalPreviewScreen(
                                             onOpenUrl = { url -> openLocalUrl(context, url) }
                                         )
                                     }
-                                    if (current.truncated) {
-                                        Text(
-                                            text = stringResource(Res.string.preview_truncated_download_view),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                }
+                                if (current.truncated) {
+                                    Text(
+                                        text = stringResource(Res.string.preview_truncated_download_view),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
@@ -453,7 +455,15 @@ fun LocalPreviewScreen(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .navigationBarsPadding()
-                                .padding(space.lg)
+                                .padding(space.lg),
+                            roundPercent = true,
+                            onPercentTap = {
+                                localScope.launch {
+                                    settingsRepository.update {
+                                        it.copy(textPreviewScale = 1f)
+                                    }
+                                }
+                            }
                         )
                     } else {
                         DocZoomButtons(

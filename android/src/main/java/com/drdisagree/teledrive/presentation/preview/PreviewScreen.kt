@@ -21,7 +21,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -112,6 +111,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -149,6 +149,7 @@ import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.ThumbnailSize
 import com.drdisagree.teledrive.presentation.common.CollectSnackbarMessages
+import com.drdisagree.teledrive.presentation.common.SelectableSeparator
 import com.drdisagree.teledrive.presentation.common.LocalShowSnackbarMessage
 import com.drdisagree.teledrive.presentation.components.SwipeDismissSnackbarHost
 import com.drdisagree.teledrive.presentation.common.Formatters
@@ -535,7 +536,18 @@ fun PreviewScreen(
                 key = { state.files[it].id }
             ) { page ->
                 val file = state.files[page]
-                val content by viewModel.contentFor(file).collectAsStateWithLifecycle()
+                // vc238 item 13: only the current page resolves. A
+                // composed neighbour used to start its own competing
+                // fetch while swiping; now it shows Loading and its
+                // fetch starts only when it becomes the current page
+                // (the resolver gate serialises anything still running).
+                val content = if (pagerState.currentPage == page) {
+                    val collected by viewModel.contentFor(file)
+                        .collectAsStateWithLifecycle()
+                    collected
+                } else {
+                    PreviewContent.Loading
+                }
                 PreviewPage(
                     loadLinkMetadata = { url -> viewModel.linkPreview(url) },
                     storedTextScale = storedTextScale,
@@ -560,6 +572,7 @@ fun PreviewScreen(
                     onDoubleTapSeekSecondsChange = viewModel::setDoubleTapSeekSeconds,
                     dataSourceFactory = dataSourceFactory,
                     onDownload = { viewModel.download(file) },
+                    onRetryPreview = { viewModel.retryPreview(file.id) },
                     // vc230 amendment: exactly the overflow menu's
                     // actions for this page's file — trash goes
                     // through the same confirm dialog (deleteTarget)
@@ -1258,6 +1271,8 @@ private fun PreviewPage(
     onDoubleTapSeekSecondsChange: (Int) -> Unit = {},
     dataSourceFactory: TelegramDataSourceFactory,
     onDownload: () -> Unit,
+    /** vc238 item 13: retry a failed preview fetch in place. */
+    onRetryPreview: () -> Unit = {},
     // vc230 amendment: the image bottom bar's trash / info /
     // favourite actions — the host wires the same actions the
     // overflow menu uses (see the PreviewPage call site).
@@ -1376,7 +1391,32 @@ private fun PreviewPage(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(bottom = 20.dp)
             )
-            if (content.total > 0) {
+            // vc238 item 13: the stage, immediately — queued / fetching
+            // / retrying / copying / decrypting / reading — so the
+            // screen always says what is actually happening. The bar
+            // is determinate only while bytes are truly moving toward
+            // a known total; queued/copying/reading are indeterminate
+            // rather than pinned at the total.
+            Text(
+                text = stringResource(
+                    when (content.stage) {
+                        PreviewFetchStage.QUEUED -> Res.string.preview_stage_queued
+                        PreviewFetchStage.FETCHING -> Res.string.preview_stage_fetching
+                        PreviewFetchStage.RETRYING -> Res.string.preview_stage_retrying
+                        PreviewFetchStage.COPYING -> Res.string.preview_stage_copying
+                        PreviewFetchStage.DECRYPTING -> Res.string.preview_stage_decrypting
+                        PreviewFetchStage.READING -> Res.string.preview_stage_reading
+                    }
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(bottom = space.md)
+            )
+            val determinate = content.total > 0 &&
+                (content.stage == PreviewFetchStage.FETCHING ||
+                    content.stage == PreviewFetchStage.RETRYING)
+            if (determinate) {
                 LinearWavyProgressIndicator(
                     progress = {
                         (content.transferred.toFloat() / content.total).coerceIn(0f, 1f)
@@ -1397,6 +1437,19 @@ private fun PreviewPage(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = space.md)
             )
+            content.speedBytesPerSec?.let { speed ->
+                Text(
+                    text = stringResource(
+                        Res.string.preview_progress_speed,
+                        Formatters.bytes(speed),
+                        (content.elapsedMs / 1000L).toString()
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = space.xs)
+                )
+            }
         }
 
         is PreviewContent.Image -> ZoomableImage(
@@ -1615,7 +1668,10 @@ private fun PreviewPage(
                     textScale = textScale,
                     pinch = textPinch,
                     contentPadding = previewTextContentPadding(),
-                    onOpenUrl = { url -> openUrl(largeLinkContext, url) }
+                    onOpenUrl = { url -> openUrl(largeLinkContext, url) },
+                    headerInsetPx = with(LocalDensity.current) {
+                        PreviewTopBarHeight.toPx()
+                    }
                 )
             } else {
                 val linkContext = LocalContext.current
@@ -1629,17 +1685,22 @@ private fun PreviewPage(
                 // document, and the highlight rides the zoom glued.
                 DocZoomSurface(
                     state = docZoom,
-                    contentPadding = previewTextContentPadding()
+                    contentPadding = previewTextContentPadding(),
+                    headerInsetPx = with(LocalDensity.current) {
+                        PreviewTopBarHeight.toPx()
+                    }
                 ) {
-                    SelectionContainer {
-                        Column {
-                            if (MimeTypes.isMarkdown(file.mimeType, file.name)) {
-                                MarkdownText(
-                                    text = content.text,
-                                    textScale = textScale,
-                                    onOpenUrl = { url -> openUrl(linkContext, url) }
-                                )
-                            } else {
+                    // vc238 item 15: app-owned selection (DocSelection);
+                    // the truncated notice is not a selectable node.
+                    Column {
+                        if (MimeTypes.isMarkdown(file.mimeType, file.name)) {
+                            MarkdownText(
+                                text = content.text,
+                                textScale = textScale,
+                                onOpenUrl = { url -> openUrl(linkContext, url) }
+                            )
+                        } else {
+                            SelectableSeparator("") {
                                 LinkedText(
                                     text = content.text,
                                     style = MaterialTheme.typography.bodySmall
@@ -1650,13 +1711,13 @@ private fun PreviewPage(
                                     onOpenUrl = { url -> openUrl(linkContext, url) }
                                 )
                             }
-                            if (content.truncated) {
-                                Text(
-                                    text = stringResource(Res.string.preview_truncated_download_view),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                        }
+                        if (content.truncated) {
+                            Text(
+                                text = stringResource(Res.string.preview_truncated_download_view),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -1675,7 +1736,9 @@ private fun PreviewPage(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()
-                        .padding(space.lg)
+                        .padding(space.lg),
+                    roundPercent = true,
+                    onPercentTap = { textScale = 1f }
                 )
             } else {
                 DocZoomButtons(
@@ -1750,7 +1813,9 @@ private fun PreviewPage(
         }
 
         is PreviewContent.Failed -> ErrorState(
-            message = content.messageText ?: stringResource(content.messageRes)
+            message = content.messageText ?: stringResource(content.messageRes),
+            // vc238 item 13: a fetch failure offers Retry in place.
+            onRetry = if (content.retryable) onRetryPreview else null
         )
     }
 }
@@ -2286,7 +2351,10 @@ internal fun ArchiveEntryPreviewOverlay(
                                 // text with a bare Text (no link annotation);
                                 // markdown ignores this flag (its own
                                 // branch renders first, as above).
-                                renderLinks = false
+                                renderLinks = false,
+                                headerInsetPx = with(LocalDensity.current) {
+                                    PreviewTopBarHeight.toPx()
+                                }
                             )
                         } else {
                         val overlayContext = LocalContext.current
@@ -2295,7 +2363,10 @@ internal fun ArchiveEntryPreviewOverlay(
                         // transform, selection glued inside the layer.
                         DocZoomSurface(
                             state = overlayDocZoom,
-                            contentPadding = previewTextContentPadding()
+                            contentPadding = previewTextContentPadding(),
+                            headerInsetPx = with(LocalDensity.current) {
+                                PreviewTopBarHeight.toPx()
+                            }
                         ) {
                         // vc212: in-archive small documents get the
                         // same selection container as the Files route —
@@ -2310,15 +2381,17 @@ internal fun ArchiveEntryPreviewOverlay(
                         // both now carry styled-span links with the
                         // observe-only tap observer, and selection is
                         // the SelectionContainer's everywhere.
-                        SelectionContainer {
-                            Column {
-                                if (preview.isMarkdown) {
-                                    MarkdownText(
-                                        text = preview.text,
-                                        textScale = overlayTextScale,
-                                        onOpenUrl = { url -> openUrl(overlayContext, url) }
-                                    )
-                                } else {
+                        // vc238 item 15: app-owned selection; notice
+                        // outside selection, exact copy separators.
+                        Column {
+                            if (preview.isMarkdown) {
+                                MarkdownText(
+                                    text = preview.text,
+                                    textScale = overlayTextScale,
+                                    onOpenUrl = { url -> openUrl(overlayContext, url) }
+                                )
+                            } else {
+                                SelectableSeparator("") {
                                     LinkedText(
                                         text = preview.text,
                                         style = MaterialTheme.typography.bodySmall
@@ -2329,13 +2402,13 @@ internal fun ArchiveEntryPreviewOverlay(
                                         onOpenUrl = { url -> openUrl(overlayContext, url) }
                                     )
                                 }
-                                if (preview.truncated) {
-                                    Text(
-                                        text = stringResource(Res.string.preview_truncated_download_view),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                            }
+                            if (preview.truncated) {
+                                Text(
+                                    text = stringResource(Res.string.preview_truncated_download_view),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                         }
@@ -2402,7 +2475,14 @@ internal fun ArchiveEntryPreviewOverlay(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()
-                        .padding(space.lg)
+                        .padding(space.lg),
+                    // Large text only: HTML keeps today's pill exactly.
+                    roundPercent = isLargeText(preview.text),
+                    onPercentTap = if (isLargeText(preview.text)) {
+                        { overlayTextScale = 1f }
+                    } else {
+                        null
+                    }
                 )
             }
         }

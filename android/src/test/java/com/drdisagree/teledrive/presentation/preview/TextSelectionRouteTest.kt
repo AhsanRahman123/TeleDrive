@@ -136,21 +136,25 @@ class TextSelectionRouteTest {
         assertFalse(previewScreen.contains("space.lg + TextArrowInsetPolicy"))
     }
 
+    // ---- vc238 item 15: app-owned selection replaces the container ----
+
     @Test
-    fun `large text wraps each chunk in its own SelectionContainer`() {
-        assertTrue(largeTextPreview.contains("SelectionContainer"))
-        // The container must be inside the lazy items block (per chunk),
-        // not one container around the whole LazyColumn.
-        val itemsIndex = largeTextPreview.indexOf("items(ready)")
-        val containerIndex = largeTextPreview.indexOf("SelectionContainer", itemsIndex)
-        assertTrue("SelectionContainer must appear inside the items block", containerIndex > itemsIndex)
+    fun `vc238 large text uses the own selection controller, no SelectionContainer`() {
+        assertFalse(largeTextPreview.contains("SelectionContainer {"))
+        assertTrue(largeTextPreview.contains("DocSelectionController"))
+        assertTrue(largeTextPreview.contains("DocSelectionOverlay"))
+        // Select all copies the whole document, not one chunk.
+        assertTrue(largeTextPreview.contains("wholeDocumentText"))
     }
 
     @Test
-    fun `both small-document routes (files and in-archive) wrap a SelectionContainer`() {
-        // Files route + archive overlay route = at least two containers
-        // in PreviewScreen (the large routes delegate to LargeTextPreview).
-        val count = previewScreen.split("SelectionContainer").size - 1
-        assertTrue("expected >= 2 SelectionContainer uses in PreviewScreen, found $count", count >= 2)
+    fun `vc238 small-document routes use DocZoomSurface own selection`() {
+        assertFalse(previewScreen.contains("SelectionContainer {"))
+        // Files route + archive overlay route both render through
+        // DocZoomSurface, which hosts the selection controller.
+        val count = previewScreen.split("DocZoomSurface(").size - 1
+        assertTrue("expected >= 2 DocZoomSurface uses, found $count", count >= 2)
+        // Text nodes register with the host through LinkTapText.
+        assertTrue(linkTapText.contains("rememberSelectableTextNode"))
     }
 }

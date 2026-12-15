@@ -109,3 +109,64 @@ fun parseMarkdownInline(line: String, depth: Int = 0): List<MarkdownInline> {
     if (cursor < line.length) nodes += MarkdownInline.Text(line.substring(cursor))
     return nodes
 }
+
+/**
+ * vc238 item 15 — the rendered plain text of a whole Markdown
+ * document, exactly as a Select-all copy of the rendered nodes joins
+ * (block separators: first none, blank line = blank line, otherwise
+ * one newline; markers and syntax stripped as rendered). Lets the
+ * large-text route copy the WHOLE document on Select all without
+ * composing every chunk.
+ */
+fun markdownPlainText(text: String): String {
+    val out = StringBuilder()
+    var separator = ""
+    for (block in parseMarkdownBlocks(text)) {
+        val plain = markdownBlockPlainText(block)
+        if (plain == null) {
+            separator = "\n\n"
+        } else {
+            out.append(separator).append(plain)
+            separator = "\n"
+        }
+    }
+    return out.toString()
+}
+
+private fun markdownBlockPlainText(block: MarkdownBlock): String? = when (block) {
+    MarkdownBlock.Blank -> null
+    is MarkdownBlock.CodeFence -> block.lines.joinToString("\n")
+    is MarkdownBlock.Quote -> markdownPlainText(block.text)
+    is MarkdownBlock.Bullet -> markdownBlockPlainText(classifyMarkdownLine(block.text))
+    is MarkdownBlock.Numbered -> markdownBlockPlainText(classifyMarkdownLine(block.text))
+    is MarkdownBlock.Heading -> markdownInlinePlainText(block.text)
+    is MarkdownBlock.Paragraph -> {
+        val inner = classifyMarkdownLine(block.text)
+        if (inner is MarkdownBlock.Paragraph || inner is MarkdownBlock.Blank) {
+            markdownInlinePlainText(block.text)
+        } else {
+            markdownBlockPlainText(inner)
+        }
+    }
+}
+
+private fun markdownInlinePlainText(line: String): String =
+    parseMarkdownInline(line).joinToString("") { node ->
+        when (node) {
+            is MarkdownInline.Text -> node.text
+            is MarkdownInline.Code -> node.text
+            is MarkdownInline.Bold -> node.children.joinToString("") { markdownInlineNodeText(it) }
+            is MarkdownInline.Italic -> node.children.joinToString("") { markdownInlineNodeText(it) }
+            is MarkdownInline.Strike -> node.children.joinToString("") { markdownInlineNodeText(it) }
+            is MarkdownInline.Link -> node.children.joinToString("") { markdownInlineNodeText(it) }
+        }
+    }
+
+private fun markdownInlineNodeText(node: MarkdownInline): String = when (node) {
+    is MarkdownInline.Text -> node.text
+    is MarkdownInline.Code -> node.text
+    is MarkdownInline.Bold -> node.children.joinToString("") { markdownInlineNodeText(it) }
+    is MarkdownInline.Italic -> node.children.joinToString("") { markdownInlineNodeText(it) }
+    is MarkdownInline.Strike -> node.children.joinToString("") { markdownInlineNodeText(it) }
+    is MarkdownInline.Link -> node.children.joinToString("") { markdownInlineNodeText(it) }
+}

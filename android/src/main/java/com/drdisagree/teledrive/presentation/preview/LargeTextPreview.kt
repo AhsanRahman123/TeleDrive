@@ -1,30 +1,46 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import com.drdisagree.teledrive.presentation.common.LinkedText
+import com.drdisagree.teledrive.presentation.common.LocalSelectableTextHost
 import com.drdisagree.teledrive.presentation.common.MarkdownText
+import com.drdisagree.teledrive.presentation.common.SelectableSeparator
+import com.drdisagree.teledrive.presentation.common.markdownPlainText
+import com.drdisagree.teledrive.presentation.common.rememberSelectableTextNode
 import com.drdisagree.teledrive.presentation.common.scaledBy
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.preview_truncated_download_view
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.stringResource
 
 /**
@@ -43,26 +59,27 @@ import org.jetbrains.compose.resources.stringResource
  *    scrolling lays out one bounded chunk at a time — no single
  *    main-thread pass is proportional to the document size anymore.
  *
- * Behaviour parity with the small-file path, by construction:
- *  - same body text style, scaled by the SAME shared text scale through
- *    the SAME `.scaledBy(textScale)` application the small path uses, so
- *    the zoom buttons and the pinch settle act identically;
- *  - the caller's pinch modifiers wrap the list exactly as they wrapped
- *    the scrolling column (input, then transform);
- *  - plain text goes through [LinkedText] per chunk, so links stay
- *    tappable (a URL split by a chunk boundary — only possible at the
- *    hard cap inside one >16 K-char line — renders as plain text in the
- *    affected chunk; every other link works as before);
- *  - markdown goes through [MarkdownText] per chunk, so a markdown
- *    construct spanning a chunk boundary renders as its literal text in
- *    that chunk instead of formatted — accepted for large files, whose
- *    previous behaviour was an ANR, and impossible below the threshold;
- *  - the truncated notice, when set, is the same string in the same
- *    style, as the list's last item.
+ * vc238 items 14/15:
+ *  - a pill/pinch font-size change preserves the first visible chunk
+ *    and the fraction scrolled into it, instead of jumping (the list
+ *    kept a pixel offset into a chunk whose height had changed);
+ *  - selection is the app-owned controller (DocSelection.kt), same
+ *    as the small document: tap empty anywhere clears, handles are
+ *    constant-size, the pill is Copy / Select all only, and Select
+ *    all copies the WHOLE document (exact source for TXT, rendered
+ *    plain text for MD) — never just the chunk the selection started
+ *    in under a "Select all" label. The truncated notice is not a
+ *    selectable node.
  *
  * [renderLinks] = false mirrors the in-archive overlay's plain `Text`
  * rendering (no link annotation there today either).
  */
+
+/** Restore offset (px) keeping [fraction] of a chunk visible at its new height. */
+fun largeTextRestoreOffsetPx(fraction: Float, newItemHeightPx: Int): Int =
+    (fraction.coerceIn(0f, 1f) * newItemHeightPx).toInt()
+        .coerceIn(0, maxOf(0, newItemHeightPx - 1))
+
 @Composable
 fun LargeTextPreview(
     text: String,
@@ -73,6 +90,7 @@ fun LargeTextPreview(
     contentPadding: PaddingValues,
     onOpenUrl: (String) -> Unit,
     renderLinks: Boolean = true,
+    headerInsetPx: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     var chunks by remember(text) { mutableStateOf<List<String>?>(null) }
@@ -91,47 +109,213 @@ fun LargeTextPreview(
         .copy(fontFamily = FontFamily.Monospace)
         .copy(color = MaterialTheme.colorScheme.onSurface)
         .scaledBy(textScale)
-    LazyColumn(
+
+    val listState = rememberLazyListState()
+
+    // vc238 item 14: track the first visible chunk + fraction while
+    // the scale is stable; on a scale change restore the same chunk
+    // at the same fraction of its new height.
+    var anchorIndex by remember(text) { mutableStateOf(0) }
+    var anchorFraction by remember(text) { mutableStateOf(0f) }
+    var anchorScale by remember(text) { mutableStateOf(textScale) }
+    LaunchedEffect(listState, text) {
+        snapshotFlow {
+            val info = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+            Triple(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset,
+                info?.size ?: 0
+            )
+        }.collectLatest { (index, offset, size) ->
+            if (anchorScale == textScale && size > 0) {
+                anchorIndex = index
+                anchorFraction = offset.toFloat() / size
+            }
+        }
+    }
+    LaunchedEffect(textScale, ready) {
+        if (anchorScale != textScale) {
+            // Let the re-layout at the new size land, then restore.
+            withFrameNanos { }
+            withFrameNanos { }
+            val itemHeight = listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == anchorIndex }?.size
+            if (itemHeight != null && itemHeight > 0) {
+                listState.scrollToItem(
+                    anchorIndex,
+                    largeTextRestoreOffsetPx(anchorFraction, itemHeight)
+                )
+            } else {
+                listState.scrollToItem(anchorIndex, 0)
+            }
+            anchorScale = textScale
+        }
+    }
+
+    // vc238 item 15: own selection over the composed chunks; Select
+    // all copies the whole document from the source string.
+    val selection = remember(text) { DocSelectionController() }
+    var rootCoordinates by remember(text) {
+        mutableStateOf<LayoutCoordinates?>(null)
+    }
+    selection.contentOriginOf = { node ->
+        val nodeCoordinates = node.coordinates
+        val root = rootCoordinates
+        if (nodeCoordinates == null || root == null ||
+            !nodeCoordinates.isAttached || !root.isAttached
+        ) {
+            null
+        } else {
+            nodeCoordinates.positionInRoot() - root.positionInRoot()
+        }
+    }
+    selection.screenPointOf = { it }
+    selection.contentScale = { 1f }
+    selection.wholeDocumentText = {
+        if (isMarkdown) markdownPlainText(text) else text
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .then(pinch.input)
-            .then(pinch.transform),
-        contentPadding = contentPadding
+            .onGloballyPositioned { rootCoordinates = it }
+            .pointerInput(selection) {
+                // One gesture owner, Initial pass, observe-first: a
+                // scroll or pinch is never consumed; only a handle
+                // drag, a long-press selection drag, and its extend
+                // consume. A quick tap on empty space clears.
+                awaitEachGesture {
+                    val firstDown = awaitFirstDown(
+                        requireUnconsumed = false,
+                        PointerEventPass.Initial
+                    )
+                    val downPosition = firstDown.position
+                    val downTime = firstDown.uptimeMillis
+                    var handleDrag: Boolean? = selection.handleTips()
+                        ?.let { (startTip, endTip) ->
+                            when {
+                                docHandleHit(downPosition, startTip, density) -> true
+                                docHandleHit(downPosition, endTip, density) -> false
+                                else -> null
+                            }
+                        }
+                    var selectionOwned = false
+                    var yielded = false
+                    var maxPressed = 1
+                    var lastTime = downTime
+                    while (true) {
+                        val remaining = viewConfiguration.longPressTimeoutMillis -
+                            (lastTime - downTime)
+                        val event = if (selectionOwned || handleDrag != null ||
+                            yielded || maxPressed > 1 || remaining <= 0
+                        ) {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                        } else {
+                            withTimeoutOrNull(remaining) {
+                                awaitPointerEvent(PointerEventPass.Initial)
+                            } ?: run {
+                                // Stationary long-press: own selection.
+                                if (!selection.selectWordAt(downPosition)) {
+                                    selection.clear()
+                                }
+                                selectionOwned = true
+                                awaitPointerEvent(PointerEventPass.Initial)
+                            }
+                        }
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.size > maxPressed) maxPressed = pressed.size
+                        lastTime = maxOf(
+                            lastTime,
+                            event.changes.maxOfOrNull { it.uptimeMillis } ?: lastTime
+                        )
+                        if (pressed.isEmpty()) break
+                        if (pressed.size >= 2) {
+                            selectionOwned = false
+                            handleDrag = null
+                            yielded = true
+                            selection.hideMagnifier()
+                            continue
+                        }
+                        val position = pressed.first().position
+                        when {
+                            handleDrag != null -> {
+                                selection.moveHandle(handleDrag == true, position)
+                                event.changes.forEach { it.consume() }
+                            }
+                            selectionOwned -> {
+                                selection.extendTo(position)
+                                event.changes.forEach { it.consume() }
+                            }
+                            (position - downPosition).getDistance() >
+                                viewConfiguration.touchSlop -> yielded = true
+                        }
+                    }
+                    selection.hideMagnifier()
+                    if (!yielded && !selectionOwned && handleDrag == null &&
+                        maxPressed == 1 &&
+                        lastTime - downTime <
+                        viewConfiguration.longPressTimeoutMillis &&
+                        selection.isActive &&
+                        !selection.isOnText(downPosition)
+                    ) {
+                        selection.clear()
+                    }
+                }
+            }
     ) {
-        items(ready) { chunk ->
-            // vc212 (vc211 Note 3): selection WITHOUT regressing the
-            // vc209 ANR fix — each bounded chunk gets its OWN
-            // SelectionContainer (DocumentTextSelectionPolicy), so
-            // selection state/layout stay per chunk and lazy
-            // composition is untouched; there is never one giant
-            // selectable Text over the whole document. Honest limit:
-            // on this large path the toolbar's Select all covers the
-            // chunk the selection started in, not the whole document.
-            SelectionContainer {
-                when {
-                    isMarkdown -> MarkdownText(
-                        text = chunk,
-                        textScale = textScale,
-                        onOpenUrl = onOpenUrl
-                    )
-                    renderLinks -> LinkedText(
-                        text = chunk,
-                        style = plainStyle,
-                        linkColor = linkColor,
-                        onOpenUrl = onOpenUrl
-                    )
-                    else -> Text(text = chunk, style = plainStyle)
+        CompositionLocalProvider(LocalSelectableTextHost provides selection) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(pinch.input)
+                    .then(pinch.transform),
+                contentPadding = contentPadding
+            ) {
+                items(ready) { chunk ->
+                    when {
+                        isMarkdown -> MarkdownText(
+                            text = chunk,
+                            textScale = textScale,
+                            onOpenUrl = onOpenUrl
+                        )
+                        renderLinks -> SelectableSeparator("") {
+                            LinkedText(
+                                text = chunk,
+                                style = plainStyle,
+                                linkColor = linkColor,
+                                onOpenUrl = onOpenUrl
+                            )
+                        }
+                        else -> SelectableSeparator("") {
+                            val (selectableModifier, onSelectableLayout) =
+                                rememberSelectableTextNode(chunk)
+                            Text(
+                                text = chunk,
+                                style = plainStyle,
+                                modifier = selectableModifier,
+                                onTextLayout = onSelectableLayout
+                            )
+                        }
+                    }
+                }
+                if (truncated) {
+                    item {
+                        // Outside selection: never copied.
+                        Text(
+                            text = stringResource(
+                                Res.string.preview_truncated_download_view
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }
-        if (truncated) {
-            item {
-                Text(
-                    text = stringResource(Res.string.preview_truncated_download_view),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
+        DocSelectionOverlay(
+            controller = selection,
+            headerInsetPx = headerInsetPx
+        )
     }
 }
