@@ -1741,7 +1741,10 @@ internal fun arcVideoChrome(base: PlayerTokens, iconColor: PlayerIconColor): Arc
     return ArcVideoChrome(
         tokens = tokens,
         glyph = guardedGlyphColor(iconColor.glyphColorOrNull(), surface, ink),
-        accent = arcSheetAccent(base),
+        // Rail discs sit past the scrim fade on discSurface over
+        // either scene extreme; the sheet accent blue is only
+        // ~3.3:1 there, so dark-form chrome accent steps lighter.
+        accent = if (base.lightForm) arcSheetAccent(base) else Color(0xFF8AB8FF),
         panel = surface.copy(alpha = 1f)
     )
 }
