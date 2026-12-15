@@ -230,7 +230,7 @@ data class PlayerTokens(
                 picked.copy(alpha = picked.alpha.coerceIn(baseSurface.alpha, 0.88f))
             } ?: baseSurface
             val discSurface = surface.copy(
-                alpha = maxOf(surface.alpha + 0.12f, 0.88f).coerceAtMost(0.92f)
+                alpha = maxOf(surface.alpha + 0.12f, 0.90f).coerceAtMost(0.92f)
             )
 
             val surfaceArgb = surface.toArgb().toLong() and 0xFFFFFFFFL

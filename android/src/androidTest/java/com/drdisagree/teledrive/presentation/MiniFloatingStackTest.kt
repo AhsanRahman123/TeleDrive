@@ -210,11 +210,11 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("floating-window-surface")
             .performTouchInput {
                 pinch(
-                    start0 = Offset(width * 0.4f, height * 0.5f),
-                    end0 = Offset(width * 0.1f, height * 0.5f),
-                    start1 = Offset(width * 0.6f, height * 0.5f),
-                    end1 = Offset(width * 0.9f, height * 0.5f),
-                    durationMillis = 400
+                    start0 = Offset(width * 0.25f, height * 0.35f),
+                    end0 = Offset(width * 0.05f, height * 0.35f),
+                    start1 = Offset(width * 0.75f, height * 0.35f),
+                    end1 = Offset(width * 0.95f, height * 0.35f),
+                    durationMillis = 600
                 )
             }
         composeRule.waitForIdle()

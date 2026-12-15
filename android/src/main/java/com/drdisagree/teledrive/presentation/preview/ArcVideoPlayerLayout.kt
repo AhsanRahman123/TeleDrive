@@ -1728,7 +1728,7 @@ internal fun arcVideoChrome(base: PlayerTokens, iconColor: PlayerIconColor): Arc
         scrimTop = scrim.copy(alpha = maxOf(base.scrimTop.alpha, 0.79f)),
         scrimBottom = scrim.copy(alpha = maxOf(base.scrimBottom.alpha, 0.83f)),
         surface = surface,
-        discSurface = surface.copy(alpha = maxOf(surface.alpha, 0.88f)),
+        discSurface = surface.copy(alpha = maxOf(surface.alpha, 0.90f)),
         border = if (base.lightForm) {
             Color.Black.copy(alpha = 0.36f)
         } else {
