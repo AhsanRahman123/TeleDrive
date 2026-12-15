@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -118,6 +119,7 @@ fun LargeTextPreview(
     var anchorIndex by remember(text) { mutableStateOf(0) }
     var anchorFraction by remember(text) { mutableStateOf(0f) }
     var anchorScale by remember(text) { mutableStateOf(textScale) }
+    val currentScale by rememberUpdatedState(textScale)
     LaunchedEffect(listState, text) {
         snapshotFlow {
             val info = listState.layoutInfo.visibleItemsInfo.firstOrNull()
@@ -127,7 +129,7 @@ fun LargeTextPreview(
                 info?.size ?: 0
             )
         }.collectLatest { (index, offset, size) ->
-            if (anchorScale == textScale && size > 0) {
+            if (anchorScale == currentScale && size > 0) {
                 anchorIndex = index
                 anchorFraction = offset.toFloat() / size
             }
