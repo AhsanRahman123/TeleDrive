@@ -220,6 +220,10 @@ fun LocalPreviewScreen(
 
                 // vc216: the Player-style branch reaches this route too —
                 // a local audio file renders the chosen alternate player.
+                // vc238 item 12: this route is a single file with no
+                // queue, so no transport callbacks are wired — Previous
+                // still always works through the engines' shared seam
+                // (restart current), and Next stays glyph-dimmed.
                 is PreviewContent.LocalMedia -> if (
                     current.isAudio && PlayerStyle.isAlternate(localPrefs.playerStyle)
                 ) {

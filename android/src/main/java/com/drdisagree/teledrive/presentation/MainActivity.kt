@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay5
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -67,6 +68,7 @@ import com.drdisagree.teledrive.resources.common_expand
 import com.drdisagree.teledrive.resources.player_pause
 import com.drdisagree.teledrive.resources.player_play
 import com.drdisagree.teledrive.resources.player_stop_background_playback
+import com.drdisagree.teledrive.resources.preview_previous
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.IntentCompat
@@ -385,6 +387,20 @@ private fun MiniPlayerBar(
                     modifier = Modifier.padding(horizontal = 12.dp)
                 )
             }
+            // vc238 item 12: Previous for the parked track — the
+            // shared seam's restart branch (no queue while parked).
+            IconButton(
+                onClick = {
+                    parked.restart()
+                    playing = parked.isPlaying()
+                },
+                modifier = Modifier.testTag("mini-player-prev")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.SkipPrevious,
+                    contentDescription = stringResource(Res.string.preview_previous)
+                )
+            }
             IconButton(
                 onClick = {
                     if (parked.isPlaying()) parked.pause() else parked.play()
@@ -546,6 +562,25 @@ private fun ArcFloatingPlayer(
             Icon(
                 imageVector = Icons.Filled.Replay5,
                 contentDescription = "Back 5 seconds",
+                tint = ComposeColor.White
+            )
+        }
+        // vc238 item 12: Previous for the parked video — the shared
+        // seam's restart branch, beside the -5 s corner button.
+        IconButton(
+            onClick = {
+                parked.restart()
+                playing = parked.isPlaying()
+            },
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 40.dp)
+                .size(40.dp)
+                .testTag("arc-floating-prev")
+        ) {
+            Icon(
+                imageVector = Icons.Filled.SkipPrevious,
+                contentDescription = stringResource(Res.string.preview_previous),
                 tint = ComposeColor.White
             )
         }

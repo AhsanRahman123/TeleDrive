@@ -46,7 +46,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -285,12 +284,12 @@ internal fun AltPlayerExpressive(
                     onClick = { actions.onSeekBy(-state.seekStepSeconds.toLong() * 1_000L) },
                     modifier = Modifier.size(48.dp)
                 )
+                // vc238 item 12: Previous always works, full strength.
                 Box(
                     modifier = Modifier.weight(0.55f).fillMaxSize()
-                        .alpha(if (state.hasPrevious) 1f else 0.45f)
                         .clip(RoundedCornerShape(34.dp))
                         .background(state.accent)
-                        .clickable(enabled = state.hasPrevious) { actions.onPrevious() },
+                        .clickable { actions.onPrevious() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Filled.SkipPrevious, null, tint = onAccent, modifier = Modifier.size(32.dp))
@@ -309,13 +308,19 @@ internal fun AltPlayerExpressive(
                 }
                 Box(
                     modifier = Modifier.weight(0.55f).fillMaxSize()
-                        .alpha(if (state.hasNext) 1f else 0.45f)
                         .clip(RoundedCornerShape(34.dp))
                         .background(state.accent)
                         .clickable(enabled = state.hasNext) { actions.onNext() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.SkipNext, null, tint = onAccent, modifier = Modifier.size(32.dp))
+                    // Disabled Next dims only its glyph; the segment
+                    // stays full strength (vc238 item 12).
+                    Icon(
+                        Icons.Filled.SkipNext, null,
+                        tint = if (state.hasNext) onAccent
+                        else onAccent.copy(alpha = 0.45f),
+                        modifier = Modifier.size(32.dp)
+                    )
                 }
                 AltSkipButton(
                     forward = true,

@@ -82,7 +82,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
@@ -137,7 +136,8 @@ fun ArcVideoControls(
     session: PlayerSession,
     onPreviousFile: () -> Unit = {},
     onNextFile: () -> Unit = {},
-    hasPreviousFile: Boolean = false,
+    // vc238 item 12: no hasPreviousFile — Previous always works
+    // (restart fallback), so there is no disabled state to feed.
     hasNextFile: Boolean = false,
     queueItems: List<String> = emptyList(),
     currentQueueIndex: Int = 0,
@@ -730,11 +730,14 @@ fun ArcVideoControls(
                                 onClick = { onInteraction(); seekBy(-5_000L) }
                             )
                         }
+                        // vc238 item 12: Previous always works
+                        // (restart fallback in the engine seam), so it
+                        // is always enabled at full strength.
                         ArcTransportButton(
                             icon = Icons.Filled.SkipPrevious,
                             description = "Previous file",
                             tint = glyph,
-                            enabled = hasPreviousFile,
+                            enabled = true,
                             testTag = "arc-video-prev",
                             modifier = Modifier.weight(1f),
                             onClick = { onInteraction(); onPreviousFile() }
@@ -1422,12 +1425,18 @@ private fun ArcTransportButton(
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .alpha(if (enabled) 1f else 0.35f)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(28.dp))
+        // vc238 item 12: a disabled transport button (Next at the
+        // last file) dims only its glyph, never the whole segment.
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = if (enabled) tint else tint.copy(alpha = 0.35f),
+            modifier = Modifier.size(28.dp)
+        )
     }
 }
 
