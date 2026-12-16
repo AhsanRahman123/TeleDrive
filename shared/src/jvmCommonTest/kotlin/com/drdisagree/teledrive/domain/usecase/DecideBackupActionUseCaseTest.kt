@@ -128,4 +128,17 @@ class DecideBackupActionUseCaseTest {
         )
         assertEquals(BackupDecision.BACKUP, decision)
     }
+
+    @Test
+    fun `zero byte file is a counted empty skip`() {
+        val decision = useCase(
+            candidate = candidate(size = 0),
+            modifiedAt = 100,
+            existingRecord = null,
+            exclusions = emptyList(),
+            maxFileSizeBytes = 0,
+            contentHashProvider = { error("hash must not run for empty files") }
+        )
+        assertEquals(BackupDecision.SKIP_EMPTY, decision)
+    }
 }

@@ -130,7 +130,7 @@ class SettingsBackupTest {
                 mapOf("text_scale" to SettingsBackup.Value.FloatValue(1.5f))
 
             val exported = repository.export("2.3.5")
-            assertEquals(7, exported.settingCount)
+            assertEquals(6, exported.settingCount) // vc241: channel is a marker, not a setting
             assertFalse(exported.json.contains("keep-me"))
 
             // Change everything, add a setting the backup does not carry.
@@ -145,7 +145,7 @@ class SettingsBackupTest {
             val result = repository.import(exported.json)
             assertTrue(result is SettingsBackupRepository.ImportResult.Done)
             val summary = (result as SettingsBackupRepository.ImportResult.Done).summary
-            assertEquals(7, summary.restoredCount)
+            assertEquals(6, summary.restoredCount)
             assertEquals(1, summary.removedCount)
 
             val prefs = store.data.first()

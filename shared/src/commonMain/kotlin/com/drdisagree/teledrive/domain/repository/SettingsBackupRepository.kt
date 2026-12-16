@@ -24,15 +24,32 @@ interface SettingsBackupRepository {
          * does not carry them (import restores exactly, it does not merge). */
         val removedCount: Int,
         val exportedAtEpochMs: Long,
-        val appVersion: String
+        val appVersion: String,
+        /** vc241: the backup was made for a different storage drive.
+         * Settings were imported; the current drive was kept. */
+        val differentDrive: Boolean = false,
+        /** vc241: [restorePrevious] can undo this import. */
+        val canUndo: Boolean = false
     )
+
+    /** vc241: what the confirm dialog needs before anything is applied. */
+    data class ImportPreview(
+        val contents: SettingsBackup.Contents,
+        val differentDrive: Boolean
+    )
+
+    sealed interface PreviewResult {
+        data class Ready(val preview: ImportPreview) : PreviewResult
+        data class Failed(val failure: ImportFailure) : PreviewResult
+    }
 
     /** Why an import did not happen; nothing was changed. */
     sealed interface ImportFailure {
         data object NotABackup : ImportFailure
         data class UnsupportedVersion(val foundVersion: Int) : ImportFailure
         data class Malformed(val detail: String) : ImportFailure
-        data class Io(val message: String) : ImportFailure
+        /** [nothingChanged] is false only if even the rollback failed. */
+        data class Io(val message: String, val nothingChanged: Boolean = true) : ImportFailure
     }
 
     sealed interface ImportResult {
@@ -56,6 +73,12 @@ interface SettingsBackupRepository {
      * A file that fails validation changes nothing at all.
      */
     suspend fun import(json: String): ImportResult
+
+    /** vc241: validate + wrong-drive check, applying nothing. */
+    suspend fun preview(json: String): PreviewResult
+
+    /** vc241: undo the last successful import in this session. */
+    suspend fun restorePrevious(): Boolean
 }
 
 /**

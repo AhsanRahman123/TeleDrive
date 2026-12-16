@@ -16,6 +16,7 @@ class DecideBackupActionUseCase(
         maxFileSizeBytes: Long,
         contentHashProvider: () -> String?
     ): BackupDecision {
+        if (candidate.sizeBytes <= 0L) return BackupDecision.SKIP_EMPTY
         if (evaluateExclusions(candidate, exclusions)) return BackupDecision.SKIP_EXCLUDED
         if (maxFileSizeBytes in 1..<candidate.sizeBytes) return BackupDecision.SKIP_TOO_LARGE
 

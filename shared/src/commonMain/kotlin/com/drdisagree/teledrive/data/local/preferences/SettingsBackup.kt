@@ -6,8 +6,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
@@ -48,6 +46,32 @@ object SettingsBackup {
     /** A backup file larger than this is not a settings backup. */
     const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
 
+    /**
+     * vc241: account/device identity, never a restorable setting. The
+     * storage channel belongs to the signed-in account: applying another
+     * account's channel (or deleting the current one because an old file
+     * lacks it) points the whole app at a drive it may not even be able
+     * to open. It travels in the file only as a marker so import can warn
+     * "this backup was made for a different drive"; the current channel
+     * and onboarding state always stay exactly as they are.
+     */
+    val IDENTITY_KEYS: Set<String> = setOf(
+        PreferenceKeys.STORAGE_CHAT_ID.name,
+        PreferenceKeys.ONBOARDING_COMPLETE.name
+    )
+
+    /** Keys import must never write or remove: secrets plus identity. */
+    val PRESERVED_KEYS: Set<String> = EXCLUDED_KEYS + IDENTITY_KEYS
+
+    // vc241 wedge caps: a 16 MB file can still hold ~500k tiny entries.
+    // Real backups hold hundreds of settings plus per-file resume
+    // positions; beyond these bounds the file is refused whole (nothing
+    // applied) instead of grinding memory/UI on a hostile or damaged file.
+    const val MAX_ENTRIES = 100_000
+    const val MAX_KEY_LENGTH = 512
+    const val MAX_STRING_LENGTH = 1_000_000
+    const val MAX_STRING_SET_ITEMS = 10_000
+
     private val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
 
     /** One typed preference value, exactly as stored. */
@@ -70,7 +94,10 @@ object SettingsBackup {
         /** Extra platform stores by store name, then key name. */
         val extraStores: Map<String, Map<String, Value>>,
         /** Entries present in the file but not restorable (excluded or unknown type). */
-        val skippedCount: Int
+        val skippedCount: Int,
+        /** vc241: storage channel the backup was made for, if it says.
+         * A marker for the wrong-drive warning only — never applied. */
+        val storageChatId: Long? = null
     ) {
         val totalCount: Int
             get() = preferences.size + extraStores.values.sumOf { it.size }
@@ -111,7 +138,9 @@ object SettingsBackup {
             put("appVersion", appVersion)
             putJsonObject("preferences") {
                 preferences.entries.sortedBy { it.key }.forEach { (key, value) ->
-                    if (key !in EXCLUDED_KEYS) put(key, encodeValue(value))
+                    if (key !in EXCLUDED_KEYS && key != PreferenceKeys.ONBOARDING_COMPLETE.name) {
+                        put(key, encodeValue(value))
+                    }
                 }
             }
             putJsonObject("extraStores") {
@@ -135,16 +164,22 @@ object SettingsBackup {
      * keys are counted in [Contents.skippedCount], never silently applied.
      */
     fun decode(text: String): DecodeResult {
+        // vc241: decode must never throw, whatever the file holds. The
+        // old code used .jsonPrimitive on untrusted nodes — a file like
+        // {"format":{...}} crashed the import tap instead of refusing.
+        if (text.isBlank()) {
+            return DecodeResult.Failed(DecodeError.Malformed("the file is empty"))
+        }
         if (text.length > MAX_BACKUP_BYTES) {
             return DecodeResult.Failed(DecodeError.Malformed("file is too large to be a settings backup"))
         }
-        val root = runCatching { json.parseToJsonElement(text).jsonObject }
+        val root = runCatching { json.parseToJsonElement(text) as? JsonObject }
             .getOrNull()
             ?: return DecodeResult.Failed(DecodeError.NotABackup)
-        if (root["format"]?.jsonPrimitive?.contentOrNull != FORMAT_ID) {
+        if ((root["format"] as? JsonPrimitive)?.contentOrNull != FORMAT_ID) {
             return DecodeResult.Failed(DecodeError.NotABackup)
         }
-        val version = root["formatVersion"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        val version = (root["formatVersion"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
             ?: return DecodeResult.Failed(DecodeError.Malformed("missing format version"))
         if (version > FORMAT_VERSION) {
             return DecodeResult.Failed(DecodeError.UnsupportedVersion(version))
@@ -153,37 +188,71 @@ object SettingsBackup {
             return DecodeResult.Failed(DecodeError.Malformed("invalid format version $version"))
         }
         var skipped = 0
+        var entries = 0
+        var storageChatId: Long? = null
         val preferencesObject = root["preferences"] as? JsonObject
             ?: return DecodeResult.Failed(DecodeError.Malformed("missing preferences"))
         val preferences = LinkedHashMap<String, Value>()
         for ((key, element) in preferencesObject) {
+            if (++entries > MAX_ENTRIES || key.length > MAX_KEY_LENGTH) {
+                return DecodeResult.Failed(
+                    DecodeError.Malformed("the file holds far more entries than a settings backup")
+                )
+            }
             if (key in EXCLUDED_KEYS) {
                 skipped++
                 continue
             }
             val value = decodeValue(element)
-            if (value == null) skipped++ else preferences[key] = value
+            if (value == null) {
+                skipped++
+                continue
+            }
+            when (key) {
+                PreferenceKeys.STORAGE_CHAT_ID.name ->
+                    storageChatId = (value as? Value.LongValue)?.value
+                PreferenceKeys.ONBOARDING_COMPLETE.name -> skipped++
+                else -> preferences[key] = value
+            }
         }
         val extraStores = LinkedHashMap<String, Map<String, Value>>()
-        val extraObject = root["extraStores"] as? JsonObject
-        if (extraObject != null) {
-            for ((store, storeElement) in extraObject) {
-                val entriesObject = storeElement as? JsonObject ?: continue
-                val entries = LinkedHashMap<String, Value>()
-                for ((key, element) in entriesObject) {
-                    val value = decodeValue(element)
-                    if (value == null) skipped++ else entries[key] = value
+        val extraNode = root["extraStores"]
+        if (extraNode != null && extraNode !is JsonObject) {
+            return DecodeResult.Failed(DecodeError.Malformed("damaged extra stores"))
+        }
+        if (extraNode is JsonObject) {
+            for ((store, storeElement) in extraNode) {
+                val entriesObject = storeElement as? JsonObject
+                if (entriesObject == null || store.length > MAX_KEY_LENGTH) {
+                    // Counted, not silently dropped (vc241 honesty).
+                    skipped++
+                    continue
                 }
-                extraStores[store] = entries
+                val storeEntries = LinkedHashMap<String, Value>()
+                for ((key, element) in entriesObject) {
+                    if (++entries > MAX_ENTRIES || key.length > MAX_KEY_LENGTH) {
+                        return DecodeResult.Failed(
+                            DecodeError.Malformed(
+                                "the file holds far more entries than a settings backup"
+                            )
+                        )
+                    }
+                    val value = decodeValue(element)
+                    if (value == null) skipped++ else storeEntries[key] = value
+                }
+                extraStores[store] = storeEntries
             }
         }
         return DecodeResult.Ok(
             Contents(
-                exportedAtEpochMs = root["exportedAtEpochMs"]?.jsonPrimitive?.longOrNull ?: 0L,
-                appVersion = root["appVersion"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                exportedAtEpochMs = (root["exportedAtEpochMs"] as? JsonPrimitive)
+                    ?.longOrNull ?: 0L,
+                appVersion = (root["appVersion"] as? JsonPrimitive)
+                    ?.contentOrNull.orEmpty(),
                 preferences = preferences,
                 extraStores = extraStores,
-                skippedCount = skipped
+                skippedCount = skipped,
+                storageChatId = storageChatId
             )
         )
     }
@@ -225,7 +294,7 @@ object SettingsBackup {
 
     private fun decodeValue(element: kotlinx.serialization.json.JsonElement): Value? {
         val obj = element as? JsonObject ?: return null
-        val type = obj["type"]?.jsonPrimitive?.contentOrNull ?: return null
+        val type = (obj["type"] as? JsonPrimitive)?.contentOrNull ?: return null
         val raw = obj["value"] ?: return null
         return when (type) {
             "boolean" -> (raw as? JsonPrimitive)?.contentOrNull
@@ -239,13 +308,16 @@ object SettingsBackup {
             "double" -> (raw as? JsonPrimitive)?.contentOrNull
                 ?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { Value.DoubleValue(it) }
             "string" -> (raw as? JsonPrimitive)?.takeIf { it.isString }
-                ?.content?.let { Value.StringValue(it) }
-            "stringSet" -> (raw as? JsonArray)?.let { array ->
-                val items = array.map { item ->
-                    (item as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+                ?.content?.takeIf { it.length <= MAX_STRING_LENGTH }
+                ?.let { Value.StringValue(it) }
+            "stringSet" -> (raw as? JsonArray)
+                ?.takeIf { it.size <= MAX_STRING_SET_ITEMS }?.let { array ->
+                    val items = array.map { item ->
+                        (item as? JsonPrimitive)?.takeIf { it.isString }?.content
+                            ?.takeIf { it.length <= MAX_STRING_LENGTH } ?: return null
+                    }
+                    Value.StringSetValue(items.toSet())
                 }
-                Value.StringSetValue(items.toSet())
-            }
             else -> null
         }
     }

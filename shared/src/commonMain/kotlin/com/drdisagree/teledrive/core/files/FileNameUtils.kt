@@ -9,8 +9,9 @@ object FileNameUtils {
         // segment, not a file name — as a folder segment it traverses
         // out of the download root. It becomes the placeholder instead.
         // ".hidden" is a real name and stays.
-        val cleaned = invalidChars.replace(name.trim(), "_").take(255)
-            .trimEnd('.', ' ')
+        val cleaned = truncateToByteLimit(
+            invalidChars.replace(name.trim(), "_")
+        ).trimEnd('.', ' ')
         return cleaned.ifEmpty { "unnamed" }
     }
 
@@ -27,6 +28,49 @@ object FileNameUtils {
             ?.map { sanitize(it) }
             .orEmpty()
 
+    /** Filesystems cap one name at 255 BYTES; 255 Bengali/emoji chars
+     * is 3-4x that and file creation simply fails. Truncate by UTF-8
+     * bytes, keeping the extension, never splitting a code point. */
+    fun truncateToByteLimit(name: String, maxBytes: Int = 255): String {
+        if (utf8Length(name) <= maxBytes) return name
+        val ext = extensionOf(name)
+        val suffix = if (ext.isNotEmpty() && utf8Length(ext) + 1 < maxBytes) ".$ext" else ""
+        val base = if (suffix.isEmpty()) name else baseNameOf(name)
+        val budget = maxBytes - utf8Length(suffix)
+        val out = StringBuilder()
+        var used = 0
+        var i = 0
+        while (i < base.length) {
+            // Pure-Kotlin code point walk (commonMain has no java.lang).
+            val pair = base[i].isHighSurrogate() &&
+                i + 1 < base.length && base[i + 1].isLowSurrogate()
+            val cpBytes = if (pair) 4 else utf8Length(base[i].code)
+            if (used + cpBytes > budget) break
+            out.append(base[i])
+            if (pair) out.append(base[i + 1])
+            used += cpBytes
+            i += if (pair) 2 else 1
+        }
+        return out.toString().trimEnd('.', ' ') + suffix
+    }
+
+    private fun utf8Length(text: String): Int =
+        text.sumOf { ch ->
+            when {
+                ch.code < 0x80 -> 1
+                ch.code < 0x800 -> 2
+                ch.isHighSurrogate() || ch.isLowSurrogate() -> 2 // pair = 4
+                else -> 3
+            }
+        }
+
+    private fun utf8Length(codePoint: Int): Int = when {
+        codePoint < 0x80 -> 1
+        codePoint < 0x800 -> 2
+        codePoint < 0x10000 -> 3
+        else -> 4
+    }
+
     fun extensionOf(name: String): String = name.substringAfterLast('.', "")
 
     fun baseNameOf(name: String): String = name.substringBeforeLast('.', name)
@@ -38,7 +82,11 @@ object FileNameUtils {
         val ext = extensionOf(desired)
         var index = 1
         while (true) {
-            val candidate = if (ext.isEmpty()) "$base ($index)" else "$base ($index).$ext"
+            // Truncate the base, never the counter: cutting the counter
+            // would yield the same candidate forever.
+            val suffix = if (ext.isEmpty()) " ($index)" else " ($index).$ext"
+            val fittedBase = truncateToByteLimit(base, 255 - utf8Length(suffix))
+            val candidate = fittedBase + suffix
             if (!exists(candidate)) return candidate
             index++
         }
