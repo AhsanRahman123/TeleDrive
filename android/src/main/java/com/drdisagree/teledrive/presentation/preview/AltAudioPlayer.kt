@@ -2,6 +2,17 @@ package com.drdisagree.teledrive.presentation.preview
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -13,14 +24,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -330,6 +344,9 @@ internal fun AltAudioPlayer(
     // ---- polled player state (PlayerControls' pattern: listener + 250 ms poll)
     var playing by remember(player) { mutableStateOf(player?.isPlaying == true) }
     var ended by remember(player) { mutableStateOf(false) }
+    // vc240 item 3: a playback error in the alternate styles was
+    // silent — no listener, no surface, just a dead-looking player.
+    var playbackError by remember(player) { mutableStateOf<String?>(null) }
     var buffering by remember(player) { mutableStateOf(false) }
     var positionMs by remember(player) { mutableLongStateOf(0L) }
     var durationMs by remember(player) { mutableLongStateOf(0L) }
@@ -357,8 +374,17 @@ internal fun AltAudioPlayer(
     DisposableEffect(player) {
         if (player == null) return@DisposableEffect onDispose { }
         val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                playbackError = error.message?.takeIf { it.isNotBlank() }
+                    ?: "Playback failed (${error.errorCode})"
+                playing = false
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) resumeReady = true
+                if (playbackState == Player.STATE_READY) {
+                    resumeReady = true
+                    playbackError = null
+                }
                 buffering = playbackState == Player.STATE_BUFFERING
                 ended = playbackState == Player.STATE_ENDED
                 if (playbackState == Player.STATE_ENDED) {
@@ -668,12 +694,44 @@ internal fun AltAudioPlayer(
         }
     )
 
-    when (style) {
-        PlayerStyle.M3_EXPRESSIVE -> AltPlayerExpressive(state, actions, modifier)
-        PlayerStyle.IMMERSIVE -> AltPlayerImmersive(state, actions, modifier)
-        // vc235 Arc layout; literal until PlayerStyle.ARC lands (other slice).
-        "ARC" -> ArcAudioPlayerLayout(state, actions, modifier)
-        else -> AltPlayerClassic(state, actions, modifier)
+    Box(modifier = modifier) {
+        when (style) {
+            PlayerStyle.M3_EXPRESSIVE -> AltPlayerExpressive(state, actions, Modifier.fillMaxSize())
+            PlayerStyle.IMMERSIVE -> AltPlayerImmersive(state, actions, Modifier.fillMaxSize())
+            // vc235 Arc layout; literal until PlayerStyle.ARC lands (other slice).
+            "ARC" -> ArcAudioPlayerLayout(state, actions, Modifier.fillMaxSize())
+            else -> AltPlayerClassic(state, actions, Modifier.fillMaxSize())
+        }
+        playbackError?.let { message ->
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 24.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+                ) {
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = {
+                        playbackError = null
+                        player?.let {
+                            it.prepare()
+                            it.play()
+                        }
+                    }) { Text("Retry") }
+                    TextButton(onClick = { playbackError = null }) { Text("Dismiss") }
+                }
+            }
+        }
     }
 }
 

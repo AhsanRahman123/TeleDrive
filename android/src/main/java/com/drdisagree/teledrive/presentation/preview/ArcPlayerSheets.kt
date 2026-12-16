@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -665,7 +666,14 @@ internal fun ArcQueueSheet(
                 }
             }
         }
-        LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
+        // vc240 item 14: open at the current track, not the top.
+        LazyColumn(
+            state = rememberLazyListState(
+                initialFirstVisibleItemIndex =
+                    queueSheetInitialIndex(currentIndex, items.size)
+            ),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)
+        ) {
             itemsIndexed(items) { index, name ->
                 val current = index == currentIndex
                 Row(

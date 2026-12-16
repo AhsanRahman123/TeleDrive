@@ -1463,7 +1463,13 @@ fun PlayerControls(
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
                 )
-                LazyColumn {
+                // vc240 item 14: open at the current track.
+                LazyColumn(
+                    state = rememberLazyListState(
+                        initialFirstVisibleItemIndex =
+                            queueSheetInitialIndex(currentQueueIndex, queueItems.size)
+                    )
+                ) {
                     itemsIndexed(queueItems) { index, name ->
                         TextButton(
                             onClick = {
