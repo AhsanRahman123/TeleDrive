@@ -61,7 +61,8 @@ import com.drdisagree.teledrive.presentation.common.scaledBy
 import com.drdisagree.teledrive.presentation.components.EmptyState
 import com.drdisagree.teledrive.presentation.components.SwipeDismissSnackbarHost
 import com.drdisagree.teledrive.presentation.components.ErrorState
-import com.drdisagree.teledrive.presentation.components.LoadingState
+import com.drdisagree.teledrive.presentation.components.FileLoading
+import com.drdisagree.teledrive.presentation.components.FileLoadingState
 import com.drdisagree.teledrive.presentation.transfers.MediaViewerPresence
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_back
@@ -136,7 +137,7 @@ fun LocalPreviewScreen(
     }
     val content by remember(localPath, displayName) {
         resolver.resolveLocalPath(localPath, displayName)
-    }.collectAsStateWithLifecycle(initialValue = PreviewContent.Loading)
+    }.collectAsStateWithLifecycle(initialValue = PreviewContent.Loading(name = displayName))
     // vc186 A3: same tap-to-toggle wiring as the other viewer routes. This
     // screen previously called MediaPlayer / ZoomableImage with their
     // default controlsVisible = true and a no-op change callback, so a tap
@@ -209,8 +210,22 @@ fun LocalPreviewScreen(
             }
         ) {
             when (val current = content) {
-                is PreviewContent.Loading,
-                is PreviewContent.DownloadProgress -> LoadingState()
+                is PreviewContent.Loading -> FileLoading(
+                    state = FileLoadingState(
+                        stage = current.stage,
+                        name = current.name ?: displayName
+                    )
+                )
+                is PreviewContent.DownloadProgress -> FileLoading(
+                    state = FileLoadingState(
+                        stage = current.stage.toLoadingStage(),
+                        name = displayName,
+                        transferredBytes = current.transferred,
+                        totalBytes = current.total,
+                        speedBytesPerSec = current.speedBytesPerSec,
+                        elapsedMs = current.elapsedMs
+                    )
+                )
 
                 is PreviewContent.Image -> ZoomableImage(
                     model = current.model,
@@ -369,10 +384,11 @@ fun LocalPreviewScreen(
                 // textPreviewScale (read from localPrefs, written through
                 // settingsRepository like this screen's other preferences).
                 is PreviewContent.Html -> Box(modifier = Modifier.fillMaxSize()) {
-                    HtmlPreview(
+                    HtmlHostWithLoading(
                         html = current.text,
                         truncated = current.truncated,
-                        textScale = localPrefs.textPreviewScale
+                        textScale = localPrefs.textPreviewScale,
+                        name = displayName
                     )
                     TextZoomButtons(
                         scale = localPrefs.textPreviewScale,

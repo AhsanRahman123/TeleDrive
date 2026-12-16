@@ -77,6 +77,9 @@ import com.drdisagree.teledrive.presentation.components.FolderRow
 import com.drdisagree.teledrive.presentation.components.keyboardCollection
 import com.drdisagree.teledrive.presentation.components.keyboardCollectionItem
 import com.drdisagree.teledrive.presentation.components.LoadingState
+import com.drdisagree.teledrive.presentation.components.FileLoading
+import com.drdisagree.teledrive.presentation.components.FileLoadingState
+import com.drdisagree.teledrive.presentation.components.LoadingStage
 import com.drdisagree.teledrive.presentation.components.MenuAction
 import com.drdisagree.teledrive.presentation.components.SortMenu
 import com.drdisagree.teledrive.presentation.components.label
@@ -400,7 +403,12 @@ fun SearchScreen(
                     )
             ) {
                 when {
-                state.searching -> LoadingState()
+                state.searching -> FileLoading(
+                    state = FileLoadingState(
+                        stage = LoadingStage.SEARCHING,
+                        name = state.query.takeIf { it.isNotBlank() }
+                    )
+                )
                 !state.searched -> EmptyState(
                     icon = Icons.Outlined.Search,
                     title = stringResource(Res.string.app_search_drive),

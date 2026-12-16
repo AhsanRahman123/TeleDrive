@@ -76,6 +76,10 @@ import com.drdisagree.teledrive.presentation.components.collectionCommandShortcu
 import com.drdisagree.teledrive.presentation.components.rememberCollectionCommandFocusRequester
 import com.drdisagree.teledrive.presentation.components.ConfirmDialog
 import com.drdisagree.teledrive.presentation.components.EmptyState
+import com.drdisagree.teledrive.presentation.components.FileLoading
+import com.drdisagree.teledrive.presentation.components.FileLoadingState
+import com.drdisagree.teledrive.presentation.components.LoadingStage
+import com.drdisagree.teledrive.presentation.components.trashShowsLoading
 import com.drdisagree.teledrive.presentation.components.FileThumbnail
 import com.drdisagree.teledrive.presentation.components.SelectionCheckbox
 import com.drdisagree.teledrive.presentation.components.onDesktopContextClick
@@ -313,6 +317,15 @@ fun TrashScreen(
             }
         }
     ) { padding ->
+        // vc240: first load is a loading screen with plain words,
+        // never a blank grid (and never a false "Trash is empty").
+        if (trashShowsLoading(state.loading, state.items.size)) {
+            FileLoading(
+                state = FileLoadingState(stage = LoadingStage.OPENING),
+                modifier = Modifier.padding(padding)
+            )
+            return@Scaffold
+        }
         if (state.items.isEmpty() && !state.loading) {
             EmptyState(
                 icon = Icons.Outlined.Delete,

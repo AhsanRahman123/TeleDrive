@@ -11,7 +11,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,16 +24,22 @@ import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_retry
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/**
+ * vc240: the legacy bare spinner now delegates to the shared
+ * [FileLoading], so every existing caller tells its stage in plain
+ * words instead of spinning unexplained. Callers that know the file
+ * name / stage / progress should call [FileLoading] directly.
+ */
 @Composable
-fun LoadingState(modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        LoadingIndicator(modifier = Modifier.size(56.dp))
-    }
+fun LoadingState(
+    modifier: Modifier = Modifier,
+    stage: LoadingStage = LoadingStage.OPENING,
+    name: String? = null
+) {
+    FileLoading(
+        state = FileLoadingState(stage = stage, name = name),
+        modifier = modifier
+    )
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

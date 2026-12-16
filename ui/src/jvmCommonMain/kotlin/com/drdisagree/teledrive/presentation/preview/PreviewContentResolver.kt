@@ -97,7 +97,7 @@ class PreviewContentResolver(
         // 64-slot buffer filled by forwarded progress the terminal
         // emission was dropped, sticking the viewer on progress with
         // no Retry. Progress alone may trySend/drop.
-        send(PreviewContent.Loading)
+        send(PreviewContent.Loading(name = file.name))
         val localPath = file.localPath?.takeIf { File(it).exists() }
         if (localPath != null) {
             val content = fromLocal(file, localPath)
@@ -268,7 +268,7 @@ class PreviewContentResolver(
     }
         .catch { failure ->
             SafeLog.w(TAG, "Preview failed", failure)
-            emit(PreviewContent.Failed(Res.string.preview_fetch_failed))
+            emit(PreviewContent.Failed(Res.string.preview_fetch_failed, retryable = true))
         }
         .flowOn(dispatchers.io)
 
@@ -345,7 +345,7 @@ class PreviewContentResolver(
      * or hanging in a renderer.
      */
     fun resolveLocalPath(path: String, displayName: String): Flow<PreviewContent> = flow {
-        emit(PreviewContent.Loading)
+        emit(PreviewContent.Loading(name = displayName))
         if (!File(path).exists()) {
             emit(PreviewContent.Failed(Res.string.preview_no_copy_available))
             return@flow
@@ -362,7 +362,7 @@ class PreviewContentResolver(
     }
         .catch { failure ->
             SafeLog.w(TAG, "Local preview failed", failure)
-            emit(PreviewContent.Failed(Res.string.preview_fetch_failed))
+            emit(PreviewContent.Failed(Res.string.preview_fetch_failed, retryable = true))
         }
         .flowOn(dispatchers.io)
 
@@ -452,7 +452,7 @@ class PreviewContentResolver(
             com.drdisagree.teledrive.core.files.formatPreviewText(raw, mimeType),
             truncated
         )
-    }.getOrElse { PreviewContent.Failed(Res.string.preview_read_failed) }
+    }.getOrElse { PreviewContent.Failed(Res.string.preview_read_failed, retryable = true) }
 
     /**
      * EPUB (Tier 1) and OOXML files extract to plain text on this IO flow. A DRM'd
@@ -499,7 +499,7 @@ class PreviewContentResolver(
     private fun readHtml(path: String): PreviewContent = runCatching {
         val (raw, truncated) = readTextBytes(path, HTML_LIMIT)
         PreviewContent.Html(raw, truncated)
-    }.getOrElse { PreviewContent.Failed(Res.string.preview_read_failed) }
+    }.getOrElse { PreviewContent.Failed(Res.string.preview_read_failed, retryable = true) }
 
     private suspend fun readLocalZip(path: String, format: String = "ZIP"): PreviewContent {
         // zip4j first, exactly as before: every archive it can list today keeps the

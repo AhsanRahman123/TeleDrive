@@ -13,6 +13,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -28,7 +31,12 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
 import com.drdisagree.teledrive.domain.model.PlayerBackingStrength
 import com.drdisagree.teledrive.domain.model.PlayerTheme
+import com.drdisagree.teledrive.presentation.components.BufferingPill
+import com.drdisagree.teledrive.presentation.components.playerShowsBuffering
 import com.drdisagree.teledrive.presentation.preview.LyricsState
+import com.drdisagree.teledrive.resources.Res
+import com.drdisagree.teledrive.resources.player_playback_failed
+import org.jetbrains.compose.resources.stringResource
 import java.io.File
 import kotlinx.coroutines.delay
 import org.koin.compose.koinInject
@@ -98,7 +106,9 @@ internal data class AltPlayerState(
     val audioSessionId: Int = 0,
     /** vc235 Arc: the timer sheet's "End of the song" is armed — playback
      * pauses at the end of this track instead of advancing. */
-    val endOfSongTimer: Boolean = false
+    val endOfSongTimer: Boolean = false,
+    /** vc240: plain playback error words, or null. Replaces buffering. */
+    val error: String? = null
 )
 
 internal data class AltPlayerActions(
@@ -141,7 +151,9 @@ internal data class AltPlayerActions(
     val onRename: (() -> Unit)? = null,
     val onDelete: (() -> Unit)? = null,
     /** vc235 Arc: arm/disarm the "End of the song" timer. */
-    val onSetEndOfSongTimer: (Boolean) -> Unit = {}
+    val onSetEndOfSongTimer: (Boolean) -> Unit = {},
+    /** vc240: retry after a playback error (re-prepare + play). */
+    val onRetryPlayback: () -> Unit = {}
 )
 
 @OptIn(UnstableApi::class)
@@ -272,6 +284,18 @@ internal fun AltAudioPlayer(
                                     },
                                     onPreviousFile = {}
                                 )
+                            },
+                            isBuffering = {
+                                activePlayer.playbackState == Player.STATE_BUFFERING ||
+                                    (activePlayer.playWhenReady &&
+                                        activePlayer.playbackState != Player.STATE_READY &&
+                                        activePlayer.playbackState != Player.STATE_ENDED &&
+                                        activePlayer.playerError == null)
+                            },
+                            playbackError = { activePlayer.playerError?.errorCodeName },
+                            retry = {
+                                activePlayer.prepare()
+                                activePlayer.playWhenReady = true
                             }
                         )
                     )
@@ -319,7 +343,21 @@ internal fun AltAudioPlayer(
     // ---- polled player state (PlayerControls' pattern: listener + 250 ms poll)
     var playing by remember(player) { mutableStateOf(player?.isPlaying == true) }
     var ended by remember(player) { mutableStateOf(false) }
-    var buffering by remember(player) { mutableStateOf(false) }
+    // vc240: initial buffering counts — before first READY (or before
+    // the player exists) the track IS loading, even if no
+    // STATE_BUFFERING transition is ever delivered to the listener
+    // below (it is attached after prepare()).
+    var buffering by remember(player) {
+        mutableStateOf(
+            playerShowsBuffering(
+                playbackBuffering = player?.playbackState == Player.STATE_BUFFERING,
+                ready = player?.playbackState == Player.STATE_READY ||
+                    player?.playbackState == Player.STATE_ENDED,
+                error = null
+            )
+        )
+    }
+    var playbackError by remember(player) { mutableStateOf<String?>(null) }
     var positionMs by remember(player) { mutableLongStateOf(0L) }
     var durationMs by remember(player) { mutableLongStateOf(0L) }
     var bufferedMs by remember(player) { mutableLongStateOf(0L) }
@@ -346,9 +384,24 @@ internal fun AltAudioPlayer(
     DisposableEffect(player) {
         if (player == null) return@DisposableEffect onDispose { }
         val listener = object : Player.Listener {
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                // vc240: an error surface with Retry, never a silent
+                // stuck player. Plain words; the code stays in logs.
+                playbackError = error.errorCodeName
+                buffering = false
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) resumeReady = true
-                buffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    resumeReady = true
+                    playbackError = null
+                }
+                buffering = playerShowsBuffering(
+                    playbackBuffering = playbackState == Player.STATE_BUFFERING,
+                    ready = playbackState == Player.STATE_READY ||
+                        playbackState == Player.STATE_ENDED,
+                    error = playbackError
+                )
                 ended = playbackState == Player.STATE_ENDED
                 if (playbackState == Player.STATE_ENDED) {
                     PlaybackResumeStore.clear(context, fileId)
@@ -501,7 +554,8 @@ internal fun AltAudioPlayer(
         seekStepSeconds = session.seekStepSeconds,
         isFavourite = isFavourite,
         audioSessionId = player?.audioSessionId ?: 0,
-        endOfSongTimer = endOfSongTimer
+        endOfSongTimer = endOfSongTimer,
+        error = playbackError?.let { stringResource(Res.string.player_playback_failed) }
     )
     val actions = AltPlayerActions(
         onPlayPause = {
@@ -643,6 +697,14 @@ internal fun AltAudioPlayer(
         onShowInfo = onShowInfo,
         onRename = onRename,
         onDelete = onDelete,
+        onRetryPlayback = {
+            playbackError = null
+            buffering = true
+            player?.let {
+                it.prepare()
+                it.playWhenReady = true
+            }
+        },
         onSetEndOfSongTimer = { armed ->
             endOfSongTimerState.value = armed
             if (armed) {
@@ -657,12 +719,26 @@ internal fun AltAudioPlayer(
         }
     )
 
-    when (style) {
-        PlayerStyle.M3_EXPRESSIVE -> AltPlayerExpressive(state, actions, modifier)
-        PlayerStyle.IMMERSIVE -> AltPlayerImmersive(state, actions, modifier)
-        // vc235 Arc layout; literal until PlayerStyle.ARC lands (other slice).
-        "ARC" -> ArcAudioPlayerLayout(state, actions, modifier)
-        else -> AltPlayerClassic(state, actions, modifier)
+    Box(modifier = modifier.fillMaxSize()) {
+        when (style) {
+            PlayerStyle.M3_EXPRESSIVE -> AltPlayerExpressive(state, actions, Modifier.fillMaxSize())
+            PlayerStyle.IMMERSIVE -> AltPlayerImmersive(state, actions, Modifier.fillMaxSize())
+            // vc235 Arc layout; literal until PlayerStyle.ARC lands (other slice).
+            "ARC" -> ArcAudioPlayerLayout(state, actions, Modifier.fillMaxSize())
+            else -> AltPlayerClassic(state, actions, Modifier.fillMaxSize())
+        }
+        // vc240: Expressive/Immersive had no buffering sign at all;
+        // Classic/Arc already show it in their transport. The error
+        // surface shows in every style. The pill consumes no taps.
+        val showBufferingPill = state.error == null && state.buffering &&
+            (style == PlayerStyle.M3_EXPRESSIVE || style == PlayerStyle.IMMERSIVE)
+        if (showBufferingPill || state.error != null) {
+            BufferingPill(
+                error = state.error,
+                onRetry = if (state.error != null) actions.onRetryPlayback else null,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
     }
 }
 

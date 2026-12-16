@@ -53,6 +53,8 @@ data class GalleryUiState(
     val albumSortField: AlbumSortField = AlbumSortField.DATE_MODIFIED,
     val albumSortDirection: SortDirection = SortDirection.DESCENDING,
     val filters: GalleryFilters = GalleryFilters(),
+    /** vc240: typed query not yet through the debounce (or refreshing). */
+    val searching: Boolean = false,
     val selection: Set<String> = emptySet(),
     val albumSelection: Set<String> = emptySet()
 ) {

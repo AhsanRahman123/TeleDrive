@@ -75,7 +75,6 @@ import androidx.compose.material3.Icon
 import com.drdisagree.teledrive.presentation.components.TooltipAnchor
 import com.drdisagree.teledrive.presentation.components.TooltipIconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -110,6 +109,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.animation.core.SnapSpec
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import coil3.compose.rememberAsyncImagePainter
 import coil3.compose.AsyncImagePainter
 import com.drdisagree.teledrive.core.crypto.CryptoKeys
@@ -139,12 +140,18 @@ import com.drdisagree.teledrive.presentation.components.EmptyState
 import com.drdisagree.teledrive.presentation.components.ErrorState
 import com.drdisagree.teledrive.presentation.components.FileInfoSheet
 import com.drdisagree.teledrive.presentation.files.FolderPickerHost
+import com.drdisagree.teledrive.presentation.components.FileLoading
+import com.drdisagree.teledrive.presentation.components.FileLoadingOverlay
+import com.drdisagree.teledrive.presentation.components.FileLoadingState
+import com.drdisagree.teledrive.presentation.components.InlineLoading
+import com.drdisagree.teledrive.presentation.components.LoadingStage
 import com.drdisagree.teledrive.presentation.components.LoadingState
+import com.drdisagree.teledrive.presentation.components.imageDecodeShowsLoading
 import com.drdisagree.teledrive.presentation.components.RenameDialog
 import com.drdisagree.teledrive.presentation.platform.LocalFileRevealer
 import com.drdisagree.teledrive.presentation.platform.LocalUrlOpener
 import com.drdisagree.teledrive.presentation.preview.PreviewContent
-import com.drdisagree.teledrive.presentation.preview.PreviewFetchStage
+import com.drdisagree.teledrive.presentation.preview.toLoadingStage
 import com.drdisagree.teledrive.presentation.preview.PreviewViewModel
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_actions
@@ -172,13 +179,6 @@ import com.drdisagree.teledrive.resources.preview_image_undecodable
 import com.drdisagree.teledrive.resources.preview_move_to_trash
 import com.drdisagree.teledrive.resources.preview_next
 import com.drdisagree.teledrive.resources.preview_no_preview
-import com.drdisagree.teledrive.resources.preview_preparing
-import com.drdisagree.teledrive.resources.preview_stage_queued
-import com.drdisagree.teledrive.resources.preview_stage_fetching
-import com.drdisagree.teledrive.resources.preview_stage_retrying
-import com.drdisagree.teledrive.resources.preview_stage_copying
-import com.drdisagree.teledrive.resources.preview_stage_decrypting
-import com.drdisagree.teledrive.resources.preview_stage_reading
 import com.drdisagree.teledrive.resources.preview_previous
 import com.drdisagree.teledrive.resources.preview_progress_bytes
 import com.drdisagree.teledrive.resources.preview_remove_favorites
@@ -1135,66 +1135,24 @@ private fun PreviewPane(
             .padding(top = if (edgeToEdge) 0.dp else TOP_BAR_INSET)
     ) {
         when (val current = displayedContent) {
-            is PreviewContent.Loading -> LoadingState()
+            // vc240: named switch acknowledgement, same component as Android.
+            is PreviewContent.Loading -> FileLoading(
+                state = FileLoadingState(
+                    stage = current.stage,
+                    name = current.name ?: file.name
+                )
+            )
 
-            is PreviewContent.DownloadProgress -> Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 48.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = stringResource(Res.string.preview_preparing, file.name),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(bottom = 20.dp)
+            is PreviewContent.DownloadProgress -> FileLoading(
+                state = FileLoadingState(
+                    stage = current.stage.toLoadingStage(),
+                    name = file.name,
+                    transferredBytes = current.transferred,
+                    totalBytes = current.total,
+                    speedBytesPerSec = current.speedBytesPerSec,
+                    elapsedMs = current.elapsedMs
                 )
-                // vc238 item 13: stage-bearing progress, same corridor.
-                Text(
-                    text = stringResource(
-                        when (current.stage) {
-                            PreviewFetchStage.QUEUED -> Res.string.preview_stage_queued
-                            PreviewFetchStage.FETCHING -> Res.string.preview_stage_fetching
-                            PreviewFetchStage.RETRYING -> Res.string.preview_stage_retrying
-                            PreviewFetchStage.COPYING -> Res.string.preview_stage_copying
-                            PreviewFetchStage.DECRYPTING -> Res.string.preview_stage_decrypting
-                            PreviewFetchStage.READING -> Res.string.preview_stage_reading
-                        }
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(bottom = 12.dp)
-                )
-                if (current.total > 0 &&
-                    (current.stage == PreviewFetchStage.FETCHING ||
-                        current.stage == PreviewFetchStage.RETRYING)
-                ) {
-                    LinearWavyProgressIndicator(
-                        progress = {
-                            (current.transferred.toFloat() / current.total).coerceIn(0f, 1f)
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else {
-                    LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
-                Text(
-                    text = stringResource(
-                        Res.string.preview_progress_bytes,
-                        Formatters.bytes(current.transferred),
-                        Formatters.bytes(current.total)
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 12.dp)
-                )
-            }
+            )
 
             is PreviewContent.Image -> {
                 var undecodable by remember(current.model) { mutableStateOf(false) }
@@ -1475,6 +1433,19 @@ private fun PreviewPane(
                                 },
                             contentScale = ContentScale.Fit
                         )
+                        // vc240: decode tells loading, never a blank stage.
+                        if (imageDecodeShowsLoading(
+                                decoded = imagePainter.state is AsyncImagePainter.State.Success,
+                                failed = undecodable
+                            )
+                        ) {
+                            FileLoadingOverlay(
+                                state = FileLoadingState(
+                                    stage = LoadingStage.DECODING,
+                                    name = file.name
+                                )
+                            )
+                        }
                         VerticalZoomSlider(
                             zoomFraction = zoomableState.zoomFraction ?: 0f,
                             onZoomFractionChange = { fraction ->
@@ -1717,6 +1688,24 @@ private fun PreviewPane(
                 onControlsVisibilityChange = onPlayerControlsVisibilityChange,
                 onDelete = onDelete,
                 lyricsState = if (mediaIsAudio) lyricsState else null
+            )
+        }
+
+        // vc240: previous media stays mounted across a switch (no black
+        // flash), but the incoming file is acknowledged by name while it
+        // resolves — the old track never silently stands in for it.
+        if (retainPreviousMedia) {
+            InlineLoading(
+                stage = LoadingStage.OPENING,
+                name = file.name,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = TOP_BAR_INSET + 8.dp)
+                    .background(
+                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                        RoundedCornerShape(50)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
             )
         }
     }

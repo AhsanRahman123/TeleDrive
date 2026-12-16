@@ -111,6 +111,9 @@ import com.drdisagree.teledrive.domain.model.PlayerTheme
 import androidx.compose.ui.graphics.Brush
 import android.graphics.Bitmap
 import com.drdisagree.teledrive.core.media.ThumbnailModel
+import com.drdisagree.teledrive.presentation.components.BufferingPill
+import com.drdisagree.teledrive.presentation.components.playerShowsBuffering
+import com.drdisagree.teledrive.presentation.components.stockBufferingVisible
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_download
 import com.drdisagree.teledrive.resources.player_codec_unsupported
@@ -442,6 +445,18 @@ fun MediaPlayer(
                                     },
                                     onPreviousFile = {}
                                 )
+                            },
+                            isBuffering = {
+                                activePlayer.playbackState == Player.STATE_BUFFERING ||
+                                    (activePlayer.playWhenReady &&
+                                        activePlayer.playbackState != Player.STATE_READY &&
+                                        activePlayer.playbackState != Player.STATE_ENDED &&
+                                        activePlayer.playerError == null)
+                            },
+                            playbackError = { activePlayer.playerError?.errorCodeName },
+                            retry = {
+                                activePlayer.prepare()
+                                activePlayer.playWhenReady = true
                             }
                         )
                     )
@@ -629,6 +644,18 @@ fun MediaPlayer(
     val firstFrameWatchdog = remember(content) { FirstFrameWatchdog() }
     var currentVideoDecoder by remember(content) { mutableStateOf<String?>(null) }
     var playbackFailed by remember(player) { mutableStateOf(false) }
+    // vc240: buffering incl. initial (player not built / not READY),
+    // tracked here so the sign can live OUTSIDE the chrome gate.
+    var buffering by remember(player) {
+        mutableStateOf(
+            playerShowsBuffering(
+                playbackBuffering = player?.playbackState == Player.STATE_BUFFERING,
+                ready = player?.playbackState == Player.STATE_READY ||
+                    player?.playbackState == Player.STATE_ENDED,
+                error = null
+            )
+        )
+    }
     var playbackErrorDetails by remember(player) { mutableStateOf<String?>(null) }
     var seekFeedback by remember(player) { mutableStateOf<String?>(null) }
     var speedBoostActive by remember(player) { mutableStateOf(false) }
@@ -646,6 +673,12 @@ fun MediaPlayer(
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) resumeReady = true
+                buffering = playerShowsBuffering(
+                    playbackBuffering = playbackState == Player.STATE_BUFFERING,
+                    ready = playbackState == Player.STATE_READY ||
+                        playbackState == Player.STATE_ENDED,
+                    error = if (playbackFailed || decoderFailed) "failed" else null
+                )
                 if (playbackState == Player.STATE_ENDED) {
                     PlaybackResumeStore.clear(context, fileId)
                     if (session.endOfVideoTimer) {
@@ -1731,6 +1764,15 @@ fun MediaPlayer(
                 lyricsRomanizationLanguages = lyricsRomanizationLanguages,
                 onAudioControlsBandChanged = { audioControlsBand = it }
             )
+        }
+        // vc240: buffering told even with chrome hidden. With chrome
+        // up, the transport's waiting spinner already says it; this
+        // pill covers the chrome-hidden case (and PiP stays clean).
+        // It consumes no taps, so tap-to-show-chrome still works.
+        if (stockBufferingVisible(buffering, controlsVisible) &&
+            !controlsVisible && !inPipMode && !playbackFailed && !decoderFailed
+        ) {
+            BufferingPill(modifier = Modifier.align(Alignment.Center))
         }
         if (locked) {
             AnimatedVisibility(

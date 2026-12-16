@@ -80,7 +80,10 @@ class SearchViewModel(
             val saved = BrowsingState.get(
                 settingsRepository.preferences.first().browsingState, "search.query"
             )
-            if (!saved.isNullOrEmpty() && query.value.isEmpty()) query.value = saved
+            if (!saved.isNullOrEmpty() && query.value.isEmpty()) {
+                query.value = saved
+                markSearchPending()
+            }
             query.debounce(600.milliseconds).distinctUntilChanged().collect { text ->
                 settingsRepository.update { prefs ->
                     prefs.copy(
@@ -93,6 +96,21 @@ class SearchViewModel(
         }
     }
     private val searching = MutableStateFlow(false)
+
+    /**
+     * vc240: searching tells from the keystroke/filter tap, through
+     * the 250 ms debounce — before, the flag only rose after the
+     * debounce elapsed, so typing sat on stale results (or a false
+     * empty) saying nothing. Blank query + no filters is not a
+     * search and clears the flag at once.
+     */
+    private fun markSearchPending() {
+        val f = filters.value
+        val active = query.value.isNotBlank() || f.category != null ||
+            f.backedUpOnly || f.notBackedUpOnly || f.minSizeMb != null ||
+            f.fileType != null
+        searching.update { active }
+    }
 
     private val results = combine(
         query.debounce(250.milliseconds).distinctUntilChanged(),
@@ -332,22 +350,40 @@ class SearchViewModel(
         }
     }
 
-    fun setQuery(value: String) = query.update { value }
+    fun setQuery(value: String) {
+        query.update { value }
+        markSearchPending()
+    }
 
-    fun setCategory(category: FileCategory?) = filters.update { it.copy(category = category) }
+    fun setCategory(category: FileCategory?) {
+        filters.update { it.copy(category = category) }
+        markSearchPending()
+    }
 
     /** vc205 (report 84 note 2): choose a discovered type, or null for all types. */
-    fun setFileType(type: String?) = filters.update { it.copy(fileType = type) }
-
-    fun setBackedUpOnly(value: Boolean) = filters.update {
-        it.copy(backedUpOnly = value, notBackedUpOnly = if (value) false else it.notBackedUpOnly)
+    fun setFileType(type: String?) {
+        filters.update { it.copy(fileType = type) }
+        markSearchPending()
     }
 
-    fun setNotBackedUpOnly(value: Boolean) = filters.update {
-        it.copy(notBackedUpOnly = value, backedUpOnly = if (value) false else it.backedUpOnly)
+    fun setBackedUpOnly(value: Boolean) {
+        filters.update {
+            it.copy(backedUpOnly = value, notBackedUpOnly = if (value) false else it.notBackedUpOnly)
+        }
+        markSearchPending()
     }
 
-    fun setSort(field: FileSortField, direction: SortDirection) = filters.update {
-        it.copy(sortField = field, sortDirection = direction)
+    fun setNotBackedUpOnly(value: Boolean) {
+        filters.update {
+            it.copy(notBackedUpOnly = value, backedUpOnly = if (value) false else it.backedUpOnly)
+        }
+        markSearchPending()
+    }
+
+    fun setSort(field: FileSortField, direction: SortDirection) {
+        filters.update {
+            it.copy(sortField = field, sortDirection = direction)
+        }
+        markSearchPending()
     }
 }

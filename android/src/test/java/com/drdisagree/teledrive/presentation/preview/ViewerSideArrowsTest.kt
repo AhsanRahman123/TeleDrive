@@ -145,7 +145,7 @@ class ViewerSideArrowsTest {
         )
         assertEquals(
             SideArrowsPageKind.FILE_VIEWER,
-            sideArrowsPageKind(PreviewContent.Loading)
+            sideArrowsPageKind(PreviewContent.Loading())
         )
         assertEquals(
             SideArrowsPageKind.FILE_VIEWER,
@@ -177,12 +177,12 @@ class ViewerSideArrowsTest {
             // player — its stock header stays.
             assertFalse(altPlayerOwnsChrome(videoLocal, style))
             assertFalse(altPlayerOwnsChrome(videoStreamed, style))
-            assertFalse(altPlayerOwnsChrome(PreviewContent.Loading, style))
+            assertFalse(altPlayerOwnsChrome(PreviewContent.Loading(), style))
             assertFalse(altPlayerOwnsChrome(PreviewContent.Image(model = "cover.jpg"), style))
             assertFalse(altPlayerOwnsChrome(PreviewContent.Pdf(path = "/tmp/a.pdf"), style))
         }
         // The stock style never hands its chrome over, on any page.
-        for (content in listOf(audioLocal, audioStreamed, videoLocal, PreviewContent.Loading)) {
+        for (content in listOf(audioLocal, audioStreamed, videoLocal, PreviewContent.Loading())) {
             assertFalse(altPlayerOwnsChrome(content, PlayerStyle.STOCK))
         }
         assertFalse(altPlayerOwnsChrome(null, PlayerStyle.CLASSIC))
@@ -202,7 +202,7 @@ class ViewerSideArrowsTest {
         // Audio pages are never Arc video, whatever the video theme.
         assertFalse(arcVideoOwnsChrome(audioLocal, PlayerStyle.VIDEO_ARC))
         assertFalse(arcVideoOwnsChrome(audioStreamed, PlayerStyle.VIDEO_ARC))
-        assertFalse(arcVideoOwnsChrome(PreviewContent.Loading, PlayerStyle.VIDEO_ARC))
+        assertFalse(arcVideoOwnsChrome(PreviewContent.Loading(), PlayerStyle.VIDEO_ARC))
         assertFalse(arcVideoOwnsChrome(PreviewContent.Image(model = "cover.jpg"), PlayerStyle.VIDEO_ARC))
         assertFalse(arcVideoOwnsChrome(PreviewContent.Pdf(path = "/tmp/a.pdf"), PlayerStyle.VIDEO_ARC))
         assertFalse(arcVideoOwnsChrome(null, PlayerStyle.VIDEO_ARC))
@@ -250,7 +250,7 @@ class ViewerSideArrowsTest {
         // Video pages are never Arc audio, whatever the audio theme.
         assertFalse(arcAudioOwnsChrome(videoLocal, PlayerStyle.ARC))
         assertFalse(arcAudioOwnsChrome(videoStreamed, PlayerStyle.ARC))
-        assertFalse(arcAudioOwnsChrome(PreviewContent.Loading, PlayerStyle.ARC))
+        assertFalse(arcAudioOwnsChrome(PreviewContent.Loading(), PlayerStyle.ARC))
         assertFalse(arcAudioOwnsChrome(PreviewContent.Image(model = "cover.jpg"), PlayerStyle.ARC))
         assertFalse(arcAudioOwnsChrome(PreviewContent.Pdf(path = "/tmp/a.pdf"), PlayerStyle.ARC))
         assertFalse(arcAudioOwnsChrome(null, PlayerStyle.ARC))

@@ -56,7 +56,7 @@ class PagerUserScrollEnabledTest {
     fun `a page whose type is not known yet keeps pager swipe`() {
         // Loading must default to enabled: the settled type is not known,
         // and a page must never be trapped by an unresolved type.
-        assertTrue(pagerUserScrollEnabled(PreviewContent.Loading))
+        assertTrue(pagerUserScrollEnabled(PreviewContent.Loading()))
         assertTrue(pagerUserScrollEnabled(PreviewContent.DownloadProgress(1L, 10L)))
     }
 

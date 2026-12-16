@@ -215,7 +215,11 @@ fun HtmlPreview(
     // HTML zoom buttons step the page exactly like the TXT buttons step
     // text. vc210: pinch zoom is additionally enabled for reachability
     // (HtmlWebViewPolicy.SUPPORT_ZOOM) but never writes this scale.
-    textScale: Float = 1f
+    textScale: Float = 1f,
+    // vc240: host-overlay seam only — the host shows its loading
+    // overlay until the page reports finished. No viewer behaviour
+    // changes; default keeps every existing call identical.
+    onPageFinished: () -> Unit = {}
 ) {
     // The html most recently handed to the WebView: the AndroidView factory runs
     // once per view, so a new document arriving in the same composition slot (the
@@ -237,6 +241,7 @@ fun HtmlPreview(
     // swipe-dismissable snackbar, not a Toast. Captured updated-state
     // because the WebView long-click callback outlives recompositions.
     val showSnackbarMessage = rememberUpdatedState(LocalShowSnackbarMessage.current)
+    val pageFinishedCallback = rememberUpdatedState(onPageFinished)
     // SF-3: set when the WebView's renderer dies. The view must NOT be
     // destroyed inside the callback — it is still in composition and a later
     // update could load into the destroyed view. Instead the flag removes
@@ -545,6 +550,10 @@ fun HtmlPreview(
                             ) {
                                 view.invalidate()
                             }
+                            // vc240: tell the host the page landed so its
+                            // loading overlay can lift (posted, never a
+                            // snapshot write inside the callback itself).
+                            view?.post { pageFinishedCallback.value() }
                         }
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
