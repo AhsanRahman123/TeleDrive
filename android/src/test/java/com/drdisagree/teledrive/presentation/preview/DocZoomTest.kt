@@ -268,32 +268,50 @@ class DocZoomTest {
     @Test
     fun `short document zoom round trip returns the anchor at every base`() {
         // Bases 0.7 (Pranto's phone), 1 and 2: fit is transform 1 at
-        // every base. Three button steps in and three back out must
-        // land on the exact starting offset (<2px), with the word
-        // back where it started — no top snap, no drift.
+        // every base. Zooming in three rungs and back out must land
+        // on the exact starting offset (<2px), with the word back
+        // where it started — no top snap, no drift. The transform
+        // leg runs at every base; the BUTTON leg runs at 0.7 and 1,
+        // whose totals are ladder rungs (2.0 is not a rung — button
+        // steps from it land on 1.953, the ladder's own rule).
         val short = IntSize(1000, 600)
         val ink = Rect(136f, 200f, 240f, 240f)
+        val wordCentre = Offset(188f, 220f)
         for (base in listOf(0.7f, 1f, 2f)) {
+            var scale = 1f
+            var offset = Offset.Zero
+            val startScreen = docContentToScreen(wordCentre, scale, offset)
+            for (target in listOf(1.25f, 1.5625f, 1.953125f, 1.5625f, 1.25f, 1f)) {
+                val step = docZoomTo(
+                    scale, offset, target, Offset(500f, 1000f), base,
+                    short, viewport, ink
+                )
+                scale = step.scale
+                offset = step.offset
+            }
+            assertEquals("base $base scale", 1f, scale, 0.001f)
+            assertTrue(
+                "base $base offset $offset",
+                abs(offset.x) < 2f && abs(offset.y) < 2f
+            )
+            val endScreen = docContentToScreen(wordCentre, scale, offset)
+            assertTrue(
+                "base $base anchor $startScreen -> $endScreen",
+                (endScreen - startScreen).getDistance() < 2f
+            )
+        }
+        for (base in listOf(0.7f, 1f)) {
             val state = DocZoomState(initialBaseScale = base)
             state.viewportSize = viewport
             state.contentSize = short
             state.inkBounds = ink
-            val wordCentre = Offset(188f, 220f)
-            val startScreen = docContentToScreen(wordCentre, state.scale, state.offset)
             repeat(3) { state.zoomIn() }
-            // Ladder from 0.7 totals 0.8/1.0/1.25 (transform 1.79);
-            // from 1 and 2 the transform reaches ~1.95/1.91.
-            assertTrue("base $base zoomed", state.scale > 1.7f)
+            assertTrue("base $base button zoomed", state.scale > 1.7f)
             repeat(3) { state.zoomOut() }
-            assertEquals("base $base scale", 1f, state.scale, 0.001f)
+            assertEquals("base $base button scale", 1f, state.scale, 0.001f)
             assertTrue(
-                "base $base offset ${state.offset}",
+                "base $base button offset ${state.offset}",
                 abs(state.offset.x) < 2f && abs(state.offset.y) < 2f
-            )
-            val endScreen = docContentToScreen(wordCentre, state.scale, state.offset)
-            assertTrue(
-                "base $base anchor $startScreen -> $endScreen",
-                (endScreen - startScreen).getDistance() < 2f
             )
         }
     }
