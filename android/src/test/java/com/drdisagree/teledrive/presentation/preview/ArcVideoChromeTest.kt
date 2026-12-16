@@ -4,26 +4,24 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import com.drdisagree.teledrive.domain.model.ARGB_BLACK
-import com.drdisagree.teledrive.domain.model.ARGB_WHITE
 import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.argbContrastRatio
 import com.drdisagree.teledrive.domain.model.compositeArgbOver
-import com.drdisagree.teledrive.domain.model.glyphReadsOnAnyScene
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * vc237 Arc video defects, pinned:
+ * vc237/vc239 Arc video chrome, pinned:
  *  - portrait pill centre buttons (prev / play / next) each get a
  *    full-size equal cell — the Next speck cannot recur;
- *  - chrome ink/backing pairs read over a pure white frame AND a pure
- *    black frame in Dark, Light and glass, for every explicit icon
- *    colour (the white-on-light-pill / white-on-white-panel washouts);
- *  - shared Arc sheet container/ink pairing reads in every form (the
- *    white-text-on-white-sheet washout on both players).
+ *  - More/AB panel + shared sheet ink/backing pairs read in Dark,
+ *    Light and glass for every explicit icon colour (the
+ *    white-on-light-panel / white-on-white-sheet washouts). The
+ *    picture chrome itself is fixed Arc-dark since vc239 and is
+ *    pinned in ArcVideoExactMatchTest (whisper caps, bright-frame
+ *    contrast, landscape nav insets, Night Mode absence).
  */
 class ArcVideoChromeTest {
 
@@ -44,9 +42,9 @@ class ArcVideoChromeTest {
         assertTrue("landscape centre cell $land dp", land >= 48f)
     }
 
-    // ---- Chrome contrast over white and black scenes -------------------
+    // ---- Panel contrast in every form -------------------------------
 
-    @Test fun arcVideoChromeReadsOnWhiteAndBlackInEveryTheme() {
+    @Test fun arcVideoPanelReadsInEveryTheme() {
         val schemes = listOf(lightColorScheme(), darkColorScheme())
         for (scheme in schemes) {
             for (theme in PlayerTheme.entries) {
@@ -56,31 +54,7 @@ class ArcVideoChromeTest {
                             PlayerTokens.forModeAndPill(theme, pill, scheme),
                             icon
                         )
-                        val t = chrome.tokens
                         val where = "theme=$theme pill=$pill icon=$icon scheme=$scheme"
-                        // Pill glyph on pill backing, both scene extremes.
-                        assertTrue(
-                            "glyph on pill $where",
-                            glyphReadsOnAnyScene(argb(chrome.glyph), argb(t.surface))
-                        )
-                        // Free-standing glyphs on the scrim plateaus.
-                        assertTrue(
-                            "glyph on top scrim $where",
-                            glyphReadsOnAnyScene(argb(chrome.glyph), argb(t.scrimTop))
-                        )
-                        assertTrue(
-                            "glyph on bottom scrim $where",
-                            glyphReadsOnAnyScene(argb(chrome.glyph), argb(t.scrimBottom))
-                        )
-                        // Title / times (secondary ink) on the scrims.
-                        assertTrue(
-                            "secondary on top scrim $where",
-                            glyphReadsOnAnyScene(argb(t.secondary), argb(t.scrimTop))
-                        )
-                        assertTrue(
-                            "secondary on bottom scrim $where",
-                            glyphReadsOnAnyScene(argb(t.secondary), argb(t.scrimBottom))
-                        )
                         // More-panel ink + active accent on the opaque panel.
                         assertEquals("panel opaque $where", 1f, chrome.panel.alpha, 0.001f)
                         assertTrue(
@@ -91,36 +65,14 @@ class ArcVideoChromeTest {
                             "accent label on panel $where",
                             argbContrastRatio(argb(chrome.accent), argb(chrome.panel)) >= 4.5
                         )
-                        // Active accent icon over the bottom scrim: graphic
-                        // tier (>= 3.5) at the worst scene extreme.
-                        for (scene in listOf(ARGB_WHITE, ARGB_BLACK)) {
-                            val behind = compositeArgbOver(argb(t.scrimBottom), scene)
-                            assertTrue(
-                                "accent icon on scrim $where scene=$scene",
-                                argbContrastRatio(argb(chrome.accent), behind) >= 3.5
-                            )
-                        }
-                        // vc238 portrait rail discs: volume/camera sit
-                        // on discSurface + border past the scrim fade,
-                        // so glyph and active accent must read on the
-                        // disc itself over both scene extremes.
-                        assertTrue("disc alpha floor $where", t.discSurface.alpha >= 0.88f)
-                        assertTrue(
-                            "glyph on rail disc $where",
-                            glyphReadsOnAnyScene(argb(chrome.glyph), argb(t.discSurface))
+                        // Panel secondary ink (AB hint) on the panel.
+                        val secondaryShown = compositeArgbOver(
+                            argb(chrome.tokens.secondary), argb(chrome.panel)
                         )
-                        for (scene in listOf(ARGB_WHITE, ARGB_BLACK)) {
-                            val behindDisc = compositeArgbOver(argb(t.discSurface), scene)
-                            assertTrue(
-                                "accent on rail disc $where scene=$scene",
-                                argbContrastRatio(argb(chrome.accent), behindDisc) >= 3.5
-                            )
-                        }
-                        // Backing floors + visible border on both extremes.
-                        assertTrue("pill alpha floor $where", t.surface.alpha >= 0.82f)
-                        assertTrue("top scrim floor $where", t.scrimTop.alpha >= 0.78f)
-                        assertTrue("bottom scrim floor $where", t.scrimBottom.alpha >= 0.82f)
-                        assertTrue("border present $where", t.border.alpha >= 0.35f)
+                        assertTrue(
+                            "secondary on panel $where",
+                            argbContrastRatio(secondaryShown, argb(chrome.panel)) >= 4.5
+                        )
                     }
                 }
             }
@@ -129,13 +81,14 @@ class ArcVideoChromeTest {
 
     @Test fun explicitWhiteIconsOnLightGlassFallBackToReadableInk() {
         // Pranto's vc236 light screenshots: white icon colour + light
-        // glass pill/panel. The guard must substitute dark ink.
+        // glass panel. The guard must substitute dark panel ink.
+        // (Picture chrome is fixed white since vc239 regardless.)
         val chrome = arcVideoChrome(
             PlayerTokens.forModeAndPill(PlayerTheme.LIGHT, true, lightColorScheme()),
             PlayerIconColor.WHITE
         )
         assertEquals(Color.Black, chrome.glyph)
-        assertTrue(glyphReadsOnAnyScene(argb(chrome.glyph), argb(chrome.tokens.surface)))
+        assertTrue(argbContrastRatio(argb(chrome.glyph), argb(chrome.panel)) >= 4.5)
         // Mirror: black icons on dark glass fall back to white.
         val dark = arcVideoChrome(
             PlayerTokens.forModeAndPill(PlayerTheme.DARK, true, darkColorScheme()),

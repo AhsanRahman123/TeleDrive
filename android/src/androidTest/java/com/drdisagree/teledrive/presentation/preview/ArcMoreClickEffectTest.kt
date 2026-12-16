@@ -330,7 +330,8 @@ class ArcMoreClickEffectTest {
         composeVideo(counter)
         openVideoMore()
 
-        // Design alignment: 14 cells, panel height wraps the grid
+        // Design alignment: 13 cells (vc239 Night Mode removed),
+        // panel height wraps the grid
         // well under 92% of 800dp; last-row cell width == first-row.
         val density = composeRule.density.density
         val panel = composeRule.onNodeWithTag("arc-video-more-panel")
@@ -355,13 +356,11 @@ class ArcMoreClickEffectTest {
         cell("Floating window").performClick()
         composeRule.waitForIdle()
         assertEquals(listOf(false), counter.floatingChanges)
-        assertTrue("night inactive first", !cellActive("Night Mode"))
-        cell("Night Mode").performClick()
-        composeRule.waitForIdle()
-        assertTrue("night active after tap", cellActive("Night Mode"))
-        cell("Night Mode").performClick()
-        composeRule.waitForIdle()
-        assertTrue("night reverses", !cellActive("Night Mode"))
+        // vc239: Night Mode removed completely — no cell, no slider,
+        // grid reflows with no hole (Timer follows Equalizer).
+        composeRule.onAllNodesWithTag("arc-video-more-cell-Night Mode")
+            .assertCountEquals(0)
+        composeRule.onAllNodesWithText("Night").assertCountEquals(0)
         cell("Loop").performClick()
         composeRule.waitForIdle()
         cell("Loop all").assertIsDisplayed()

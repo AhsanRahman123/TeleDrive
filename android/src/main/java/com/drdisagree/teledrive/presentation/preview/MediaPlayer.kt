@@ -524,12 +524,11 @@ fun MediaPlayer(
         else -> false
     }
     // vc235 Arc video chrome: only for video, only when selected. The
-    // mirror/night-dim session values are read here (composition scope)
-    // so toggling them in the Arc chrome recomposes the stage transform
-    // and overlay; both stay inert in stock mode.
+    // mirror session value is read here (composition scope) so
+    // toggling it in the Arc chrome recomposes the stage transform;
+    // it stays inert in stock mode.
     val arcVideo = videoPlayerStyle == "ARC" && !audioOnly
     val arcMirror = arcVideo && session.mirror
-    val arcNightDim = if (arcVideo) session.nightDim.coerceIn(0f, 0.8f) else 0f
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
     var interactionTick by remember { mutableIntStateOf(0) }
@@ -1374,15 +1373,6 @@ fun MediaPlayer(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-        }
-        if (arcNightDim > 0f) {
-            // vc235 Arc Night Mode: black dim over the picture, under the
-            // chrome. No pointer input, so gestures pass through.
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(ComposeColor.Black.copy(alpha = arcNightDim))
-            )
         }
         if (decoderFailed || playbackFailed || noMain10Decoder) {
             Column(

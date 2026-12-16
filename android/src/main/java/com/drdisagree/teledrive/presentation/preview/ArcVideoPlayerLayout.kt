@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,9 +26,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -34,27 +36,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.AspectRatio
-import androidx.compose.material.icons.filled.ClosedCaption
-import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.Forward5
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
@@ -62,14 +58,23 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay5
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.ClosedCaption
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
+import androidx.compose.material.icons.outlined.ScreenLockLandscape
+import androidx.compose.material.icons.outlined.ScreenLockPortrait
+import androidx.compose.material.icons.outlined.ScreenRotation
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.RadioButton
@@ -87,18 +92,22 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,9 +121,9 @@ import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.ExoPlayer
 import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
-import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.time.Duration.Companion.milliseconds
+import kotlinx.coroutines.delay
 
 /**
  * vc235 Arc video player chrome — the Arc-layout counterpart of
@@ -123,12 +132,20 @@ import kotlin.time.Duration.Companion.milliseconds
  * rotate, mute + screenshot rail), right-aligned control row above the
  * seek bar, elapsed / −remaining times under the bar, and the
  * joined pill transport [Lock | Prev Play/Pause Next | Aspect]
- * (landscape centre gains −5s/+5s). Chrome colours come from
- * [arcVideoChrome]: the explicit icon colour passes the same readable-
- * glyph guard as stock, pill/panel/scrim backings are floored and
- * bordered so the chrome reads over a white frame and a black frame in
- * Dark, Light and glass alike; active toggles use the Arc accent blue
- * (darker step on the light form), icon and label both.
+ * (landscape centre gains −5s/+5s).
+ *
+ * vc239 exact-match (diagnosis vc238-arc-video-opacity-diagnosis.md,
+ * precedence: his 2026-12-16 "exactly like Arc including portrait"
+ * order beats the vc236/237 light-form chrome rule): Arc video
+ * chrome has NO light form. The picture chrome — whisper gradient
+ * caps only (no scrim plateau, no white scrim ever), white outline
+ * icons + shadow, grey filename/times, translucent dark pill — is
+ * fixed Arc-dark in Dark, Light and glass alike ([ArcVideoExact]).
+ * Sheets, the More/AB panels and the resize hint keep their
+ * Dark/Light/glass forms exactly ([arcVideoChrome] panel tokens);
+ * the 0.79/0.83 scrim floors and rail discs are retired for video
+ * chrome and kept only as panel/sheet pairing. Cast stays absent
+ * (excluded feature, no dead cell).
  *
  * The state wiring (player listener, position polling, pending-seek
  * reconciliation, sleep-timer fire + countdown, tracks, volume) mirrors
@@ -187,10 +204,12 @@ fun ArcVideoControls(
     onScreenshotRequest: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    // Panel/sheet tokens keep the Dark/Light/glass forms; the
+    // picture chrome itself is fixed Arc-dark (ArcVideoExact).
     val chrome = arcVideoChrome(playerTokens(playerTheme, pillEnabled), iconColor)
     val tokens = chrome.tokens
-    val glyph = chrome.glyph
-    val accent = chrome.accent
+    val panelGlyph = chrome.glyph
+    val panelAccent = chrome.accent
     val isLandscape =
         LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
@@ -207,7 +226,6 @@ fun ArcVideoControls(
     var repeatAll by session::repeatAll
     var sleepTimerDeadlineMillis by session::sleepTimerDeadlineMillis
     var mirror by session::mirror
-    var nightDim by session::nightDim
     var abRepeatA by session::abRepeatA
     var abRepeatB by session::abRepeatB
     var endOfVideoTimer by session::endOfVideoTimer
@@ -429,37 +447,22 @@ fun ArcVideoControls(
         BoxWithConstraints(
             modifier = Modifier.fillMaxSize().testTag("arc-video-root")
         ) {
-            // Top/bottom scrims: plateau gradients. The alpha holds
-            // across the whole chrome band (title row, side rail,
-            // control row, seek, times, pill) and only fades past it,
-            // so free-standing glyphs never sit on the faded tail over
-            // a bright frame. vc238: landscape gets its own geometry
-            // (arcScrimGeometry) — the portrait 210/300dp scrims
-            // overlapped across a ~360dp landscape frame and fogged
-            // the whole picture; landscape keeps the plateau only
-            // over the chrome with a clear zero-alpha middle band.
-            // Portrait geometry is byte-identical to before.
-            val scrimGeometry = arcScrimGeometry(
-                isLandscape = isLandscape,
-                maxHeightDp = maxHeight.value,
-                statusInsetDp = WindowInsets.statusBars
-                    .asPaddingValues().calculateTopPadding().value,
-                navInsetDp = WindowInsets.navigationBars
-                    .asPaddingValues().calculateBottomPadding().value
-            )
+            // vc239: NO scrim bands (Arc has none; the vc238
+            // 0.79/0.83 plateaus were the fog in Pranto's landscape
+            // screenshots). Only the diagnosis whisper gradients:
+            // black 0.32 -> 0 over 72dp top, 0.38 -> 0 over 132dp
+            // bottom, both orientations, all forms — bright-frame
+            // insurance behind the white outline glyphs, invisible
+            // on normal frames, capped by ArcVideoExactMatchTest.
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(scrimGeometry.topHeightDp.dp)
+                    .height(ArcVideoExact.whisperTopHeightDp.dp)
                     .background(
                         Brush.verticalGradient(
-                            0f to tokens.scrimTop,
-                            scrimGeometry.topPlateauFraction to tokens.scrimTop.copy(
-                                alpha = tokens.scrimTop.alpha *
-                                    scrimGeometry.topPlateauAlphaScale
-                            ),
-                            1f to tokens.scrimTop.copy(alpha = 0f)
+                            Color.Black.copy(alpha = ArcVideoExact.whisperTopAlpha),
+                            Color.Black.copy(alpha = 0f)
                         )
                     )
             )
@@ -467,25 +470,26 @@ fun ArcVideoControls(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(scrimGeometry.bottomHeightDp.dp)
+                    .height(ArcVideoExact.whisperBottomHeightDp.dp)
                     .background(
                         Brush.verticalGradient(
-                            0f to tokens.scrimBottom.copy(alpha = 0f),
-                            scrimGeometry.bottomFadeFraction to
-                                tokens.scrimBottom.copy(
-                                    alpha = tokens.scrimBottom.alpha *
-                                        scrimGeometry.bottomPlateauAlphaScale
-                                ),
-                            1f to tokens.scrimBottom
+                            Color.Black.copy(alpha = 0f),
+                            Color.Black.copy(alpha = ArcVideoExact.whisperBottomAlpha)
                         )
                     )
             )
 
-            // Top bar (Arc): filename centred on its own line at the
-            // very top, back / queue below-left, (landscape: screenshot,
-            // mute) and rotate below-right. The title ellipsises inside
-            // wide side padding, so a long filename can never run under
-            // or through the right-side icons.
+            // Top bar (Arc): grey filename centred on its own line
+            // at the very top, back / queue below-left; landscape
+            // adds screenshot, mute, rotate below-right (portrait
+            // rotate lives on the right rail). The title ellipsises
+            // inside wide side padding, so a long filename can never
+            // run under or through the right-side icons. Landscape
+            // row padding carries the navigation-bar start AND end
+            // insets: whichever side the gesture strip sits on
+            // (both rotation directions), back and rotate stay
+            // fully clear of it and reachable — vc238 rotate sat
+            // under the strip, clipped in Pranto's screenshot.
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -495,8 +499,9 @@ fun ArcVideoControls(
             ) {
                 Text(
                     text = title,
-                    fontSize = 12.sp,
-                    color = tokens.secondary,
+                    fontSize = ArcVideoExact.filenameSp.sp,
+                    color = ArcVideoExact.filename,
+                    style = arcVideoTextShadowStyle(),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -505,23 +510,30 @@ fun ArcVideoControls(
                         .padding(horizontal = 88.dp)
                         .testTag("arc-video-title")
                 )
+                val navInsets = WindowInsets.navigationBars.asPaddingValues()
+                val layoutDirection = LocalLayoutDirection.current
+                val (rowStartDp, rowEndDp) = ArcVideoExact.topRowInsetsDp(
+                    landscape = isLandscape,
+                    navStartDp = navInsets.calculateStartPadding(layoutDirection).value,
+                    navEndDp = navInsets.calculateEndPadding(layoutDirection).value
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 12.dp, end = 12.dp, top = 2.dp),
+                        .padding(start = rowStartDp.dp, end = rowEndDp.dp, top = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     ArcIconButton(
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        icon = Icons.AutoMirrored.Outlined.ArrowBack,
                         description = "Back",
-                        tint = glyph,
+                        tint = ArcVideoExact.glyph,
                         onClick = { onInteraction(); onBack() }
                     )
                     if (queueItems.isNotEmpty()) {
                         ArcIconButton(
-                            icon = Icons.AutoMirrored.Filled.QueueMusic,
+                            icon = Icons.AutoMirrored.Outlined.QueueMusic,
                             description = "Playing queue",
-                            tint = glyph,
+                            tint = ArcVideoExact.glyph,
                             testTag = "arc-video-queue-btn",
                             onClick = { onInteraction(); showQueue = true }
                         )
@@ -529,66 +541,81 @@ fun ArcVideoControls(
                     Spacer(Modifier.weight(1f))
                     if (isLandscape) {
                         ArcIconButton(
-                            icon = Icons.Filled.PhotoCamera,
+                            icon = Icons.Outlined.PhotoCamera,
                             description = "Screenshot",
-                            tint = glyph,
+                            tint = ArcVideoExact.glyph,
                             onClick = { onInteraction(); onScreenshotRequest() }
                         )
                         ArcIconButton(
                             icon = if (muted) {
-                                Icons.AutoMirrored.Filled.VolumeOff
+                                Icons.AutoMirrored.Outlined.VolumeOff
                             } else {
-                                Icons.AutoMirrored.Filled.VolumeUp
+                                Icons.AutoMirrored.Outlined.VolumeUp
                             },
                             description = if (muted) "Unmute" else "Mute",
-                            tint = if (muted) accent else glyph,
+                            tint = if (muted) ArcVideoExact.accent else ArcVideoExact.glyph,
                             onClick = {
                                 onInteraction()
                                 muted = !muted
                                 player.volume = if (muted) 0f else 1f
                             }
                         )
+                        ArcIconButton(
+                            icon = rotation.outlineIcon(),
+                            description = rotation.description,
+                            tint = if (rotation != PlayerRotation.AUTO) {
+                                ArcVideoExact.accent
+                            } else {
+                                ArcVideoExact.glyph
+                            },
+                            testTag = "arc-video-rotate",
+                            onClick = {
+                                onInteraction()
+                                rotation = rotation.next()
+                                activity?.requestedOrientation = rotation.orientation
+                            }
+                        )
                     }
+                }
+            }
+
+            // Portrait right rail (Arc): rotate, mute, screenshot —
+            // bare white outline icons on the picture/letterbox, no
+            // discs (vc238 discs retired; shadow + whisper carry a
+            // bright frame). Cast excluded, no dead cell.
+            if (!isLandscape) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = ArcVideoExact.railTopDp.dp, end = 12.dp)
+                ) {
                     ArcIconButton(
-                        icon = rotation.icon,
+                        icon = rotation.outlineIcon(),
                         description = rotation.description,
-                        tint = if (rotation != PlayerRotation.AUTO) accent else glyph,
+                        tint = if (rotation != PlayerRotation.AUTO) {
+                            ArcVideoExact.accent
+                        } else {
+                            ArcVideoExact.glyph
+                        },
+                        testTag = "arc-video-rail-rotate",
+                        sizeDp = ArcVideoExact.railPitchDp,
                         onClick = {
                             onInteraction()
                             rotation = rotation.next()
                             activity?.requestedOrientation = rotation.orientation
                         }
                     )
-                }
-            }
-
-            // Portrait right rail: mute, screenshot (cast excluded).
-            if (!isLandscape) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(top = 104.dp, end = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    // vc238: disc backing on the portrait rail. The
-                    // rail straddles the top scrim's fade tail, so
-                    // bare glyphs vanished over a dark letterbox
-                    // (light form) or a bright frame (dark form).
-                    // discSurface (alpha >= 0.88) + border reads on
-                    // both extremes in every theme; scrim alpha and
-                    // height are untouched, transparency unchanged.
                     ArcIconButton(
                         icon = if (muted) {
-                            Icons.AutoMirrored.Filled.VolumeOff
+                            Icons.AutoMirrored.Outlined.VolumeOff
                         } else {
-                            Icons.AutoMirrored.Filled.VolumeUp
+                            Icons.AutoMirrored.Outlined.VolumeUp
                         },
                         description = if (muted) "Unmute" else "Mute",
-                        tint = if (muted) accent else glyph,
+                        tint = if (muted) ArcVideoExact.accent else ArcVideoExact.glyph,
                         testTag = "arc-video-rail-volume",
-                        backing = tokens.discSurface,
-                        borderColor = tokens.border,
+                        sizeDp = ArcVideoExact.railPitchDp,
                         onClick = {
                             onInteraction()
                             muted = !muted
@@ -596,12 +623,11 @@ fun ArcVideoControls(
                         }
                     )
                     ArcIconButton(
-                        icon = Icons.Filled.PhotoCamera,
+                        icon = Icons.Outlined.PhotoCamera,
                         description = "Screenshot",
-                        tint = glyph,
+                        tint = ArcVideoExact.glyph,
                         testTag = "arc-video-rail-camera",
-                        backing = tokens.discSurface,
-                        borderColor = tokens.border,
+                        sizeDp = ArcVideoExact.railPitchDp,
                         onClick = { onInteraction(); onScreenshotRequest() }
                     )
                 }
@@ -619,7 +645,7 @@ fun ArcVideoControls(
                     Text(
                         text = resizeMode.description,
                         fontSize = 14.sp,
-                        color = glyph
+                        color = panelGlyph
                     )
                 }
             }
@@ -633,52 +659,53 @@ fun ArcVideoControls(
                     .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // 48dp cells + 4dp gap = Arc 52dp pitch.
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         ArcControlButton(
-                            icon = Icons.Filled.MusicNote,
+                            icon = Icons.Outlined.MusicNote,
                             description = "Background Play",
-                            tint = if (backgroundPlayback) accent else glyph,
+                            tint = if (backgroundPlayback) ArcVideoExact.accent else ArcVideoExact.glyph,
                             onClick = {
                                 onInteraction()
                                 onBackgroundPlaybackChange(!backgroundPlayback)
                             }
                         )
                         ArcControlButton(
-                            icon = Icons.Filled.ClosedCaption,
+                            icon = Icons.Outlined.ClosedCaption,
                             description = "Subtitle",
-                            tint = if (subtitlesOn) accent else glyph,
+                            tint = if (subtitlesOn) ArcVideoExact.accent else ArcVideoExact.glyph,
                             testTag = "arc-video-cc",
                             onClick = { onInteraction(); showSubtitles = true }
                         )
                         if (audioTracks.isNotEmpty()) {
                             ArcControlButton(
-                                icon = Icons.Filled.Headphones,
+                                icon = Icons.Outlined.Headphones,
                                 description = "Audio track",
-                                tint = if (nonDefaultAudioTrack) accent else glyph,
+                                tint = if (nonDefaultAudioTrack) ArcVideoExact.accent else ArcVideoExact.glyph,
                                 testTag = "arc-video-audio-track",
                                 onClick = { onInteraction(); showAudioTracks = true }
                             )
                         }
                         if (onEnterPip != null && pictureInPicture) {
                             ArcControlButton(
-                                icon = Icons.Filled.PictureInPictureAlt,
+                                icon = Icons.Outlined.PictureInPictureAlt,
                                 description = "Picture in picture",
-                                tint = glyph,
+                                tint = ArcVideoExact.glyph,
                                 onClick = { onInteraction(); onEnterPip() }
                             )
                         }
                         ArcControlButton(
-                            icon = Icons.Filled.Speed,
+                            icon = Icons.Outlined.Speed,
                             description = "Speed",
-                            tint = if (speed != 1f) accent else glyph,
+                            tint = if (speed != 1f) ArcVideoExact.accent else ArcVideoExact.glyph,
                             label = if (speed != 1f) speedLabel(speed) else null,
                             testTag = "arc-video-speed",
                             onClick = { onInteraction(); showSpeeds = true }
                         )
                         ArcControlButton(
-                            icon = Icons.Filled.Settings,
+                            icon = Icons.Outlined.Settings,
                             description = "More controls",
-                            tint = if (showMore) accent else glyph,
+                            tint = if (showMore) ArcVideoExact.accent else ArcVideoExact.glyph,
                             testTag = "arc-video-more",
                             onClick = { onInteraction(); showMore = true }
                         )
@@ -707,17 +734,17 @@ fun ArcVideoControls(
                     },
                     valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
                     colors = SliderDefaults.colors(
-                        thumbColor = glyph,
-                        activeTrackColor = glyph,
-                        inactiveTrackColor = tokens.secondary.copy(alpha = 0.45f)
+                        thumbColor = ArcVideoExact.glyph,
+                        activeTrackColor = ArcVideoExact.glyph,
+                        inactiveTrackColor = ArcVideoExact.seekInactive
                     ),
                     thumb = {
+                        // Plain white 18dp thumb, no border (Arc).
                         Box(
                             modifier = Modifier
-                                .size(20.dp)
+                                .size(ArcVideoExact.seekThumbDp.dp)
                                 .clip(CircleShape)
-                                .background(glyph)
-                                .border(1.dp, tokens.border, CircleShape)
+                                .background(ArcVideoExact.glyph)
                         )
                     },
                     track = { state ->
@@ -731,16 +758,16 @@ fun ArcVideoControls(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(4.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(tokens.secondary.copy(alpha = 0.45f))
+                                .height(ArcVideoExact.seekTrackDp.dp)
+                                .clip(RoundedCornerShape(1.dp))
+                                .background(ArcVideoExact.seekInactive)
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(fraction)
                                     .fillMaxHeight()
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(glyph)
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(ArcVideoExact.glyph)
                             )
                         }
                     },
@@ -749,14 +776,16 @@ fun ArcVideoControls(
                 Row(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = formatArcTime(shownPosition),
-                        fontSize = 14.sp,
-                        color = tokens.secondary
+                        fontSize = ArcVideoExact.timesSp.sp,
+                        color = ArcVideoExact.times,
+                        style = arcVideoTextShadowStyle()
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
                         text = "-" + formatArcTime((duration - shownPosition).coerceAtLeast(0)),
-                        fontSize = 14.sp,
-                        color = tokens.secondary
+                        fontSize = ArcVideoExact.timesSp.sp,
+                        color = ArcVideoExact.times,
+                        style = arcVideoTextShadowStyle()
                     )
                 }
                 Spacer(Modifier.height(12.dp))
@@ -782,10 +811,8 @@ fun ArcVideoControls(
                             }
                         )
                         .height(56.dp)
-                        .shadow(8.dp, RoundedCornerShape(16.dp))
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(tokens.surface)
-                        .border(1.dp, tokens.border, RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(ArcVideoExact.pillRadiusDp.dp))
+                        .background(ArcVideoExact.pill)
                         .testTag("arc-video-pill"),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -797,18 +824,18 @@ fun ArcVideoControls(
                             .clickable { onInteraction(); onLock() },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
+                        ArcShadowIcon(
                             Icons.Filled.Lock,
-                            contentDescription = "Lock controls",
-                            tint = glyph,
-                            modifier = Modifier.size(24.dp)
+                            description = "Lock controls",
+                            tint = ArcVideoExact.glyph,
+                            sizeDp = 24f
                         )
                     }
                     Box(
                         modifier = Modifier
                             .width(1.dp)
                             .fillMaxHeight()
-                            .background(tokens.border.copy(alpha = tokens.border.alpha * 0.6f))
+                            .background(ArcVideoExact.divider)
                     )
                     Row(
                         modifier = Modifier.weight(1f).fillMaxHeight(),
@@ -818,7 +845,7 @@ fun ArcVideoControls(
                             ArcTransportButton(
                                 icon = Icons.Filled.Replay5,
                                 description = "Back 5 seconds",
-                                tint = glyph,
+                                tint = ArcVideoExact.glyph,
                                 modifier = Modifier.weight(1f),
                                 onClick = { onInteraction(); seekBy(-5_000L) }
                             )
@@ -829,7 +856,7 @@ fun ArcVideoControls(
                         ArcTransportButton(
                             icon = Icons.Filled.SkipPrevious,
                             description = "Previous file",
-                            tint = glyph,
+                            tint = ArcVideoExact.glyph,
                             enabled = true,
                             testTag = "arc-video-prev",
                             modifier = Modifier.weight(1f),
@@ -855,30 +882,30 @@ fun ArcVideoControls(
                         ) {
                             if (waitingForData) {
                                 CircularProgressIndicator(
-                                    color = glyph,
+                                    color = ArcVideoExact.glyph,
                                     modifier = Modifier.size(28.dp)
                                 )
                             } else {
-                                Icon(
-                                    imageVector = when {
+                                ArcShadowIcon(
+                                    icon = when {
                                         ended -> Icons.Filled.Replay
                                         playing -> Icons.Filled.Pause
                                         else -> Icons.Filled.PlayArrow
                                     },
-                                    contentDescription = when {
+                                    description = when {
                                         ended -> "Replay"
                                         playing -> "Pause"
                                         else -> "Play"
                                     },
-                                    tint = glyph,
-                                    modifier = Modifier.size(36.dp)
+                                    tint = ArcVideoExact.glyph,
+                                    sizeDp = 36f
                                 )
                             }
                         }
                         ArcTransportButton(
                             icon = Icons.Filled.SkipNext,
                             description = "Next file",
-                            tint = glyph,
+                            tint = ArcVideoExact.glyph,
                             enabled = hasNextFile,
                             testTag = "arc-video-next",
                             modifier = Modifier.weight(1f),
@@ -888,7 +915,7 @@ fun ArcVideoControls(
                             ArcTransportButton(
                                 icon = Icons.Filled.Forward5,
                                 description = "Forward 5 seconds",
-                                tint = glyph,
+                                tint = ArcVideoExact.glyph,
                                 modifier = Modifier.weight(1f),
                                 onClick = { onInteraction(); seekBy(5_000L) }
                             )
@@ -898,7 +925,7 @@ fun ArcVideoControls(
                         modifier = Modifier
                             .width(1.dp)
                             .fillMaxHeight()
-                            .background(tokens.border.copy(alpha = tokens.border.alpha * 0.6f))
+                            .background(ArcVideoExact.divider)
                     )
                     Box(
                         modifier = Modifier
@@ -912,11 +939,11 @@ fun ArcVideoControls(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            Icons.Filled.AspectRatio,
-                            contentDescription = resizeMode.description,
-                            tint = glyph,
-                            modifier = Modifier.size(24.dp)
+                        ArcShadowIcon(
+                            Icons.Outlined.AspectRatio,
+                            description = resizeMode.description,
+                            tint = ArcVideoExact.glyph,
+                            sizeDp = 24f
                         )
                     }
                 }
@@ -962,16 +989,6 @@ fun ArcVideoControls(
                                 active = ArcEqualizer.enabled
                             ) {
                                 onInteraction(); showMore = false; showEqualizer = true
-                            }
-                        )
-                        add(
-                            ArcMoreCell(
-                                icon = Icons.Filled.DarkMode,
-                                label = "Night Mode",
-                                active = nightDim > 0f
-                            ) {
-                                onInteraction()
-                                nightDim = if (nightDim > 0f) 0f else 0.5f
                             }
                         )
                         add(
@@ -1116,10 +1133,17 @@ fun ArcVideoControls(
                             .padding(horizontal = 12.dp, vertical = 16.dp)
                             .verticalScroll(rememberScrollState())
                     ) {
-                        cells.chunked(4).forEach { rowCells ->
+                        // Fixed 4-column grid; row sizes from the
+                        // cell count so removal of a cell reflows
+                        // with no hole and the
+                        // last row spacer-fills to grid width.
+                        var cellIndex = 0
+                        arcMoreGridRowSizes(cells.size, 4).forEach { rowSize ->
+                            val rowCells = cells.subList(cellIndex, cellIndex + rowSize)
+                            cellIndex += rowSize
                             Row(modifier = Modifier.fillMaxWidth()) {
                                 rowCells.forEach { cell ->
-                                    val cellColor = if (cell.active) accent else glyph
+                                    val cellColor = if (cell.active) panelAccent else panelGlyph
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
@@ -1173,31 +1197,6 @@ fun ArcVideoControls(
                                 }
                             }
                         }
-                        // vc238 item 10: slider always shown — dragging
-                        // to 0 used to remove it (the trap).
-                        run {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Night",
-                                    fontSize = 14.sp,
-                                    color = glyph,
-                                    modifier = Modifier.width(52.dp)
-                                )
-                                ArcSheetSlider(
-                                    value = nightDim,
-                                    onValueChange = { nightDim = it },
-                                    valueRange = 0f..0.8f,
-                                    accent = accent,
-                                    inactive = tokens.secondary.copy(alpha = 0.4f),
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -1224,7 +1223,7 @@ fun ArcVideoControls(
                         Text(
                             text = "AB Repeat",
                             fontSize = 18.sp,
-                            color = glyph
+                            color = panelGlyph
                         )
                         Spacer(Modifier.height(16.dp))
                         Row(
@@ -1236,8 +1235,8 @@ fun ArcVideoControls(
                                 value = if (abRepeatA >= 0L) formatArcTime(abRepeatA) else "--:--",
                                 active = abRepeatA >= 0L,
                                 tokens = tokens,
-                                glyph = glyph,
-                                accent = accent,
+                                glyph = panelGlyph,
+                                accent = panelAccent,
                                 modifier = Modifier.weight(1f)
                             ) {
                                 onInteraction()
@@ -1249,8 +1248,8 @@ fun ArcVideoControls(
                                 value = if (abRepeatB >= 0L) formatArcTime(abRepeatB) else "--:--",
                                 active = abRepeatActive(abRepeatA, abRepeatB),
                                 tokens = tokens,
-                                glyph = glyph,
-                                accent = accent,
+                                glyph = panelGlyph,
+                                accent = panelAccent,
                                 modifier = Modifier.weight(1f),
                                 enabled = abSetBEnabled(
                                     abRepeatA, player.currentPosition.coerceAtLeast(0)
@@ -1275,7 +1274,7 @@ fun ArcVideoControls(
                             Text(
                                 text = "Clear",
                                 fontSize = 14.sp,
-                                color = accent,
+                                color = panelAccent,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
                                     .clickable {
@@ -1288,7 +1287,7 @@ fun ArcVideoControls(
                             Text(
                                 text = "Close",
                                 fontSize = 14.sp,
-                                color = glyph,
+                                color = panelGlyph,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
                                     .clickable { showAbRepeat = false }
@@ -1537,35 +1536,75 @@ private data class ArcMoreCell(
     val onClick: () -> Unit
 )
 
+/**
+ * White outline glyph with its soft dark shadow: the same glyph in
+ * black alpha 0.45 offset 1dp behind (Arc readability over a bright
+ * frame comes from glyph + shadow, never a scrim band). The shadow
+ * copy carries no content description.
+ */
+@Composable
+private fun ArcShadowIcon(
+    icon: ImageVector,
+    description: String?,
+    tint: Color,
+    sizeDp: Float,
+    modifier: Modifier = Modifier
+) {
+    Box(modifier = modifier.size(sizeDp.dp), contentAlignment = Alignment.Center) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = ArcVideoExact.iconShadow,
+            modifier = Modifier.size(sizeDp.dp).offset(y = 1.dp)
+        )
+        Icon(
+            icon,
+            contentDescription = description,
+            tint = tint,
+            modifier = Modifier.size(sizeDp.dp)
+        )
+    }
+}
+
+/** Filename/times text shadow, same recipe as [ArcShadowIcon]. */
+@Composable
+private fun arcVideoTextShadowStyle(): TextStyle = TextStyle(
+    shadow = Shadow(
+        color = ArcVideoExact.iconShadow,
+        offset = Offset(0f, 2f),
+        blurRadius = 2f
+    )
+)
+
+/**
+ * Outline variant of the rotation glyph for Arc video chrome. The
+ * shared [PlayerRotation] enum keeps its filled icons for the stock
+ * player (untouched); only the Arc paint swaps.
+ */
+private fun PlayerRotation.outlineIcon(): ImageVector = when (this) {
+    PlayerRotation.AUTO -> Icons.Outlined.ScreenRotation
+    PlayerRotation.LANDSCAPE -> Icons.Outlined.ScreenLockLandscape
+    PlayerRotation.PORTRAIT -> Icons.Outlined.ScreenLockPortrait
+}
+
 @Composable
 private fun ArcIconButton(
     icon: ImageVector,
     description: String,
     tint: Color,
     testTag: String? = null,
-    backing: Color? = null,
-    borderColor: Color? = null,
+    sizeDp: Float = 48f,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(sizeDp.dp)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .clip(CircleShape)
-            .then(
-                if (backing != null) Modifier.background(backing) else Modifier
-            )
-            .then(
-                if (borderColor != null) {
-                    Modifier.border(1.dp, borderColor, CircleShape)
-                } else {
-                    Modifier
-                }
-            )
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(24.dp))
+        ArcShadowIcon(icon, description, tint, sizeDp = 24f)
     }
 }
 
@@ -1581,16 +1620,21 @@ private fun ArcControlButton(
 ) {
     Box(
         modifier = Modifier
-            .size(width = 40.dp, height = 44.dp)
+            .size(width = 48.dp, height = 48.dp)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(24.dp))
+            ArcShadowIcon(icon, description, tint, sizeDp = 24f)
             if (label != null) {
-                Text(text = label, fontSize = 10.sp, color = tint)
+                Text(
+                    text = label,
+                    fontSize = 10.sp,
+                    color = tint,
+                    style = arcVideoTextShadowStyle()
+                )
             }
         }
     }
@@ -1615,11 +1659,11 @@ private fun ArcTransportButton(
     ) {
         // vc238 item 12: a disabled transport button (Next at the
         // last file) dims only its glyph, never the whole segment.
-        Icon(
-            icon,
-            contentDescription = description,
+        ArcShadowIcon(
+            icon = icon,
+            description = description,
             tint = if (enabled) tint else tint.copy(alpha = 0.35f),
-            modifier = Modifier.size(28.dp)
+            sizeDp = 28f
         )
     }
 }
@@ -1694,31 +1738,13 @@ private fun ArcAbButton(
 }
 
 /**
- * vc237 Arc video chrome colours, derived once from the resolved
- * [PlayerTokens] + explicit icon colour. This is the source fix for the
- * washouts in Pranto's vc236 screenshots (light glass: white icons on a
- * light pill, white-on-white More panel; dark: pill backing invisible
- * on black):
- *
- * - [glyph] passes the stock readable-glyph guard against the pill
- *   surface, so an explicit white icon colour on the light form (or
- *   black on dark) falls back to the form ink instead of vanishing.
- * - The pill surface is a form colour with a floored alpha and a real
- *   border: dark form is #262626 (visible on a black letterbox, unlike
- *   the old pure-black alpha fill), light form is white; both read
- *   against the opposite scene extreme and the border defines the bar
- *   on the matching extreme.
- * - Scrims are floored (top 0.79, bottom 0.83; one step above the
- *   0.78/0.82 readability floors because packed sRGB alpha quantises
- *   to 8 bits) so free-standing glyphs,
- *   title and times read over a white frame and a black frame.
- * - [panel] (More / AB / resize hint) is opaque so no chrome or
- *   scene bleeds through it, over a dim layer that mutes the chrome
- *   behind it.
- * - Sheet container/ink are paired by form here too (and again in
- *   [arcSheetTokens] for the shared sheets).
- * - [accent] is the Arc blue on dark, a darker step on light where the
- *   Arc blue alone is only ~3.2:1 as text.
+ * Arc video PANEL/SHEET colours (vc237 pairing, kept exactly in
+ * vc239): the More/AB panels, resize hint and shared sheets keep
+ * Dark/Light/glass forms — form ink on a floored form surface,
+ * opaque panel, sheet container/ink paired by form, accent blue
+ * with a darker step on light. The picture chrome no longer reads
+ * these tokens; it is fixed Arc-dark ([ArcVideoExact]), so the
+ * old scrim/disc floors are gone from here.
  */
 internal data class ArcVideoChrome(
     val tokens: PlayerTokens,
@@ -1731,16 +1757,8 @@ internal fun arcVideoChrome(base: PlayerTokens, iconColor: PlayerIconColor): Arc
     val ink = if (base.lightForm) Color.Black else Color.White
     val surface = (if (base.lightForm) Color.White else Color(0xFF262626))
         .copy(alpha = maxOf(base.surface.alpha, 0.83f))
-    // Scrim colour is form-paired too, not just alpha-floored: the
-    // light-plain form takes its scrim from the app scheme surface,
-    // which is near-black under a dark app scheme — black glyphs on a
-    // black scrim. Light form scrims are white, dark form black.
-    val scrim = if (base.lightForm) Color.White else Color.Black
     val tokens = base.copy(
-        scrimTop = scrim.copy(alpha = maxOf(base.scrimTop.alpha, 0.79f)),
-        scrimBottom = scrim.copy(alpha = maxOf(base.scrimBottom.alpha, 0.83f)),
         surface = surface,
-        discSurface = surface.copy(alpha = maxOf(surface.alpha, 0.90f)),
         border = if (base.lightForm) {
             Color.Black.copy(alpha = 0.36f)
         } else {
@@ -1753,12 +1771,87 @@ internal fun arcVideoChrome(base: PlayerTokens, iconColor: PlayerIconColor): Arc
     return ArcVideoChrome(
         tokens = tokens,
         glyph = guardedGlyphColor(iconColor.glyphColorOrNull(), surface, ink),
-        // Rail discs sit past the scrim fade on discSurface over
-        // either scene extreme; the sheet accent blue is only
-        // ~3.3:1 there, so dark-form chrome accent steps lighter.
         accent = if (base.lightForm) arcSheetAccent(base) else Color(0xFF8AB8FF),
         panel = surface.copy(alpha = 1f)
     )
+}
+
+/**
+ * vc239 Arc video exact-match tokens (diagnosis
+ * vc238-arc-video-opacity-diagnosis.md): fixed Arc-dark picture
+ * chrome in every form. No scrim plateau — whisper gradient caps
+ * only; white outline glyphs + shadow; grey filename/times;
+ * translucent black pill, no border, no shadow. Pinned by
+ * ArcVideoExactMatchTest (pixel caps, bright-frame contrast,
+ * landscape nav insets both directions).
+ */
+internal object ArcVideoExact {
+    val glyph: Color = Color.White
+    val accent: Color = Color(0xFF8AB8FF)
+    val filename: Color = Color.White.copy(alpha = 0.60f)
+    val times: Color = Color.White.copy(alpha = 0.65f)
+    val pill: Color = Color.Black.copy(alpha = 0.52f)
+    val divider: Color = Color.White.copy(alpha = 0.15f)
+    val seekInactive: Color = Color.White.copy(alpha = 0.40f)
+    val iconShadow: Color = Color.Black.copy(alpha = 0.45f)
+
+    const val whisperTopAlpha: Float = 0.32f
+    const val whisperTopHeightDp: Float = 72f
+    const val whisperBottomAlpha: Float = 0.38f
+    const val whisperBottomHeightDp: Float = 132f
+    const val pillRadiusDp: Float = 14f
+    const val seekTrackDp: Float = 2f
+    const val seekThumbDp: Float = 18f
+    const val filenameSp: Float = 13f
+    const val timesSp: Float = 13f
+    const val controlPitchDp: Float = 52f
+    const val railPitchDp: Float = 44f
+    const val railTopDp: Float = 28f
+
+    /**
+     * Whisper alpha [distanceDp] from the top (or bottom) edge:
+     * linear from the cap to exactly 0 at the whisper height, 0
+     * beyond — no plateau anywhere.
+     */
+    fun whisperAlphaAt(fromTop: Boolean, distanceDp: Float): Float {
+        val cap = if (fromTop) whisperTopAlpha else whisperBottomAlpha
+        val height = if (fromTop) whisperTopHeightDp else whisperBottomHeightDp
+        if (distanceDp >= height) return 0f
+        return cap * (1f - distanceDp.coerceAtLeast(0f) / height)
+    }
+
+    /**
+     * Landscape top-row start/end padding: plain 12dp plus the
+     * navigation-bar inset on each side, so back and rotate clear
+     * the gesture strip in both rotation directions. Portrait
+     * keeps plain 12dp (nav bar is at the bottom there).
+     */
+    fun topRowInsetsDp(
+        landscape: Boolean,
+        navStartDp: Float,
+        navEndDp: Float
+    ): Pair<Float, Float> = if (landscape) {
+        (12f + navStartDp.coerceAtLeast(0f)) to (12f + navEndDp.coerceAtLeast(0f))
+    } else {
+        12f to 12f
+    }
+}
+
+/**
+ * More-grid row sizes for [cellCount] cells in [columns] columns:
+ * full rows first, one short last row (spacer-filled by the
+ * caller). Removing a cell reflows every later cell up — no hole.
+ */
+internal fun arcMoreGridRowSizes(cellCount: Int, columns: Int): List<Int> {
+    if (cellCount <= 0 || columns <= 0) return emptyList()
+    val rows = mutableListOf<Int>()
+    var remaining = cellCount
+    while (remaining > 0) {
+        val row = minOf(columns, remaining)
+        rows.add(row)
+        remaining -= row
+    }
+    return rows
 }
 
 /** Fixed end-segment width of the joined pill (lock / aspect). */
@@ -1779,95 +1872,3 @@ internal fun arcPillCentreButtonWidthDp(pillWidthDp: Float, landscape: Boolean):
 
 private const val ARC_PROGRESS_INTERVAL_MS = 250L
 private const val ARC_SEEK_TOLERANCE_MS = 500L
-
-/**
- * vc238 landscape-fog fix: scrim heights/stops for the Arc video
- * chrome. Portrait returns the exact pre-vc238 geometry
- * (210dp top, plateau stop 0.72, alpha scale 0.88; 300dp bottom,
- * fade stop 0.30, alpha scale 0.92) so portrait rendering is
- * byte-identical. Landscape sizes the plateau to the chrome only —
- * top plateau statusInset+68dp (title + top bar), bottom plateau
- * navInset+196dp (the 192dp bottom block) — with a short fade
- * (26/30dp). If the two scrims would still meet, the fades shrink
- * proportionally (plateaus never do; a 2dp fade floor keeps the
- * gradient stops strictly inside (0,1)), leaving a clear
- * zero-alpha middle band. Alpha floors are unchanged: the fog was
- * geometry, not alpha.
- */
-internal data class ArcScrimGeometry(
-    val topHeightDp: Float,
-    val topPlateauFraction: Float,
-    val topPlateauAlphaScale: Float,
-    val bottomHeightDp: Float,
-    val bottomFadeFraction: Float,
-    val bottomPlateauAlphaScale: Float
-)
-
-internal fun arcScrimGeometry(
-    isLandscape: Boolean,
-    maxHeightDp: Float,
-    statusInsetDp: Float,
-    navInsetDp: Float
-): ArcScrimGeometry {
-    if (!isLandscape) {
-        return ArcScrimGeometry(
-            topHeightDp = 210f,
-            topPlateauFraction = 0.72f,
-            topPlateauAlphaScale = 0.88f,
-            bottomHeightDp = 300f,
-            bottomFadeFraction = 0.30f,
-            bottomPlateauAlphaScale = 0.92f
-        )
-    }
-    var topPlateau = statusInsetDp + 68f
-    var bottomPlateau = navInsetDp + 196f
-    var fadeTop = 26f
-    var fadeBottom = 30f
-    val clearBand = 24f
-    val excess = topPlateau + fadeTop + bottomPlateau + fadeBottom -
-        (maxHeightDp - clearBand)
-    if (excess > 0f) {
-        val totalFade = fadeTop + fadeBottom
-        val shrink = excess.coerceAtMost(totalFade - 4f)
-        fadeTop -= shrink * (fadeTop / totalFade)
-        fadeBottom -= shrink * (fadeBottom / totalFade)
-        fadeTop = fadeTop.coerceAtLeast(2f)
-        fadeBottom = fadeBottom.coerceAtLeast(2f)
-        // Extreme insets: even floored fades can eat the clear
-        // band — pin both to the floor so at least 20dp stays clear.
-        if (topPlateau + fadeTop + bottomPlateau + fadeBottom >
-            maxHeightDp - 20f
-        ) {
-            fadeTop = 2f
-            fadeBottom = 2f
-        }
-        // Last resort (huge status + nav insets on a short frame):
-        // give up plateau slack above the chrome minimums
-        // (status+61 top bar, nav+192 bottom block) before giving
-        // up the clear band.
-        val stillExcess = topPlateau + fadeTop + bottomPlateau +
-            fadeBottom - (maxHeightDp - 20f)
-        if (stillExcess > 0f) {
-            val topSlack = (topPlateau - (statusInsetDp + 61f))
-                .coerceAtLeast(0f)
-            val bottomSlack = (bottomPlateau - (navInsetDp + 192f))
-                .coerceAtLeast(0f)
-            val totalSlack = topSlack + bottomSlack
-            if (totalSlack > 0f) {
-                val shrink = stillExcess.coerceAtMost(totalSlack)
-                topPlateau -= shrink * (topSlack / totalSlack)
-                bottomPlateau -= shrink * (bottomSlack / totalSlack)
-            }
-        }
-    }
-    val topHeight = topPlateau + fadeTop
-    val bottomHeight = bottomPlateau + fadeBottom
-    return ArcScrimGeometry(
-        topHeightDp = topHeight,
-        topPlateauFraction = (topPlateau / topHeight).coerceIn(0.005f, 0.995f),
-        topPlateauAlphaScale = 0.88f,
-        bottomHeightDp = bottomHeight,
-        bottomFadeFraction = (fadeBottom / bottomHeight).coerceIn(0.005f, 0.995f),
-        bottomPlateauAlphaScale = 0.92f
-    )
-}

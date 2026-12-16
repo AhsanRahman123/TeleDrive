@@ -493,15 +493,16 @@ class ArcPlayerStylesSmokeTest {
     }
 
     /**
-     * vc238 items 3+5: portrait rail buttons carry disc backing
-     * (tags present in portrait), the More grid has the Floating
+     * vc239: portrait rail is bare rotate/mute/camera (no discs,
+     * tags present in portrait), the More grid has the Floating
      * window switch wired to its callback, and Back from the open
      * More panel closes the panel only — the player stays.
      */
     @Test
-    fun arcVideoRailDiscsFloatingCellAndBackClosesMoreOnly() {
+    fun arcVideoRailFloatingCellAndBackClosesMoreOnly() {
         val counter = Counter()
         composeArcVideo(PlayerTheme.LIGHT, DpSize(360.dp, 800.dp), counter)
+        composeRule.onAllNodesWithTag("arc-video-rail-rotate").assertCountEquals(1)
         composeRule.onAllNodesWithTag("arc-video-rail-volume").assertCountEquals(1)
         composeRule.onAllNodesWithTag("arc-video-rail-camera").assertCountEquals(1)
 

@@ -85,5 +85,7 @@ internal val ARC_ABSENT_LABELS: List<String> = listOf(
     "Download subtitles",
     "Subtitle sync",
     "Audio sync",
-    "Add to playlist"
+    "Add to playlist",
+    // vc239: removed from Arc video More; must not return.
+    "Night Mode"
 )
