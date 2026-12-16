@@ -575,11 +575,22 @@ class AudioPlayerLayoutSmokeTest {
             player.prepare()
         }
         try {
+            // ExoPlayer is main-thread only: every read hops there.
+            fun durationMs(): Long {
+                var value = 0L
+                composeRule.runOnUiThread { value = player.duration }
+                return value
+            }
+            fun positionMs(): Long {
+                var value = 0L
+                composeRule.runOnUiThread { value = player.currentPosition }
+                return value
+            }
             val deadline = System.currentTimeMillis() + 10_000
-            while (player.duration <= 0 && System.currentTimeMillis() < deadline) {
+            while (durationMs() <= 0 && System.currentTimeMillis() < deadline) {
                 Thread.sleep(50)
             }
-            assertTrue("fixture duration ${player.duration}", player.duration > 50_000)
+            assertTrue("fixture duration ${durationMs()}", durationMs() > 50_000)
             composeRule.setContent {
                 MaterialTheme {
                     Box(modifier = Modifier.fillMaxSize()) {
@@ -604,16 +615,16 @@ class AudioPlayerLayoutSmokeTest {
             }
             composeRule.waitForIdle()
             assertTrue(
-                "tap seek position ${player.currentPosition} near 45s",
-                player.currentPosition in 35_000L..55_000L
+                "tap seek position ${positionMs()} near 45s",
+                positionMs() in 35_000L..55_000L
             )
             composeRule.onNodeWithTag("stock-seek").performTouchInput {
                 click(Offset(width * 0.20f, height / 2f))
             }
             composeRule.waitForIdle()
             assertTrue(
-                "tap seek back position ${player.currentPosition} near 12s",
-                player.currentPosition in 2_000L..22_000L
+                "tap seek back position ${positionMs()} near 12s",
+                positionMs() in 2_000L..22_000L
             )
         } finally {
             composeRule.runOnUiThread { player.release() }
