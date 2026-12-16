@@ -3,6 +3,11 @@ package com.drdisagree.teledrive.presentation.gallery
 import com.drdisagree.teledrive.core.common.AppError
 import com.drdisagree.teledrive.core.files.DeleteConsentRequest
 import com.drdisagree.teledrive.presentation.common.UiText
+import com.drdisagree.teledrive.presentation.common.batchSummaryUiText
+import com.drdisagree.teledrive.presentation.common.batchEnqueueUiText
+import com.drdisagree.teledrive.presentation.common.batchEnqueueSummaryOrNull
+import com.drdisagree.teledrive.presentation.common.batchSkipReasonText
+import com.drdisagree.teledrive.presentation.common.batchSummaryMessage
 import com.drdisagree.teledrive.presentation.common.toUiText
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -18,10 +23,6 @@ import androidx.paging.insertSeparators
 import androidx.paging.map
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.files_cut_count
-import com.drdisagree.teledrive.resources.files_queued_for_download
-import com.drdisagree.teledrive.resources.files_queued_for_upload
-import com.drdisagree.teledrive.resources.files_copied_all
-import com.drdisagree.teledrive.resources.files_copied_partial
 import com.drdisagree.teledrive.resources.files_share_needs_local
 import com.drdisagree.teledrive.resources.files_kept_offline_copies
 import com.drdisagree.teledrive.resources.files_removed_local_copies
@@ -1044,8 +1045,37 @@ class GalleryViewModel(
         val (ids, folders) = takeSelection()
         if (ids.isEmpty() && folders.isEmpty()) return
         viewModelScope.launch {
-            if (ids.isNotEmpty()) fileRepository.moveFiles(ids, targetFolderId).reportFailure()
-            folders.forEach { fileRepository.moveFolder(it, targetFolderId).reportFailure() }
+            var moved = 0
+            val skipped = mutableListOf<String>()
+            if (ids.isNotEmpty()) {
+                when (val result = fileRepository.moveFiles(ids, targetFolderId)) {
+                    is AppResult.Success -> {
+                        val existing = fileRepository.getFiles(ids).size
+                        moved += existing
+                        repeat(ids.size - existing) { skipped += "file no longer exists" }
+                    }
+                    is AppResult.Failure ->
+                        repeat(ids.size) { skipped += batchSkipReasonText(result.error) }
+                }
+            }
+            folders.forEach { folderId ->
+                when (val result = fileRepository.moveFolder(folderId, targetFolderId)) {
+                    is AppResult.Success ->
+                        if (fileRepository.getFolder(folderId) != null) moved++
+                        else skipped += "folder no longer exists"
+                    is AppResult.Failure -> skipped += batchSkipReasonText(result.error)
+                }
+            }
+            _messages.tryEmit(
+                batchSummaryUiText(
+                    batchSummaryMessage(
+                        addedText = "Moved $moved item(s).",
+                        nothingText = "Nothing was moved.",
+                        added = moved,
+                        skippedReasons = skipped
+                    )
+                )
+            )
         }
     }
 
@@ -1078,26 +1108,42 @@ class GalleryViewModel(
         val items = clipboard.peek() ?: return
         if (items.isCut) {
             viewModelScope.launch {
-                var succeeded = true
+                var moved = 0
+                val skipped = mutableListOf<String>()
                 if (items.fileIds.isNotEmpty()) {
                     when (val result = fileRepository.moveFiles(items.fileIds, albumFolderId)) {
-                        is AppResult.Success -> Unit
-                        is AppResult.Failure -> {
-                            succeeded = false
-                            report(result.error)
+                        is AppResult.Success -> {
+                            val existing = fileRepository.getFiles(items.fileIds).size
+                            moved += existing
+                            repeat(items.fileIds.size - existing) {
+                                skipped += "file no longer exists"
+                            }
                         }
+                        is AppResult.Failure ->
+                            repeat(items.fileIds.size) {
+                                skipped += batchSkipReasonText(result.error)
+                            }
                     }
                 }
                 items.folderIds.forEach { folderId ->
                     when (val result = fileRepository.moveFolder(folderId, albumFolderId)) {
-                        is AppResult.Success -> Unit
-                        is AppResult.Failure -> {
-                            succeeded = false
-                            report(result.error)
-                        }
+                        is AppResult.Success ->
+                            if (fileRepository.getFolder(folderId) != null) moved++
+                            else skipped += "folder no longer exists"
+                        is AppResult.Failure -> skipped += batchSkipReasonText(result.error)
                     }
                 }
-                if (succeeded) clipboard.clearIfMatches(items)
+                _messages.tryEmit(
+                    batchSummaryUiText(
+                        batchSummaryMessage(
+                            addedText = "Moved $moved item(s).",
+                            nothingText = "Nothing was moved.",
+                            added = moved,
+                            skippedReasons = skipped
+                        )
+                    )
+                )
+                if (skipped.isEmpty()) clipboard.clearIfMatches(items)
             }
         } else {
             copyItems(items.fileIds, items.folderIds, albumFolderId)
@@ -1112,23 +1158,47 @@ class GalleryViewModel(
     private fun copyItems(ids: List<String>, folders: List<String>, targetFolderId: String?) {
         if (ids.isEmpty() && folders.isEmpty()) return
         viewModelScope.launch {
+            var copied = 0
+            var total = ids.size
+            val skipped = mutableListOf<String>()
             if (ids.isNotEmpty()) {
                 when (val result = fileRepository.copyFiles(ids, targetFolderId)) {
-                    is AppResult.Success -> _messages.tryEmit(
-                        if (result.value == ids.size) {
-                            UiText.Resource(Res.string.files_copied_all, result.value)
-                        } else {
-                            UiText.Resource(Res.string.files_copied_partial, result.value, ids.size)
+                    is AppResult.Success -> {
+                        copied += result.value
+                        repeat(ids.size - result.value) {
+                            skipped += "could not be copied"
                         }
-                    )
-                    is AppResult.Failure -> report(result.error)
+                    }
+                    is AppResult.Failure ->
+                        repeat(ids.size) { skipped += batchSkipReasonText(result.error) }
                 }
             }
             folders.forEach { folderId ->
                 when (val result = fileRepository.copyFolder(folderId, targetFolderId)) {
-                    is AppResult.Success -> Unit
-                    is AppResult.Failure -> report(result.error)
+                    is AppResult.Success -> {
+                        copied += result.value.copiedItems
+                        total += result.value.totalItems
+                        repeat(result.value.totalItems - result.value.copiedItems) {
+                            skipped += "could not be copied"
+                        }
+                    }
+                    is AppResult.Failure -> {
+                        total += 1
+                        skipped += batchSkipReasonText(result.error)
+                    }
                 }
+            }
+            if (total > 0) {
+                _messages.tryEmit(
+                    batchSummaryUiText(
+                        batchSummaryMessage(
+                            addedText = "Copied $copied of $total item(s).",
+                            nothingText = "Nothing was copied.",
+                            added = copied,
+                            skippedReasons = skipped
+                        )
+                    )
+                )
             }
         }
     }
@@ -1234,13 +1304,25 @@ class GalleryViewModel(
         viewModelScope.launch {
             val ids = (fileIds + folderIds.flatMap { fileRepository.fileIdsInTree(it) }).distinct()
             var queued = 0
+            val skipped = mutableListOf<String>()
             ids.forEach { id ->
                 when (val result = transferRepository.enqueueDownload(id)) {
                     is AppResult.Success -> queued++
-                    is AppResult.Failure -> report(result.error)
+                    is AppResult.Failure -> skipped += batchSkipReasonText(result.error)
                 }
             }
-            if (queued > 0) _messages.tryEmit(UiText.Resource(Res.string.files_queued_for_download, queued))
+            if (ids.isNotEmpty()) {
+                _messages.tryEmit(
+                    batchEnqueueUiText(
+                        batchSummaryMessage(
+                            addedText = "$queued queued for download.",
+                            nothingText = "Nothing was queued for download.",
+                            added = queued,
+                            skippedReasons = skipped
+                        )
+                    )
+                )
+            }
         }
     }
 
@@ -1249,13 +1331,25 @@ class GalleryViewModel(
         viewModelScope.launch {
             val ids = (fileIds + folderIds.flatMap { fileRepository.fileIdsInTree(it) }).distinct()
             var queued = 0
+            val skipped = mutableListOf<String>()
             ids.forEach { id ->
                 when (val result = transferRepository.enqueueUpload(id)) {
                     is AppResult.Success -> queued++
-                    is AppResult.Failure -> report(result.error)
+                    is AppResult.Failure -> skipped += batchSkipReasonText(result.error)
                 }
             }
-            if (queued > 0) _messages.tryEmit(UiText.Resource(Res.string.files_queued_for_upload, queued))
+            if (ids.isNotEmpty()) {
+                _messages.tryEmit(
+                    batchEnqueueUiText(
+                        batchSummaryMessage(
+                            addedText = "$queued queued for upload.",
+                            nothingText = "Nothing was queued for upload.",
+                            added = queued,
+                            skippedReasons = skipped
+                        )
+                    )
+                )
+            }
         }
     }
 
@@ -1292,8 +1386,12 @@ class GalleryViewModel(
     fun setSelectedAvailableOffline(available: Boolean) {
         val (ids, folders) = takeSelection()
         viewModelScope.launch {
-            val queued = makeAvailableOffline(ids, folders, available)
-            if (queued > 0) _messages.tryEmit(UiText.Resource(Res.string.files_queued_for_download, queued))
+            val outcome = makeAvailableOffline(ids, folders, available)
+            batchEnqueueSummaryOrNull(
+                outcome,
+                addedText = { "$it queued for download." },
+                nothingText = "Nothing was queued for download."
+            )?.let { _messages.tryEmit(batchEnqueueUiText(it)) }
         }
     }
 

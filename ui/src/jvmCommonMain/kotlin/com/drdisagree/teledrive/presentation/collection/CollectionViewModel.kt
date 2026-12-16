@@ -14,15 +14,17 @@ import com.drdisagree.teledrive.domain.model.SortDirection
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.presentation.common.UiText
-import com.drdisagree.teledrive.presentation.common.toUiText
+import com.drdisagree.teledrive.presentation.common.batchSummaryUiText
+import com.drdisagree.teledrive.presentation.common.batchEnqueueUiText
+import com.drdisagree.teledrive.presentation.common.batchEnqueueSummaryOrNull
+import com.drdisagree.teledrive.presentation.common.batchSkipReasonText
+import com.drdisagree.teledrive.presentation.common.batchSummaryMessage
 import com.drdisagree.teledrive.presentation.files.CutItems
 import com.drdisagree.teledrive.presentation.components.planCopyLinks
 import com.drdisagree.teledrive.presentation.components.planSelectionShare
 import com.drdisagree.teledrive.presentation.files.CopyLinksRequest
 import com.drdisagree.teledrive.presentation.files.FileClipboard
 import com.drdisagree.teledrive.presentation.files.ShareRequest
-import com.drdisagree.teledrive.resources.Res
-import com.drdisagree.teledrive.resources.files_queued_for_download
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.domain.repository.TransferRepository
 import com.drdisagree.teledrive.domain.repository.TrashRepository
@@ -132,10 +134,12 @@ class CollectionViewModel(
 
     fun downloadMissing() {
         viewModelScope.launch {
-            val queued = makeAvailableOffline.downloadMissing()
-            if (queued > 0) {
-                _messages.tryEmit(UiText.Resource(Res.string.files_queued_for_download, queued))
-            }
+            val outcome = makeAvailableOffline.downloadMissing()
+            batchEnqueueSummaryOrNull(
+                        outcome,
+                        addedText = { "$it queued for download." },
+                        nothingText = "Nothing was queued for download."
+                    )?.let { _messages.tryEmit(batchEnqueueUiText(it)) }
         }
     }
 
@@ -242,26 +246,42 @@ class CollectionViewModel(
         val targetFolderId: String? = null
         if (items.isCut) {
             viewModelScope.launch {
-                var succeeded = true
+                var moved = 0
+                val skipped = mutableListOf<String>()
                 if (items.fileIds.isNotEmpty()) {
                     when (val result = fileRepository.moveFiles(items.fileIds, targetFolderId)) {
-                        is AppResult.Success -> Unit
-                        is AppResult.Failure -> {
-                            succeeded = false
-                            _messages.tryEmit(result.error.toUiText())
+                        is AppResult.Success -> {
+                            val existing = fileRepository.getFiles(items.fileIds).size
+                            moved += existing
+                            repeat(items.fileIds.size - existing) {
+                                skipped += "file no longer exists"
+                            }
                         }
+                        is AppResult.Failure ->
+                            repeat(items.fileIds.size) {
+                                skipped += batchSkipReasonText(result.error)
+                            }
                     }
                 }
                 items.folderIds.forEach { folderId ->
                     when (val result = fileRepository.moveFolder(folderId, targetFolderId)) {
-                        is AppResult.Success -> Unit
-                        is AppResult.Failure -> {
-                            succeeded = false
-                            _messages.tryEmit(result.error.toUiText())
-                        }
+                        is AppResult.Success ->
+                            if (fileRepository.getFolder(folderId) != null) moved++
+                            else skipped += "folder no longer exists"
+                        is AppResult.Failure -> skipped += batchSkipReasonText(result.error)
                     }
                 }
-                if (succeeded) clipboard.clearIfMatches(items)
+                _messages.tryEmit(
+                    batchSummaryUiText(
+                        batchSummaryMessage(
+                            addedText = "Moved $moved item(s).",
+                            nothingText = "Nothing was moved.",
+                            added = moved,
+                            skippedReasons = skipped
+                        )
+                    )
+                )
+                if (skipped.isEmpty()) clipboard.clearIfMatches(items)
             }
         } else {
             copyItems(items.fileIds, items.folderIds, targetFolderId)
@@ -275,17 +295,48 @@ class CollectionViewModel(
     ) {
         if (fileIds.isEmpty() && folderIds.isEmpty()) return
         viewModelScope.launch {
+            // vc241: copy reports what landed and what was skipped, once.
+            var copied = 0
+            var total = fileIds.size
+            val skipped = mutableListOf<String>()
             if (fileIds.isNotEmpty()) {
                 when (val result = fileRepository.copyFiles(fileIds, targetFolderId)) {
-                    is AppResult.Success -> Unit
-                    is AppResult.Failure -> _messages.tryEmit(result.error.toUiText())
+                    is AppResult.Success -> {
+                        copied += result.value
+                        repeat(fileIds.size - result.value) {
+                            skipped += "could not be copied"
+                        }
+                    }
+                    is AppResult.Failure ->
+                        repeat(fileIds.size) { skipped += batchSkipReasonText(result.error) }
                 }
             }
             folderIds.forEach { folderId ->
                 when (val result = fileRepository.copyFolder(folderId, targetFolderId)) {
-                    is AppResult.Success -> Unit
-                    is AppResult.Failure -> _messages.tryEmit(result.error.toUiText())
+                    is AppResult.Success -> {
+                        copied += result.value.copiedItems
+                        total += result.value.totalItems
+                        repeat(result.value.totalItems - result.value.copiedItems) {
+                            skipped += "could not be copied"
+                        }
+                    }
+                    is AppResult.Failure -> {
+                        total += 1
+                        skipped += batchSkipReasonText(result.error)
+                    }
                 }
+            }
+            if (total > 0) {
+                _messages.tryEmit(
+                    batchSummaryUiText(
+                        batchSummaryMessage(
+                            addedText = "Copied $copied of $total item(s).",
+                            nothingText = "Nothing was copied.",
+                            added = copied,
+                            skippedReasons = skipped
+                        )
+                    )
+                )
             }
         }
     }
@@ -333,15 +384,23 @@ class CollectionViewModel(
         viewModelScope.launch {
             val ids = (fileIds + folderIds.flatMap { fileRepository.fileIdsInTree(it) }).distinct()
             var queued = 0
+            val skipped = mutableListOf<String>()
             ids.forEach { id ->
-                if (transferRepository.enqueueDownload(id) is AppResult.Success) queued++
+                when (val result = transferRepository.enqueueDownload(id)) {
+                    is AppResult.Success -> queued++
+                    is AppResult.Failure -> skipped += batchSkipReasonText(result.error)
+                }
             }
-            if (queued > 0) {
-                _messages.tryEmit(UiText.Resource(Res.string.files_queued_for_download, queued))
-            } else if (ids.isNotEmpty()) {
-                // vc240 item 17: total failure is said, not silent.
+            if (ids.isNotEmpty()) {
                 _messages.tryEmit(
-                    UiText.Plain("None of the selected files could be queued for download.")
+                    batchEnqueueUiText(
+                        batchSummaryMessage(
+                            addedText = "$queued queued for download.",
+                            nothingText = "Nothing was queued for download.",
+                            added = queued,
+                            skippedReasons = skipped
+                        )
+                    )
                 )
             }
         }

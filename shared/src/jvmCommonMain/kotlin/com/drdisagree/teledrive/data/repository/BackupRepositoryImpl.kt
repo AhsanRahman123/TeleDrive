@@ -176,11 +176,21 @@ class BackupRepositoryImpl(
         )
         backupDao.upsertSession(session)
 
+        var enqueueSkipped = 0
         for (batch in toBackup.chunked(ENQUEUE_BATCH)) {
             val fileIds = batch.map {
                 registerFile(it, backupFolderIdFor(it, activeChatId), activeChatId)
             }
-            transferRepository.enqueueBackupBatch(fileIds, session.id)
+            when (val result = transferRepository.enqueueBackupBatch(fileIds, session.id)) {
+                is AppResult.Success -> enqueueSkipped += result.value.skipped
+                is AppResult.Failure -> enqueueSkipped += fileIds.size
+            }
+        }
+        if (enqueueSkipped > 0) {
+            // vc241: shown on the Home backup card via the session record,
+            // never just logged — a partial backup must not look complete.
+            backupDao.addSessionSkipped(session.id, enqueueSkipped)
+            SafeLog.w(TAG, "Backup enqueue skipped $enqueueSkipped file(s)")
         }
         backupSessionTracker.refresh(session.id)
         if (backupDao.sessionById(session.id)?.status == BackupSessionStatus.CANCELLED) {

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -77,10 +78,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.drdisagree.teledrive.core.telegram.TelegramClient
+import com.drdisagree.teledrive.domain.model.TransferSection
 import com.drdisagree.teledrive.domain.model.TransferStage
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.domain.model.TransferType
+import com.drdisagree.teledrive.domain.model.TransferTypeFilter
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.common.add
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
@@ -130,7 +133,6 @@ import com.drdisagree.teledrive.resources.transfers_failed
 import com.drdisagree.teledrive.resources.transfers_failed_downloads
 import com.drdisagree.teledrive.resources.transfers_failed_transfers
 import com.drdisagree.teledrive.resources.transfers_failed_uploads
-import com.drdisagree.teledrive.resources.transfers_more_queued
 import com.drdisagree.teledrive.resources.transfers_no_transfers
 import com.drdisagree.teledrive.resources.transfers_pause
 import com.drdisagree.teledrive.resources.transfers_queued_running_paused_failed
@@ -144,7 +146,6 @@ import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
@@ -177,8 +178,10 @@ fun TransfersScreen(
     val openWithScope = rememberCoroutineScope()
     var showMenu by remember { mutableStateOf(false) }
     var showTransferSettings by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var typeFilter by remember { mutableStateOf("ALL") }
+    // vc241: search/filter are ViewModel state — they drive the SQL page
+    // query over the whole table, not an in-memory filter over 200 rows.
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val typeFilter by viewModel.typeFilter.collectAsStateWithLifecycle()
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
     var showFilterMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
@@ -313,7 +316,12 @@ fun TransfersScreen(
                     }) {
                         Icon(Icons.Filled.Settings, contentDescription = "Transfer settings")
                     }
-                    if (state.active.any { it.state == TransferState.RUNNING }) {
+                    val runningCount = state.unfinishedTotals?.let {
+                        it.runningUploadingCount + it.runningDownloadingCount
+                    } ?: state.active.count { it.state == TransferState.RUNNING }
+                    val queuedCount = state.unfinishedTotals?.queuedCount
+                        ?: state.active.count { it.state == TransferState.QUEUED }
+                    if (runningCount > 0) {
                         TooltipIconButton(tooltip = stringResource(Res.string.transfers_pause), onClick = viewModel::pauseAll) {
                             Icon(
                                 Icons.Filled.Pause,
@@ -321,8 +329,8 @@ fun TransfersScreen(
                             )
                         }
                     } else if (
-                        state.active.any { it.state == TransferState.QUEUED } ||
-                        state.paused.isNotEmpty()
+                        queuedCount > 0 ||
+                        (state.unfinishedTotals?.pausedCount ?: state.pausedTotal) > 0
                     ) {
                         TooltipIconButton(tooltip = stringResource(Res.string.transfers_resume), onClick = viewModel::resumeAll) {
                             Icon(
@@ -343,9 +351,15 @@ fun TransfersScreen(
                     ) {
                         DropdownMenuItem(
                             text = { Text(stringResource(Res.string.transfers_cancel)) },
-                            enabled = state.active.isNotEmpty() ||
-                                    state.paused.isNotEmpty() ||
-                                    state.failed.isNotEmpty(),
+                            // Global counts: the menu acts on the whole
+                            // table, so a search/filter must not disable it.
+                            enabled = state.unfinishedTotals?.let {
+                                it.queuedCount + it.runningUploadingCount +
+                                    it.runningDownloadingCount + it.pausedCount +
+                                    it.failedCount > 0
+                            } ?: (state.activeTotal > 0 ||
+                                    state.pausedTotal > 0 ||
+                                    state.failedTotal > 0),
                             onClick = {
                                 showMenu = false
                                 confirmCancelAll = true
@@ -353,7 +367,8 @@ fun TransfersScreen(
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(Res.string.transfers_clear_finished)) },
-                            enabled = state.completed.isNotEmpty(),
+                            enabled = (state.unfinishedTotals?.completedCount
+                                ?: state.completedTotal) > 0,
                             onClick = {
                                 showMenu = false
                                 confirmClearFinished = true
@@ -364,9 +379,32 @@ fun TransfersScreen(
             )
         }
     ) { padding ->
-        val isEmpty = state.active.isEmpty() && state.paused.isEmpty() &&
-                state.failed.isEmpty() && state.completed.isEmpty()
-        if (isEmpty && !state.loading) {
+        val matchedTotal = state.activeTotal + state.pausedTotal +
+                state.failedTotal + state.completedTotal
+        val unfiltered = searchQuery.isBlank() && typeFilter == TransferTypeFilter.ALL
+        if (state.loading) {
+            Box(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(space.md)
+                ) {
+                    CircularProgressIndicator()
+                    Text(
+                        "Loading transfers…",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            return@Scaffold
+        }
+        // Only a truly empty, unfiltered table gets the full empty state.
+        // A search/filter with no matches keeps the toolbar (and its search
+        // field) on screen so the user can clear it — the old code swapped
+        // in the empty state and stranded the query.
+        if (matchedTotal == 0 && unfiltered && state.error == null) {
             EmptyState(
                 icon = Icons.Outlined.SwapVert,
                 title = stringResource(Res.string.transfers_no_transfers),
@@ -375,36 +413,7 @@ fun TransfersScreen(
             )
             return@Scaffold
         }
-        fun filterAndSort(items: List<TransferTask>): List<TransferTask> =
-            items.asSequence()
-                .filter { transfer ->
-                    val typeMatches = when (typeFilter) {
-                        "DOWNLOADS" -> transfer.type == TransferType.DOWNLOAD || transfer.type == TransferType.RESTORE
-                        "UPLOADS" -> transfer.type == TransferType.UPLOAD || transfer.type == TransferType.BACKUP
-                        "FAILED" -> transfer.state == TransferState.FAILED
-                        "COMPLETED" -> transfer.state == TransferState.COMPLETED
-                        else -> true
-                    }
-                    typeMatches && (searchQuery.isBlank() ||
-                        transfer.displayName.contains(searchQuery.trim(), ignoreCase = true))
-                }
-                .let { sequence ->
-                    when (sortOrder) {
-                        "PRIORITY" -> sequence.sortedWith(
-                            compareByDescending<TransferTask> { it.priority }.thenBy { it.createdAt }
-                        )
-                        "LARGEST" -> sequence.sortedByDescending { it.sizeBytes }
-                        "SMALLEST" -> sequence.sortedBy { it.sizeBytes }
-                        "NEWEST" -> sequence.sortedByDescending { it.createdAt }
-                        "OLDEST" -> sequence.sortedBy { it.createdAt }
-                        "NAME" -> sequence.sortedBy { it.displayName.lowercase() }
-                        else -> sequence.sortedWith(
-                            compareByDescending<TransferTask> { it.progress }.thenBy { it.createdAt }
-                        )
-                    }
-                }.toList()
-
-        val visibleActive = filterAndSort(state.active).map { transfer ->
+        val visibleActive = state.active.map { transfer ->
             // TDLib may leave a job in RUNNING while it is waiting for a native download
             // resource. Never keep displaying the last non-zero rate once progress stops.
             if (
@@ -424,9 +433,9 @@ fun TransfersScreen(
         // vc240 item 13: aggregate counts, not the capped/filtered list.
         val headerCounts = state.unfinishedTotals?.let { transferHeaderCounts(it) }
             ?: transferHeaderCounts(visibleActive)
-        val visiblePaused = filterAndSort(state.paused)
-        val visibleFailed = filterAndSort(state.failed)
-        val visibleCompleted = filterAndSort(state.completed)
+        val visiblePaused = state.paused
+        val visibleFailed = state.failed
+        val visibleCompleted = state.completed
         val visibleTransfers = visibleActive + visiblePaused + visibleFailed + visibleCompleted
         val visibleIds = visibleTransfers.map { it.id }.toSet()
         val selectedTransfers = visibleTransfers.filter { it.id in selectedTransferIds }
@@ -434,11 +443,18 @@ fun TransfersScreen(
         val activeTitle = stringResource(Res.string.transfers_section_active)
         val pausedTitle = stringResource(Res.string.transfers_section_paused)
         val finishedTitle = stringResource(Res.string.transfers_section_finished)
-        val failedTitle = failedSectionTitle(visibleFailed)
-        val activeTotal = if (typeFilter == "ALL" && searchQuery.isBlank()) state.activeTotal else visibleActive.size
-        val pausedTotal = if (typeFilter == "ALL" && searchQuery.isBlank()) state.pausedTotal else visiblePaused.size
-        val failedTotal = if (typeFilter == "ALL" && searchQuery.isBlank()) state.failedTotal else visibleFailed.size
-        val completedTotal = if (typeFilter == "ALL" && searchQuery.isBlank()) state.completedTotal else visibleCompleted.size
+        // With more failed rows unloaded, the loaded window cannot honestly
+        // name the section uploads- or downloads-only.
+        val failedTitle = if (state.failedHasMore) {
+            stringResource(Res.string.transfers_failed_transfers)
+        } else {
+            failedSectionTitle(visibleFailed)
+        }
+        // vc241: section totals are the SQL matched counts, filtered or not.
+        val activeTotal = state.activeTotal
+        val pausedTotal = state.pausedTotal
+        val failedTotal = state.failedTotal
+        val completedTotal = state.completedTotal
         val rows = buildList {
             listOf(
                 visibleActive to activeTotal,
@@ -451,6 +467,15 @@ fun TransfersScreen(
                 addAll(transfers)
                 if (total > transfers.size) add(null)
             }
+        }
+        // vc241 (vc240 item 1 class): selection is pruned to the loaded,
+        // visible rows whenever that set changes — a new search, a filter,
+        // or a row leaving the table can never leave an invisible selection
+        // for a bulk action to act on. Loading more only grows the set, so
+        // selection survives paging; there is deliberately no
+        // select-all-matching beyond what is loaded and counted on screen.
+        LaunchedEffect(visibleIds) {
+            selectedTransferIds = pruneTransferSelection(selectedTransferIds, visibleIds)
         }
         val keyboard = rememberKeyboardCollection(listState) { rows.getOrNull(it) != null }
         val commandFocusRequester = rememberCollectionCommandFocusRequester()
@@ -587,7 +612,7 @@ fun TransfersScreen(
                     ) {
                         OutlinedTextField(
                             value = searchQuery,
-                            onValueChange = { searchQuery = it },
+                            onValueChange = { viewModel.setSearchQuery(it) },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
                             placeholder = { Text("Search downloads and transfers") }
@@ -596,11 +621,11 @@ fun TransfersScreen(
                             TextButton(onClick = { showFilterMenu = true }) {
                                 Text(
                                     when (typeFilter) {
-                                        "DOWNLOADS" -> "Downloads"
-                                        "UPLOADS" -> "Uploads"
-                                        "FAILED" -> "Failed"
-                                        "COMPLETED" -> "Completed"
-                                        else -> "All files"
+                                        TransferTypeFilter.DOWNLOADS -> "Downloads"
+                                        TransferTypeFilter.UPLOADS -> "Uploads"
+                                        TransferTypeFilter.FAILED -> "Failed"
+                                        TransferTypeFilter.COMPLETED -> "Completed"
+                                        TransferTypeFilter.ALL -> "All files"
                                     }
                                 )
                             }
@@ -608,13 +633,17 @@ fun TransfersScreen(
                                 expanded = showFilterMenu,
                                 onDismissRequest = { showFilterMenu = false }
                             ) {
-                                listOf("ALL" to "All files", "DOWNLOADS" to "Downloads",
-                                    "UPLOADS" to "Uploads", "FAILED" to "Failed",
-                                    "COMPLETED" to "Completed").forEach { (value, label) ->
+                                listOf(
+                                    TransferTypeFilter.ALL to "All files",
+                                    TransferTypeFilter.DOWNLOADS to "Downloads",
+                                    TransferTypeFilter.UPLOADS to "Uploads",
+                                    TransferTypeFilter.FAILED to "Failed",
+                                    TransferTypeFilter.COMPLETED to "Completed"
+                                ).forEach { (value, label) ->
                                     DropdownMenuItem(
                                         text = { Text(label) },
                                         onClick = {
-                                            typeFilter = value
+                                            viewModel.setTypeFilter(value)
                                             showFilterMenu = false
                                         }
                                     )
@@ -669,9 +698,15 @@ fun TransfersScreen(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                "${visibleIds.size} shown · ${selectedTransferIds.intersect(visibleIds).size} selected"
+                                if (matchedTotal > visibleIds.size) {
+                                    "${visibleIds.size} of $matchedTotal shown · " +
+                                        "${selectedTransferIds.intersect(visibleIds).size} selected"
+                                } else {
+                                    "${visibleIds.size} shown · " +
+                                        "${selectedTransferIds.intersect(visibleIds).size} selected"
+                                }
                             )
-                            if (visibleActive.isNotEmpty()) {
+                            if (state.activeTotal > 0) {
                                 Text(
                                     headerCounts.label(transferConcurrency),
                                     style = MaterialTheme.typography.bodySmall,
@@ -760,7 +795,15 @@ fun TransfersScreen(
                     }
                 }
             }
-            if (visibleTransfers.isEmpty()) {
+            if (state.error != null) {
+                item(key = "transfer-error") {
+                    Text(
+                        "Transfers could not be loaded: ${state.error}",
+                        modifier = Modifier.fillMaxWidth().padding(vertical = space.xl),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            } else if (visibleTransfers.isEmpty()) {
                 item(key = "transfer-empty-filter") {
                     Text(
                         "No transfers match the current search or filter.",
@@ -769,7 +812,13 @@ fun TransfersScreen(
                     )
                 }
             }
-            section("active", activeTitle, visibleActive, activeTotal, startNumber = 1) { transfer, number ->
+            section(
+                "active", activeTitle, visibleActive, activeTotal,
+                hasMore = state.activeHasMore,
+                loadingMore = state.activeLoadingMore,
+                onLoadMore = { viewModel.loadMore(TransferSection.ACTIVE) },
+                startNumber = 1
+            ) { transfer, number ->
                 // vc189 Note 17 §0/§5.2: the row affordance reflects the row's
                 // REAL state — the old code hard-coded a Pause icon for every
                 // Active row, so QUEUED rows (which cannot be paused; they
@@ -802,7 +851,13 @@ fun TransfersScreen(
                     modifier = itemModifier(transfer).then(dragModifier(transfer))
                 )
             }
-            section("paused", pausedTitle, visiblePaused, pausedTotal, startNumber = 1 + visibleActive.size) { transfer, number ->
+            section(
+                "paused", pausedTitle, visiblePaused, pausedTotal,
+                hasMore = state.pausedHasMore,
+                loadingMore = state.pausedLoadingMore,
+                onLoadMore = { viewModel.loadMore(TransferSection.PAUSED) },
+                startNumber = 1 + visibleActive.size
+            ) { transfer, number ->
                 TransferRow(
                     transfer = transfer,
                     number = number,
@@ -826,6 +881,9 @@ fun TransfersScreen(
             }
             section(
                 "failed", failedTitle, visibleFailed, failedTotal,
+                hasMore = state.failedHasMore,
+                loadingMore = state.failedLoadingMore,
+                onLoadMore = { viewModel.loadMore(TransferSection.FAILED) },
                 startNumber = 1 + visibleActive.size + visiblePaused.size,
                 headerActions = {
                     // The failed group's bulk actions (field note 3): retry
@@ -857,7 +915,13 @@ fun TransfersScreen(
                     modifier = itemModifier(transfer)
                 )
             }
-            section("finished", finishedTitle, visibleCompleted, completedTotal, startNumber = 1 + visibleActive.size + visiblePaused.size + visibleFailed.size) { transfer, number ->
+            section(
+                "finished", finishedTitle, visibleCompleted, completedTotal,
+                hasMore = state.completedHasMore,
+                loadingMore = state.completedLoadingMore,
+                onLoadMore = { viewModel.loadMore(TransferSection.COMPLETED) },
+                startNumber = 1 + visibleActive.size + visiblePaused.size + visibleFailed.size
+            ) { transfer, number ->
                 val openActions = completedTransferOpenActions(transfer, fileOpener != null)
                 // vc181: the ⋮ "Open in Pranto Drive" item and a tap on the row
                 // itself resolve through the same pure target — fileId rows keep
@@ -986,6 +1050,9 @@ private fun LazyListScope.section(
     title: String,
     transfers: List<TransferTask>,
     total: Int,
+    hasMore: Boolean = false,
+    loadingMore: Boolean = false,
+    onLoadMore: () -> Unit = {},
     headerActions: (@Composable () -> Unit)? = null,
     /** vc241: one sequence continues across sections; headers unnumbered. */
     startNumber: Int,
@@ -1016,17 +1083,29 @@ private fun LazyListScope.section(
         content(transfer, startNumber + index)
     }
     val hidden = total - transfers.size
-    if (hidden > 0) {
+    if (hasMore && hidden > 0) {
         item(key = "more-$sectionKey", contentType = "section-more") {
-            Text(
-                text = pluralStringResource(Res.plurals.transfers_more_queued, hidden, hidden),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp, bottom = space.xs)
-            )
+            // vc241: reaching this footer loads the next page on its own;
+            // the button is the same action for keyboard/desktop and for
+            // anyone who wants to see it happen. The count stays honest:
+            // shown of total, never a bare percent.
+            LaunchedEffect(sectionKey, transfers.size) {
+                if (!loadingMore) onLoadMore()
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = space.xs),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "Showing ${transfers.size} of $total",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                TextButton(onClick = onLoadMore, enabled = !loadingMore) {
+                    Text(if (loadingMore) "Loading more…" else "Load more ($hidden more)")
+                }
+            }
         }
     }
 }

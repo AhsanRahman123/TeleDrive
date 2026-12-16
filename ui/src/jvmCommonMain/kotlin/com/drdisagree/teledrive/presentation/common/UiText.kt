@@ -11,7 +11,17 @@ import org.jetbrains.compose.resources.stringResource
 /** Resolved by the screen, so it follows the current locale and view models stay platform-free. */
 sealed interface UiText {
 
-    data class Plain(val value: String) : UiText
+    /**
+     * [opensTransfers]: a batch-enqueue summary — the snackbar gets the
+     * same View -> Transfers action the old resource messages had.
+     * [dismissible]: a batch summary with reasons to read — longer
+     * duration plus an explicit dismiss (X), not swipe-only.
+     */
+    data class Plain(
+        val value: String,
+        val opensTransfers: Boolean = false,
+        val dismissible: Boolean = false
+    ) : UiText
 
     class Resource(val resource: StringResource, vararg val args: Any) : UiText
 

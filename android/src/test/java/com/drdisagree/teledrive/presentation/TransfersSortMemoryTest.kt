@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.core.crypto.CredentialCipher
 import com.drdisagree.teledrive.data.repository.SettingsRepositoryImpl
+import com.drdisagree.teledrive.domain.model.BatchEnqueueOutcome
 import com.drdisagree.teledrive.domain.model.TransferSection
 import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
@@ -191,12 +192,13 @@ class TransfersSortMemoryTest {
             generation: Long
         ): AppResult<Boolean> = AppResult.Success(true)
 
-        override suspend fun enqueuePendingUploads(): AppResult<Int> = AppResult.Success(0)
+        override suspend fun enqueuePendingUploads(): AppResult<BatchEnqueueOutcome> =
+            AppResult.Success(BatchEnqueueOutcome())
 
         override suspend fun enqueueBackupBatch(
             fileIds: List<String>,
             sessionId: String
-        ): AppResult<Int> = AppResult.Success(0)
+        ): AppResult<BatchEnqueueOutcome> = AppResult.Success(BatchEnqueueOutcome())
 
         override suspend fun enqueueDownload(fileId: String, priority: Int): AppResult<String> =
             AppResult.Success(fileId)

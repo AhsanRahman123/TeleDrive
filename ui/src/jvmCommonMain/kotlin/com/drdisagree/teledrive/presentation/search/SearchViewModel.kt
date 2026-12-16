@@ -4,15 +4,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.presentation.common.UiText
-import com.drdisagree.teledrive.presentation.common.toUiText
+import com.drdisagree.teledrive.presentation.common.batchEnqueueUiText
+import com.drdisagree.teledrive.presentation.common.batchEnqueueSummaryOrNull
+import com.drdisagree.teledrive.presentation.common.batchSkipReasonText
+import com.drdisagree.teledrive.presentation.common.batchSummaryMessage
 import com.drdisagree.teledrive.presentation.files.CutItems
 import com.drdisagree.teledrive.presentation.components.planCopyLinks
 import com.drdisagree.teledrive.presentation.components.planSelectionShare
 import com.drdisagree.teledrive.presentation.files.CopyLinksRequest
 import com.drdisagree.teledrive.presentation.files.FileClipboard
 import com.drdisagree.teledrive.presentation.files.ShareRequest
-import com.drdisagree.teledrive.resources.Res
-import com.drdisagree.teledrive.resources.files_queued_for_download
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
 import com.drdisagree.teledrive.domain.model.FileSortField
@@ -317,15 +318,24 @@ class SearchViewModel(
         clearSelection()
         viewModelScope.launch {
             var queued = 0
+            val skipped = mutableListOf<String>()
             ids.forEach { id ->
-                if (transferRepository.enqueueDownload(id) is AppResult.Success) queued++
+                when (val result = transferRepository.enqueueDownload(id)) {
+                    is AppResult.Success -> queued++
+                    is AppResult.Failure -> skipped += batchSkipReasonText(result.error)
+                }
             }
-            if (queued > 0) {
-                _messages.tryEmit(UiText.Resource(Res.string.files_queued_for_download, queued))
-            } else if (ids.isNotEmpty()) {
-                // vc240 item 17: total failure is said, not silent.
+            if (ids.isNotEmpty()) {
+                // vc241: partial batches name the skips and their reasons.
                 _messages.tryEmit(
-                    UiText.Plain("None of the selected files could be queued for download.")
+                    batchEnqueueUiText(
+                        batchSummaryMessage(
+                            addedText = "$queued queued for download.",
+                            nothingText = "Nothing was queued for download.",
+                            added = queued,
+                            skippedReasons = skipped
+                        )
+                    )
                 )
             }
         }
@@ -341,10 +351,12 @@ class SearchViewModel(
         val ids = uiState.value.selection.toList()
         clearSelection()
         viewModelScope.launch {
-            val queued = makeAvailableOffline(ids, available = available)
-            if (queued > 0) {
-                _messages.tryEmit(UiText.Resource(Res.string.files_queued_for_download, queued))
-            }
+            val outcome = makeAvailableOffline(ids, available = available)
+            batchEnqueueSummaryOrNull(
+                        outcome,
+                        addedText = { "$it queued for download." },
+                        nothingText = "Nothing was queued for download."
+                    )?.let { _messages.tryEmit(batchEnqueueUiText(it)) }
         }
     }
 

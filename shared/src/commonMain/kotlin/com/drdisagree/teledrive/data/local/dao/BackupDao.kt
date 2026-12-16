@@ -43,6 +43,12 @@ interface BackupDao {
     )
     suspend fun setSessionStatus(id: String, status: BackupSessionStatus, completedAt: Long?)
 
+    /** vc241: batch-enqueue skips join the scan skips on the session record. */
+    @Query(
+        """UPDATE backup_sessions SET skippedFiles = skippedFiles + :delta WHERE id = :id"""
+    )
+    suspend fun addSessionSkipped(id: String, delta: Int)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRecord(record: BackupRecordEntity)
 
