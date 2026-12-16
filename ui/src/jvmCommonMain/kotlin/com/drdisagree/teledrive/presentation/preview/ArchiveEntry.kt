@@ -6,7 +6,13 @@ data class ArchiveEntry(
     val compressedBytes: Long,
     val isDirectory: Boolean,
     /** Entry last-modified time as epoch millis, or 0 when the archive carries none. */
-    val modifiedAtMillis: Long = 0L
+    val modifiedAtMillis: Long = 0L,
+    /**
+     * vc240: entry data offset in the archive file (ZIP local header
+     * offset) for the thumbnail batch's forward sweep, or -1 when the
+     * listing does not carry it (7z, tar, zip4j local listing).
+     */
+    val dataOffset: Long = -1L
 )
 
 /**

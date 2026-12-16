@@ -32,7 +32,16 @@ enum class ArchiveThumbJobStatus {
     PAUSED,
     STALLED,
     COMPLETED,
-    CANCELLED
+    CANCELLED,
+
+    /**
+     * vc240: the run ended with targets still unsettled (session
+     * superseded, placeholder remainder). Terminal for this visit, but
+     * NOT presented as finished: the header keeps the honest left count
+     * and the next visit (or Resume) retries the remainder. COMPLETED
+     * is reserved for settled == total.
+     */
+    INCOMPLETE
 }
 
 /** Whether a job in this status is still live (queued, running, paused or stalled). */
@@ -50,9 +59,30 @@ data class ArchiveThumbJobSnapshot(
     val status: ArchiveThumbJobStatus,
     val currentEntryName: String = "",
     val currentEntrySizeBytes: Long = 0L,
-    val lastProgressAtMillis: Long = 0L
+    val lastProgressAtMillis: Long = 0L,
+    /** vc240 funnel counts: settled as failed (incl. NO_ART) / skipped-without-fetch. */
+    val failed: Int = 0,
+    val skipped: Int = 0,
+    /** vc240: files in the listing / candidate set, so the header can name the automatic subset. */
+    val listingTotal: Int = 0,
+    /** vc240: true for the unprompted AUTO pass (header names "X of Y can generate automatically"). */
+    val autoMode: Boolean = false,
+    /** vc240: pause requested while a target is still in flight ("pausing — finishing current file"). */
+    val pausing: Boolean = false,
+    /** vc240: cancelled while a target was in flight; that file still finishes into the cache. */
+    val currentWillFinish: Boolean = false,
+    /** vc240: archive id whose run this run is queued behind ("" when not queued behind one). */
+    val queuedBehindArchiveId: String = "",
+    /** vc240: measured wire bytes pulled for this run so far (buffered-source pulled counter). */
+    val wireBytesPulled: Long = 0L,
+    /** vc240: measured average rate over the run's active time; 0 until a second has passed. */
+    val rateBytesPerSecond: Long = 0L
 ) {
-    val remaining: Int get() = (total - done).coerceAtLeast(0)
+    /** vc240: settled = done + failed + skipped; left is what the funnel has not settled yet. */
+    val settled: Int get() = done + failed + skipped
+    val left: Int get() = (total - settled).coerceAtLeast(0)
+    val countsSumToTotal: Boolean get() = done + failed + skipped + left == total
+    val remaining: Int get() = left
     val isActive: Boolean
         get() = status == ArchiveThumbJobStatus.QUEUED ||
             status == ArchiveThumbJobStatus.RUNNING ||
@@ -101,7 +131,10 @@ enum class ArchiveThumbJobEvent {
     RESUME,
     STALL,
     COMPLETE,
-    CANCEL
+    CANCEL,
+
+    /** vc240: end with unsettled remainder (see [ArchiveThumbJobStatus.INCOMPLETE]). */
+    FINISH_INCOMPLETE
 }
 
 /**
@@ -131,7 +164,8 @@ object ArchiveThumbJobMachine {
         }
         ArchiveThumbJobEvent.RESUME -> when (status) {
             ArchiveThumbJobStatus.PAUSED,
-            ArchiveThumbJobStatus.STALLED -> ArchiveThumbJobStatus.RUNNING
+            ArchiveThumbJobStatus.STALLED,
+            ArchiveThumbJobStatus.INCOMPLETE -> ArchiveThumbJobStatus.RUNNING
             else -> status
         }
         ArchiveThumbJobEvent.STALL -> when (status) {
@@ -140,6 +174,12 @@ object ArchiveThumbJobMachine {
         }
         ArchiveThumbJobEvent.COMPLETE -> when (status) {
             ArchiveThumbJobStatus.RUNNING -> ArchiveThumbJobStatus.COMPLETED
+            else -> status
+        }
+        ArchiveThumbJobEvent.FINISH_INCOMPLETE -> when (status) {
+            ArchiveThumbJobStatus.RUNNING,
+            ArchiveThumbJobStatus.PAUSED,
+            ArchiveThumbJobStatus.STALLED -> ArchiveThumbJobStatus.INCOMPLETE
             else -> status
         }
         ArchiveThumbJobEvent.CANCEL -> when (status) {
@@ -165,15 +205,17 @@ object ArchiveThumbJobMachine {
  * How long a RUNNING job may go without a settled target before the
  * supervisor calls it stalled (vc210). Sized well above the slowest
  * honest single target: the AUTO ceiling is 50 MiB, which at a poor
- * 0.5 MB/s field link is ~100 s of transfer, and the batch loop ALSO
- * applies a per-target deadline of the same order — the watchdog is
+ * 0.5 MB/s field link is ~100 s of transfer. vc240: the threshold is
+ * STRICTLY ABOVE the batch loop's 180 s per-target deadline (before,
+ * both were 180 s, so STALLED surfaced at about the moment the target
+ * would time out and settle anyway) — the watchdog is
  * the backstop for a fetch that never returns at all (the pre-vc210
  * batch awaited one fetch with no deadline: whole-entry extraction is
  * deliberately not under the frame-grab deadline, so a byte source
  * that neither delivered nor errored froze the whole run silently at
  * whatever count it had reached).
  */
-const val ARCHIVE_THUMB_STALL_THRESHOLD_MS: Long = 180_000L
+const val ARCHIVE_THUMB_STALL_THRESHOLD_MS: Long = 240_000L
 
 /** The supervision rule: RUNNING, work remaining, no progress for the threshold. */
 fun archiveThumbStallDetected(
@@ -237,3 +279,80 @@ fun archiveExtractFailureTag(failure: Throwable): String {
  */
 fun archiveFailureTagIsTransient(tag: String): Boolean =
     tag == "EXTRACT:ONLINE_READ"
+
+/** vc240: how one target settled at the funnel. */
+enum class ArchiveThumbOutcome { DONE, FAILED, SKIPPED }
+
+/**
+ * vc240: the funnel counter for one run. Every fetch settle for a key in
+ * [targetKeys] — whoever produced it (batch pipeline, lazy row,
+ * selection) — settles here exactly once; the batch loop no longer IS
+ * the counter (the vc239 NAVELLA shape: lazy row thumbnails landed
+ * visibly while the header sat at 0/59 because only the sequential loop
+ * counted). Invariant at every publish:
+ * done + failed + skipped + left == total.
+ */
+class ArchiveThumbRunCounter(
+    val total: Int,
+    baseDone: Int,
+    baseFailed: Int,
+    baseSkipped: Int,
+    targetKeys: Set<String>
+) {
+    private val lock = Any()
+    private val targetKeys: Set<String> = targetKeys.toSet()
+    private val settledKeys = HashSet<String>()
+
+    var done: Int = baseDone
+        private set
+    var failed: Int = baseFailed
+        private set
+    var skipped: Int = baseSkipped
+        private set
+
+    val settled: Int get() = synchronized(lock) { done + failed + skipped }
+    val left: Int get() = synchronized(lock) { (total - done - failed - skipped).coerceAtLeast(0) }
+    val isComplete: Boolean get() = left == 0
+    fun contains(cacheKey: String): Boolean = cacheKey in targetKeys
+    fun isSettled(cacheKey: String): Boolean = synchronized(lock) { cacheKey in settledKeys }
+
+    /** Settles [cacheKey] once; false when unknown or already settled. */
+    fun settle(cacheKey: String, outcome: ArchiveThumbOutcome): Boolean = synchronized(lock) {
+        if (cacheKey !in targetKeys || !settledKeys.add(cacheKey)) {
+            false
+        } else {
+            when (outcome) {
+                ArchiveThumbOutcome.DONE -> done += 1
+                ArchiveThumbOutcome.FAILED -> failed += 1
+                ArchiveThumbOutcome.SKIPPED -> skipped += 1
+            }
+            true
+        }
+    }
+}
+
+/**
+ * vc240: failure tags that mean "settled without a fetch being possible"
+ * (ineligible record, over the partial ceiling, partial path unsupported
+ * on 7z, encrypted / unsupported method) — counted as SKIPPED, separate
+ * from FAILED (a fetch ran and produced no thumbnail: NO_ART,
+ * PARTIAL_BUDGET, DECODE_NULL, extraction failures).
+ */
+fun archiveThumbFailureIsSkipped(tag: String): Boolean =
+    tag == "OVER_CAP" ||
+        tag == "PARTIAL_UNSUPPORTED" ||
+        tag.startsWith("INELIGIBLE") ||
+        tag == "EXTRACT:ENCRYPTED" ||
+        tag == "EXTRACT:UNSUPPORTED_METHOD"
+
+/**
+ * vc240: measured average rate for the header/notification. Zero until
+ * at least a second of active time has passed — no invented rate from a
+ * sub-second burst.
+ */
+fun archiveThumbRateBytesPerSecond(wireBytesPulled: Long, activeMillis: Long): Long =
+    if (wireBytesPulled <= 0L || activeMillis < 1_000L) {
+        0L
+    } else {
+        wireBytesPulled * 1_000L / activeMillis
+    }

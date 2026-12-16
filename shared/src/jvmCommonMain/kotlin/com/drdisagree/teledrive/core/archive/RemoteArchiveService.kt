@@ -52,7 +52,7 @@ class RemoteArchiveService(
     suspend fun openThumbnailSession(file: DriveFile): ArchiveThumbnailSession {
         val sevenZ = isSevenZArchive(file)
         checkReadable(file, archiveLabel = if (sevenZ) SEVEN_Z_LABEL else ZIP_LABEL)
-        val opened = openSource(file)
+        val opened = openSource(file, thumbnailBuffering = true)
         return ArchiveThumbnailSession(
             opened.buffered,
             isSevenZ = sevenZ,
@@ -376,7 +376,7 @@ class RemoteArchiveService(
         val telegram: TelegramMediaByteSource
     )
 
-    private fun openSource(file: DriveFile): OpenedSource {
+    private fun openSource(file: DriveFile, thumbnailBuffering: Boolean = false): OpenedSource {
         val telegram = TelegramMediaByteSource(
             telegramClient = telegramClient,
             remoteFileId = file.remoteFileId!!,
@@ -386,7 +386,22 @@ class RemoteArchiveService(
             // exact offsets they need.
             primeFromStart = false
         )
-        return OpenedSource(BufferedMediaByteSource(telegram), telegram)
+        return OpenedSource(
+            if (thumbnailBuffering) {
+                // vc240 (speed F): thumbnail-session reads buffer
+                // 1 MiB x 2 chunks so retriever head/tail hops do not
+                // re-pull. Every other archive/player source keeps the
+                // 512 KiB x 1 default.
+                BufferedMediaByteSource(
+                    telegram,
+                    chunkSize = BufferedMediaByteSource.ARCHIVE_THUMB_CHUNK_SIZE,
+                    maxChunks = BufferedMediaByteSource.ARCHIVE_THUMB_MAX_CHUNKS
+                )
+            } else {
+                BufferedMediaByteSource(telegram)
+            },
+            telegram
+        )
     }
 }
 
@@ -427,6 +442,9 @@ class ArchiveThumbnailSession internal constructor(
 
     private val reader = ZipArchiveReader(source)
     private val sevenZReader by lazy { SevenZRemoteArchiveReader(source) }
+    /** vc240: measured wire bytes pulled through this session so far. */
+    fun totalPulledBytes(): Long = pulledBytes()
+
     private val mutex = kotlinx.coroutines.sync.Mutex()
     private var cachedEntries: List<ZipEntryInfo>? = null
 

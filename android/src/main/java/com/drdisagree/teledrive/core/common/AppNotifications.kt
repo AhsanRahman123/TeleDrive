@@ -128,56 +128,110 @@ class AppNotifications(
         total: Int,
         status: ArchiveThumbJobStatus,
         currentEntryName: String,
-        currentEntrySizeBytes: Long
+        currentEntrySizeBytes: Long,
+        failed: Int = 0,
+        skipped: Int = 0,
+        left: Int = (total - done - failed - skipped).coerceAtLeast(0),
+        pausing: Boolean = false,
+        currentWillFinish: Boolean = false,
+        wireBytesPulled: Long = 0L,
+        rateBytesPerSecond: Long = 0L
     ) {
         if (!hasPermission()) return
-        val title = when (status) {
-            ArchiveThumbJobStatus.PAUSED ->
+        // vc240: terminal-but-honest states post once, non-ongoing,
+        // instead of the banner vanishing as if finished.
+        val terminal = status == ArchiveThumbJobStatus.INCOMPLETE ||
+            (status == ArchiveThumbJobStatus.CANCELLED && currentWillFinish)
+        val title = when {
+            pausing ->
+                context.getString(R.string.notification_thumbnails_pausing, done, total)
+            status == ArchiveThumbJobStatus.PAUSED ->
                 context.getString(R.string.notification_thumbnails_paused, done, total)
-            ArchiveThumbJobStatus.QUEUED ->
+            status == ArchiveThumbJobStatus.QUEUED ->
                 context.getString(R.string.notification_thumbnails_queued, done, total)
-            ArchiveThumbJobStatus.STALLED ->
+            status == ArchiveThumbJobStatus.STALLED ->
                 context.getString(R.string.notification_thumbnails_stalled, done, total)
+            status == ArchiveThumbJobStatus.INCOMPLETE ->
+                context.getString(R.string.notification_thumbnails_incomplete, done, total)
+            status == ArchiveThumbJobStatus.CANCELLED ->
+                context.getString(
+                    R.string.notification_thumbnails_cancelled_finish, done, total
+                )
             else -> context.getString(R.string.notification_thumbnails_title, done, total)
         }
+        val settled = done + failed + skipped
         val builder = NotificationCompat.Builder(context, CHANNEL_THUMBNAILS)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
-            .setOngoing(true)
+            .setOngoing(!terminal)
+            .setAutoCancel(terminal)
             .setOnlyAlertOnce(true)
-            .setProgress(total.coerceAtLeast(1), done, false)
+            .setProgress(total.coerceAtLeast(1), settled, false)
             .setContentIntent(
                 screenIntent(NotificationDestinations.preview(archiveId), REQUEST_THUMBNAILS)
             )
-        if (currentEntryName.isNotBlank()) {
-            builder.setContentText(
-                context.getString(
-                    R.string.notification_thumbnails_current,
-                    currentEntryName,
-                    formatBytes(currentEntrySizeBytes)
+        // vc240: the same funnel counts + measured wire/rate as the header.
+        val detail = buildString {
+            if (currentEntryName.isNotBlank()) {
+                append(
+                    context.getString(
+                        R.string.notification_thumbnails_current,
+                        currentEntryName,
+                        formatBytes(currentEntrySizeBytes)
+                    )
+                )
+            }
+            if (failed > 0 || skipped > 0 || left > 0) {
+                if (isNotEmpty()) append(" • ")
+                append(
+                    context.getString(
+                        R.string.notification_thumbnails_counts, failed, skipped, left
+                    )
+                )
+            }
+            if (wireBytesPulled > 0L) {
+                if (isNotEmpty()) append(" • ")
+                append(
+                    context.getString(
+                        R.string.notification_thumbnails_pulled,
+                        formatBytes(wireBytesPulled),
+                        formatBytes(rateBytesPerSecond)
+                    )
+                )
+            }
+        }
+        if (detail.isNotBlank()) {
+            builder.setContentText(detail)
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+        }
+        if (!terminal) {
+            val resumable = pausing || status == ArchiveThumbJobStatus.PAUSED ||
+                status == ArchiveThumbJobStatus.STALLED
+            if (resumable) {
+                builder.addAction(
+                    0,
+                    context.getString(R.string.notification_thumbnails_resume),
+                    thumbnailActionIntent(
+                        ACTION_THUMBNAIL_RESUME, archiveId, REQUEST_THUMBNAIL_RESUME
+                    )
+                )
+            } else {
+                builder.addAction(
+                    0,
+                    context.getString(R.string.notification_thumbnails_pause),
+                    thumbnailActionIntent(
+                        ACTION_THUMBNAIL_PAUSE, archiveId, REQUEST_THUMBNAIL_PAUSE
+                    )
+                )
+            }
+            builder.addAction(
+                0,
+                context.getString(R.string.notification_thumbnails_cancel),
+                thumbnailActionIntent(
+                    ACTION_THUMBNAIL_CANCEL, archiveId, REQUEST_THUMBNAIL_CANCEL
                 )
             )
         }
-        val resumable = status == ArchiveThumbJobStatus.PAUSED ||
-            status == ArchiveThumbJobStatus.STALLED
-        if (resumable) {
-            builder.addAction(
-                0,
-                context.getString(R.string.notification_thumbnails_resume),
-                thumbnailActionIntent(ACTION_THUMBNAIL_RESUME, archiveId, REQUEST_THUMBNAIL_RESUME)
-            )
-        } else {
-            builder.addAction(
-                0,
-                context.getString(R.string.notification_thumbnails_pause),
-                thumbnailActionIntent(ACTION_THUMBNAIL_PAUSE, archiveId, REQUEST_THUMBNAIL_PAUSE)
-            )
-        }
-        builder.addAction(
-            0,
-            context.getString(R.string.notification_thumbnails_cancel),
-            thumbnailActionIntent(ACTION_THUMBNAIL_CANCEL, archiveId, REQUEST_THUMBNAIL_CANCEL)
-        )
         runCatching {
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_THUMBNAILS, builder.build())
         }

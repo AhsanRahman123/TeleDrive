@@ -303,7 +303,8 @@ class PreviewContentResolver(
                 sizeBytes = entry.sizeBytes,
                 compressedBytes = entry.compressedBytes,
                 isDirectory = entry.isDirectory,
-                modifiedAtMillis = entry.modifiedAtMillis
+                modifiedAtMillis = entry.modifiedAtMillis,
+                dataOffset = entry.localHeaderOffset
             )
         }
         PreviewContent.Archive(
@@ -884,7 +885,8 @@ suspend fun localZipEntriesViaReader(path: String): List<ArchiveEntry> {
                 sizeBytes = entry.sizeBytes,
                 compressedBytes = entry.compressedBytes,
                 isDirectory = entry.isDirectory,
-                modifiedAtMillis = entry.modifiedAtMillis
+                modifiedAtMillis = entry.modifiedAtMillis,
+                dataOffset = entry.localHeaderOffset
             )
         }
     } finally {

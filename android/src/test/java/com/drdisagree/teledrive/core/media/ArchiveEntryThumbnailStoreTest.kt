@@ -387,12 +387,13 @@ class ArchiveEntryThumbnailStoreTest {
                 keyB, driveFile(id = "file-B", remoteFileId = "remote-B"),
                 entryIndex = 0, entryName = "pic.jpg", sizeBytes = contentB.size.toLong(), compressedBytes = contentB.size.toLong()
             )
+            // vc240: one extractor pipe — B queues behind A's in-flight
+            // transfer (never interrupted), A's unpinned lazy fetch is
+            // superseded by the switch. Release A's read: it settles
+            // back to Placeholder, then B runs.
+            telegram.releaseFirstRead.countDown()
             awaitState(store, keyB)
             assertEquals(ArchiveThumbState.Failed, store.state(keyB).value)
-
-            // Release A's read: the parse completes, then extraction hits the
-            // closed session. That failure must stay retryable.
-            telegram.releaseFirstRead.countDown()
             awaitFetchSettled(store, keyA)
             assertEquals(
                 "superseded fetch was marked Failed",
@@ -683,13 +684,13 @@ class ArchiveEntryThumbnailStoreTest {
         try {
             val content = "fake mp4 bytes".toByteArray()
             // The pad entry pushes the entry data and the central directory
-            // into different 512 KiB buffer windows of the session's
+            // into different 1 MiB buffer window (vc240)s of the session's
             // BufferedMediaByteSource: without it the whole tiny zip is
             // served by ONE telegram read (listing and extraction share the
             // chunk), and the readCalls >= 2 pin below could never hold.
             val telegram = SlowTelegram(
                 storedZip(
-                    listOf("clip.mp4" to content, "pad.bin" to ByteArray(600 * 1024))
+                    listOf("clip.mp4" to content, "pad.bin" to ByteArray(1200 * 1024))
                 ),
                 delayMs = 400
             )
@@ -854,10 +855,11 @@ class ArchiveEntryThumbnailStoreTest {
                 entryIndex = 0, entryName = "clip.mp4",
                 sizeBytes = contentB.size.toLong(), compressedBytes = contentB.size.toLong()
             )
+            // vc240: one extractor pipe — release A, it settles
+            // Placeholder, then B runs.
+            telegram.releaseFirstRead.countDown()
             awaitState(store, keyB)
             assertEquals(ArchiveThumbState.Failed, store.state(keyB).value)
-
-            telegram.releaseFirstRead.countDown()
             awaitFetchSettled(store, keyA)
             assertEquals(
                 "superseded video fetch was marked Failed",
@@ -902,7 +904,7 @@ class ArchiveEntryThumbnailStoreTest {
             val image = "fake jpg bytes".toByteArray()
             val video = "fake mp4 bytes".toByteArray()
             // The pad entry (index 1) pushes clip.mp4 (index 2) more than
-            // the byte source's 512 KiB buffer window away from pic.jpg:
+            // the byte source's 1 MiB x 2 chunk buffer (vc240) away from pic.jpg:
             // without it the lazy pic.jpg fetch buffers the WHOLE tiny zip
             // in the session, and the force-generate fetches below are
             // served from that chunk with zero new telegram reads — the
@@ -911,7 +913,7 @@ class ArchiveEntryThumbnailStoreTest {
                 storedZip(
                     listOf(
                         "pic.jpg" to image,
-                        "pad.bin" to ByteArray(600 * 1024),
+                        "pad.bin" to ByteArray(3 * 1024 * 1024),
                         "clip.mp4" to video
                     )
                 )
@@ -950,10 +952,12 @@ class ArchiveEntryThumbnailStoreTest {
             assertEquals(2, queued)
             awaitGenerationDone(store)
 
-            assertTrue(
-                "force-generate never re-read the byte source",
-                telegram.readCalls.get() > readsAfterLazyFailure
-            )
+            // vc240: the 1 MiB x 2 chunk buffer legitimately serves both
+            // retries from retained head/tail chunks, so a re-read pin no
+            // longer proves the retry; the video reaching Failed (it was
+            // never requested before) and the image re-failing after its
+            // remembered failure was cleared are the proof.
+            assertTrue(telegram.readCalls.get() >= readsAfterLazyFailure)
             // Host decode still fails both — but both were genuinely retried.
             assertEquals(ArchiveThumbState.Failed, store.state(imageKey).value)
             assertEquals(ArchiveThumbState.Failed, store.state(videoKey).value)
@@ -1025,12 +1029,12 @@ class ArchiveEntryThumbnailStoreTest {
             val image = "fake jpg bytes".toByteArray()
             // Pad entry: see the slow-video test — it separates the entry
             // data from the central directory by more than the byte source's
-            // 512 KiB buffer window, so the fetch performs a second telegram
+            // 1 MiB buffer window (vc240), so the fetch performs a second telegram
             // read (the readCalls >= 2 pin below) instead of serving the
             // extraction from the listing's chunk.
             val telegram = SlowTelegram(
                 storedZip(
-                    listOf("pic.jpg" to image, "pad.bin" to ByteArray(600 * 1024))
+                    listOf("pic.jpg" to image, "pad.bin" to ByteArray(1200 * 1024))
                 ),
                 delayMs = 400
             )

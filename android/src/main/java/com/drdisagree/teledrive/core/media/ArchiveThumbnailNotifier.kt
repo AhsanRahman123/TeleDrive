@@ -30,17 +30,28 @@ class ArchiveThumbnailNotifier(
 
     fun onSnapshot(generation: ArchiveThumbnailGeneration) {
         when (generation.status) {
-            ArchiveThumbJobStatus.COMPLETED,
-            ArchiveThumbJobStatus.CANCELLED -> {
+            ArchiveThumbJobStatus.COMPLETED -> {
                 lastPostedKey = null
                 appNotifications.cancelThumbnails()
                 return
             }
+            ArchiveThumbJobStatus.CANCELLED -> {
+                // vc240: a cancelled run whose current file still
+                // finishes posts that truth once; a plain cancel clears.
+                if (!generation.currentWillFinish) {
+                    lastPostedKey = null
+                    appNotifications.cancelThumbnails()
+                    return
+                }
+            }
+            // Queued runs do not steal the active run's banner; their
+            // queued-behind state lives in their archive's header.
             ArchiveThumbJobStatus.QUEUED -> return
             else -> Unit
         }
         val key = "${generation.archiveId}|${generation.status}|" +
-            "${generation.currentEntryName}|${generation.done}"
+            "${generation.currentEntryName}|${generation.settled}|" +
+            "${generation.pausing}|${generation.currentWillFinish}"
         val now = System.currentTimeMillis()
         if (key == lastPostedKey && now - lastPostedAtMillis < MIN_POST_INTERVAL_MS) return
         lastPostedKey = key
@@ -52,7 +63,14 @@ class ArchiveThumbnailNotifier(
             total = generation.total,
             status = generation.status,
             currentEntryName = generation.currentEntryName,
-            currentEntrySizeBytes = generation.currentEntrySizeBytes
+            currentEntrySizeBytes = generation.currentEntrySizeBytes,
+            failed = generation.failed,
+            skipped = generation.skipped,
+            left = generation.left,
+            pausing = generation.pausing,
+            currentWillFinish = generation.currentWillFinish,
+            wireBytesPulled = generation.wireBytesPulled,
+            rateBytesPerSecond = generation.rateBytesPerSecond
         )
     }
 
