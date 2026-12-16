@@ -22,7 +22,7 @@ import com.drdisagree.teledrive.domain.model.DriveFile
 
 /** A file already in Telegram draws nothing: a badge on every row would carry no information. */
 @Composable
-fun BackupStateBadge(file: DriveFile, modifier: Modifier = Modifier) {
+fun BackupStateBadge(file: DriveFile, modifier: Modifier = Modifier, sizeDp: Float = 18f) {
     if (file.backupState == BackupState.BACKED_UP) return
 
     val (icon, tint, label) = when (file.backupState) {
@@ -53,7 +53,7 @@ fun BackupStateBadge(file: DriveFile, modifier: Modifier = Modifier) {
     Icon(
         imageVector = icon,
         contentDescription = label,
-        modifier = modifier.size(18.dp),
+        modifier = modifier.size(sizeDp.dp),
         tint = tint
     )
 }

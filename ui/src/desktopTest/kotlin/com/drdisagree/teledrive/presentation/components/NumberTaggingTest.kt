@@ -235,7 +235,10 @@ class NumberTaggingSpecTest {
                                         BadgeCorner.NONE -> Unit
                                     }
                                     if (backup) rects += Rect(
-                                        "backup", tile - 6f - 18f, tile - 6f - 18f, 18f, 18f
+                                        "backup",
+                                        tile - backupBadgePaddingDp(tile) - backupBadgeSizeDp(tile),
+                                        tile - backupBadgePaddingDp(tile) - backupBadgeSizeDp(tile),
+                                        backupBadgeSizeDp(tile), backupBadgeSizeDp(tile)
                                     )
                                     if (map.showStandaloneDuration) rects += Rect(
                                         "duration",

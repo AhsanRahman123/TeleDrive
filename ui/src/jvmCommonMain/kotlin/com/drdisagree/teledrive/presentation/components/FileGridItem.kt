@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -67,7 +68,7 @@ fun FileGridItem(
             )
             .then(if (compact) Modifier.semantics { tileRole() } else Modifier)
     ) {
-        Box {
+        BoxWithConstraints {
             FileThumbnail(
                 file = file,
                 number = number,
@@ -92,11 +93,14 @@ fun FileGridItem(
                 )
             }
             if (file.backupState != BackupState.BACKED_UP) {
+                // Size/padding follow the corner map's footprint rule
+                // (shrinks under 56dp tiles, see backupBadgeFootprintDp).
                 BackupStateBadge(
                     file = file,
+                    sizeDp = backupBadgeSizeDp(maxWidth.value),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(6.dp)
+                        .padding(backupBadgePaddingDp(maxWidth.value).dp)
                         .alpha(BADGE_ALPHA)
                 )
             }

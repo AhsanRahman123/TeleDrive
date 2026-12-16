@@ -298,8 +298,17 @@ data class TileCornerMap(
 fun downloadedBadgeSizeDp(tileDp: Float): Float =
     maxOf(14f, minOf(tileDp * 0.34f, 44f) * 0.6f)
 
-/** BackupStateBadge footprint on a grid tile: 18dp icon + 6dp padding. */
+/** BackupStateBadge footprint on a grid tile: 18dp icon + 6dp padding,
+ * shrinking to 14dp + 4dp under 56dp so its top corner cannot reach a
+ * top-left placeholder pill on a ~38dp tile. */
 const val BACKUP_BADGE_FOOTPRINT_DP = 24f
+
+fun backupBadgeFootprintDp(tileDp: Float): Float =
+    if (tileDp < 56f) 18f else BACKUP_BADGE_FOOTPRINT_DP
+
+fun backupBadgeSizeDp(tileDp: Float): Float = if (tileDp < 56f) 14f else 18f
+
+fun backupBadgePaddingDp(tileDp: Float): Float = if (tileDp < 56f) 4f else 6f
 
 /** Selection checkbox footprint on a grid tile: 48dp box + 2dp padding. */
 const val SELECTION_FOOTPRINT_DP = 50f
@@ -330,7 +339,7 @@ fun tileCornerMap(
     }
     val downloadedFootprint = downloadedBadgeSizeDp(tileDp) + 4f
     val durationCandidate = isVideo && durationMs != null && durationMs > 0 && tileDp >= 72f
-    val durationFootprint = if (durationCandidate) durationChipFootprintDp(durationMs!!) else 0f
+    val durationFootprint = if (durationCandidate) durationChipFootprintDp(durationMs) else 0f
     val inset = pillInsetDp(tileDp)
 
     var downloadedCorner = when {
@@ -347,13 +356,13 @@ fun tileCornerMap(
     // and BottomEnd backup would meet in the middle — move/suppress
     // the downloaded badge, backup keeps its corner.
     if (backupBadgePresent && downloadedCorner == BadgeCorner.BOTTOM_START &&
-        downloadedFootprint + 2f + BACKUP_BADGE_FOOTPRINT_DP > tileWidthDp
+        downloadedFootprint + 2f + backupBadgeFootprintDp(tileDp) > tileWidthDp
     ) {
         // TopEnd only if a top-left placeholder pill still fits beside
         // it; otherwise the downloaded badge yields to backup + pill.
         val pillBesideTopEnd = pillCorner != PillCorner.TOP_START || run {
             val spec = thumbnailPillSpec(
-                number = number!!, kindLabel = kindLabel, durationMs = durationMs,
+                number = number, kindLabel = kindLabel, durationMs = durationMs,
                 tileDp = tileDp, realThumbnail = loaded, tileWidthDp = tileWidthDp,
                 placeholderNumberOnly = !loaded
             )
@@ -393,7 +402,7 @@ fun tileCornerMap(
     when {
         backupBadgePresent -> {
             // Backup owns BottomEnd: no standalone duration, ever.
-            pillReserved = bottomEndReserved(BACKUP_BADGE_FOOTPRINT_DP)
+            pillReserved = bottomEndReserved(backupBadgeFootprintDp(tileDp))
         }
         downloadedCorner == BadgeCorner.BOTTOM_END -> {
             // Downloaded owns BottomEnd: no standalone duration (the
@@ -412,7 +421,7 @@ fun tileCornerMap(
             // already carries it, and unless it would run into a
             // BottomStart downloaded badge on a narrow tile.
             val pillCarriesDuration = pillSpec(0f)?.text?.contains(
-                Formatters.duration(durationMs!!)
+                Formatters.duration(durationMs)
             ) == true
             val collidesBottomStart = downloadedCorner == BadgeCorner.BOTTOM_START &&
                 downloadedFootprint + 2f + durationFootprint > tileWidthDp
