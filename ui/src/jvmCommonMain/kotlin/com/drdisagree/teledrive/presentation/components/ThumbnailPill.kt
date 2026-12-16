@@ -362,7 +362,7 @@ fun tileCornerMap(
         // it; otherwise the downloaded badge yields to backup + pill.
         val pillBesideTopEnd = pillCorner != PillCorner.TOP_START || run {
             val spec = thumbnailPillSpec(
-                number = number, kindLabel = kindLabel, durationMs = durationMs,
+                number = number!!, kindLabel = kindLabel, durationMs = durationMs,
                 tileDp = tileDp, realThumbnail = loaded, tileWidthDp = tileWidthDp,
                 placeholderNumberOnly = !loaded
             )
