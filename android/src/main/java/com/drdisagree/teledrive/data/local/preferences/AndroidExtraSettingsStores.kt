@@ -32,7 +32,9 @@ class AndroidExtraSettingsStores(context: Context) : ExtraSettingsStores {
             entries.forEach { (key, value) ->
                 if (writeValue(editor, key, value)) written++
             }
-            editor.apply()
+            // vc241: commit, not apply — the import rollback can only
+            // work if a failed write is known now, not lost async.
+            check(editor.commit()) { "the $name settings could not be written" }
         }
         return written
     }

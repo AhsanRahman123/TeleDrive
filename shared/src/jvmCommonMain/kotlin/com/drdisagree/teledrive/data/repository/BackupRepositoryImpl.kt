@@ -107,7 +107,7 @@ class BackupRepositoryImpl(
             }
             root.walkTopDown()
                 .onEnter { dir -> dir == root || !skipHidden || !isHiddenName(dir) }
-                .filter { it.isFile && it.length() > 0 }
+                .filter { it.isFile } // vc241: zero-byte files reach the decision and are counted skipped
                 .forEach { candidates.add(it) }
         }
 
@@ -120,6 +120,14 @@ class BackupRepositoryImpl(
         val reasons = mutableMapOf<BackupDecision, Int>()
         val toBackup = mutableListOf<File>()
         for (candidate in candidates) {
+            if (candidate.length() <= 0L) {
+                // vc241: honest counted skip (Telegram cannot store an
+                // empty file); never adopt/revive/upload it silently.
+                skipped++
+                reasons[BackupDecision.SKIP_EMPTY] =
+                    (reasons[BackupDecision.SKIP_EMPTY] ?: 0) + 1
+                continue
+            }
             if (backupDao.recordByPath(candidate.absolutePath, activeChatId) == null &&
                 (adoptLinkedUpload(candidate, activeChatId) ||
                         reviveTrashedUpload(candidate, activeChatId) ||

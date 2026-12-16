@@ -3,6 +3,7 @@ package com.drdisagree.teledrive.presentation.settings
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,8 +64,9 @@ fun SettingsBackupSection() {
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var pendingImport by remember {
-        mutableStateOf<Pair<String, SettingsBackup.Contents>?>(null)
+        mutableStateOf<Pair<String, SettingsBackupRepository.ImportPreview>?>(null)
     }
+    var canUndoImport by remember { mutableStateOf(false) }
     var pendingImportName by remember { mutableStateOf("") }
 
     val workingText = stringResource(Res.string.settings_backup_working)
@@ -85,7 +87,8 @@ fun SettingsBackupSection() {
         }
     }
 
-    pendingImport?.let { (text, contents) ->
+    pendingImport?.let { (text, preview) ->
+        val contents = preview.contents
         val exportedOn = if (contents.exportedAtEpochMs > 0) {
             stringResource(
                 Res.string.settings_backup_import_confirm_exported_on,
@@ -101,7 +104,19 @@ fun SettingsBackupSection() {
                 pendingImportName,
                 contents.totalCount,
                 exportedOn
-            ),
+            ) + if (preview.differentDrive) {
+                // vc241 wrong-drive guard, said before anything applies.
+                "\n\nThis backup was made for a different storage drive " +
+                    "(another account or channel). Your settings will be " +
+                    "imported, but this app stays on your current drive."
+            } else {
+                ""
+            } + if (contents.skippedCount > 0) {
+                "\n\n${contents.skippedCount} entries in the file cannot " +
+                    "be used and will be skipped."
+            } else {
+                ""
+            },
             confirmLabel = stringResource(Res.string.settings_backup_import_action),
             onConfirm = {
                 pendingImport = null
@@ -116,8 +131,16 @@ fun SettingsBackupSection() {
                             } else {
                                 ""
                             }
+                            canUndoImport = result.summary.canUndo
                             "Settings imported — ${result.summary.restoredCount} restored" +
-                                "$skipped. Some screens may need reopening to show the change."
+                                "$skipped." +
+                                if (result.summary.differentDrive) {
+                                    " The backup was for a different drive; " +
+                                        "your current drive was kept."
+                                } else {
+                                    ""
+                                } +
+                                " Some screens may need reopening to show the change."
                         }
                         is SettingsBackupRepository.ImportResult.Failed ->
                             importFailureText(result.failure, notABackupText)
@@ -206,16 +229,18 @@ fun SettingsBackupSection() {
                     actions.openTextFile { result ->
                         when (result) {
                             is BackupFileActions.OpenResult.Opened -> {
-                                when (val decoded = SettingsBackup.decode(result.text)) {
-                                    is SettingsBackup.DecodeResult.Ok -> {
-                                        pendingImportName = result.displayName
-                                        pendingImport = result.text to decoded.contents
-                                    }
-                                    is SettingsBackup.DecodeResult.Failed -> {
-                                        status = decodeFailureText(
-                                            decoded.error,
-                                            notABackupText
-                                        )
+                                scope.launch {
+                                    when (val previewed = repository.preview(result.text)) {
+                                        is SettingsBackupRepository.PreviewResult.Ready -> {
+                                            pendingImportName = result.displayName
+                                            pendingImport = result.text to previewed.preview
+                                        }
+                                        is SettingsBackupRepository.PreviewResult.Failed -> {
+                                            status = importFailureText(
+                                                previewed.failure,
+                                                notABackupText
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -236,6 +261,28 @@ fun SettingsBackupSection() {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = space.lg, vertical = 8.dp)
         )
+    }
+    if (canUndoImport) {
+        TextButton(
+            onClick = {
+                if (busy) return@TextButton
+                busy = true
+                scope.launch {
+                    val undone = repository.restorePrevious()
+                    busy = false
+                    if (undone) {
+                        canUndoImport = false
+                        status = "Import undone — your previous settings are back."
+                        refreshCount()
+                    } else {
+                        status = "The import could not be undone."
+                    }
+                }
+            },
+            modifier = Modifier.padding(horizontal = space.lg)
+        ) {
+            Text("Undo import")
+        }
     }
 }
 
@@ -268,5 +315,11 @@ private fun importFailureText(
             notABackupText
         )
     is SettingsBackupRepository.ImportFailure.Io ->
-        "The import could not finish: ${failure.message}"
+        "The import could not finish: ${failure.message}. " +
+            if (failure.nothingChanged) {
+                "Nothing was changed — you can try again."
+            } else {
+                "Some settings may have changed; importing a known-good " +
+                    "backup will put them right."
+            }
 }
