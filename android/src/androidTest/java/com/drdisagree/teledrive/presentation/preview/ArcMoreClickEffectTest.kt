@@ -208,7 +208,7 @@ class ArcMoreClickEffectTest {
 
         // Favorites row opens the Favorites sheet; its row toggles.
         openMore()
-        composeRule.onAllNodesWithText("Favorites")[0]
+        composeRule.onNodeWithTag("arc-overflow-favorites")
             .performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Tap to add to Favorites")

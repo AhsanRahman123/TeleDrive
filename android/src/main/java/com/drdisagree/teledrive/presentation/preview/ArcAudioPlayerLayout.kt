@@ -535,6 +535,7 @@ internal fun ArcAudioPlayerLayout(
                         } else {
                             "Favorites"
                         },
+                        testTag = "arc-overflow-favorites",
                         onClick = {
                             showOverflowSheet = false
                             showAddSheet = true

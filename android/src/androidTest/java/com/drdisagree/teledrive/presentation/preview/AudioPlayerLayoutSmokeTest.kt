@@ -568,10 +568,13 @@ class AudioPlayerLayoutSmokeTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val wav = File(context.cacheDir, "stock-seek-fixture.wav")
         writeSilentWav(wav, seconds = 60)
-        val player = ExoPlayer.Builder(context).build()
-        try {
+        lateinit var player: ExoPlayer
+        composeRule.runOnUiThread {
+            player = ExoPlayer.Builder(context).build()
             player.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(wav)))
             player.prepare()
+        }
+        try {
             val deadline = System.currentTimeMillis() + 10_000
             while (player.duration <= 0 && System.currentTimeMillis() < deadline) {
                 Thread.sleep(50)
@@ -613,7 +616,7 @@ class AudioPlayerLayoutSmokeTest {
                 player.currentPosition in 2_000L..22_000L
             )
         } finally {
-            player.release()
+            composeRule.runOnUiThread { player.release() }
         }
     }
 

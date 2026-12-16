@@ -330,7 +330,7 @@ class MiniFloatingStackTest {
             "centre double-tap resized $defaultWidth -> $largeWidth",
             largeWidth > defaultWidth + 10f
         )
-        assertEquals("net play state unchanged", true, playing)
+        assertEquals("net play state unchanged (was paused)", false, playing)
         assertEquals(2, pauseCount)
         assertEquals(1, playCount)
 
