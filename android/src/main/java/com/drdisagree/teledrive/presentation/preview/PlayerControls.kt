@@ -6,6 +6,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
@@ -24,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -40,17 +43,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.AspectRatio
+import androidx.compose.material.icons.filled.ClosedCaption
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Forward10
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
@@ -60,14 +63,32 @@ import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.SlowMotionVideo
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.ClosedCaptionOff
+import androidx.compose.material.icons.outlined.Crop
+import androidx.compose.material.icons.outlined.CropFree
+import androidx.compose.material.icons.outlined.FitScreen
+import androidx.compose.material.icons.outlined.Forward10
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
+import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.RepeatOne
+import androidx.compose.material.icons.outlined.ScreenLockLandscape
+import androidx.compose.material.icons.outlined.ScreenLockPortrait
+import androidx.compose.material.icons.outlined.ScreenRotation
+import androidx.compose.material.icons.outlined.Shuffle
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.Subtitles
-import androidx.compose.material.icons.filled.SubtitlesOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledIconButton
@@ -100,10 +121,10 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -116,10 +137,12 @@ import android.content.res.Configuration
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.media3.common.C
@@ -165,7 +188,11 @@ import com.drdisagree.teledrive.domain.model.PlayerCustomColorsCodec
 import com.drdisagree.teledrive.domain.model.PlayerIconColor
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import com.drdisagree.teledrive.domain.model.PlayerTopRowButton
+import com.drdisagree.teledrive.domain.model.PlayerLoopState
 import com.drdisagree.teledrive.domain.model.PlayerTopRowCodec
+import com.drdisagree.teledrive.domain.model.PlayerTrayGeometry
+import com.drdisagree.teledrive.domain.model.compositeArgbOver
+import com.drdisagree.teledrive.domain.model.readableGlyphArgb
 import com.drdisagree.teledrive.presentation.common.Formatters
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -344,6 +371,20 @@ fun PlayerControls(
         player.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
 
+    // vc240 merged loop: one control over the same two flags the More
+    // sheet toggles write, so tray and sheet can never disagree.
+    // Queue-end behaviour per state is the flags' existing behaviour.
+    fun setLoopState(state: PlayerLoopState) {
+        when (state) {
+            PlayerLoopState.OFF -> {
+                setRepeatAll(false)
+                setRepeatOne(false)
+            }
+            PlayerLoopState.ALL -> setRepeatAll(true)
+            PlayerLoopState.ONE -> setRepeatOne(true)
+        }
+    }
+
     // While ANY option sheet is open the controls auto-hide is suspended (reported to
     // MediaPlayer, which owns the timer): an open menu never closes on its own — it
     // closes only when the user dismisses it. Previously the More sheet was also
@@ -501,15 +542,18 @@ fun PlayerControls(
         }
     }
 
-    // vc235 items 7/8: one pinned top-row button. Every button also stays
-    // in the More list (item 6 unchanged) and both places write the same
-    // state, so they always agree. Toggles are two-way doors.
+    // vc240 glass tray: one pinned tray control. Every control also
+    // stays in the More list and both places write the same state, so
+    // they always agree. Toggles are two-way doors; the active state
+    // swaps the outlined glyph for its filled twin on the accent
+    // squircle, never colour alone.
     @Composable
-    fun TopRowButton(button: PlayerTopRowButton) {
+    fun TopRowButton(button: PlayerTopRowButton, compact: Boolean) {
         when (button) {
             PlayerTopRowButton.SPEED -> ControlButton(
                 tokens = tokens, playerTheme = playerTheme, button = button,
-                icon = Icons.Filled.SlowMotionVideo,
+                compact = compact,
+                icon = if (speed != 1f) Icons.Filled.Speed else Icons.Outlined.Speed,
                 description = stringResource(Res.string.preview_playback_speed),
                 label = speedLabel(speed),
                 active = speed != 1f,
@@ -517,14 +561,20 @@ fun PlayerControls(
             )
             PlayerTopRowButton.AUDIO_TRACK -> ControlButton(
                 tokens = tokens, playerTheme = playerTheme, button = button,
-                icon = Icons.Filled.Audiotrack,
+                compact = compact,
+                icon = Icons.Outlined.MusicNote,
                 description = stringResource(Res.string.player_audio_track),
                 enabled = audioTracks.isNotEmpty(),
                 onClick = { onInteraction(); showAudioTracks = true }
             )
             PlayerTopRowButton.SUBTITLES -> ControlButton(
                 tokens = tokens, playerTheme = playerTheme, button = button,
-                icon = if (subtitlesOn) Icons.Filled.Subtitles else Icons.Filled.SubtitlesOff,
+                compact = compact,
+                icon = if (subtitlesOn) {
+                    Icons.Filled.ClosedCaption
+                } else {
+                    Icons.Outlined.ClosedCaptionOff
+                },
                 description = if (subtitlesOn) {
                     stringResource(Res.string.player_hide_subtitles)
                 } else {
@@ -535,7 +585,7 @@ fun PlayerControls(
             )
             PlayerTopRowButton.FIT -> AspectButton(
                 tokens = tokens, playerTheme = playerTheme, mode = resizeMode,
-                button = button,
+                button = button, compact = compact,
                 onClick = {
                     onInteraction()
                     onCycleResizeMode()
@@ -544,25 +594,47 @@ fun PlayerControls(
             )
             PlayerTopRowButton.SHUFFLE -> ControlButton(
                 tokens = tokens, playerTheme = playerTheme, button = button,
-                icon = Icons.Filled.Shuffle, description = "Shuffle",
+                compact = compact,
+                icon = if (shuffle) Icons.Filled.Shuffle else Icons.Outlined.Shuffle,
+                description = "Shuffle",
                 active = shuffle,
                 onClick = { onInteraction(); shuffle = !shuffle }
             )
-            PlayerTopRowButton.REPEAT_ALL -> ControlButton(
-                tokens = tokens, playerTheme = playerTheme, button = button,
-                icon = Icons.Filled.Repeat, description = "Repeat all",
-                active = repeatAll,
-                onClick = { onInteraction(); setRepeatAll(!repeatAll) }
-            )
-            PlayerTopRowButton.REPEAT_ONE -> ControlButton(
-                tokens = tokens, playerTheme = playerTheme, button = button,
-                icon = Icons.Filled.RepeatOne, description = "Repeat one",
-                active = repeatOne,
-                onClick = { onInteraction(); setRepeatOne(!repeatOne) }
-            )
+            PlayerTopRowButton.LOOP -> {
+                val loopState = PlayerLoopState.from(repeatAll, repeatOne)
+                ControlButton(
+                    tokens = tokens, playerTheme = playerTheme, button = button,
+                    compact = compact,
+                    icon = when (loopState) {
+                        PlayerLoopState.OFF -> Icons.Outlined.Repeat
+                        PlayerLoopState.ALL -> Icons.Filled.Repeat
+                        PlayerLoopState.ONE -> Icons.Filled.RepeatOne
+                    },
+                    description = when (loopState) {
+                        PlayerLoopState.OFF -> "Loop off"
+                        PlayerLoopState.ALL -> "Loop all"
+                        PlayerLoopState.ONE -> "Loop one"
+                    },
+                    active = loopState != PlayerLoopState.OFF,
+                    onClick = {
+                        onInteraction()
+                        setLoopState(loopState.next())
+                    },
+                    onLongClick = {
+                        onInteraction()
+                        setLoopState(loopState.previous())
+                    }
+                )
+            }
             PlayerTopRowButton.SLEEP_TIMER -> ControlButton(
                 tokens = tokens, playerTheme = playerTheme, button = button,
-                icon = Icons.Filled.Timer, description = "Sleep timer",
+                compact = compact,
+                icon = if (sleepTimerDeadlineMillis > 0L) {
+                    Icons.Filled.Timer
+                } else {
+                    Icons.Outlined.Timer
+                },
+                description = "Sleep timer",
                 label = sleepTimerRemainingText,
                 active = sleepTimerDeadlineMillis > 0L,
                 onClick = { onInteraction(); showSleepTimer = true }
@@ -570,43 +642,57 @@ fun PlayerControls(
             PlayerTopRowButton.PIP -> if (onEnterPip != null) {
                 ControlButton(
                     tokens = tokens, playerTheme = playerTheme, button = button,
-                    icon = Icons.Filled.PictureInPictureAlt,
+                    compact = compact,
+                    icon = Icons.Outlined.PictureInPictureAlt,
                     description = stringResource(Res.string.player_picture_in_picture),
                     onClick = { onInteraction(); onEnterPip() }
                 )
             }
             PlayerTopRowButton.LOCK -> ControlButton(
                 tokens = tokens, playerTheme = playerTheme, button = button,
-                icon = Icons.Filled.Lock,
+                compact = compact,
+                icon = Icons.Outlined.Lock,
                 description = stringResource(Res.string.player_lock_controls),
                 onClick = { onInteraction(); onLock() }
             )
             PlayerTopRowButton.MORE -> ControlButton(
                 tokens = tokens, playerTheme = playerTheme, button = button,
-                icon = Icons.Filled.MoreVert,
+                compact = compact,
+                icon = Icons.Outlined.MoreHoriz,
                 description = stringResource(Res.string.player_more_controls),
                 onClick = { onInteraction(); showMore = true }
             )
             PlayerTopRowButton.VIDEO_SCALE -> ControlButton(
                 tokens = tokens, playerTheme = playerTheme, button = button,
-                icon = Icons.Filled.AspectRatio, description = "Video scale",
+                compact = compact,
+                icon = Icons.Outlined.AspectRatio, description = "Video scale",
                 label = videoScale.label,
                 onClick = { onInteraction(); showVideoScale = true }
             )
             PlayerTopRowButton.VOLUME_BRIGHTNESS -> ControlButton(
                 tokens = tokens, playerTheme = playerTheme, button = button,
-                icon = Icons.Filled.Tune, description = "Volume and brightness",
+                compact = compact,
+                icon = Icons.Outlined.Tune, description = "Volume and brightness",
                 onClick = { onInteraction(); showAdjustments = true }
             )
             PlayerTopRowButton.SEEK_INTERVAL -> ControlButton(
                 tokens = tokens, playerTheme = playerTheme, button = button,
-                icon = Icons.Filled.Forward10, description = "Double-tap seek interval",
+                compact = compact,
+                icon = Icons.Outlined.Forward10,
+                description = "Double-tap seek interval",
                 label = "${seekStepSeconds}s",
                 onClick = { onInteraction(); showSeekSteps = true }
             )
+            // vc240: Background gets its own Headphones glyph — it used
+            // to share the audio-track glyph, so the two were twins.
             PlayerTopRowButton.BACKGROUND -> ControlButton(
                 tokens = tokens, playerTheme = playerTheme, button = button,
-                icon = Icons.Filled.Audiotrack,
+                compact = compact,
+                icon = if (backgroundPlayback) {
+                    Icons.Filled.Headphones
+                } else {
+                    Icons.Outlined.Headphones
+                },
                 description = stringResource(Res.string.settings_background_playback),
                 active = backgroundPlayback,
                 onClick = {
@@ -617,14 +703,22 @@ fun PlayerControls(
             PlayerTopRowButton.QUEUE -> if (queueItems.isNotEmpty()) {
                 ControlButton(
                     tokens = tokens, playerTheme = playerTheme, button = button,
-                    icon = Icons.Filled.QueueMusic, description = "Preview queue",
+                    compact = compact,
+                    icon = Icons.AutoMirrored.Outlined.QueueMusic,
+                    description = "Preview queue",
                     label = "${currentQueueIndex + 1}/${queueItems.size}",
                     onClick = { onInteraction(); showQueue = true }
                 )
             }
             PlayerTopRowButton.ROTATION -> ControlButton(
                 tokens = tokens, playerTheme = playerTheme, button = button,
-                icon = rotation.icon, description = "Screen rotation",
+                compact = compact,
+                icon = if (rotation != PlayerRotation.AUTO) {
+                    rotation.icon
+                } else {
+                    rotation.outlinedIcon()
+                },
+                description = "Screen rotation",
                 active = rotation != PlayerRotation.AUTO,
                 onClick = {
                     onInteraction()
@@ -660,7 +754,14 @@ fun PlayerControls(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(TOP_BAR_HEIGHT + if (isLandscape) 36.dp else 64.dp)
+                    .height(
+                        TOP_BAR_HEIGHT + when {
+                            audioOnly && isLandscape -> 36.dp
+                            audioOnly -> 64.dp
+                            isLandscape -> 56.dp
+                            else -> 128.dp
+                        }
+                    )
                     .background(
                         Brush.verticalGradient(
                             listOf(
@@ -670,61 +771,94 @@ fun PlayerControls(
                         )
                     )
             )
-            // vc235 item 7: the most-used controls on ONE scrollable row,
-            // full button size in both orientations, most-used first so
-            // portrait shows them before any scrolling. Scroll position
-            // survives rotation and sheet open/close (saveable state);
-            // edge fades hint at buttons off-screen. The audio player
-            // keeps its approved chips-row order — its top row stays
-            // PiP + More exactly as before.
-            val topRowScroll = rememberSaveable(saver = ScrollState.Saver) { ScrollState(0) }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = TOP_BAR_HEIGHT)
-                    .fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(topRowScroll)
-                        .padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (audioOnly) {
-                        TopRowButton(PlayerTopRowButton.PIP)
-                        TopRowButton(PlayerTopRowButton.MORE)
-                    } else {
-                        PlayerTopRowCodec.parse(topRowButtons).forEach { button ->
-                            TopRowButton(button)
-                        }
+            // vc240 glass tray: ONE rounded surface holding every
+            // pinned control as a squircle — no grey discs, no
+            // scrolling in either orientation. Portrait is two fixed
+            // rows (custom pins wrap to a third row, still all
+            // visible); landscape is one slim fixed row, hug-content
+            // and centred, with the extra gesture inset on BOTH sides
+            // so the end controls clear the strip whichever way the
+            // phone is rotated (the system-bar insets are already on
+            // the outer Box). The audio surface keeps PiP + More in
+            // their place, in the same tray treatment; its chips row
+            // below is untouched. Controls that cannot act on this
+            // route (PiP with no PiP entry, queue with no queue) are
+            // filtered out before layout, so they leave no hole.
+            val trayButtons = (
+                if (audioOnly) {
+                    listOf(PlayerTopRowButton.PIP, PlayerTopRowButton.MORE)
+                } else {
+                    PlayerTopRowCodec.parse(topRowButtons)
+                }
+                ).filter { button ->
+                    when (button) {
+                        PlayerTopRowButton.PIP -> onEnterPip != null
+                        PlayerTopRowButton.QUEUE -> queueItems.isNotEmpty()
+                        else -> true
                     }
                 }
-                if (topRowScroll.canScrollBackward) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .size(width = 28.dp, height = 48.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(tokens.scrimTop, tokens.scrimTop.copy(alpha = 0f))
-                                )
-                            )
-                    )
-                }
-                if (topRowScroll.canScrollForward) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .size(width = 28.dp, height = 48.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(tokens.scrimTop.copy(alpha = 0f), tokens.scrimTop)
-                                )
-                            )
-                    )
+            if (trayButtons.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .padding(top = TOP_BAR_HEIGHT)
+                        .fillMaxWidth()
+                        .padding(
+                            horizontal = if (isLandscape) {
+                                (PlayerTrayGeometry.PORTRAIT_MARGIN_DP +
+                                    PlayerTrayGeometry.LANDSCAPE_EXTRA_INSET_DP).dp
+                            } else {
+                                PlayerTrayGeometry.PORTRAIT_MARGIN_DP.dp
+                            }
+                        )
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = tokens.surface,
+                        contentColor = tokens.content,
+                        border = BorderStroke(1.dp, tokens.border),
+                        modifier = when {
+                            audioOnly -> Modifier.align(Alignment.CenterStart)
+                            isLandscape -> Modifier.align(Alignment.Center)
+                            else -> Modifier.fillMaxWidth()
+                        }.testTag(STOCK_TRAY_TAG)
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.padding(
+                                horizontal = PlayerTrayGeometry.TRAY_PADDING_DP.dp,
+                                vertical = if (isLandscape) {
+                                    0.dp
+                                } else {
+                                    PlayerTrayGeometry.TRAY_PADDING_DP.dp
+                                }
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(
+                                if (isLandscape) {
+                                    PlayerTrayGeometry.LANDSCAPE_GAP_DP.dp
+                                } else {
+                                    PlayerTrayGeometry.PORTRAIT_GAP_DP.dp
+                                },
+                                Alignment.CenterHorizontally
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(
+                                if (isLandscape) {
+                                    PlayerTrayGeometry.LANDSCAPE_GAP_DP.dp
+                                } else {
+                                    PlayerTrayGeometry.PORTRAIT_GAP_DP.dp
+                                }
+                            ),
+                            maxItemsInEachRow = if (isLandscape) {
+                                Int.MAX_VALUE
+                            } else {
+                                PlayerTrayGeometry.PORTRAIT_MAX_PER_ROW
+                            }
+                        ) {
+                            trayButtons.forEach { button ->
+                                TopRowButton(button, compact = isLandscape)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -780,7 +914,14 @@ fun PlayerControls(
                             Modifier
                         }
                     )
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(
+                        horizontal = 16.dp,
+                        vertical = if (isLandscape && !audioOnly) {
+                            PlayerTrayGeometry.LANDSCAPE_BOTTOM_PADDING_DP.dp
+                        } else {
+                            10.dp
+                        }
+                    )
                     // vc189 Note 23 (PORTRAIT ONLY): raise the seekbar a little
                     // for one-handed thumb reach; touch target unchanged.
                     // Landscape is governed by Note 7 compact, not this note.
@@ -879,6 +1020,7 @@ fun PlayerControls(
                     )
                 }
                 TransportRow(
+                    compact = isLandscape && !audioOnly,
                     tokens = tokens,
                     playerTheme = playerTheme,
                     pillEnabled = pillEnabled,
@@ -903,6 +1045,7 @@ fun PlayerControls(
                     }
                 )
                 SeekControlsRow(
+                    compact = isLandscape && !audioOnly,
                     tokens = tokens,
                     playerTheme = playerTheme,
                     audioOnly = audioOnly,
@@ -985,7 +1128,7 @@ fun PlayerControls(
                     }
                     item {
                     MoreRow(
-                        icon = Icons.Filled.SlowMotionVideo,
+                        icon = Icons.Outlined.Speed,
                         label = stringResource(Res.string.preview_playback_speed),
                         value = speedLabel(speed),
                         onClick = {
@@ -996,7 +1139,7 @@ fun PlayerControls(
                     }
                     item {
                     MoreRow(
-                        icon = Icons.Filled.Audiotrack,
+                        icon = Icons.Outlined.MusicNote,
                         label = stringResource(Res.string.player_audio_track),
                         value = audioTracks.firstOrNull { it.selected }?.label,
                         enabled = audioTracks.isNotEmpty(),
@@ -1008,7 +1151,7 @@ fun PlayerControls(
                     }
                     item {
                     MoreRow(
-                        icon = Icons.Filled.Forward10,
+                        icon = Icons.Outlined.Forward10,
                         label = "Double-tap seek interval",
                         value = "$seekStepSeconds seconds",
                         onClick = {
@@ -1019,7 +1162,7 @@ fun PlayerControls(
                     }
                     item {
                     MoreRow(
-                        icon = Icons.Filled.Timer,
+                        icon = Icons.Outlined.Timer,
                         label = "Sleep timer",
                         value = sleepTimerRemainingText
                             ?: if (sleepTimerDeadlineMillis > 0L) "On" else "Off",
@@ -1031,7 +1174,7 @@ fun PlayerControls(
                     }
                     item {
                     MoreToggleRow(
-                        icon = Icons.Filled.Audiotrack,
+                        icon = Icons.Outlined.Headphones,
                         label = stringResource(Res.string.settings_background_playback),
                         checked = backgroundPlayback,
                         onCheckedChange = {
@@ -1042,7 +1185,7 @@ fun PlayerControls(
                     }
                     item {
                     MoreRow(
-                        icon = Icons.Filled.QueueMusic,
+                        icon = Icons.AutoMirrored.Outlined.QueueMusic,
                         label = "Preview queue",
                         value = if (queueItems.isNotEmpty()) {
                             "${currentQueueIndex + 1} / ${queueItems.size}"
@@ -1058,7 +1201,7 @@ fun PlayerControls(
                     }
                     item {
                     MoreToggleRow(
-                        icon = Icons.Filled.Shuffle,
+                        icon = Icons.Outlined.Shuffle,
                         label = "Shuffle",
                         checked = shuffle,
                         onCheckedChange = {
@@ -1069,7 +1212,7 @@ fun PlayerControls(
                     }
                     item {
                     MoreToggleRow(
-                        icon = Icons.Filled.Repeat,
+                        icon = Icons.Outlined.Repeat,
                         label = "Repeat all",
                         checked = repeatAll,
                         onCheckedChange = {
@@ -1080,7 +1223,7 @@ fun PlayerControls(
                     }
                     item {
                     MoreToggleRow(
-                        icon = Icons.Filled.RepeatOne,
+                        icon = Icons.Outlined.RepeatOne,
                         label = "Repeat one",
                         checked = repeatOne,
                         onCheckedChange = { enabled ->
@@ -1091,7 +1234,7 @@ fun PlayerControls(
                     }
                     item {
                     MoreRow(
-                        icon = Icons.AutoMirrored.Filled.VolumeUp,
+                        icon = Icons.AutoMirrored.Outlined.VolumeUp,
                         label = "Volume",
                         value = "${(volume * 100).roundToInt()}%",
                         onClick = {
@@ -1137,7 +1280,7 @@ fun PlayerControls(
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
                 )
                 MoreRow(
-                    icon = Icons.Filled.SlowMotionVideo,
+                    icon = Icons.Outlined.Speed,
                     label = stringResource(Res.string.preview_playback_speed),
                     value = speedLabel(speed),
                     onClick = {
@@ -1147,7 +1290,7 @@ fun PlayerControls(
                 )
                 if (!audioOnly) {
                     MoreRow(
-                        icon = if (subtitlesOn) Icons.Filled.Subtitles else Icons.Filled.SubtitlesOff,
+                        icon = if (subtitlesOn) Icons.Filled.ClosedCaption else Icons.Outlined.ClosedCaptionOff,
                         label = stringResource(Res.string.player_subtitles),
                         value = if (subtitlesOn) "On" else "Off",
                         onClick = {
@@ -1157,7 +1300,7 @@ fun PlayerControls(
                     )
                 }
                 MoreRow(
-                    icon = Icons.Filled.Audiotrack,
+                    icon = Icons.Outlined.MusicNote,
                     label = stringResource(Res.string.player_audio_track),
                     value = audioTracks.firstOrNull { it.selected }?.label,
                     enabled = audioTracks.isNotEmpty(),
@@ -1168,7 +1311,7 @@ fun PlayerControls(
                 )
                 if (!audioOnly) {
                     MoreRow(
-                        icon = Icons.Filled.AspectRatio,
+                        icon = Icons.Outlined.AspectRatio,
                         label = "Video scale",
                         value = videoScale.label,
                         onClick = {
@@ -1178,7 +1321,7 @@ fun PlayerControls(
                     )
                 }
                 MoreRow(
-                    icon = Icons.Filled.Tune,
+                    icon = Icons.Outlined.Tune,
                     label = "Volume and brightness",
                     onClick = {
                         showMore = false
@@ -1186,7 +1329,7 @@ fun PlayerControls(
                     }
                 )
                 MoreRow(
-                    icon = Icons.Filled.Forward10,
+                    icon = Icons.Outlined.Forward10,
                     label = "Double-tap seek interval",
                     value = "$seekStepSeconds seconds",
                     onClick = {
@@ -1195,7 +1338,7 @@ fun PlayerControls(
                     }
                 )
                 MoreRow(
-                    icon = Icons.Filled.Timer,
+                    icon = Icons.Outlined.Timer,
                     label = "Sleep timer",
                     // vc200 Item 11: live remaining time while armed.
                     value = sleepTimerRemainingText
@@ -1209,7 +1352,7 @@ fun PlayerControls(
                 // inside the player too — it writes the same
                 // UserPreferences.backgroundPlayback as the Settings page.
                 MoreToggleRow(
-                    icon = Icons.Filled.Audiotrack,
+                    icon = Icons.Outlined.Headphones,
                     label = stringResource(Res.string.settings_background_playback),
                     checked = backgroundPlayback,
                     onCheckedChange = {
@@ -1225,7 +1368,7 @@ fun PlayerControls(
                 // PiP and the PiP button hides.
                 if (!audioOnly) {
                     MoreToggleRow(
-                        icon = Icons.Filled.PictureInPictureAlt,
+                        icon = Icons.Outlined.PictureInPictureAlt,
                         label = stringResource(Res.string.settings_picture_in_picture),
                         checked = pictureInPicture,
                         onCheckedChange = {
@@ -1238,7 +1381,7 @@ fun PlayerControls(
                     // ON + Background Play + Back floats the video;
                     // OFF continues as the audio mini bar.
                     MoreToggleRow(
-                        icon = Icons.Filled.PictureInPictureAlt,
+                        icon = Icons.Outlined.PictureInPictureAlt,
                         label = "Floating window",
                         checked = floatingWindow,
                         onCheckedChange = {
@@ -1266,7 +1409,7 @@ fun PlayerControls(
                 }
                 if (queueItems.isNotEmpty()) {
                     MoreRow(
-                        icon = Icons.Filled.QueueMusic,
+                        icon = Icons.AutoMirrored.Outlined.QueueMusic,
                         label = "Preview queue",
                         value = "${currentQueueIndex + 1} / ${queueItems.size}",
                         onClick = {
@@ -1276,7 +1419,7 @@ fun PlayerControls(
                     )
                 }
                 MoreToggleRow(
-                    icon = Icons.Filled.Shuffle,
+                    icon = Icons.Outlined.Shuffle,
                     label = "Shuffle",
                     checked = shuffle,
                     onCheckedChange = {
@@ -1285,7 +1428,7 @@ fun PlayerControls(
                     }
                 )
                 MoreToggleRow(
-                    icon = Icons.Filled.Repeat,
+                    icon = Icons.Outlined.Repeat,
                     label = "Repeat all",
                     checked = repeatAll,
                     onCheckedChange = {
@@ -1294,7 +1437,7 @@ fun PlayerControls(
                     }
                 )
                 MoreToggleRow(
-                    icon = Icons.Filled.RepeatOne,
+                    icon = Icons.Outlined.RepeatOne,
                     label = "Repeat one",
                     checked = repeatOne,
                     onCheckedChange = { enabled ->
@@ -1303,7 +1446,7 @@ fun PlayerControls(
                     }
                 )
                 MoreRow(
-                    icon = rotation.icon,
+                    icon = rotation.outlinedIcon(),
                     label = "Screen rotation",
                     value = rotation.description,
                     onClick = {
@@ -1926,6 +2069,7 @@ fun PlayerControls(
  */
 @Composable
 private fun SeekControlsRow(
+    compact: Boolean = false,
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
     audioOnly: Boolean,
@@ -1944,41 +2088,56 @@ private fun SeekControlsRow(
     // vc235 item 4: the seek row sits on its own glass band — times, track
     // and icons never float bare over the scene, so they read on a pure
     // white scene and a pure black scene alike.
-    Surface(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.extraLarge,
-        color = playerSurfaceColor(tokens, playerTheme),
-        contentColor = playerContentColor(tokens, playerTheme),
-        border = BorderStroke(1.dp, tokens.border)
-    ) {
+    // vc240: landscape video slims the ink only — 40dp band, 36dp
+    // mute/rotate discs, 5x20 thumb, 13sp times — while every touch
+    // target stays 48dp. Portrait and audio render exactly as before.
+    val timeStyle = if (compact) {
+        MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp)
+    } else {
+        MaterialTheme.typography.labelLarge
+    }
+    val rowContent: @Composable () -> Unit = {
     Row(
-        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        modifier = Modifier.padding(
+            horizontal = 6.dp,
+            vertical = if (compact) 0.dp else 2.dp
+        ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(
             onClick = onMuteToggle,
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = tokens.discSurface,
+                containerColor = if (compact) Color.Transparent else tokens.discSurface,
                 contentColor = playerContentColor(tokens, playerTheme)
             ),
-            modifier = Modifier.size(40.dp)
+            modifier = Modifier.size(if (compact) 48.dp else 40.dp)
         ) {
-            Icon(
-                imageVector = if (muted) {
-                    Icons.AutoMirrored.Filled.VolumeOff
+            Box(
+                modifier = if (compact) {
+                    Modifier.size(36.dp).background(tokens.discSurface, CircleShape)
                 } else {
-                    Icons.AutoMirrored.Filled.VolumeUp
+                    Modifier
                 },
-                contentDescription = if (muted) {
-                    stringResource(Res.string.player_unmute)
-                } else {
-                    stringResource(Res.string.player_mute)
-                }
-            )
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (muted) {
+                        Icons.AutoMirrored.Filled.VolumeOff
+                    } else {
+                        Icons.AutoMirrored.Filled.VolumeUp
+                    },
+                    contentDescription = if (muted) {
+                        stringResource(Res.string.player_unmute)
+                    } else {
+                        stringResource(Res.string.player_mute)
+                    },
+                    modifier = if (compact) Modifier.size(20.dp) else Modifier
+                )
+            }
         }
         Text(
             text = Formatters.duration(scrubTarget?.toLong() ?: position),
-            style = MaterialTheme.typography.labelLarge,
+            style = timeStyle,
             color = playerContentColor(tokens, playerTheme),
             modifier = Modifier.padding(start = 6.dp)
         )
@@ -1995,7 +2154,10 @@ private fun SeekControlsRow(
             thumb = {
                 Box(
                     modifier = Modifier
-                        .size(width = THUMB_WIDTH, height = THUMB_HEIGHT)
+                        .size(
+                            width = THUMB_WIDTH,
+                            height = if (compact) 20.dp else THUMB_HEIGHT
+                        )
                         .background(
                             color = tokens.seekThumb,
                             shape = CircleShape
@@ -2010,14 +2172,14 @@ private fun SeekControlsRow(
         if (speed != 1f) {
             Text(
                 text = speedLabel(speed),
-                style = MaterialTheme.typography.labelLarge,
+                style = timeStyle,
                 color = playerSecondaryColor(tokens, playerTheme),
                 modifier = Modifier.padding(end = 8.dp)
             )
         }
         Text(
             text = Formatters.duration(duration),
-            style = MaterialTheme.typography.labelLarge,
+            style = timeStyle,
             color = playerSecondaryColor(tokens, playerTheme)
         )
         if (!audioOnly) {
@@ -2025,28 +2187,77 @@ private fun SeekControlsRow(
             IconButton(
                 onClick = onRotate,
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = if (rotationActive) {
-                        tokens.activeSurface
-                    } else {
-                        tokens.discSurface
+                    containerColor = when {
+                        compact -> Color.Transparent
+                        rotationActive -> tokens.activeSurface
+                        else -> tokens.discSurface
                     },
-                    contentColor = if (rotationActive) {
+                    contentColor = if (rotationActive && !compact) {
                         tokens.onAccent
                     } else {
                         playerContentColor(tokens, playerTheme)
                     }
                 ),
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(if (compact) 48.dp else 40.dp)
                     .padding(start = 6.dp)
             ) {
-                Icon(
-                    imageVector = rotation.icon,
-                    contentDescription = rotation.description
-                )
+                Box(
+                    modifier = if (compact) {
+                        Modifier
+                            .size(36.dp)
+                            .background(
+                                if (rotationActive) {
+                                    tokens.activeSurface
+                                } else {
+                                    tokens.discSurface
+                                },
+                                CircleShape
+                            )
+                    } else {
+                        Modifier
+                    },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (compact && !rotationActive) {
+                            rotation.outlinedIcon()
+                        } else {
+                            rotation.icon
+                        },
+                        contentDescription = rotation.description,
+                        tint = if (compact && rotationActive) {
+                            tokens.onAccent
+                        } else {
+                            LocalContentColor.current
+                        },
+                        modifier = if (compact) Modifier.size(20.dp) else Modifier
+                    )
+                }
             }
         }
     }
+    }
+    if (compact) {
+        // 40dp of ink centred in the 48dp touch band.
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Surface(
+                shape = MaterialTheme.shapes.extraLarge,
+                color = playerSurfaceColor(tokens, playerTheme),
+                contentColor = playerContentColor(tokens, playerTheme),
+                border = BorderStroke(1.dp, tokens.border),
+                modifier = Modifier.fillMaxWidth().height(40.dp)
+            ) {}
+            rowContent()
+        }
+    } else {
+        Surface(
+            modifier = modifier,
+            shape = MaterialTheme.shapes.extraLarge,
+            color = playerSurfaceColor(tokens, playerTheme),
+            contentColor = playerContentColor(tokens, playerTheme),
+            border = BorderStroke(1.dp, tokens.border)
+        ) { rowContent() }
     }
 }
 
@@ -2266,21 +2477,43 @@ private fun AudioActionButton(
  * preset 5, preset 10, any custom value — show what it jumps.
  */
 @Composable
-private fun SeekStepGlyph(forward: Boolean, seconds: Int) {
+private fun SeekStepGlyph(forward: Boolean, seconds: Int, compact: Boolean = false) {
     val label = seekStepLabel(seconds)
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(
             imageVector = if (forward) Icons.Filled.FastForward else Icons.Filled.FastRewind,
             contentDescription = if (forward) "Forward $label seconds" else "Back $label seconds",
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(if (compact) 18.dp else 20.dp)
         )
         Text(text = label, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+/**
+ * vc240 landscape transport ink: a 40dp visual disc centred in the
+ * button's 48dp touch target. Portrait renders the content bare, on
+ * the button's own container disc, exactly as before.
+ */
+@Composable
+private fun TransportDisc(
+    compact: Boolean,
+    container: Color,
+    content: @Composable () -> Unit
+) {
+    if (compact) {
+        Box(
+            modifier = Modifier.size(40.dp).background(container, CircleShape),
+            contentAlignment = Alignment.Center
+        ) { content() }
+    } else {
+        content()
     }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun TransportRow(
+    compact: Boolean = false,
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
     pillEnabled: Boolean,
@@ -2314,7 +2547,7 @@ private fun TransportRow(
     Row(
         // vc190 Note 6: row padding/spacing restored to the vc188 values
         // (12/6dp, 12dp) — see the AudioActionButton note above.
-        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = if (compact) 4.dp else 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2322,11 +2555,18 @@ private fun TransportRow(
         IconButton(
             onClick = { onInteraction(); onPreviousFile() },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = buttonContainer,
+                containerColor = if (compact) Color.Transparent else buttonContainer,
                 contentColor = playerContentColor(tokens, playerTheme)
-            )
+            ),
+            modifier = if (compact) Modifier.size(48.dp) else Modifier
         ) {
-            Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous file")
+            TransportDisc(compact = compact, container = buttonContainer) {
+                Icon(
+                    Icons.Filled.SkipPrevious,
+                    contentDescription = "Previous file",
+                    modifier = if (compact) Modifier.size(22.dp) else Modifier
+                )
+            }
         }
         IconButton(
             onClick = {
@@ -2336,16 +2576,19 @@ private fun TransportRow(
                 )
             },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = buttonContainer,
+                containerColor = if (compact) Color.Transparent else buttonContainer,
                 contentColor = playerContentColor(tokens, playerTheme)
-            )
+            ),
+            modifier = if (compact) Modifier.size(48.dp) else Modifier
         ) {
             // vc203 Note 12 addendum: the number shown is the set
             // interval itself (seekStepLabel), and the jump above
             // uses that same value — the old Replay10 glyph and the
             // fixed 10 s step showed and jumped 10 while the setting
             // said 5.
-            SeekStepGlyph(forward = false, seconds = seekStepSeconds)
+            TransportDisc(compact = compact, container = buttonContainer) {
+                SeekStepGlyph(forward = false, seconds = seekStepSeconds, compact = compact)
+            }
         }
         FilledIconButton(
             onClick = {
@@ -2364,12 +2607,12 @@ private fun TransportRow(
                 containerColor = buttonContainer,
                 contentColor = playerContentColor(tokens, playerTheme)
             ),
-            modifier = Modifier.size(PLAY_BUTTON_SIZE)
+            modifier = Modifier.size(if (compact) 48.dp else PLAY_BUTTON_SIZE)
         ) {
             if (waiting) {
                 LoadingIndicator(
                     color = LocalContentColor.current,
-                    modifier = Modifier.size(PLAY_ICON_SIZE)
+                    modifier = Modifier.size(if (compact) 28.dp else PLAY_ICON_SIZE)
                 )
             } else {
                 Icon(
@@ -2383,7 +2626,7 @@ private fun TransportRow(
                         playing -> stringResource(Res.string.player_pause)
                         else -> stringResource(Res.string.player_play)
                     },
-                    modifier = Modifier.size(PLAY_ICON_SIZE)
+                    modifier = Modifier.size(if (compact) 28.dp else PLAY_ICON_SIZE)
                 )
             }
         }
@@ -2396,26 +2639,36 @@ private fun TransportRow(
                 )
             },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = buttonContainer,
+                containerColor = if (compact) Color.Transparent else buttonContainer,
                 contentColor = playerContentColor(tokens, playerTheme)
-            )
+            ),
+            modifier = if (compact) Modifier.size(48.dp) else Modifier
         ) {
-            SeekStepGlyph(forward = true, seconds = seekStepSeconds)
+            TransportDisc(compact = compact, container = buttonContainer) {
+                SeekStepGlyph(forward = true, seconds = seekStepSeconds, compact = compact)
+            }
         }
         IconButton(
+            modifier = if (compact) Modifier.size(48.dp) else Modifier,
             enabled = hasNextFile,
             onClick = { onInteraction(); onNextFile() },
             colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = buttonContainer,
+                containerColor = if (compact) Color.Transparent else buttonContainer,
                 contentColor = playerContentColor(tokens, playerTheme),
                 // vc238 item 12: disabled Next dims only its glyph;
                 // the disc stays full strength.
-                disabledContainerColor = buttonContainer,
+                disabledContainerColor = if (compact) Color.Transparent else buttonContainer,
                 disabledContentColor =
                     playerContentColor(tokens, playerTheme).copy(alpha = 0.4f)
             )
         ) {
-            Icon(Icons.Filled.SkipNext, contentDescription = "Next file")
+            TransportDisc(compact = compact, container = buttonContainer) {
+                Icon(
+                    Icons.Filled.SkipNext,
+                    contentDescription = "Next file",
+                    modifier = if (compact) Modifier.size(22.dp) else Modifier
+                )
+            }
         }
     }
     }
@@ -2432,40 +2685,40 @@ private fun TransportRow(
     }
 }
 
-/** The aspect-cycle button in the header row, showing the current mode's name, MX-style. */
+/** The aspect-cycle tray control, showing the current mode's name. */
 @Composable
 private fun AspectButton(
     tokens: PlayerTokens,
     playerTheme: PlayerTheme,
     mode: PlayerResizeMode,
     onClick: () -> Unit,
-    button: PlayerTopRowButton? = null
+    button: PlayerTopRowButton? = null,
+    compact: Boolean = false
 ) {
-    val disc = buttonDiscColor(tokens, button, active = false)
-    Surface(
-        onClick = onClick,
-        shape = MaterialTheme.shapes.extraLarge,
-        color = disc,
-        contentColor = guardedGlyphColor(
-            LocalPlayerIconColor.current.glyphColorOrNull(), disc, tokens.content
-        ),
-        border = BorderStroke(1.dp, tokens.border)
-    ) {
-        Row(
-            // vc190 Note 6: chip padding/spacing/icon restored to the vc188
-            // values (12/9dp, 6dp, 18dp) — see the AudioActionButton note above.
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = mode.icon,
-                contentDescription = mode.description,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(text = mode.shortLabel, style = MaterialTheme.typography.labelLarge)
-        }
-    }
+    ControlButton(
+        tokens = tokens,
+        playerTheme = playerTheme,
+        button = button,
+        compact = compact,
+        icon = mode.outlinedIcon(),
+        description = mode.description,
+        label = mode.shortLabel,
+        onClick = onClick
+    )
+}
+
+/** vc240 outlined glyph per resize mode (Fit / Crop / Stretch). */
+private fun PlayerResizeMode.outlinedIcon(): ImageVector = when (this) {
+    PlayerResizeMode.FIT -> Icons.Outlined.FitScreen
+    PlayerResizeMode.ZOOM -> Icons.Outlined.Crop
+    PlayerResizeMode.FILL -> Icons.Outlined.CropFree
+}
+
+/** vc240 outlined glyph per rotation state (same set Arc uses). */
+private fun PlayerRotation.outlinedIcon(): ImageVector = when (this) {
+    PlayerRotation.AUTO -> Icons.Outlined.ScreenRotation
+    PlayerRotation.LANDSCAPE -> Icons.Outlined.ScreenLockLandscape
+    PlayerRotation.PORTRAIT -> Icons.Outlined.ScreenLockPortrait
 }
 
 /**
@@ -2566,12 +2819,17 @@ private fun MoreToggleRow(
 }
 
 /**
- * One top-row control (vc235 items 4/7/8): a glass disc (or labelled chip
- * for speed/sleep/queue) with a visible edge, an active state on the
- * near-opaque accent surface with a guaranteed-readable glyph, and
- * optional per-button custom disc/active colours — every colour passes
- * the readable-glyph guard, so no pick can recreate the trap.
+ * One tray control (vc240): a squircle inside the glass tray, never a
+ * circle. Inactive is transparent — the tray is the backing, at the
+ * tokens.surface glass alpha — active is the accent surface with the
+ * filled glyph twin. A per-button custom colour still wins its cell,
+ * and every glyph colour passes the readable guard against the
+ * surface it actually sits on. Touch is always a 48dp cell; the ink
+ * is 44dp portrait / 36dp landscape. Labels (speed, Fit, timer
+ * countdown, video scale, seek interval, queue) are 13sp medium on
+ * one line. Disabled keeps its cell, glyph at 0.38 alpha, no fill.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ControlButton(
     tokens: PlayerTokens,
@@ -2582,77 +2840,120 @@ private fun ControlButton(
     active: Boolean = false,
     enabled: Boolean = true,
     button: PlayerTopRowButton? = null,
-    label: String? = null
+    label: String? = null,
+    compact: Boolean = false,
+    onLongClick: (() -> Unit)? = null
 ) {
-    val disc = buttonDiscColor(tokens, button, active)
-    val glyph = guardedGlyphColor(
-        LocalPlayerIconColor.current.glyphColorOrNull(),
-        disc,
-        if (active) tokens.onAccent else tokens.content
-    )
-    if (label != null) {
-        Surface(
-            onClick = onClick,
-            enabled = enabled,
-            shape = MaterialTheme.shapes.extraLarge,
-            color = disc,
-            contentColor = glyph,
-            border = BorderStroke(1.dp, tokens.border)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(imageVector = icon, contentDescription = description, modifier = Modifier.size(18.dp))
-                Text(text = label, style = MaterialTheme.typography.labelLarge)
-            }
-        }
-    } else {
-        Surface(
-            onClick = onClick,
-            enabled = enabled,
-            shape = CircleShape,
-            color = disc,
-            contentColor = glyph,
-            border = BorderStroke(1.dp, tokens.border),
-            modifier = Modifier.size(48.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = description,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-    }
-}
-
-/**
- * The disc colour for [button]: its per-button custom colour when set
- * (alpha floored at the disc backing so the glass guarantee holds),
- * the active accent surface while active, else the token disc.
- */
-@Composable
-private fun buttonDiscColor(
-    tokens: PlayerTokens,
-    button: PlayerTopRowButton?,
-    active: Boolean
-): Color {
     val custom = button?.let {
         LocalPlayerCustomColors.current[
             PlayerCustomColorsCodec.buttonKey(it, active)
         ]
     }
-    if (custom != null) {
-        val picked = Color(custom)
-        return picked.copy(
-            alpha = picked.alpha.coerceIn(tokens.discSurface.alpha, 0.92f)
+    val fill = when {
+        custom != null -> Color(custom).let { picked ->
+            picked.copy(alpha = picked.alpha.coerceIn(tokens.discSurface.alpha, 0.92f))
+        }
+        active -> tokens.activeSurface
+        else -> Color.Transparent
+    }
+    // The glyph reads on the fill when there is one, on the tray
+    // surface when the cell is transparent.
+    val backing = if (fill == Color.Transparent) tokens.surface else fill
+    val fallback = if (fill == Color.Transparent) {
+        tokens.content
+    } else {
+        Color(
+            readableGlyphArgb(
+                compositeArgbOver(
+                    fill.toArgb().toLong() and 0xFFFFFFFFL, 0xFF808080L
+                )
+            )
         )
     }
-    return if (active) tokens.activeSurface else tokens.discSurface
+    val glyph = guardedGlyphColor(
+        LocalPlayerIconColor.current.glyphColorOrNull(),
+        backing,
+        fallback
+    )
+    val shape = RoundedCornerShape(if (compact) 12.dp else 14.dp)
+    Box(
+        modifier = Modifier
+            .height(PlayerTrayGeometry.TOUCH_CELL_DP.dp)
+            .widthIn(min = PlayerTrayGeometry.TOUCH_CELL_DP.dp)
+            .clip(shape)
+            .combinedClickable(
+                enabled = enabled,
+                role = Role.Button,
+                onLongClickLabel = if (onLongClick != null) {
+                    "Loop previous state"
+                } else {
+                    null
+                },
+                onLongClick = onLongClick,
+                onClick = onClick
+            )
+            .then(
+                if (button != null) {
+                    Modifier.testTag(stockTrayButtonTag(button))
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = shape,
+            color = fill,
+            contentColor = if (enabled) glyph else glyph.copy(alpha = 0.38f),
+            border = if (fill == Color.Transparent) {
+                null
+            } else {
+                BorderStroke(1.dp, tokens.border)
+            },
+            modifier = Modifier
+                .height(if (compact) 36.dp else 44.dp)
+                .widthIn(min = if (compact) 36.dp else 44.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(
+                    horizontal = if (label == null) {
+                        0.dp
+                    } else if (compact) {
+                        8.dp
+                    } else {
+                        10.dp
+                    }
+                ),
+                horizontalArrangement = Arrangement.spacedBy(
+                    if (compact) 4.dp else 6.dp,
+                    Alignment.CenterHorizontally
+                ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = description,
+                    modifier = Modifier.size(if (compact) 20.dp else 22.dp)
+                )
+                if (label != null) {
+                    Text(
+                        text = label,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
 }
+
+/** Test tag of the stock video glass tray (vc240 geometry proof). */
+internal const val STOCK_TRAY_TAG = "stock-video-tray"
+
+/** Test tag of one tray control, by its pin identity. */
+internal fun stockTrayButtonTag(button: PlayerTopRowButton): String =
+    "stock-tray-" + button.name.lowercase()
 
 private val LocalOverVideo = compositionLocalOf { true }
 
