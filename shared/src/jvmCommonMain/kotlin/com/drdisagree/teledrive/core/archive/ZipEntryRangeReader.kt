@@ -425,8 +425,8 @@ class ZipEntryRangeReader internal constructor(
     }
 
     private companion object {
-        /** Compressed input chunk: matches the buffered source's own 512 KiB chunking. */
-        const val INPUT_CHUNK_BYTES: Int = 512 * 1024
+        /** Compressed input chunk: matches the thumbnail session's 1 MiB buffered chunking (vc240). */
+        const val INPUT_CHUNK_BYTES: Int = 1024 * 1024
 
         /** Inflate output chunk, and the unit the DEFLATE cursor advances by. */
         const val SCRATCH_BYTES: Int = 512 * 1024

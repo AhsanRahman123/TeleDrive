@@ -23,6 +23,18 @@ import java.security.MessageDigest
  * partial-fetch path ([isPartialVideoEligible]) — ranged reads through the
  * archive's byte source, never a whole-entry download, in any trigger mode.
  */
+/** vc240: how one entry's thumbnail is produced (see [ArchiveEntryThumbnailPolicy.routeByListing]). */
+enum class ArchiveThumbRoute {
+    /** Whole-entry extraction, then decode. Images and small (<=8 MiB) videos. */
+    WHOLE,
+    /** Video poster from ranged reads only, budget-bounded; never a whole download. */
+    PARTIAL_VIDEO,
+    /** Audio cover art from ranged head reads only, budget-bounded. */
+    PARTIAL_AUDIO,
+    /** No thumbnail is generated for this entry. */
+    INELIGIBLE
+}
+
 object ArchiveEntryThumbnailPolicy {
 
     /** Entries larger than this never get a thumbnail: the fetch downloads the whole entry. */
@@ -122,6 +134,79 @@ object ArchiveEntryThumbnailPolicy {
         }
 
     /**
+     * vc240: the wire budget for one partial attempt, sized by kind and
+     * entry size. Audio: [AUDIO_AUTO_BUDGET_BYTES] /
+     * [AUDIO_DELIBERATE_BUDGET_BYTES]. Video up to the whole-entry cap
+     * (the new >8 MiB partial class): [AUTO_PARTIAL_POSTER_BUDGET_BYTES]
+     * (head 8 + tail 4) automatic, deliberate
+     * [DELIBERATE_SMALL_PARTIAL_POSTER_BUDGET_BYTES]. Video above the
+     * cap (the vc189 >500 MiB class): the proven 32/128 MiB ledgers.
+     */
+    fun partialPosterBudgetBytes(deliberate: Boolean, sizeBytes: Long, audio: Boolean): Long =
+        when {
+            audio -> if (deliberate) AUDIO_DELIBERATE_BUDGET_BYTES else AUDIO_AUTO_BUDGET_BYTES
+            sizeBytes > MAX_VIDEO_ENTRY_BYTES -> partialPosterBudgetBytes(deliberate)
+            deliberate -> DELIBERATE_SMALL_PARTIAL_POSTER_BUDGET_BYTES
+            else -> AUTO_PARTIAL_POSTER_BUDGET_BYTES
+        }
+
+    /**
+     * vc240: DEFLATE head/tail window sizes for one partial video poster:
+     * head 8 MiB + tail 4 MiB for the >8 MiB..500 MiB class, the proven
+     * 64/32 MiB windows above it.
+     */
+    fun posterWindowBytes(sizeBytes: Long): Pair<Long, Long> =
+        if (sizeBytes > MAX_VIDEO_ENTRY_BYTES) {
+            PARTIAL_POSTER_PREFIX_BYTES to PARTIAL_POSTER_TAIL_BYTES
+        } else {
+            PARTIAL_POSTER_HEAD_BYTES to PARTIAL_POSTER_TAIL_SMALL_BYTES
+        }
+
+    /**
+     * vc240: the production route for one entry, from listing data alone.
+     * ZIP video above [PARTIAL_VIDEO_THRESHOLD_BYTES] is always
+     * [ArchiveThumbRoute.PARTIAL_VIDEO] (no whole-entry fallback in any
+     * mode); 7z video keeps whole-entry extraction up to the cap and is
+     * ineligible above it (partial fetch is ZIP-only). Audio is always
+     * partial (the store settles 7z audio as skipped/PARTIAL_UNSUPPORTED).
+     */
+    fun routeByListing(
+        entryName: String,
+        sizeBytes: Long,
+        isDirectory: Boolean,
+        sevenZ: Boolean = false
+    ): ArchiveThumbRoute = when {
+        isDirectory || sizeBytes < 1 -> ArchiveThumbRoute.INELIGIBLE
+        isImageEntryName(entryName) ->
+            if (sizeBytes <= MAX_ENTRY_BYTES) ArchiveThumbRoute.WHOLE
+            else ArchiveThumbRoute.INELIGIBLE
+        isVideoEntryName(entryName) -> when {
+            sizeBytes > MAX_PARTIAL_VIDEO_ENTRY_BYTES -> ArchiveThumbRoute.INELIGIBLE
+            sevenZ ->
+                if (sizeBytes <= MAX_VIDEO_ENTRY_BYTES) ArchiveThumbRoute.WHOLE
+                else ArchiveThumbRoute.INELIGIBLE
+            sizeBytes > PARTIAL_VIDEO_THRESHOLD_BYTES -> ArchiveThumbRoute.PARTIAL_VIDEO
+            else -> ArchiveThumbRoute.WHOLE
+        }
+        isAudioEntryName(entryName) -> ArchiveThumbRoute.PARTIAL_AUDIO
+        else -> ArchiveThumbRoute.INELIGIBLE
+    }
+
+    /**
+     * vc240: whether the unprompted AUTO pass may generate this entry:
+     * a real route and, for video, at most [AUTO_BATCH_MAX_ENTRY_BYTES]
+     * (bigger posters stay lazy-row / SELECTION work and are NAMED in
+     * the header as outside the automatic set, never silently absent).
+     * Audio has no size ceiling: its cost is the 2 MiB head budget.
+     */
+    fun isAutoEligibleByListing(entryName: String, sizeBytes: Long, isDirectory: Boolean): Boolean {
+        val route = routeByListing(entryName, sizeBytes, isDirectory)
+        if (route == ArchiveThumbRoute.INELIGIBLE) return false
+        if (isVideoEntryName(entryName) && sizeBytes > AUTO_BATCH_MAX_ENTRY_BYTES) return false
+        return true
+    }
+
+    /**
      * The 7z decoder memory cap for THUMBNAIL extraction (vc202 — the fix
      * for the vc200 field crash in which the AUTO thumbnail pass inside a
      * 167 MB solid 7z killed the app while ZIP thumbnails in the same
@@ -213,6 +298,42 @@ object ArchiveEntryThumbnailPolicy {
      * under it) while every larger entry remains one tap away.
      */
     const val AUTO_BATCH_MAX_ENTRY_BYTES: Long = 50L * 1024 * 1024
+
+    /**
+     * vc240 (speed A): a ZIP video entry larger than this gets its poster
+     * by PARTIAL FETCH (ranged head/tail reads), never by whole-entry
+     * download, in every trigger mode (AUTO, lazy row, SELECTION). Before
+     * vc240 partial fetch started only above 500 MiB, so a 32 MiB screen
+     * recording cost 32 MiB of wire for one 256px poster; now its poster
+     * costs at most [AUTO_PARTIAL_POSTER_BUDGET_BYTES] of wire in AUTO and
+     * typically the head+index ranges only. There is NO whole-entry
+     * fallback when the partial grab fails: the entry settles failed with
+     * its reason and a deliberate SELECTION retry gets the larger
+     * deliberate budget. 7z sessions keep whole-entry extraction (solid
+     * blocks make ranged reads meaningless there).
+     */
+    const val PARTIAL_VIDEO_THRESHOLD_BYTES: Long = 8L * 1024 * 1024
+
+    /** vc240: AUTO/lazy wire cap for one >8 MiB..500 MiB video poster: head 8 MiB + tail 4 MiB. */
+    const val AUTO_PARTIAL_POSTER_BUDGET_BYTES: Long = 12L * 1024 * 1024
+
+    /** vc240: DEFLATE window sizes for the >8 MiB..500 MiB poster class (head, tail). */
+    const val PARTIAL_POSTER_HEAD_BYTES: Long = 8L * 1024 * 1024
+    const val PARTIAL_POSTER_TAIL_SMALL_BYTES: Long = 4L * 1024 * 1024
+
+    /** vc240: deliberate (SELECTION) wire cap for one >8 MiB..500 MiB video poster. */
+    const val DELIBERATE_SMALL_PARTIAL_POSTER_BUDGET_BYTES: Long = 32L * 1024 * 1024
+
+    /**
+     * vc240 (speed B): audio cover art reads only the tag head. AUTO/lazy
+     * attempts are capped at 2 MiB of wire (ID3v2/FLAC/Ogg comment+art
+     * live in the first MiB in practice), so a no-art opus settles in
+     * seconds instead of holding the session pipe while the retriever
+     * scans; a deliberate SELECTION retry gets 8 MiB for art that sits
+     * deeper. Before vc240 audio drew the 32/128 MiB poster ledgers.
+     */
+    const val AUDIO_AUTO_BUDGET_BYTES: Long = 2L * 1024 * 1024
+    const val AUDIO_DELIBERATE_BUDGET_BYTES: Long = 8L * 1024 * 1024
 
     /**
      * Headroom kept free beyond a video entry's own extraction temp, for the
@@ -326,7 +447,8 @@ object ArchiveEntryThumbnailPolicy {
         isDirectory: Boolean
     ): Boolean =
         !isDirectory && isVideoEntryName(entryName) &&
-            sizeBytes > MAX_VIDEO_ENTRY_BYTES && sizeBytes <= MAX_PARTIAL_VIDEO_ENTRY_BYTES
+            sizeBytes > PARTIAL_VIDEO_THRESHOLD_BYTES &&
+            sizeBytes <= MAX_PARTIAL_VIDEO_ENTRY_BYTES
 
     /** Whether [name] names an audio file (any audio mime type). */
     fun isAudioEntryName(name: String): Boolean =

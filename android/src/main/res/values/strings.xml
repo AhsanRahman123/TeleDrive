@@ -69,4 +69,9 @@
     <string name="notification_thumbnails_pause">Pause</string>
     <string name="notification_thumbnails_resume">Resume</string>
     <string name="notification_thumbnails_cancel">Cancel</string>
+    <string name="notification_thumbnails_pausing">Pausing thumbnails — finishing current file %1$d/%2$d</string>
+    <string name="notification_thumbnails_incomplete">Thumbnails partly generated %1$d/%2$d — will retry on next visit</string>
+    <string name="notification_thumbnails_cancelled_finish">Thumbnail generation cancelled — current file will still finish %1$d/%2$d</string>
+    <string name="notification_thumbnails_counts">%1$d failed • %2$d skipped • %3$d left</string>
+    <string name="notification_thumbnails_pulled">%1$s pulled • %2$s/s</string>
 </resources>

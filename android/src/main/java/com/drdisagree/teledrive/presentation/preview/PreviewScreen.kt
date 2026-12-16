@@ -2980,7 +2980,8 @@ private fun ArchiveList(
                     entryName = entry.name,
                     sizeBytes = entry.sizeBytes,
                     compressedBytes = entry.compressedBytes,
-                    modifiedAtMillis = entry.modifiedAtMillis
+                    modifiedAtMillis = entry.modifiedAtMillis,
+                    dataOffset = entry.dataOffset
                 )
             }
         }
@@ -3015,6 +3016,24 @@ private fun ArchiveList(
             store.generateBatch(
                 file, allThumbnailRefs, ArchiveBatchMode.AUTO, visibleEntryIndices
             )
+        }
+    }
+
+    // vc240 (speed E): scrolling reprioritises queued thumbnail targets
+    // live — visible rows jump the producer queue and boost their
+    // network tickets; in-flight transfers are never interrupted.
+    LaunchedEffect(archiveFile?.id, thumbnailStore) {
+        val store = thumbnailStore ?: return@LaunchedEffect
+        val file = archiveFile ?: return@LaunchedEffect
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.map { it.index }
+        }.collect { visibleItemIndices ->
+            val visibleEntryIndices = visibleItemIndices.mapNotNull { itemIndex ->
+                rows.getOrNull(itemIndex - 1)?.node?.entryIndex
+            }
+            if (visibleEntryIndices.isNotEmpty()) {
+                store.updateVisibleEntries(file.id, visibleEntryIndices)
+            }
         }
     }
 
@@ -3400,44 +3419,101 @@ private fun ArchiveList(
                                 modifier = Modifier.padding(top = space.xs)
                             )
                         }
-                        if (generationProgress != null && generationProgress.status.isActive) {
-                            // vc189 (Notes 33+34): batch progress (automatic
-                            // pass or selection Generate), in the same
-                            // small-line style as the batch progress above;
-                            // the rows themselves fill in live as fetches
-                            // land. vc210 (Notes 15, 16, 19): this snapshot
-                            // is THIS archive's own job (see the per-archive
-                            // lookup above), and the header carries the
-                            // same Pause / Resume / Cancel controls as the
-                            // generation notification — Pause parks the run
-                            // between targets, Resume continues it (also
-                            // from the honest STALLED state), Cancel stops
-                            // it; fetches already in flight still settle
-                            // into the cache in every case.
-                            LinearProgressIndicator(
-                                progress = {
-                                    if (generationProgress.total > 0) {
-                                        generationProgress.done.toFloat() /
-                                            generationProgress.total
-                                    } else {
-                                        0f
-                                    }
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = space.md)
-                            )
+                        if (generationProgress != null &&
+                            (generationProgress.status.isActive ||
+                                generationProgress.left > 0 ||
+                                generationProgress.currentWillFinish)
+                        ) {
+                            // vc240: funnel counts — done/failed/skipped/left
+                            // always sum to the eligible total, counted from
+                            // batch + lazy settles alike, so the header can
+                            // never contradict the rows. Terminal remainder
+                            // (INCOMPLETE/CANCELLED with left) stays visible
+                            // instead of vanishing as if finished.
+                            if (generationProgress.settled == 0 &&
+                                generationProgress.status == ArchiveThumbJobStatus.RUNNING
+                            ) {
+                                // No settled work yet: indeterminate, so the
+                                // track's stop-dot cannot read as "full".
+                                LinearProgressIndicator(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = space.md)
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    progress = {
+                                        if (generationProgress.total > 0) {
+                                            generationProgress.settled.toFloat() /
+                                                generationProgress.total
+                                        } else {
+                                            0f
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = space.md)
+                                )
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = when (generationProgress.status) {
-                                        ArchiveThumbJobStatus.QUEUED ->
-                                            "Thumbnail generation queued… "
-                                        ArchiveThumbJobStatus.PAUSED ->
-                                            "Thumbnail generation paused "
-                                        ArchiveThumbJobStatus.STALLED ->
-                                            "Thumbnail generation stalled "
-                                        else -> "Generating thumbnails… "
-                                    } + "${generationProgress.done}/${generationProgress.total}",
+                                    text = buildString {
+                                        append(
+                                            when {
+                                                generationProgress.pausing ->
+                                                    "Pausing — finishing current file… "
+                                                generationProgress.status ==
+                                                    ArchiveThumbJobStatus.QUEUED &&
+                                                    generationProgress.queuedBehindArchiveId
+                                                        .isNotEmpty() ->
+                                                    "Thumbnail generation queued behind " +
+                                                        "another archive… "
+                                                generationProgress.status ==
+                                                    ArchiveThumbJobStatus.QUEUED ->
+                                                    "Thumbnail generation queued… "
+                                                generationProgress.status ==
+                                                    ArchiveThumbJobStatus.PAUSED ->
+                                                    "Thumbnail generation paused "
+                                                generationProgress.status ==
+                                                    ArchiveThumbJobStatus.STALLED ->
+                                                    "Thumbnail generation stalled "
+                                                generationProgress.status ==
+                                                    ArchiveThumbJobStatus.INCOMPLETE ->
+                                                    "Thumbnails partly generated — " +
+                                                        "will retry on next visit "
+                                                generationProgress.status ==
+                                                    ArchiveThumbJobStatus.CANCELLED &&
+                                                    generationProgress.currentWillFinish ->
+                                                    "Thumbnail generation cancelled — " +
+                                                        "current file will still finish "
+                                                generationProgress.status ==
+                                                    ArchiveThumbJobStatus.CANCELLED ->
+                                                    "Thumbnail generation cancelled "
+                                                else -> "Generating thumbnails… "
+                                            }
+                                        )
+                                        append(
+                                            "${generationProgress.done}/" +
+                                                "${generationProgress.total}"
+                                        )
+                                        if (generationProgress.failed > 0) {
+                                            append(" • ${generationProgress.failed} failed")
+                                        }
+                                        if (generationProgress.skipped > 0) {
+                                            append(" • ${generationProgress.skipped} skipped")
+                                        }
+                                        append(" • ${generationProgress.left} left")
+                                        if (generationProgress.autoMode &&
+                                            generationProgress.listingTotal >
+                                            generationProgress.total
+                                        ) {
+                                            append(
+                                                " • ${generationProgress.total} of " +
+                                                    "${generationProgress.listingTotal} " +
+                                                    "can generate automatically"
+                                            )
+                                        }
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier
@@ -3446,7 +3522,8 @@ private fun ArchiveList(
                                 )
                                 if (archiveFile != null) {
                                     if (generationProgress.status ==
-                                        ArchiveThumbJobStatus.RUNNING
+                                        ArchiveThumbJobStatus.RUNNING &&
+                                        !generationProgress.pausing
                                     ) {
                                         TextButton(
                                             onClick = {
@@ -3456,10 +3533,13 @@ private fun ArchiveList(
                                             Text(stringResource(Res.string.common_pause))
                                         }
                                     }
-                                    if (generationProgress.status ==
+                                    if (generationProgress.pausing ||
+                                        generationProgress.status ==
                                         ArchiveThumbJobStatus.PAUSED ||
                                         generationProgress.status ==
-                                        ArchiveThumbJobStatus.STALLED
+                                        ArchiveThumbJobStatus.STALLED ||
+                                        generationProgress.status ==
+                                        ArchiveThumbJobStatus.INCOMPLETE
                                     ) {
                                         TextButton(
                                             onClick = {
@@ -3469,22 +3549,52 @@ private fun ArchiveList(
                                             Text(stringResource(Res.string.common_resume))
                                         }
                                     }
-                                    TextButton(
-                                        onClick = {
-                                            thumbnailStore?.cancelGeneration(archiveFile.id)
+                                    if (generationProgress.status.isActive) {
+                                        TextButton(
+                                            onClick = {
+                                                thumbnailStore?.cancelGeneration(archiveFile.id)
+                                            }
+                                        ) {
+                                            Text(stringResource(Res.string.common_cancel))
                                         }
-                                    ) {
-                                        Text(stringResource(Res.string.common_cancel))
                                     }
                                 }
                             }
-                            // vc210 (Note 20): the current file and its
-                            // size, the same line the notification shows —
-                            // the cost of the running generation at a glance.
-                            if (generationProgress.currentEntryName.isNotBlank()) {
+                            // Current file + measured wire pulled and rate:
+                            // the honest cost of the running generation.
+                            if (generationProgress.currentEntryName.isNotBlank() ||
+                                generationProgress.wireBytesPulled > 0L
+                            ) {
                                 Text(
-                                    text = generationProgress.currentEntryName + " • " +
-                                        Formatters.bytes(generationProgress.currentEntrySizeBytes),
+                                    text = buildString {
+                                        if (generationProgress.currentEntryName.isNotBlank()) {
+                                            append(generationProgress.currentEntryName)
+                                            append(" • ")
+                                            append(
+                                                Formatters.bytes(
+                                                    generationProgress.currentEntrySizeBytes
+                                                )
+                                            )
+                                        }
+                                        if (generationProgress.wireBytesPulled > 0L) {
+                                            if (isNotEmpty()) append(" • ")
+                                            append(
+                                                Formatters.bytes(
+                                                    generationProgress.wireBytesPulled
+                                                )
+                                            )
+                                            append(" pulled")
+                                            if (generationProgress.rateBytesPerSecond > 0L) {
+                                                append(" • ")
+                                                append(
+                                                    Formatters.bytes(
+                                                        generationProgress.rateBytesPerSecond
+                                                    )
+                                                )
+                                                append("/s")
+                                            }
+                                        }
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(top = space.xs)

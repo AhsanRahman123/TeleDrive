@@ -166,11 +166,19 @@ class ArchiveEntryThumbnailTest {
                 info(name = "movie.mp4", sizeBytes = partialMax + 1)
             )
         )
-        // At/under the whole-entry cap the partial class does not apply —
-        // the proven whole-entry path owns those entries.
-        assertFalse(
+        // vc240: the partial class starts above 8 MiB — a 500 MiB video
+        // is partial-fetch, never a whole-entry download for its poster.
+        assertTrue(
             ArchiveEntryThumbnailPolicy.isPartialVideoEligible(
                 info(name = "clip.mp4", sizeBytes = wholeMax)
+            )
+        )
+        assertFalse(
+            ArchiveEntryThumbnailPolicy.isPartialVideoEligible(
+                info(
+                    name = "clip.mp4",
+                    sizeBytes = ArchiveEntryThumbnailPolicy.PARTIAL_VIDEO_THRESHOLD_BYTES
+                )
             )
         )
         // The listing rule agrees with the full rule's listing half.

@@ -13,7 +13,13 @@ import com.drdisagree.teledrive.core.archive.ArchiveThumbJobEvent
 import com.drdisagree.teledrive.core.archive.ArchiveThumbJobMachine
 import com.drdisagree.teledrive.core.archive.ArchiveThumbJobSnapshot
 import com.drdisagree.teledrive.core.archive.ArchiveThumbJobStatus
+import com.drdisagree.teledrive.core.archive.ArchiveThumbOutcome
+import com.drdisagree.teledrive.core.archive.ArchiveThumbRoute
+import com.drdisagree.teledrive.core.archive.ArchiveThumbRunCounter
 import com.drdisagree.teledrive.core.archive.ArchiveThumbnailProgressStore
+import com.drdisagree.teledrive.core.archive.PriorityPermitGate
+import com.drdisagree.teledrive.core.archive.archiveThumbFailureIsSkipped
+import com.drdisagree.teledrive.core.archive.archiveThumbRateBytesPerSecond
 import com.drdisagree.teledrive.core.archive.archiveExtractFailureTag
 import com.drdisagree.teledrive.core.archive.archiveFailureTagIsTransient
 import com.drdisagree.teledrive.core.archive.archiveThumbStallDetected
@@ -26,6 +32,7 @@ import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.domain.model.DriveFile
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -42,10 +49,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Runs [block] under a [timeoutMs] deadline for a video thumbnail fetch
@@ -83,7 +87,15 @@ data class ArchiveThumbnailEntryRef(
     val entryName: String,
     val sizeBytes: Long,
     val compressedBytes: Long,
-    val modifiedAtMillis: Long
+    val modifiedAtMillis: Long,
+    /**
+     * vc240: the entry's data offset in the archive file (ZIP local
+     * header offset), or -1 when the listing does not carry it (7z,
+     * local listings). The batch planner sweeps in offset order so the
+     * TDLib download prefix keeps growing forward instead of restarting
+     * on every kind-grouped backward jump.
+     */
+    val dataOffset: Long = -1L
 )
 
 /**
@@ -102,8 +114,21 @@ data class ArchiveThumbnailGeneration(
     val archiveId: String = "",
     val status: ArchiveThumbJobStatus = ArchiveThumbJobStatus.RUNNING,
     val currentEntryName: String = "",
-    val currentEntrySizeBytes: Long = 0L
-)
+    val currentEntrySizeBytes: Long = 0L,
+    /** vc240 funnel counts; done + failed + skipped + left == total at every publish. */
+    val failed: Int = 0,
+    val skipped: Int = 0,
+    val listingTotal: Int = 0,
+    val autoMode: Boolean = false,
+    val pausing: Boolean = false,
+    val currentWillFinish: Boolean = false,
+    val queuedBehindArchiveId: String = "",
+    val wireBytesPulled: Long = 0L,
+    val rateBytesPerSecond: Long = 0L
+) {
+    val settled: Int get() = done + failed + skipped
+    val left: Int get() = (total - settled).coerceAtLeast(0)
+}
 
 /**
  * The result of an in-zip embedded-lyrics read (vc189, Note 37): [Found]
@@ -167,52 +192,78 @@ internal fun planArchiveBatchTargets(
 ): List<ArchiveBatchTarget> {
     val visibleRank = visibleEntryIndices.withIndex()
         .associate { (rank, entryIndex) -> entryIndex to rank }
-    return entries
-        .mapNotNull { ref ->
-            val cacheKey = ArchiveEntryThumbnailPolicy.cacheKey(
-                archiveFileId = archiveFileId,
-                entryIndex = ref.entryIndex,
-                sizeBytes = ref.sizeBytes,
-                compressedBytes = ref.compressedBytes,
-                modifiedAtMillis = ref.modifiedAtMillis
-            )
-            if (isCached(cacheKey)) return@mapNotNull null
-            val whole = ArchiveEntryThumbnailPolicy.isEligibleByListing(
-                ref.entryName, ref.sizeBytes, ref.compressedBytes, isDirectory = false
-            )
-            val partial = !whole && ArchiveEntryThumbnailPolicy.isPartialVideoEligibleByListing(
-                ref.entryName, ref.sizeBytes, isDirectory = false
-            )
-            // Audio cover art (vc189, Note 36) rides the same planner: a
-            // partial-fetch target, but a cheap head-read one, so it is NOT
-            // subject to the AUTO size ceiling and ranks with the images.
-            val audio = !whole && !partial &&
-                ArchiveEntryThumbnailPolicy.isAudioEligibleByListing(
+    val candidates = entries.mapNotNull { ref ->
+        val cacheKey = ArchiveEntryThumbnailPolicy.cacheKey(
+            archiveFileId = archiveFileId,
+            entryIndex = ref.entryIndex,
+            sizeBytes = ref.sizeBytes,
+            compressedBytes = ref.compressedBytes,
+            modifiedAtMillis = ref.modifiedAtMillis
+        )
+        if (isCached(cacheKey)) return@mapNotNull null
+        val route = ArchiveEntryThumbnailPolicy.routeByListing(
+            ref.entryName, ref.sizeBytes, isDirectory = false
+        )
+        if (route == ArchiveThumbRoute.INELIGIBLE) return@mapNotNull null
+        if (mode == ArchiveBatchMode.AUTO) {
+            // vc240: AUTO takes the auto-eligible set only (video at most
+            // the 50 MiB ceiling, partial posters included under it);
+            // bigger entries are named in the header, not silently absent.
+            if (!ArchiveEntryThumbnailPolicy.isAutoEligibleByListing(
                     ref.entryName, ref.sizeBytes, isDirectory = false
                 )
-            if (!whole && !partial && !audio) return@mapNotNull null
-            if (mode == ArchiveBatchMode.AUTO) {
-                if (partial) return@mapNotNull null
-                if (!audio &&
-                    ref.sizeBytes > ArchiveEntryThumbnailPolicy.AUTO_BATCH_MAX_ENTRY_BYTES
-                ) {
-                    return@mapNotNull null
-                }
-                if (isFailed(cacheKey)) return@mapNotNull null
+            ) {
+                return@mapNotNull null
             }
-            ArchiveBatchTarget(ref = ref, cacheKey = cacheKey, partial = partial)
+            if (isFailed(cacheKey)) return@mapNotNull null
         }
-        .sortedWith(
-            compareBy<ArchiveBatchTarget>(
-                { visibleRank[it.ref.entryIndex] ?: Int.MAX_VALUE },
-                { if (it.partial) 1 else 0 },
-                {
-                    if (ArchiveEntryThumbnailPolicy.isVideoEntryName(it.ref.entryName)) 1 else 0
-                },
-                { it.ref.entryIndex }
-            )
+        ArchiveBatchTarget(
+            ref = ref,
+            cacheKey = cacheKey,
+            partial = route != ArchiveThumbRoute.WHOLE
         )
+    }
+    // vc240 (speed C): visible rows first, then ONE forward sweep in
+    // archive data-offset order (listing index as proxy when offsets are
+    // unavailable) — no kind grouping, whose backward jumps restarted
+    // the TDLib download and threw away its prefix. Inside a small
+    // lookahead window, cheap-first (expected wire) so the count climbs
+    // fast without breaking locality.
+    val visible = candidates
+        .filter { it.ref.entryIndex in visibleRank }
+        .sortedBy { visibleRank[it.ref.entryIndex] }
+    val rest = candidates.filter { it.ref.entryIndex !in visibleRank }
+    val useOffsets = rest.isNotEmpty() && rest.all { it.ref.dataOffset >= 0L }
+    fun sweepKey(target: ArchiveBatchTarget): Long =
+        if (useOffsets) target.ref.dataOffset else target.ref.entryIndex.toLong()
+    fun expectedWire(target: ArchiveBatchTarget): Long {
+        val ref = target.ref
+        val deliberate = mode == ArchiveBatchMode.SELECTION
+        return when {
+            ArchiveEntryThumbnailPolicy.isAudioEntryName(ref.entryName) ->
+                ArchiveEntryThumbnailPolicy.partialPosterBudgetBytes(
+                    deliberate, ref.sizeBytes, audio = true
+                )
+            target.partial -> ArchiveEntryThumbnailPolicy.partialPosterBudgetBytes(
+                deliberate, ref.sizeBytes, audio = false
+            )
+            ref.compressedBytes > 0L -> ref.compressedBytes
+            else -> ref.sizeBytes
+        }
+    }
+    val swept = rest
+        .sortedWith(compareBy<ArchiveBatchTarget>({ sweepKey(it) }, { it.ref.entryIndex }))
+        .chunked(PLAN_LOOKAHEAD_WINDOW)
+        .flatMap { window ->
+            window.sortedWith(
+                compareBy<ArchiveBatchTarget>({ expectedWire(it) }, { sweepKey(it) })
+            )
+        }
+    return visible + swept
 }
+
+/** vc240: cheap-first lookahead window inside the offset sweep (see planner). */
+internal const val PLAN_LOOKAHEAD_WINDOW: Int = 16
 
 /**
  * On-demand thumbnails for entries of REMOTE ZIP/CBZ archives (vc182 item 6).
@@ -336,7 +387,28 @@ class ArchiveEntryThumbnailStore private constructor(
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val fetchSemaphore = Semaphore(MAX_CONCURRENT_FETCHES)
+
+    // vc240 (speed D): the pipeline gates. ONE network extractor (the
+    // session is one pipe; TDLib keeps one download per file) + TWO
+    // decode workers, so decode/JPEG of entry N overlaps the transfer of
+    // N+1 instead of the batch awaiting one whole fetch at a time.
+    // Lazy visible rows take the priority lane and preempt queued batch
+    // work, never an in-flight transfer.
+    private val networkGate = PriorityPermitGate(permits = 1)
+    private val decodeGate = PriorityPermitGate(permits = 2)
+
+    /** vc240: fetch phases, for cancel/pause truth and the >50% scroll-away rule. */
+    private enum class FetchPhase { QUEUED, NETWORK, DECODE }
+    private val fetchPhases = ConcurrentHashMap<String, FetchPhase>()
+    private val fetchTickets = ConcurrentHashMap<String, PriorityPermitGate.Ticket>()
+    private val fetchProgress = ConcurrentHashMap<String, () -> Double>()
+    private val fetchNetworkStartedAt = ConcurrentHashMap<String, Long>()
+    private val fetchArchives = ConcurrentHashMap<String, String>()
+
+    // vc240 (speed E): fetches past half transferred when their last row
+    // leaves land in the cache instead of being cancelled and restarted
+    // from byte 0 on re-scroll (pay-once).
+    private val landInCacheKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private val states = ConcurrentHashMap<String, MutableStateFlow<ArchiveThumbState>>()
     private val failedKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -387,12 +459,35 @@ class ArchiveEntryThumbnailStore private constructor(
     private fun markFailed(
         cacheKey: String,
         flow: MutableStateFlow<ArchiveThumbState>,
-        reason: String
+        reason: String,
+        archiveId: String = ""
     ) {
         failureReasons[cacheKey] = reason
         SafeLog.w(TAG, "Archive thumbnail failed [$reason]")
         failedKeys += cacheKey
         flow.value = ArchiveThumbState.Failed
+        // vc240: count at the funnel, whoever produced the settle.
+        if (archiveId.isNotEmpty()) {
+            settleAtFunnel(
+                archiveId, cacheKey,
+                if (archiveThumbFailureIsSkipped(reason)) {
+                    ArchiveThumbOutcome.SKIPPED
+                } else {
+                    ArchiveThumbOutcome.FAILED
+                }
+            )
+        }
+    }
+
+    /** vc240: the Ready funnel — publishes the state and counts the settle once. */
+    private fun publishReady(
+        cacheKey: String,
+        flow: MutableStateFlow<ArchiveThumbState>,
+        file: File,
+        archiveId: String
+    ) {
+        flow.value = ArchiveThumbState.Ready(file)
+        settleAtFunnel(archiveId, cacheKey, ArchiveThumbOutcome.DONE)
     }
 
     // In-flight fetches and their waiter counts, guarded by requestLock. A fetch
@@ -452,12 +547,39 @@ class ArchiveEntryThumbnailStore private constructor(
         val archiveFile: DriveFile,
         val mode: ArchiveBatchMode,
         val targets: List<ArchiveBatchTarget>,
-        val total: Int,
-        val baseDone: Int
+        val counter: ArchiveThumbRunCounter,
+        val listingTotal: Int
     ) {
-        val settledKeys: MutableSet<String> = mutableSetOf()
+        val targetsByKey: Map<String, ArchiveBatchTarget> =
+            targets.associateBy { it.cacheKey }
+        val planIndexByKey: Map<String, Int> =
+            targets.withIndex().associate { (index, target) -> target.cacheKey to index }
+
         @Volatile var pauseRequested: Boolean = false
+        @Volatile var cancelRequested: Boolean = false
         @Volatile var job: kotlinx.coroutines.Job? = null
+
+        /** Keys the producer has launched and not yet seen settle. */
+        val launchedKeys: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+        /** Live visible-row ranks for reprioritising queued targets (speed E). */
+        @Volatile var visibleRank: Map<Int, Int> = emptyMap()
+
+        /** Measured wire bytes pulled for this run (funnel-accounted per fetch). */
+        val wireBytesPulled = AtomicLong(0L)
+
+        @Volatile var activeStartedAtMillis: Long = 0L
+        @Volatile var accumulatedActiveMillis: Long = 0L
+        @Volatile var pauseBeganAtMillis: Long = 0L
+
+        fun activeMillis(now: Long): Long {
+            val segment = if (activeStartedAtMillis > 0L) {
+                (now - activeStartedAtMillis).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            return accumulatedActiveMillis + segment
+        }
     }
 
     // vc210: runs are QUEUED per archive instead of cancelling each other.
@@ -499,7 +621,23 @@ class ArchiveEntryThumbnailStore private constructor(
     private fun transitionProgress(archiveId: String, event: ArchiveThumbJobEvent) {
         updateProgress(archiveId) { snapshot ->
             snapshot.copy(
-                status = ArchiveThumbJobMachine.transition(snapshot.status, event)
+                status = ArchiveThumbJobMachine.transition(snapshot.status, event),
+                // vc240: START/RESUME reset the stall clock — before, a
+                // resume from STALLED re-stalled within one watchdog tick
+                // because lastProgressAtMillis never moved.
+                lastProgressAtMillis = if (
+                    event == ArchiveThumbJobEvent.START ||
+                    event == ArchiveThumbJobEvent.RESUME
+                ) {
+                    System.currentTimeMillis()
+                } else {
+                    snapshot.lastProgressAtMillis
+                },
+                queuedBehindArchiveId = if (event == ArchiveThumbJobEvent.START) {
+                    ""
+                } else {
+                    snapshot.queuedBehindArchiveId
+                }
             )
         }
     }
@@ -511,8 +649,99 @@ class ArchiveEntryThumbnailStore private constructor(
             archiveId = archiveId,
             status = status,
             currentEntryName = currentEntryName,
-            currentEntrySizeBytes = currentEntrySizeBytes
+            currentEntrySizeBytes = currentEntrySizeBytes,
+            failed = failed,
+            skipped = skipped,
+            listingTotal = listingTotal,
+            autoMode = autoMode,
+            pausing = pausing,
+            currentWillFinish = currentWillFinish,
+            queuedBehindArchiveId = queuedBehindArchiveId,
+            wireBytesPulled = wireBytesPulled,
+            rateBytesPerSecond = rateBytesPerSecond
         )
+
+    /**
+     * vc240: republishes [context]'s snapshot from its funnel counter and
+     * measured wire/rate, preserving status/current-entry unless [change]
+     * overrides them. The one publish shape for settle, wire, current
+     * file, pause and queue updates, so header and notification always
+     * read the same counts.
+     */
+    private fun publishRun(
+        context: BatchRunContext,
+        change: (ArchiveThumbJobSnapshot) -> ArchiveThumbJobSnapshot = { it }
+    ) {
+        val now = System.currentTimeMillis()
+        updateProgress(context.archiveFile.id) { snapshot ->
+            change(
+                snapshot.copy(
+                    done = context.counter.done,
+                    failed = context.counter.failed,
+                    skipped = context.counter.skipped,
+                    total = context.counter.total,
+                    listingTotal = context.listingTotal,
+                    autoMode = context.mode == ArchiveBatchMode.AUTO,
+                    pausing = context.pauseRequested &&
+                        snapshot.status == ArchiveThumbJobStatus.RUNNING,
+                    wireBytesPulled = context.wireBytesPulled.get(),
+                    rateBytesPerSecond = archiveThumbRateBytesPerSecond(
+                        context.wireBytesPulled.get(), context.activeMillis(now)
+                    )
+                )
+            )
+        }
+    }
+
+    /**
+     * vc240: the settlement funnel. Every fetch settle for a key in a
+     * run's target set counts exactly once in that run — batch pipeline,
+     * lazy row and selection alike — so the header can never sit at 0
+     * while row thumbnails land (the vc239 NAVELLA shape). A settle
+     * after INCOMPLETE can complete the run; a settle after CANCELLED
+     * still counts (the current file finishing is the truth the header
+     * promised).
+     */
+    private fun settleAtFunnel(archiveId: String, cacheKey: String, outcome: ArchiveThumbOutcome) {
+        val contexts = synchronized(batchLock) {
+            runsByArchive.values.filter { it.archiveFile.id == archiveId }
+        }
+        for (context in contexts) {
+            if (context.counter.settle(cacheKey, outcome)) {
+                publishRun(context) { snapshot ->
+                    snapshot.copy(
+                        lastProgressAtMillis = System.currentTimeMillis(),
+                        status = if (
+                            context.counter.isComplete &&
+                            snapshot.status == ArchiveThumbJobStatus.INCOMPLETE
+                        ) {
+                            ArchiveThumbJobStatus.COMPLETED
+                        } else {
+                            snapshot.status
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    /** vc240: measured wire accounting for one fetch, charged to runs owning [cacheKey]. */
+    private fun accountWire(archiveId: String, cacheKey: String, wireBytes: Long) {
+        if (wireBytes <= 0L) return
+        val contexts = synchronized(batchLock) {
+            runsByArchive.values.filter {
+                it.archiveFile.id == archiveId && it.counter.contains(cacheKey)
+            }
+        }
+        for (context in contexts) {
+            context.wireBytesPulled.addAndGet(wireBytes)
+            publishRun(context) { snapshot ->
+                // Wire flowing is progress: the stall watchdog must not
+                // call an honest long transfer stalled.
+                snapshot.copy(lastProgressAtMillis = System.currentTimeMillis())
+            }
+        }
+    }
 
     // The single live session (most recent archive only), guarded by sessionLock.
     private val sessionLock = Any()
@@ -696,21 +925,14 @@ class ArchiveEntryThumbnailStore private constructor(
             flow.value = ArchiveThumbState.Failed
             return
         }
-        // The listing gate (vc189, Notes 35+36): whole-entry-eligible
-        // entries pass as always; a video in the partial-fetch class and an
-        // audio entry (cover art by partial fetch) also pass — their fetches
-        // are ranged and budget-bounded, never whole-entry. Only a video
-        // above even the partial ceiling is refused here, with its own tag.
-        val wholeEligible = ArchiveEntryThumbnailPolicy.isEligibleByListing(
-            entryName, sizeBytes, compressedBytes, isDirectory = false
+        // The listing gate (vc240 route): images and small videos fetch
+        // whole; video over 8 MiB and audio fetch partial (ranged,
+        // budget-bounded, never whole). Only a video above even the
+        // partial ceiling is refused here, with its own tag.
+        val route = ArchiveEntryThumbnailPolicy.routeByListing(
+            entryName, sizeBytes, isDirectory = false
         )
-        val partialEligible = !wholeEligible &&
-            (ArchiveEntryThumbnailPolicy.isPartialVideoEligibleByListing(
-                entryName, sizeBytes, isDirectory = false
-            ) || ArchiveEntryThumbnailPolicy.isAudioEligibleByListing(
-                entryName, sizeBytes, isDirectory = false
-            ))
-        if (!wholeEligible && !partialEligible) {
+        if (route == ArchiveThumbRoute.INELIGIBLE) {
             // vc189: an over-cap video is the proven primary poster drop, so
             // it gets its own tag instead of the generic ineligible one.
             val reason = if (
@@ -721,24 +943,80 @@ class ArchiveEntryThumbnailStore private constructor(
             } else {
                 "INELIGIBLE"
             }
-            markFailed(cacheKey, flow, reason)
+            markFailed(cacheKey, flow, reason, archiveFile.id)
             return
         }
-        startOrJoinFetch(cacheKey, archiveFile, entryIndex)
+        // vc240 archive switch: one extractor pipe means a lazy fetch
+        // for the archive just opened would queue behind the previous
+        // archive's lazy fetch — but opening B supersedes A's session
+        // anyway, so A's unpinned lazy fetches are dropped back to
+        // Placeholder (retryable, never Failed) and B proceeds at once.
+        // Batch targets are pinned (forcedKeys) and never dropped here:
+        // a running generation keeps its pipe, B's rows take the
+        // priority lane behind the current transfer.
+        for ((otherKey, otherArchive) in fetchArchives) {
+            if (otherArchive != archiveFile.id && otherKey !in forcedKeys) {
+                synchronized(requestLock) { inFlight[otherKey] }?.cancel()
+            }
+        }
+        startOrJoinFetch(cacheKey, archiveFile, entryIndex, priority = PRIORITY_LAZY)
     }
 
-    /** Starts the fetch for [cacheKey], or joins the one already in flight. */
+    /**
+     * Starts the fetch for [cacheKey], or joins the one already in
+     * flight (single-flight: lazy + batch on one key = one wire fetch).
+     * vc240: joining at a higher [priority] boosts the queued fetch's
+     * network ticket — a visible row preempts queued batch work, never
+     * an in-flight transfer.
+     */
     private fun startOrJoinFetch(
         cacheKey: String,
         archiveFile: DriveFile,
-        entryIndex: Int
-    ): Deferred<Unit> = synchronized(requestLock) {
-        val existing = inFlight[cacheKey]
-        if (existing != null && !existing.isCompleted) {
-            existing
-        } else {
-            scope.async { fetch(cacheKey, archiveFile, entryIndex) }
-                .also { inFlight[cacheKey] = it }
+        entryIndex: Int,
+        priority: Int = PRIORITY_BATCH
+    ): Deferred<Unit> {
+        val deferred = synchronized(requestLock) {
+            val existing = inFlight[cacheKey]
+            if (existing != null && !existing.isCompleted) {
+                existing
+            } else {
+                scope.async { fetch(cacheKey, archiveFile, entryIndex, priority) }
+                    .also {
+                        inFlight[cacheKey] = it
+                        fetchArchives[cacheKey] = archiveFile.id
+                    }
+            }
+        }
+        fetchTickets[cacheKey]?.boost(priority)
+        return deferred
+    }
+
+    /**
+     * vc240 (speed E): live visible rows reprioritise [archiveId]'s run:
+     * queued targets whose rows are visible jump the producer queue and
+     * their network tickets boost to the lazy lane. In-flight transfers
+     * are never interrupted.
+     */
+    fun updateVisibleEntries(archiveId: String, visibleEntryIndices: List<Int>) {
+        val context = synchronized(batchLock) { runsByArchive[archiveId] } ?: return
+        val rank = visibleEntryIndices.withIndex()
+            .associate { (index, entryIndex) -> entryIndex to index }
+        context.visibleRank = rank
+        for (target in context.targets) {
+            if (target.ref.entryIndex in rank) {
+                fetchTickets[target.cacheKey]?.boost(PRIORITY_LAZY)
+            }
+        }
+    }
+
+    /** Runs [block] holding the single network-extractor permit (vc240 pipeline). */
+    private suspend fun <T> withNetworkPermit(priority: Int, block: suspend () -> T): T {
+        val ticket = networkGate.acquireTicket(priority)
+        try {
+            ticket.await()
+            return block()
+        } finally {
+            ticket.release()
         }
     }
 
@@ -804,27 +1082,36 @@ class ArchiveEntryThumbnailStore private constructor(
             },
             isFailed = { cacheKey -> cacheKey in failedKeys }
         )
-        if (targets.isEmpty()) return 0
-
+        // vc240: an existing live run owns this archive's work. AUTO
+        // never duplicates itself; an INCOMPLETE remainder is superseded
+        // by the fresh plan (next visit retries); SELECTION supersedes
+        // any earlier run of THIS archive (never another archive's).
         synchronized(batchLock) {
             val existing = runsByArchive[archiveFile.id]
-            if (existing != null && mode == ArchiveBatchMode.AUTO) {
-                // The unprompted pass never restarts or duplicates itself:
-                // a queued/running/paused run for this archive already owns
-                // this work (vc210 — before, this check only saw the ONE
-                // global run, and any other archive's run was cancelled to
-                // make room, which is part of why runs died mid-way).
+            val existingStatus = progressStore.snapshot(archiveFile.id)?.status
+            if (existing != null && mode == ArchiveBatchMode.AUTO &&
+                existingStatus != null && existingStatus.isActive
+            ) {
                 return 0
             }
             if (existing != null) {
-                // A SELECTION run supersedes this archive's own earlier run
-                // (never another archive's): cancel its loop; its pinned
-                // in-flight fetches still settle into the cache.
                 existing.job?.cancel()
                 queuedRuns.remove(existing)
                 if (activeRun === existing) activeRun = null
                 runsByArchive.remove(archiveFile.id)
             }
+        }
+        if (targets.isEmpty()) {
+            // Nothing to generate: clear any terminal snapshot so a
+            // stale INCOMPLETE/CANCELLED line does not outlive the work
+            // it described (lazy settles may have finished it since).
+            val status = progressStore.snapshot(archiveFile.id)?.status
+            if (status != null && !status.isActive) {
+                progressStore.remove(archiveFile.id)
+                generationByArchiveState.value =
+                    progressStore.all().mapValues { it.value.toGeneration() }
+            }
+            return 0
         }
 
         // Rescue pass (selection trigger only): clear remembered failures so
@@ -852,20 +1139,17 @@ class ArchiveEntryThumbnailStore private constructor(
             }
         }
 
-        // vc209 (ITEM 5): CUMULATIVE progress. Before vc209 every run
-        // published done = 0 and total = this run's remaining targets, so
-        // the header line restarted on every visit even when the disk
-        // cache had kept earlier work (and the total silently shrank).
-        // The published progress now counts the archive's whole eligible
-        // set: entries already settled before this run (JPEG on disk, or
-        // a remembered/persisted failure the AUTO planner skipped) start
-        // in `done`, and `total` is settled-before + this run's targets —
-        // the same total on every visit, with done only ever moving
-        // forward across visits. Ineligible entries are never counted
-        // (the planner's own eligibility rules decide, via the target /
-        // settled classification below).
+        // vc240: CUMULATIVE, ELIGIBLE-ONLY progress. The total is this
+        // mode's eligible set: already-settled eligible entries start in
+        // done/failed/skipped (split, not merged into done), targets are
+        // the left remainder, and ineligible or AUTO-excluded entries
+        // never inflate the total (the vc239 defect: any cached JPEG or
+        // stale failure among non-targets counted). The header names the
+        // automatic subset against listingTotal instead.
         val targetKeys = targets.mapTo(HashSet()) { it.cacheKey }
-        var settledBefore = 0
+        var baseDone = 0
+        var baseFailed = 0
+        var baseSkipped = 0
         for (ref in entries) {
             val key = ArchiveEntryThumbnailPolicy.cacheKey(
                 archiveFileId = archiveFile.id,
@@ -875,44 +1159,74 @@ class ArchiveEntryThumbnailStore private constructor(
                 modifiedAtMillis = ref.modifiedAtMillis
             )
             if (key in targetKeys) continue
+            val modeEligible = if (mode == ArchiveBatchMode.AUTO) {
+                ArchiveEntryThumbnailPolicy.isAutoEligibleByListing(
+                    ref.entryName, ref.sizeBytes, isDirectory = false
+                )
+            } else {
+                ArchiveEntryThumbnailPolicy.routeByListing(
+                    ref.entryName, ref.sizeBytes, isDirectory = false
+                ) != ArchiveThumbRoute.INELIGIBLE
+            }
+            if (!modeEligible) continue
             val cached = cacheFile(key)
-            val isSettled = (cached.isFile && cached.length() > 0L) ||
-                (mode == ArchiveBatchMode.AUTO && key in failedKeys)
-            if (isSettled) settledBefore += 1
+            when {
+                cached.isFile && cached.length() > 0L -> baseDone += 1
+                mode == ArchiveBatchMode.AUTO && key in failedKeys -> {
+                    val tag = failureReason(key).orEmpty()
+                    if (archiveThumbFailureIsSkipped(tag)) baseSkipped += 1 else baseFailed += 1
+                }
+            }
         }
-        val progressTotal = settledBefore + targets.size
+        val counter = ArchiveThumbRunCounter(
+            total = baseDone + baseFailed + baseSkipped + targets.size,
+            baseDone = baseDone,
+            baseFailed = baseFailed,
+            baseSkipped = baseSkipped,
+            targetKeys = targetKeys
+        )
         // vc210: the run becomes a per-archive job. It starts now when no
-        // other archive's run is active, otherwise it QUEUES with its own
-        // snapshot (the header of its archive shows "Queued" with its own
-        // counter) and starts by itself when the active run settles.
+        // other archive's run is active, otherwise it QUEUES behind that
+        // run (named in its snapshot, vc240 speed H) and starts by itself
+        // when the active run settles.
         val context = BatchRunContext(
             archiveFile = archiveFile,
             mode = mode,
             targets = targets,
-            total = progressTotal,
-            baseDone = settledBefore
+            counter = counter,
+            listingTotal = entries.size
         )
-        val startNow = synchronized(batchLock) {
+        context.visibleRank = visibleEntryIndices.withIndex()
+            .associate { (rank, entryIndex) -> entryIndex to rank }
+        val queuedBehind = synchronized(batchLock) {
             runsByArchive[archiveFile.id] = context
-            if (activeRun == null) {
+            val active = activeRun
+            if (active == null) {
                 activeRun = context
-                true
+                ""
             } else {
                 queuedRuns.addLast(context)
-                false
+                active.archiveFile.id
             }
         }
+        val startNow = queuedBehind.isEmpty()
+        if (startNow) context.activeStartedAtMillis = System.currentTimeMillis()
         publishProgress(
             ArchiveThumbJobSnapshot(
                 archiveId = archiveFile.id,
-                done = settledBefore,
-                total = progressTotal,
+                done = baseDone,
+                failed = baseFailed,
+                skipped = baseSkipped,
+                total = counter.total,
                 status = if (startNow) {
                     ArchiveThumbJobStatus.RUNNING
                 } else {
                     ArchiveThumbJobStatus.QUEUED
                 },
-                lastProgressAtMillis = System.currentTimeMillis()
+                lastProgressAtMillis = System.currentTimeMillis(),
+                listingTotal = entries.size,
+                autoMode = mode == ArchiveBatchMode.AUTO,
+                queuedBehindArchiveId = queuedBehind
             )
         )
         if (startNow) launchRun(context)
@@ -930,17 +1244,25 @@ class ArchiveEntryThumbnailStore private constructor(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 runBatchLoop(context)
-                // A pause landing after the last target settled leaves the
-                // snapshot PAUSED with no work left; the machine refuses
-                // COMPLETE from PAUSED (a parked job must resume first),
-                // so resume it in place before completing.
+                // vc240: COMPLETED only when the funnel settled the whole
+                // eligible total. A placeholder remainder ends INCOMPLETE
+                // with its honest left count — never a silent vanish.
+                context.pauseRequested = false
                 if (progressStore.snapshot(context.archiveFile.id)?.status ==
                     ArchiveThumbJobStatus.PAUSED
                 ) {
-                    context.pauseRequested = false
                     transitionProgress(context.archiveFile.id, ArchiveThumbJobEvent.RESUME)
                 }
-                transitionProgress(context.archiveFile.id, ArchiveThumbJobEvent.COMPLETE)
+                if (context.counter.isComplete) {
+                    transitionProgress(context.archiveFile.id, ArchiveThumbJobEvent.COMPLETE)
+                } else {
+                    transitionProgress(
+                        context.archiveFile.id, ArchiveThumbJobEvent.FINISH_INCOMPLETE
+                    )
+                }
+                publishRun(context) { snapshot ->
+                    snapshot.copy(currentEntryName = "", currentEntrySizeBytes = 0L)
+                }
             } catch (cancelled: CancellationException) {
                 transitionProgress(context.archiveFile.id, ArchiveThumbJobEvent.CANCEL)
                 throw cancelled
@@ -949,29 +1271,37 @@ class ArchiveEntryThumbnailStore private constructor(
                     forcedKeys -= target.cacheKey
                     deliberatePartialKeys -= target.cacheKey
                 }
+                context.launchedKeys.clear()
+                val status = progressStore.snapshot(context.archiveFile.id)?.status
                 val next = synchronized(batchLock) {
                     if (activeRun === context) activeRun = null
-                    if (runsByArchive[context.archiveFile.id] === context) {
+                    // INCOMPLETE keeps its context so Resume / lazy settles
+                    // can finish the remainder; CANCELLED with a finishing
+                    // current file keeps its funnel registration until
+                    // that settle counts (cancelGeneration's watcher owns
+                    // the removal — this finally must not race it).
+                    val keepForFunnel = status == ArchiveThumbJobStatus.INCOMPLETE ||
+                        (status == ArchiveThumbJobStatus.CANCELLED &&
+                            progressStore.snapshot(context.archiveFile.id)
+                                ?.currentWillFinish == true)
+                    if (!keepForFunnel &&
+                        runsByArchive[context.archiveFile.id] === context
+                    ) {
                         runsByArchive.remove(context.archiveFile.id)
                     }
-                    // Promote only into a FREE slot: cancelGeneration may
-                    // already have promoted the next run while this job's
-                    // cancellation was still landing.
                     if (activeRun == null) {
                         queuedRuns.removeFirstOrNull()?.also { activeRun = it }
                     } else {
                         null
                     }
                 }
-                // The finished run's snapshot stays in the per-archive
-                // store with its terminal status (its archive's header
-                // shows the outcome, not another archive's run); the
-                // legacy global flow clears when the active run ends.
                 synchronized(batchLock) {
                     if (activeRun == null) generationState.value = null
                 }
                 if (next != null) {
+                    next.activeStartedAtMillis = System.currentTimeMillis()
                     transitionProgress(next.archiveFile.id, ArchiveThumbJobEvent.START)
+                    publishRun(next)
                     launchRun(next)
                 }
             }
@@ -981,175 +1311,235 @@ class ArchiveEntryThumbnailStore private constructor(
     }
 
     /**
-     * The supervised batch loop (vc210): passes over the run's targets
-     * until every target is settled or honestly deferred. Supervision
-     * rules, replacing the pre-vc210 loop that could freeze silently:
-     * - PAUSE: between targets the loop parks while [BatchRunContext.pauseRequested]
-     *   is set; the in-flight fetch (pinned) settles into the cache.
-     * - PER-TARGET DEADLINE: each target's fetch is awaited with
-     *   [BATCH_TARGET_TIMEOUT_MS]. The pre-vc210 loop awaited one fetch
-     *   with NO deadline — and whole-entry extraction is deliberately
-     *   not under the frame-grab deadline (vc189 Note 19) — so a byte
-     *   source that neither delivered nor errored froze the run at its
-     *   current count forever (the 178/257 field stall). A timed-out
-     *   target is cancelled, remembered as a STALL_TIMEOUT failure
-     *   (persisted like any batch failure), and the run moves on.
-     * - REQUEUE: entries left on Placeholder (session superseded
-     *   mid-flight) get further passes while a pass keeps settling new
-     *   work, bounded by [MAX_BATCH_PASSES]; entries still unsettled
-     *   after that stay Placeholder for the next visit — the snapshot
-     *   completes with done < total rather than claiming them.
+     * The supervised batch loop: passes over the run's unsettled targets
+     * until every target is settled or honestly deferred (INCOMPLETE).
+     * REQUEUE: entries left on Placeholder (session superseded
+     * mid-flight) get further passes while a pass keeps settling new
+     * work, bounded by [MAX_BATCH_PASSES].
      */
     private suspend fun runBatchLoop(context: BatchRunContext) {
-        // On a relaunch (resume after the loop died) settled targets are
-        // skipped outright; on the first launch settledKeys is empty and
-        // this is the full target list, exactly as before.
-        var passTargets = context.targets.filter { it.cacheKey !in context.settledKeys }
+        var passTargets = context.targets.filter { !context.counter.isSettled(it.cacheKey) }
         var pass = 0
         while (passTargets.isNotEmpty() && pass < MAX_BATCH_PASSES) {
             pass += 1
-            val settledBeforePass = context.settledKeys.size
+            val settledBeforePass = context.counter.settled
             runBatchPass(context, passTargets)
-            if (context.settledKeys.size == settledBeforePass && pass > 1) break
+            if (context.counter.settled == settledBeforePass && pass > 1) break
             passTargets = context.targets.filter { target ->
-                target.cacheKey !in context.settledKeys &&
+                !context.counter.isSettled(target.cacheKey) &&
                     states[target.cacheKey]?.value is ArchiveThumbState.Placeholder
             }
         }
     }
 
-    /** Parks while [context]'s pause is requested; cancellation still lands immediately. */
-    private suspend fun awaitWhilePaused(context: BatchRunContext) {
-        while (context.pauseRequested) {
-            currentCoroutineContext().ensureActive()
-            delay(PAUSE_POLL_MS)
-        }
-    }
-
     /**
-     * One pass over [targets] of [context]'s run: awaits each target's
-     * (shared, pinned) fetch in plan order, under the per-target deadline,
-     * and publishes the run's per-archive progress as targets settle. A
-     * cancelled run stops between targets — the in-flight fetch itself is
-     * pinned and settles into the cache regardless.
+     * One producer pass (vc240 speed D): launches up to
+     * [PIPELINE_LAUNCH_WIDTH] target fetches into the pipeline (1 network
+     * extractor + 2 decode workers inside [fetch]) instead of awaiting
+     * one whole fetch at a time, so decode of entry N overlaps transfer
+     * of N+1 and one slow head target cannot freeze the counter (lazy
+     * settles count at the funnel regardless). Supervision:
+     * - PAUSE: no new launches; in-flight fetches settle (header reads
+     *   "pausing — finishing current file"), then the loop parks PAUSED.
+     * - PER-TARGET DEADLINE: a fetch in NETWORK/DECODE longer than
+     *   [BATCH_TARGET_TIMEOUT_MS] is cancelled and settled
+     *   STALL_TIMEOUT; the run moves on.
+     * - Visible rows reprioritise the pending queue live (speed E).
      */
     private suspend fun runBatchPass(
         context: BatchRunContext,
         targets: List<ArchiveBatchTarget>
     ) {
         val archiveFile = context.archiveFile
-        for (target in targets) {
-            currentCoroutineContext().ensureActive()
-            awaitWhilePaused(context)
-            // vc210 (Note 20): the snapshot names the current file before
-            // its fetch starts — the notification and the header both read
-            // "which file, how big" from here.
-            updateProgress(archiveFile.id) { snapshot ->
-                snapshot.copy(
-                    currentEntryName = target.ref.entryName,
-                    currentEntrySizeBytes = target.ref.sizeBytes
+        val pending = ArrayDeque(targets)
+        val launched = mutableMapOf<String, Deferred<Unit>>()
+        var lastVisibleRank: Map<Int, Int>? = null
+        fun reorderPending() {
+            if (context.visibleRank === lastVisibleRank) return
+            lastVisibleRank = context.visibleRank
+            val rank = context.visibleRank
+            val sorted = pending.sortedWith(
+                compareBy<ArchiveBatchTarget>(
+                    { rank[it.ref.entryIndex] ?: Int.MAX_VALUE },
+                    { context.planIndexByKey[it.cacheKey] ?: Int.MAX_VALUE }
                 )
+            )
+            pending.clear()
+            pending.addAll(sorted)
+        }
+        while (pending.isNotEmpty() || launched.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            if (context.pauseRequested && launched.isEmpty()) {
+                // Park truthfully: PAUSED only once nothing is in flight.
+                context.pauseBeganAtMillis = System.currentTimeMillis()
+                if (context.activeStartedAtMillis > 0L) {
+                    context.accumulatedActiveMillis +=
+                        context.pauseBeganAtMillis - context.activeStartedAtMillis
+                    context.activeStartedAtMillis = 0L
+                }
+                transitionProgress(archiveFile.id, ArchiveThumbJobEvent.PAUSE)
+                publishRun(context)
+                while (context.pauseRequested) {
+                    currentCoroutineContext().ensureActive()
+                    delay(PAUSE_POLL_MS)
+                }
+                context.activeStartedAtMillis = System.currentTimeMillis()
+                transitionProgress(archiveFile.id, ArchiveThumbJobEvent.RESUME)
+                publishRun(context)
+                continue
             }
-            val fetch = startOrJoinFetch(target.cacheKey, archiveFile, target.ref.entryIndex)
-            try {
-                val finished = withTimeoutOrNull(BATCH_TARGET_TIMEOUT_MS) { fetch.await() }
-                if (finished == null) {
-                    // vc210 supervision: the fetch neither settled nor
-                    // errored inside the deadline — cancel it, remember
-                    // the entry as a STALL_TIMEOUT failure (persisted
-                    // below like any batch failure; a SELECTION rescue can
-                    // still retry it deliberately), and MOVE ON. The run
-                    // can no longer freeze silently on one entry.
-                    fetch.cancel()
-                    states[target.cacheKey]?.let { flow ->
-                        markFailed(target.cacheKey, flow, "STALL_TIMEOUT")
+            if (context.pauseRequested && launched.isNotEmpty()) {
+                // Pause truth: only the file actually transferring (and
+                // decodes) finishes; gate-queued launches go back to
+                // pending instead of draining the whole pipeline width.
+                val requeue = mutableListOf<ArchiveBatchTarget>()
+                val iterator = launched.entries.iterator()
+                while (iterator.hasNext()) {
+                    val (cacheKey, deferred) = iterator.next()
+                    val waitersNow = synchronized(requestLock) { waiters[cacheKey] ?: 0 }
+                    if (fetchPhases[cacheKey] != FetchPhase.NETWORK &&
+                        fetchPhases[cacheKey] != FetchPhase.DECODE &&
+                        waitersNow == 0 && cacheKey !in landInCacheKeys
+                    ) {
+                        deferred.cancel()
+                        iterator.remove()
+                        context.launchedKeys -= cacheKey
+                        context.targetsByKey[cacheKey]?.let { requeue += it }
+                    }
+                }
+                // Back to the front, plan order preserved.
+                for (target in requeue.asReversed()) pending.addFirst(target)
+                lastVisibleRank = null
+            }
+            if (!context.pauseRequested) {
+                reorderPending()
+                while (launched.size < PIPELINE_LAUNCH_WIDTH && pending.isNotEmpty()) {
+                    val target = pending.removeFirst()
+                    if (context.counter.isSettled(target.cacheKey)) continue
+                    when (states[target.cacheKey]?.value) {
+                        is ArchiveThumbState.Ready -> {
+                            settleAtFunnel(
+                                archiveFile.id, target.cacheKey, ArchiveThumbOutcome.DONE
+                            )
+                            continue
+                        }
+                        is ArchiveThumbState.Failed -> {
+                            val tag = failureReason(target.cacheKey).orEmpty()
+                            settleAtFunnel(
+                                archiveFile.id, target.cacheKey,
+                                if (archiveThumbFailureIsSkipped(tag)) {
+                                    ArchiveThumbOutcome.SKIPPED
+                                } else {
+                                    ArchiveThumbOutcome.FAILED
+                                }
+                            )
+                            continue
+                        }
+                        else -> Unit
+                    }
+                    val priority = if (target.ref.entryIndex in context.visibleRank) {
+                        PRIORITY_LAZY
+                    } else {
+                        PRIORITY_BATCH
+                    }
+                    launched[target.cacheKey] = startOrJoinFetch(
+                        target.cacheKey, archiveFile, target.ref.entryIndex, priority
+                    )
+                    context.launchedKeys += target.cacheKey
+                }
+            }
+            // Poll completions + per-target deadline.
+            val now = System.currentTimeMillis()
+            val finishedKeys = mutableListOf<String>()
+            for ((cacheKey, deferred) in launched) {
+                if (deferred.isCompleted) {
+                    finishedKeys += cacheKey
+                    continue
+                }
+                val startedAt = fetchNetworkStartedAt[cacheKey] ?: continue
+                if (now - startedAt > BATCH_TARGET_TIMEOUT_MS &&
+                    states[cacheKey]?.value is ArchiveThumbState.Placeholder
+                ) {
+                    deferred.cancel()
+                    states[cacheKey]?.let { flow ->
+                        markFailed(cacheKey, flow, "STALL_TIMEOUT", archiveFile.id)
                     }
                     SafeLog.w(
                         TAG,
                         "Archive thumbnail target exceeded ${BATCH_TARGET_TIMEOUT_MS}ms; " +
                             "marked STALL_TIMEOUT and the run continues"
                     )
+                    finishedKeys += cacheKey
                 }
-            } catch (cancelled: CancellationException) {
-                // The batch itself being cancelled stops the run; a shared
-                // fetch cancelled by a scroll-away that raced this run's pin
-                // only leaves its target unsettled — the requeue pass (or
-                // the next trigger) retries it, the run goes on.
-                if (!currentCoroutineContext().isActive) throw cancelled
-            } catch (failure: Throwable) {
-                // vc202: belt-and-braces containment at the batch seam.
-                // fetch() already converts every Exception and
-                // OutOfMemoryError into a per-entry failure, but no Error
-                // from any single entry may ever escape this loop and kill
-                // the run (and, via the scope's uncaught handler, the
-                // app): the entry stays unsettled, the run goes on.
-                SafeLog.w(TAG, "Archive thumbnail batch target failed hard", failure)
             }
-            // vc209 (ITEM 5): write the settled outcome through to the
-            // archive's persisted ledger as it happens (this loop runs on
-            // the store's IO scope): a failure becomes a persisted failure
-            // the next process's AUTO pass will skip; a success clears any
-            // stale persisted line for the key. vc210 (item f): a TRANSIENT
-            // failure (an online-read failure — it says nothing about the
-            // entry) is NOT persisted, so a bad network minute cannot
-            // poison an entry until a deliberate rescue.
-            when (states[target.cacheKey]?.value) {
-                is ArchiveThumbState.Failed -> {
-                    val tag = failureReason(target.cacheKey).orEmpty()
-                    if (!archiveFailureTagIsTransient(tag)) {
-                        persistFailedKey(archiveFile.id, target.cacheKey)
+            for (cacheKey in finishedKeys) {
+                launched.remove(cacheKey)
+                context.launchedKeys -= cacheKey
+                // Persisted-ledger write-through (vc209/vc210 rules):
+                // transient failures never persist.
+                when (states[cacheKey]?.value) {
+                    is ArchiveThumbState.Failed -> {
+                        val tag = failureReason(cacheKey).orEmpty()
+                        if (!archiveFailureTagIsTransient(tag)) {
+                            persistFailedKey(archiveFile.id, cacheKey)
+                        }
                     }
+                    is ArchiveThumbState.Ready -> unpersistFailedKey(archiveFile.id, cacheKey)
+                    else -> Unit
                 }
-                is ArchiveThumbState.Ready -> unpersistFailedKey(archiveFile.id, target.cacheKey)
-                else -> Unit
             }
-            if (states[target.cacheKey]?.value !is ArchiveThumbState.Placeholder &&
-                context.settledKeys.add(target.cacheKey)
-            ) {
-                updateProgress(archiveFile.id) { snapshot ->
-                    snapshot.copy(
-                        done = context.baseDone + context.settledKeys.size,
-                        lastProgressAtMillis = System.currentTimeMillis()
-                    )
-                }
+            if (pending.isNotEmpty() || launched.isNotEmpty()) {
+                delay(PRODUCER_POLL_MS)
             }
         }
     }
 
     /**
-     * Pauses [archiveId]'s run (vc210, Notes 15+19): the loop parks between
-     * targets; the in-flight fetch is pinned and settles into the cache.
-     * The snapshot keeps the run's counter, so its archive's header and the
-     * notification offer Resume. A queued run has nothing to pause.
+     * Pauses [archiveId]'s run truthfully (vc240): the snapshot reads
+     * pausing ("finishing current file") while in-flight fetches settle,
+     * and PAUSED only once the producer actually parks. No new target
+     * starts after the request. A queued run has nothing to pause.
      */
     fun pauseGeneration(archiveId: String) {
         val context = synchronized(batchLock) { runsByArchive[archiveId] } ?: return
-        if (!ArchiveThumbJobMachine.canPause(
-                progressStore.snapshot(archiveId)?.status ?: return
-            )
-        ) {
-            return
-        }
+        val status = progressStore.snapshot(archiveId)?.status ?: return
+        if (status != ArchiveThumbJobStatus.RUNNING) return
         context.pauseRequested = true
-        transitionProgress(archiveId, ArchiveThumbJobEvent.PAUSE)
+        publishRun(context)
     }
 
     /**
-     * Resumes [archiveId]'s paused or stalled run (vc210): a parked loop is
-     * released; a loop that ended (a stall the watchdog surfaced, or a
-     * pause that outlived its job) is relaunched from the run's remaining
-     * targets — settled work is never redone.
+     * Resumes [archiveId]'s paused, stalled or incomplete run (vc240):
+     * a pausing run simply un-requests the pause; a parked loop is
+     * released; an ended loop (INCOMPLETE remainder) relaunches from the
+     * unsettled targets. The stall clock resets on resume.
      */
     fun resumeGeneration(archiveId: String) {
         val context = synchronized(batchLock) { runsByArchive[archiveId] } ?: return
         val status = progressStore.snapshot(archiveId)?.status ?: return
+        if (context.pauseRequested && status == ArchiveThumbJobStatus.RUNNING) {
+            context.pauseRequested = false
+            publishRun(context) { snapshot ->
+                snapshot.copy(lastProgressAtMillis = System.currentTimeMillis())
+            }
+            return
+        }
         if (!ArchiveThumbJobMachine.canResume(status)) return
         context.pauseRequested = false
+        // Re-pin targets for the relaunched loop (launchRun's finally
+        // unpinned them when the previous loop ended).
+        for (target in context.targets) {
+            if (!context.counter.isSettled(target.cacheKey)) {
+                forcedKeys += target.cacheKey
+                if (context.mode == ArchiveBatchMode.SELECTION) {
+                    deliberatePartialKeys += target.cacheKey
+                }
+            }
+        }
         transitionProgress(archiveId, ArchiveThumbJobEvent.RESUME)
+        publishRun(context)
         val job = context.job
         if (job == null || !job.isActive) {
-            // The loop is gone but the run's context survived: relaunch it
-            // as the active run when the slot is free, else re-queue it.
             val startNow = synchronized(batchLock) {
                 if (activeRun == null || activeRun === context) {
                     activeRun = context
@@ -1159,15 +1549,30 @@ class ArchiveEntryThumbnailStore private constructor(
                     false
                 }
             }
-            if (startNow) launchRun(context)
+            if (startNow) {
+                context.activeStartedAtMillis = System.currentTimeMillis()
+                launchRun(context)
+            } else {
+                // Queued behind the active run again: say so, and park
+                // the status back to QUEUED via a fresh snapshot.
+                val behind = synchronized(batchLock) { activeRun?.archiveFile?.id.orEmpty() }
+                publishRun(context) { snapshot ->
+                    snapshot.copy(
+                        status = ArchiveThumbJobStatus.QUEUED,
+                        queuedBehindArchiveId = behind
+                    )
+                }
+            }
         }
     }
 
     /**
-     * Stops [archiveId]'s batch run (vc210: per archive; vc189, Note 34:
-     * the automatic pass is cancellable). In-flight fetches are pinned and
-     * still settle into the cache; no further targets are started. The
-     * run's snapshot keeps its counter with status CANCELLED.
+     * Stops [archiveId]'s batch run truthfully (vc240): queued and
+     * gate-waiting targets are dropped, no new target starts, and a
+     * target already transferring finishes into the cache — the
+     * snapshot says so ([ArchiveThumbJobSnapshot.currentWillFinish])
+     * and its settle still counts at the funnel. Lazy row generation
+     * after cancel is per-row demand and does not resurrect the run.
      */
     fun cancelGeneration(archiveId: String) {
         val context = synchronized(batchLock) {
@@ -1176,19 +1581,63 @@ class ArchiveEntryThumbnailStore private constructor(
                 if (activeRun === it) activeRun = null
             }
         }
-        context?.job?.cancel()
-        transitionProgress(archiveId, ArchiveThumbJobEvent.CANCEL)
-        progressStore.snapshot(archiveId)?.let { snapshot ->
-            if (snapshot.status == ArchiveThumbJobStatus.CANCELLED) {
-                generationByArchiveState.value =
-                    progressStore.all().mapValues { it.value.toGeneration() }
+        if (context != null) {
+            context.cancelRequested = true
+            context.pauseRequested = false
+            val currentWillFinish = context.targets.any { target ->
+                val phase = fetchPhases[target.cacheKey]
+                phase == FetchPhase.NETWORK || phase == FetchPhase.DECODE
             }
+            // Drop gate-queued fetches nobody is row-waiting on.
+            for (target in context.targets) {
+                val phase = fetchPhases[target.cacheKey]
+                if (phase == null || phase == FetchPhase.QUEUED) {
+                    val waitersNow = synchronized(requestLock) { waiters[target.cacheKey] ?: 0 }
+                    if (waitersNow == 0 && target.cacheKey !in landInCacheKeys) {
+                        synchronized(requestLock) { inFlight[target.cacheKey] }?.cancel()
+                    }
+                }
+            }
+            context.job?.cancel()
+            transitionProgress(archiveId, ArchiveThumbJobEvent.CANCEL)
+            publishRun(context) { snapshot ->
+                snapshot.copy(
+                    status = ArchiveThumbJobStatus.CANCELLED,
+                    currentWillFinish = currentWillFinish,
+                    pausing = false
+                )
+            }
+            // The cancelled context leaves runsByArchive, but its
+            // in-flight settle must still count: keep a funnel-only
+            // registration until the current file lands.
+            if (currentWillFinish) {
+                synchronized(batchLock) { runsByArchive[archiveId] = context }
+                scope.launch {
+                    // Bounded watch: remove the registration once every
+                    // target fetch has settled (or after the deadline).
+                    val deadline = System.currentTimeMillis() + BATCH_TARGET_TIMEOUT_MS
+                    while (System.currentTimeMillis() < deadline) {
+                        val anyInFlight = context.targets.any { target ->
+                            synchronized(requestLock) {
+                                inFlight[target.cacheKey]?.isCompleted == false
+                            }
+                        }
+                        if (!anyInFlight) break
+                        delay(PRODUCER_POLL_MS)
+                    }
+                    synchronized(batchLock) {
+                        if (runsByArchive[archiveId] === context) {
+                            runsByArchive.remove(archiveId)
+                        }
+                    }
+                }
+            }
+        } else {
+            transitionProgress(archiveId, ArchiveThumbJobEvent.CANCEL)
         }
         synchronized(batchLock) {
             if (activeRun == null) generationState.value = null
         }
-        // Promote the next queued run, if any: cancelling one archive's
-        // job must not strand another archive's queued job forever.
         val next = synchronized(batchLock) {
             if (activeRun == null) {
                 queuedRuns.removeFirstOrNull()?.also { activeRun = it }
@@ -1197,7 +1646,9 @@ class ArchiveEntryThumbnailStore private constructor(
             }
         }
         if (next != null) {
+            next.activeStartedAtMillis = System.currentTimeMillis()
             transitionProgress(next.archiveFile.id, ArchiveThumbJobEvent.START)
+            publishRun(next)
             launchRun(next)
         }
     }
@@ -1213,13 +1664,10 @@ class ArchiveEntryThumbnailStore private constructor(
     }
 
     /**
-     * The stall watchdog (vc210): one pass over the per-archive snapshots,
-     * flipping a RUNNING job that has made no progress for the threshold
-     * to STALLED (honest, resumable) and logging it. The per-target
-     * deadline in [runBatchPass] is the primary defence; this is the
-     * backstop for a loop that is alive but not settling anything (e.g.
-     * parked on the fetch semaphore by lazy fetches that never settle).
-     * Called by the app's supervisor wiring and by tests.
+     * The stall watchdog: flips a RUNNING job with no funnel settle, no
+     * current-file change and no wire flow for the threshold (strictly
+     * above the per-target deadline, vc240) to STALLED. Resume resets
+     * the clock, so a resumed run cannot re-stall inside one tick.
      */
     internal fun superviseGeneration(nowMillis: Long = System.currentTimeMillis()) {
         for ((archiveId, snapshot) in progressStore.all()) {
@@ -1227,7 +1675,7 @@ class ArchiveEntryThumbnailStore private constructor(
                 SafeLog.w(
                     TAG,
                     "Archive thumbnail generation stalled for $archiveId at " +
-                        "${snapshot.done}/${snapshot.total}; surfacing STALLED"
+                        "${snapshot.settled}/${snapshot.total}; surfacing STALLED"
                 )
                 transitionProgress(archiveId, ArchiveThumbJobEvent.STALL)
             }
@@ -1278,16 +1726,16 @@ class ArchiveEntryThumbnailStore private constructor(
             return ArchiveLyricsResult.Unavailable("INELIGIBLE")
         }
         return try {
-            fetchSemaphore.withPermit {
+            withNetworkPermit(PRIORITY_LAZY) {
                 val session = sessionFor(archiveFile)
                 val info = session.entries().getOrNull(entryIndex)
-                    ?: return@withPermit ArchiveLyricsResult.Unavailable("INELIGIBLE")
+                    ?: return@withNetworkPermit ArchiveLyricsResult.Unavailable("INELIGIBLE")
                 if (session.isSevenZ || !ArchiveEntryThumbnailPolicy.isAudioEligible(info)) {
-                    return@withPermit ArchiveLyricsResult.Unavailable("PARTIAL_UNSUPPORTED")
+                    return@withNetworkPermit ArchiveLyricsResult.Unavailable("PARTIAL_UNSUPPORTED")
                 }
                 val reader = session.entryRangeReader(
-                    info, ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_FETCH_BUDGET_BYTES
-                ) ?: return@withPermit ArchiveLyricsResult.Unavailable("PARTIAL_UNSUPPORTED")
+                    info, ArchiveEntryThumbnailPolicy.AUDIO_DELIBERATE_BUDGET_BYTES
+                ) ?: return@withNetworkPermit ArchiveLyricsResult.Unavailable("PARTIAL_UNSUPPORTED")
                 val lyrics = try {
                     EmbeddedLyricsParser.extractLyrics(reader)
                 } finally {
@@ -1356,14 +1804,14 @@ class ArchiveEntryThumbnailStore private constructor(
                 .getOrNull()?.takeIf { it.isNotBlank() }
         }
         return try {
-            fetchSemaphore.withPermit {
+            withNetworkPermit(PRIORITY_LAZY) {
                 val session = sessionFor(archiveFile)
                 val entries = session.entries()
                 val lrcIndex = ArchiveLyricsSupport.lrcEntryIndex(entries, entryName)
                 thumbsDir.mkdirs()
                 if (lrcIndex == null) {
                     runCatching { sidecar.writeText("", Charsets.UTF_8) }
-                    return@withPermit null
+                    return@withNetworkPermit null
                 }
                 val temp = File(thumbsDir, "$TEMP_PREFIX$cacheKey-lrc.tmp")
                 try {
@@ -1388,10 +1836,11 @@ class ArchiveEntryThumbnailStore private constructor(
     }
 
     /**
-     * Drops one waiter for [cacheKey]; when the last waiter goes away the fetch
-     * (if still running) is cancelled, so scrolling past a row costs no download.
-     * A force-generate-pinned fetch is the one exception (vc189, Note 33): the
-     * run owns it until it settles, so a scroll-away cannot restart it.
+     * Drops one waiter for [cacheKey]; when the last waiter goes away the
+     * fetch is cancelled, so scrolling past a row costs no download —
+     * EXCEPT (vc240 speed E) a fetch already past half transferred (or in
+     * decode): it lands in the cache instead of restarting from byte 0
+     * on re-scroll. A force-generate-pinned fetch is likewise immune.
      */
     fun release(cacheKey: String) {
         synchronized(requestLock) {
@@ -1401,233 +1850,301 @@ class ArchiveEntryThumbnailStore private constructor(
                 return
             }
             waiters.remove(cacheKey)
-            if (cacheKey !in forcedKeys) {
-                inFlight.remove(cacheKey)?.cancel()
+            if (cacheKey in forcedKeys || cacheKey in landInCacheKeys) return
+            val progress = runCatching { fetchProgress[cacheKey]?.invoke() }.getOrNull() ?: 0.0
+            if (fetchPhases[cacheKey] == FetchPhase.DECODE || progress >= 0.5) {
+                landInCacheKeys += cacheKey
+                return
             }
+            inFlight.remove(cacheKey)?.cancel()
         }
     }
 
-    private suspend fun fetch(cacheKey: String, archiveFile: DriveFile, entryIndex: Int) {
+    /**
+     * One thumbnail fetch through the vc240 pipeline: NETWORK phase under
+     * the single extractor permit (priority lane for lazy rows), then
+     * DECODE under one of two decode permits so the next transfer starts
+     * while this entry decodes. Partial retriever grabs interleave reads
+     * and decode, so they hold the network permit throughout; DEFLATE
+     * window posters release it before the local decode. Every settle
+     * counts at the funnel; measured wire is accounted at network
+     * release, while this fetch is the only network holder.
+     */
+    private suspend fun fetch(
+        cacheKey: String,
+        archiveFile: DriveFile,
+        entryIndex: Int,
+        priority: Int
+    ) {
         val flow = stateFlow(cacheKey)
         val target = cacheFile(cacheKey)
         if (target.isFile && target.length() > 0L) {
-            flow.value = ArchiveThumbState.Ready(target)
+            publishReady(cacheKey, flow, target, archiveFile.id)
             return
         }
+        fetchPhases[cacheKey] = FetchPhase.QUEUED
+        fetchProgress[cacheKey] = { 0.0 }
+        val networkTicket = networkGate.acquireTicket(priority)
+        fetchTickets[cacheKey] = networkTicket
         var usedSession: ArchiveThumbnailSession? = null
-        try {
-            fetchSemaphore.withPermit {
-                val session = sessionFor(archiveFile)
-                usedSession = session
-                val info = session.entries().getOrNull(entryIndex)
-                // The parsed record is the authority (vc189, Notes 35+36):
-                // whole-entry eligibility as always; below it, the two
-                // partial-fetch classes — a >500 MiB video (poster frame from
-                // ranged reads) and an audio entry (embedded cover art from
-                // ranged reads) — ZIP sessions only. Everything else fails
-                // here with its reason, before a single entry byte is read.
-                val wholeEligible = info != null && ArchiveEntryThumbnailPolicy.isEligible(info)
-                val partialVideo = info != null && !wholeEligible && !session.isSevenZ &&
-                    ArchiveEntryThumbnailPolicy.isPartialVideoEligible(info)
-                val partialAudio = info != null && !wholeEligible && !session.isSevenZ &&
-                    ArchiveEntryThumbnailPolicy.isAudioEligible(info)
-                if (info == null || (!wholeEligible && !partialVideo && !partialAudio)) {
-                    val reason = when {
-                        info == null -> "INELIGIBLE"
-                        ArchiveEntryThumbnailPolicy.isVideoEntryName(info.name) &&
-                            info.sizeBytes >
-                            ArchiveEntryThumbnailPolicy.MAX_PARTIAL_VIDEO_ENTRY_BYTES ->
-                            "OVER_CAP"
-                        ArchiveEntryThumbnailPolicy.isVideoEntryName(info.name) &&
-                            info.sizeBytes >
-                            ArchiveEntryThumbnailPolicy.MAX_VIDEO_ENTRY_BYTES &&
-                            session.isSevenZ ->
-                            "PARTIAL_UNSUPPORTED"
-                        ArchiveEntryThumbnailPolicy.isAudioEntryName(info.name) &&
-                            session.isSevenZ ->
-                            "PARTIAL_UNSUPPORTED"
-                        info.isEncrypted -> "INELIGIBLE:encrypted"
-                        info.method != ArchiveEntryThumbnailPolicy.METHOD_STORED &&
-                            info.method != ArchiveEntryThumbnailPolicy.METHOD_DEFLATE ->
-                            "INELIGIBLE:method"
-                        else -> "INELIGIBLE"
-                    }
-                    markFailed(cacheKey, flow, reason)
-                    return@withPermit
-                }
-                if (partialVideo || partialAudio) {
-                    fetchPartialThumbnail(cacheKey, flow, session, info, audio = partialAudio)
-                    return@withPermit
-                }
-                // The session's parsed record is the authority on the entry's
-                // kind, not the row's claim.
-                val isVideo = ArchiveEntryThumbnailPolicy.isVideoEntryName(info.name)
-                // The cache dir must exist BEFORE the video preflight below
-                // reads its usable space: File.getUsableSpace() on a directory
-                // that does not exist yet is 0, so on a fresh (or externally
-                // cleared) cache dir every video fetch would fail the
-                // preflight and be remembered as Failed without ever reaching
-                // extraction — including one whose session is then superseded
-                // mid-flight, which must stay retryable instead.
-                thumbsDir.mkdirs()
-                if (isVideo && !ArchiveEntryThumbnailPolicy.videoThumbnailFitsInFreeSpace(
-                        info.sizeBytes, thumbsDir.usableSpace
-                    )
-                ) {
-                    // No room for the whole-entry extraction temp (which lives
-                    // in thumbsDir — hence THIS directory's space, not the
-                    // playback temp dir's): fail before extracting anything.
-                    markFailed(cacheKey, flow, "FREE_SPACE")
-                    return@withPermit
-                }
-                // The temp carries the entry's real extension, like the pager's
-                // createEntryTempFile: the video frame APIs key off the file
-                // they open, while image decode sniffs content, so one naming
-                // serves both kinds. The name still starts with TEMP_PREFIX,
-                // so the orphan sweep and its age threshold keep covering it.
-                val temp = File(
-                    thumbsDir,
-                    "$TEMP_PREFIX$cacheKey-thumb${thumbnailTempExtension(info.name)}"
+        var wireBaseline = 0L
+        var wireAccounted = false
+        fun releaseNetwork() {
+            val session = usedSession
+            if (!wireAccounted && session != null) {
+                wireAccounted = true
+                accountWire(
+                    archiveFile.id, cacheKey,
+                    (session.totalPulledBytes() - wireBaseline).coerceAtLeast(0L)
                 )
-                try {
-                    var failureReason: String? = null
-                    val bitmap = if (isVideo) {
-                        // vc189 (Note 19): extraction is NOT under the fetch
-                        // deadline any more — it is a whole-entry Telegram
-                        // download whose only bounds are the byte source's
-                        // per-range patience and scroll-away cancellation.
-                        session.extractEntry(
-                            info, temp,
-                            sevenZMaxMemoryLimitKiB =
-                                ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB
-                        )
-                        // The 30 s deadline covers ONLY the frame grab (a
-                        // local operation). The wrapper distinguishes a
-                        // deadline expiry (null outcome -> TIMEOUT) from a
-                        // decode that returned no frame (DECODE_NULL); a real
-                        // scroll-away still cancels out through the helper as
-                        // CancellationException, never as either failure.
-                        val outcome = runWithVideoFetchTimeout(videoFetchTimeoutMs) {
-                            DecodedFrame(decodeVideoThumbnail(temp))
-                        }
-                        when {
-                            outcome == null -> {
-                                failureReason = "TIMEOUT"
-                                null
-                            }
-                            outcome.bitmap == null -> {
-                                failureReason = "DECODE_NULL"
-                                null
-                            }
-                            else -> outcome.bitmap
-                        }
-                    } else if (session.isSevenZ) {
-                        // vc189 (Note 2): extracting one entry of a solid 7z
-                        // can mean decompressing its whole block, so — unlike
-                        // ZIP image fetches, which keep today's unbounded-but-
-                        // tiny behaviour — a 7z image fetch runs under the
-                        // same deadline as a video frame grab, extract incl.
-                        val outcome = runWithVideoFetchTimeout(videoFetchTimeoutMs) {
-                            session.extractEntry(
-                                info, temp,
-                                sevenZMaxMemoryLimitKiB =
-                                    ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB
+            }
+            networkTicket.release()
+        }
+        try {
+            networkTicket.await()
+            fetchPhases[cacheKey] = FetchPhase.NETWORK
+            fetchNetworkStartedAt[cacheKey] = System.currentTimeMillis()
+            // Current-file truth + stall heartbeat for the owning run.
+            synchronized(batchLock) { runsByArchive[archiveFile.id] }?.let { context ->
+                val runStatus = progressStore.snapshot(archiveFile.id)?.status
+                if (runStatus == ArchiveThumbJobStatus.RUNNING) {
+                    context.targetsByKey[cacheKey]?.let { targetRef ->
+                        publishRun(context) { snapshot ->
+                            snapshot.copy(
+                                currentEntryName = targetRef.ref.entryName,
+                                currentEntrySizeBytes = targetRef.ref.sizeBytes,
+                                lastProgressAtMillis = System.currentTimeMillis()
                             )
-                            DecodedFrame(decodeThumbnail(temp))
-                        }
-                        when {
-                            outcome == null -> {
-                                failureReason = "TIMEOUT"
-                                null
-                            }
-                            outcome.bitmap == null -> {
-                                failureReason = "DECODE_NULL"
-                                null
-                            }
-                            else -> outcome.bitmap
-                        }
-                    } else {
-                        session.extractEntry(
-                            info, temp,
-                            sevenZMaxMemoryLimitKiB =
-                                ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB
-                        )
-                        decodeThumbnail(temp).also {
-                            if (it == null) failureReason = "DECODE_NULL"
                         }
                     }
-                    if (bitmap == null) {
-                        markFailed(cacheKey, flow, failureReason ?: "DECODE_NULL")
-                        return@withPermit
-                    }
-                    // Frame-grabs (and, in principle, decodes) are blocking and
-                    // non-cancellable: if the row scrolled away while one ran,
-                    // do not write a JPEG nobody is waiting for.
-                    try {
-                        currentCoroutineContext().ensureActive()
-                    } catch (cancelled: CancellationException) {
-                        bitmap.recycle()
-                        throw cancelled
-                    }
-                    if (!writeJpeg(bitmap, target)) {
-                        markFailed(cacheKey, flow, "WRITE_FAILED")
-                        return@withPermit
-                    }
-                } finally {
-                    temp.delete()
                 }
-                flow.value = ArchiveThumbState.Ready(target)
+            }
+            wireBaseline = synchronized(sessionLock) {
+                if (sessionArchiveId == archiveFile.id) session?.totalPulledBytes() ?: 0L else 0L
+            }
+            val session = sessionFor(archiveFile)
+            usedSession = session
+            val info = session.entries().getOrNull(entryIndex)
+            // A superseded/cancelled fetch whose blocking read returned
+            // anyway must settle Placeholder, never Failed.
+            currentCoroutineContext().ensureActive()
+            // The parsed record is the authority: route by kind/size
+            // (vc240), with the record-only refusals (encrypted, method)
+            // settled as skipped before a single entry byte is read.
+            val route = if (info == null) {
+                ArchiveThumbRoute.INELIGIBLE
+            } else {
+                ArchiveEntryThumbnailPolicy.routeByListing(
+                    info.name, info.sizeBytes, info.isDirectory, sevenZ = session.isSevenZ
+                )
+            }
+            val refusal = when {
+                info == null -> "INELIGIBLE"
+                info.isEncrypted -> "INELIGIBLE:encrypted"
+                info.method != ArchiveEntryThumbnailPolicy.METHOD_STORED &&
+                    info.method != ArchiveEntryThumbnailPolicy.METHOD_DEFLATE ->
+                    "INELIGIBLE:method"
+                route == ArchiveThumbRoute.INELIGIBLE -> when {
+                    ArchiveEntryThumbnailPolicy.isVideoEntryName(info.name) &&
+                        info.sizeBytes >
+                        ArchiveEntryThumbnailPolicy.MAX_PARTIAL_VIDEO_ENTRY_BYTES ->
+                        "OVER_CAP"
+                    session.isSevenZ -> "PARTIAL_UNSUPPORTED"
+                    else -> "INELIGIBLE"
+                }
+                route == ArchiveThumbRoute.PARTIAL_AUDIO && session.isSevenZ ->
+                    "PARTIAL_UNSUPPORTED"
+                else -> null
+            }
+            if (info == null || refusal != null) {
+                markFailed(cacheKey, flow, refusal ?: "INELIGIBLE", archiveFile.id)
+                return
+            }
+            when (route) {
+                ArchiveThumbRoute.PARTIAL_VIDEO, ArchiveThumbRoute.PARTIAL_AUDIO -> {
+                    fetchPartialThumbnail(
+                        cacheKey, flow, session, info,
+                        audio = route == ArchiveThumbRoute.PARTIAL_AUDIO,
+                        archiveId = archiveFile.id,
+                        releaseNetwork = { releaseNetwork() }
+                    )
+                }
+                ArchiveThumbRoute.WHOLE -> {
+                    fetchWholeThumbnail(
+                        cacheKey, flow, session, info, target, archiveFile.id,
+                        releaseNetwork = { releaseNetwork() }
+                    )
+                }
+                ArchiveThumbRoute.INELIGIBLE -> Unit // refused above
             }
         } catch (cancelled: CancellationException) {
-            // Not a failure: the row scrolled away. The key stays retryable.
             throw cancelled
         } catch (oom: OutOfMemoryError) {
-            // vc202 (7z thumbnail crash): an OutOfMemoryError is an Error,
-            // NOT an Exception — before this catch it escaped fetch()
-            // entirely, failed the batch's Deferred, and surfaced as an
-            // uncaught failure in the store scope's launch, killing the
-            // process mid-batch (the field crash: app to home screen
-            // during "Generating thumbnails… 0/61" inside a solid 7z,
-            // while ZIP thumbnails in the same session worked — a ZIP
-            // deflate decoder needs a 32 KiB window, an LZMA decoder
-            // allocates its whole declared dictionary). A memory failure
-            // is a property of THIS entry on THIS device: remember it as
-            // this entry's failure and let the batch continue.
-            markFailed(cacheKey, flow, "OOM")
+            // vc202: an OOM is this entry's remembered failure, never a
+            // process kill escaping into the batch scope.
+            markFailed(cacheKey, flow, "OOM", archiveFile.id)
         } catch (failure: Exception) {
             if (isSupersededSessionFailure(usedSession, failure)) {
-                // Not a failure: opening another archive closed this fetch's
-                // session underneath it. The key stays retryable — the next
-                // request reopens this archive's session and fetches afresh —
-                // instead of being marked Failed for the whole process.
                 flow.value = ArchiveThumbState.Placeholder
             } else {
-                // vc189: extraction/session failures carry their kind so the
-                // log names the drop point. vc210 (item f): the tag comes
-                // from archiveExtractFailureTag, which reads the cause
-                // chain — the 7z reader wraps memory-limit refusals,
-                // unsupported methods, encryption and transient online-read
-                // failures all as ArchiveErrorKind.CORRUPT, and logging
-                // them all as EXTRACT:CORRUPT (351 field lines) hid that
-                // most were not corruption at all.
-                markFailed(cacheKey, flow, archiveExtractFailureTag(failure))
+                markFailed(
+                    cacheKey, flow, archiveExtractFailureTag(failure), archiveFile.id
+                )
             }
+        } finally {
+            releaseNetwork()
+            fetchPhases.remove(cacheKey)
+            fetchTickets.remove(cacheKey)
+            fetchProgress.remove(cacheKey)
+            fetchNetworkStartedAt.remove(cacheKey)
+            fetchArchives.remove(cacheKey)
+            landInCacheKeys -= cacheKey
         }
-        // vc210 (item f): a failure this fetch remembered is written to the
-        // archive's persisted sidecar HERE, at the one funnel every fetch
-        // (lazy row, AUTO batch, SELECTION batch) passes through — before
-        // vc210 only failures a batch loop happened to observe were
-        // persisted, so a failure that settled after its batch was
-        // cancelled or superseded, or on the lazy path, was re-attempted
-        // on every later visit despite vc209's persistence. Transient
-        // tags (online-read) are excluded: they say nothing about the
-        // entry. A cancelled fetch rethrows above and never reaches here.
+        // Persisted-ledger write-through at the fetch funnel (vc210):
+        // transient failures never persist.
         if (flow.value is ArchiveThumbState.Failed) {
             val tag = failureReason(cacheKey).orEmpty()
             if (!archiveFailureTagIsTransient(tag)) {
                 persistFailedKey(archiveFile.id, cacheKey)
             }
         }
+    }
+
+    /**
+     * Whole-entry path (images, small videos, 7z): extract under the
+     * network permit, then decode under a decode permit with the network
+     * already released (ZIP). 7z keeps extract+decode together under the
+     * deadline and both permits — solid blocks are sequential by nature.
+     */
+    private suspend fun fetchWholeThumbnail(
+        cacheKey: String,
+        flow: MutableStateFlow<ArchiveThumbState>,
+        session: ArchiveThumbnailSession,
+        info: com.drdisagree.teledrive.core.archive.ZipEntryInfo,
+        target: File,
+        archiveId: String,
+        releaseNetwork: () -> Unit
+    ) {
+        val isVideo = ArchiveEntryThumbnailPolicy.isVideoEntryName(info.name)
+        thumbsDir.mkdirs()
+        if (isVideo && !ArchiveEntryThumbnailPolicy.videoThumbnailFitsInFreeSpace(
+                info.sizeBytes, thumbsDir.usableSpace
+            )
+        ) {
+            markFailed(cacheKey, flow, "FREE_SPACE", archiveId)
+            return
+        }
+        val temp = File(
+            thumbsDir,
+            "$TEMP_PREFIX$cacheKey-thumb${thumbnailTempExtension(info.name)}"
+        )
+        fetchProgress[cacheKey] = {
+            if (info.sizeBytes > 0L) {
+                (temp.length().toDouble() / info.sizeBytes).coerceIn(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }
+        try {
+            var failureReason: String? = null
+            val bitmap: Bitmap?
+            if (session.isSevenZ) {
+                val decodeTicket = decodeGate.acquireTicket(PRIORITY_BATCH)
+                try {
+                    decodeTicket.await()
+                    fetchPhases[cacheKey] = FetchPhase.DECODE
+                    val outcome = runWithVideoFetchTimeout(videoFetchTimeoutMs) {
+                        session.extractEntry(
+                            info, temp,
+                            sevenZMaxMemoryLimitKiB =
+                                ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB
+                        )
+                        DecodedFrame(
+                            if (isVideo) decodeVideoThumbnail(temp) else decodeThumbnail(temp)
+                        )
+                    }
+                    bitmap = when {
+                        outcome == null -> {
+                            failureReason = "TIMEOUT"
+                            null
+                        }
+                        outcome.bitmap == null -> {
+                            failureReason = "DECODE_NULL"
+                            null
+                        }
+                        else -> outcome.bitmap
+                    }
+                    publishWholeBitmap(cacheKey, flow, bitmap, failureReason, target, archiveId)
+                } finally {
+                    decodeTicket.release()
+                }
+                return
+            }
+            // ZIP: extraction is the network phase (not under the decode
+            // deadline, vc189 Note 19); decode overlaps the next transfer.
+            session.extractEntry(
+                info, temp,
+                sevenZMaxMemoryLimitKiB =
+                    ArchiveEntryThumbnailPolicy.THUMBNAIL_SEVENZ_MEMORY_LIMIT_KIB
+            )
+            releaseNetwork()
+            fetchPhases[cacheKey] = FetchPhase.DECODE
+            fetchProgress[cacheKey] = { 1.0 }
+            val decodeTicket = decodeGate.acquireTicket(PRIORITY_BATCH)
+            try {
+                decodeTicket.await()
+                bitmap = if (isVideo) {
+                    val outcome = runWithVideoFetchTimeout(videoFetchTimeoutMs) {
+                        DecodedFrame(decodeVideoThumbnail(temp))
+                    }
+                    when {
+                        outcome == null -> {
+                            failureReason = "TIMEOUT"
+                            null
+                        }
+                        outcome.bitmap == null -> {
+                            failureReason = "DECODE_NULL"
+                            null
+                        }
+                        else -> outcome.bitmap
+                    }
+                } else {
+                    decodeThumbnail(temp).also {
+                        if (it == null) failureReason = "DECODE_NULL"
+                    }
+                }
+                publishWholeBitmap(cacheKey, flow, bitmap, failureReason, target, archiveId)
+            } finally {
+                decodeTicket.release()
+            }
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private suspend fun publishWholeBitmap(
+        cacheKey: String,
+        flow: MutableStateFlow<ArchiveThumbState>,
+        bitmap: Bitmap?,
+        failureReason: String?,
+        target: File,
+        archiveId: String
+    ) {
+        if (bitmap == null) {
+            markFailed(cacheKey, flow, failureReason ?: "DECODE_NULL", archiveId)
+            return
+        }
+        try {
+            currentCoroutineContext().ensureActive()
+        } catch (cancelled: CancellationException) {
+            bitmap.recycle()
+            throw cancelled
+        }
+        if (!writeJpeg(bitmap, target)) {
+            markFailed(cacheKey, flow, "WRITE_FAILED", archiveId)
+            return
+        }
+        publishReady(cacheKey, flow, target, archiveId)
     }
 
     /**
@@ -1650,7 +2167,9 @@ class ArchiveEntryThumbnailStore private constructor(
         flow: MutableStateFlow<ArchiveThumbState>,
         session: ArchiveThumbnailSession,
         info: com.drdisagree.teledrive.core.archive.ZipEntryInfo,
-        audio: Boolean
+        audio: Boolean,
+        archiveId: String,
+        releaseNetwork: () -> Unit
     ) {
         // vc191 (S12): ONE wire budget per poster (per cache key), kept
         // across attempts — a retry spends only what remains, never a
@@ -1668,12 +2187,18 @@ class ArchiveEntryThumbnailStore private constructor(
         val ledgers = if (deliberate) deliberatePosterWireBudgets else posterWireBudgets
         val wireBudget = ledgers.computeIfAbsent(cacheKey) {
             com.drdisagree.teledrive.core.media.PosterWireBudget(
-                ArchiveEntryThumbnailPolicy.partialPosterBudgetBytes(deliberate)
+                // vc240: sized by kind/size — audio head 2/8 MiB, video
+                // >8 MiB head8+tail4 AUTO, >500 MiB proven ledgers.
+                ArchiveEntryThumbnailPolicy.partialPosterBudgetBytes(
+                    deliberate, info.sizeBytes, audio
+                )
             )
         }
         wireBudget.beginAttempt()
         try {
-            fetchPartialThumbnailWithBudget(cacheKey, flow, session, info, audio, wireBudget)
+            fetchPartialThumbnailWithBudget(
+                cacheKey, flow, session, info, audio, wireBudget, archiveId, releaseNetwork
+            )
         } finally {
             // Whatever the outcome, the attempt is over: cancel any
             // download-to-EOF its ranged reads started at the TDLib layer.
@@ -1687,17 +2212,26 @@ class ArchiveEntryThumbnailStore private constructor(
         session: ArchiveThumbnailSession,
         info: com.drdisagree.teledrive.core.archive.ZipEntryInfo,
         audio: Boolean,
-        wireBudget: com.drdisagree.teledrive.core.media.PosterWireBudget
+        wireBudget: com.drdisagree.teledrive.core.media.PosterWireBudget,
+        archiveId: String,
+        releaseNetwork: () -> Unit
     ) {
+        fetchProgress[cacheKey] = {
+            if (wireBudget.budgetBytes > 0L) {
+                (wireBudget.wireBytes.toDouble() / wireBudget.budgetBytes).coerceIn(0.0, 1.0)
+            } else {
+                0.0
+            }
+        }
         if (wireBudget.isExhausted) {
-            markFailed(cacheKey, flow, "PARTIAL_BUDGET")
+            markFailed(cacheKey, flow, "PARTIAL_BUDGET", archiveId)
             return
         }
         val reader = session.entryRangeReader(info, wireBudget)
         if (reader == null) {
             // Defensive: the caller already refused 7z sessions; a null here
             // is the same refusal arriving by the other door.
-            markFailed(cacheKey, flow, "PARTIAL_UNSUPPORTED")
+            markFailed(cacheKey, flow, "PARTIAL_UNSUPPORTED", archiveId)
             return
         }
         if (!audio && info.method == ArchiveEntryThumbnailPolicy.METHOD_DEFLATE) {
@@ -1709,7 +2243,7 @@ class ArchiveEntryThumbnailStore private constructor(
             // costs ~the whole entry in pulled bytes). vc203: the serve
             // assembles head + tail windows into one sparse file, so a
             // tail-index (moov-at-end) entry — the vc202 residual — parses.
-            fetchPartialPosterFromWindows(cacheKey, flow, reader, info)
+            fetchPartialPosterFromWindows(cacheKey, flow, reader, info, archiveId, releaseNetwork)
             return
         }
         val dataSource = ArchiveEntryMediaDataSource(reader)
@@ -1725,7 +2259,7 @@ class ArchiveEntryThumbnailStore private constructor(
         val adapterTag = dataSource.failureTag
         val bitmap = when {
             outcome == null -> {
-                markFailed(cacheKey, flow, adapterTag ?: "TIMEOUT")
+                markFailed(cacheKey, flow, adapterTag ?: "TIMEOUT", archiveId)
                 return
             }
             outcome.bitmap == null -> {
@@ -1733,13 +2267,14 @@ class ArchiveEntryThumbnailStore private constructor(
                 // carries none) — it gets its own tag, never a fake picture.
                 markFailed(
                     cacheKey, flow,
-                    adapterTag ?: if (audio) "NO_ART" else "DECODE_NULL"
+                    adapterTag ?: if (audio) "NO_ART" else "DECODE_NULL",
+                    archiveId
                 )
                 return
             }
             else -> outcome.bitmap
         }
-        publishPartialBitmap(cacheKey, flow, bitmap)
+        publishPartialBitmap(cacheKey, flow, bitmap, archiveId)
     }
 
     /**
@@ -1754,7 +2289,8 @@ class ArchiveEntryThumbnailStore private constructor(
     private suspend fun publishPartialBitmap(
         cacheKey: String,
         flow: MutableStateFlow<ArchiveThumbState>,
-        bitmap: Bitmap
+        bitmap: Bitmap,
+        archiveId: String
     ) {
         try {
             currentCoroutineContext().ensureActive()
@@ -1765,12 +2301,12 @@ class ArchiveEntryThumbnailStore private constructor(
         thumbsDir.mkdirs()
         val target = cacheFile(cacheKey)
         if (!writeJpeg(bitmap, target)) {
-            markFailed(cacheKey, flow, "WRITE_FAILED")
+            markFailed(cacheKey, flow, "WRITE_FAILED", archiveId)
             return
         }
         posterWireBudgets.remove(cacheKey)
         deliberatePosterWireBudgets.remove(cacheKey)
-        flow.value = ArchiveThumbState.Ready(target)
+        publishReady(cacheKey, flow, target, archiveId)
     }
 
     /**
@@ -1831,7 +2367,9 @@ class ArchiveEntryThumbnailStore private constructor(
         cacheKey: String,
         flow: MutableStateFlow<ArchiveThumbState>,
         reader: com.drdisagree.teledrive.core.archive.ZipEntryRangeReader,
-        info: com.drdisagree.teledrive.core.archive.ZipEntryInfo
+        info: com.drdisagree.teledrive.core.archive.ZipEntryInfo,
+        archiveId: String,
+        releaseNetwork: () -> Unit
     ) {
         thumbsDir.mkdirs()
         val temp = File(
@@ -1846,12 +2384,19 @@ class ArchiveEntryThumbnailStore private constructor(
                     // written — the middle stays unallocated holes that
                     // read back as zeros.
                     sparse.setLength(info.sizeBytes)
-                    reader.copyHeadAndTailTo(
-                        ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_PREFIX_BYTES,
-                        ArchiveEntryThumbnailPolicy.PARTIAL_POSTER_TAIL_BYTES
-                    ) { offset, bytes, start, count ->
+                    // vc240: head 8 + tail 4 MiB for the >8 MiB class,
+                    // proven 64/32 windows above 500 MiB.
+                    val (headBytes, tailBytes) =
+                        ArchiveEntryThumbnailPolicy.posterWindowBytes(info.sizeBytes)
+                    var windowWritten = 0L
+                    fetchProgress[cacheKey] = {
+                        (windowWritten.toDouble() / (headBytes + tailBytes))
+                            .coerceIn(0.0, 1.0)
+                    }
+                    reader.copyHeadAndTailTo(headBytes, tailBytes) { offset, bytes, start, count ->
                         sparse.seek(offset)
                         sparse.write(bytes, start, count)
+                        windowWritten += count
                     }
                 }
             } catch (refusal: com.drdisagree.teledrive.core.archive.PartialFetchException) {
@@ -1862,31 +2407,39 @@ class ArchiveEntryThumbnailStore private constructor(
                             "PARTIAL_BUDGET"
                         com.drdisagree.teledrive.core.archive.PartialFetchFailure.SEEK_BACK ->
                             "PARTIAL_SEEK"
-                    }
+                    },
+                    archiveId
                 )
                 return
             } catch (failure: ArchiveException) {
                 // vc210 (item f): cause-chain tag, as in fetch().
-                markFailed(cacheKey, flow, archiveExtractFailureTag(failure))
+                markFailed(cacheKey, flow, archiveExtractFailureTag(failure), archiveId)
                 return
             }
             if (written <= 0L) {
-                markFailed(cacheKey, flow, "DECODE_NULL")
+                markFailed(cacheKey, flow, "DECODE_NULL", archiveId)
                 return
             }
-            val outcome = runWithVideoFetchTimeout(videoFetchTimeoutMs) {
-                DecodedFrame(decodeVideoThumbnail(temp))
-            }
-            when {
-                outcome == null -> {
-                    markFailed(cacheKey, flow, "TIMEOUT")
-                    return
+            // vc240 pipeline: windows are local now — release the
+            // network extractor before decoding so the next transfer
+            // overlaps this decode.
+            releaseNetwork()
+            fetchPhases[cacheKey] = FetchPhase.DECODE
+            fetchProgress[cacheKey] = { 1.0 }
+            val decodeTicket = decodeGate.acquireTicket(PRIORITY_BATCH)
+            try {
+                decodeTicket.await()
+                val outcome = runWithVideoFetchTimeout(videoFetchTimeoutMs) {
+                    DecodedFrame(decodeVideoThumbnail(temp))
                 }
-                outcome.bitmap == null -> {
-                    markFailed(cacheKey, flow, "DECODE_NULL")
-                    return
+                when {
+                    outcome == null -> markFailed(cacheKey, flow, "TIMEOUT", archiveId)
+                    outcome.bitmap == null ->
+                        markFailed(cacheKey, flow, "DECODE_NULL", archiveId)
+                    else -> publishPartialBitmap(cacheKey, flow, outcome.bitmap, archiveId)
                 }
-                else -> publishPartialBitmap(cacheKey, flow, outcome.bitmap)
+            } finally {
+                decodeTicket.release()
             }
         } finally {
             temp.delete()
@@ -2155,7 +2708,19 @@ class ArchiveEntryThumbnailStore private constructor(
 
     companion object {
         private const val TAG = "ArchiveThumbs"
-        private const val MAX_CONCURRENT_FETCHES = 3
+        /** vc240 pipeline lanes: lazy visible rows preempt queued batch work. */
+        private const val PRIORITY_BATCH = 0
+        private const val PRIORITY_LAZY = 1
+
+        /**
+         * vc240: producer launch width — 1 network + 2 decode in flight,
+         * plus queued tickets the priority lane can reorder. Bounded so a
+         * huge archive does not park thousands of coroutines on the gate.
+         */
+        private const val PIPELINE_LAUNCH_WIDTH = 8
+
+        /** vc240: producer poll for completions/deadline/pause. */
+        private const val PRODUCER_POLL_MS: Long = 50L
         private const val JPEG_QUALITY = 82
         private const val TEMP_PREFIX = "extract-"
         private const val TEMP_ORPHAN_MIN_AGE_MS = 60_000L
@@ -2167,11 +2732,11 @@ class ArchiveEntryThumbnailStore private constructor(
         private const val PERSISTED_FAILED_PREFIX = "genfail-"
 
         /**
-         * vc210: the batch loop's per-target deadline — see runBatchLoop.
-         * Matches the stall watchdog's threshold
-         * (ARCHIVE_THUMB_STALL_THRESHOLD_MS): the slowest honest AUTO
-         * target (50 MiB ceiling) needs ~100 s at a poor 0.5 MB/s, so
-         * 180 s only ever fires on a fetch that is truly stuck.
+         * vc210: the batch loop's per-target deadline — see runBatchPass.
+         * vc240: strictly BELOW the stall watchdog's 240 s threshold, so
+         * a stuck target settles STALL_TIMEOUT before the run is called
+         * stalled. The slowest honest AUTO target (50 MiB ceiling) needs
+         * ~100 s at a poor 0.5 MB/s, so 180 s only fires when truly stuck.
          */
         private const val BATCH_TARGET_TIMEOUT_MS: Long = 180_000L
 
@@ -2181,7 +2746,7 @@ class ArchiveEntryThumbnailStore private constructor(
         /** vc210: how often a paused batch loop re-checks its pause flag. */
         private const val PAUSE_POLL_MS: Long = 200L
 
-        /** vc210: the stall watchdog's tick (the threshold it enforces is 180 s). */
+        /** vc210: the stall watchdog's tick (the threshold it enforces is 240 s, vc240). */
         private const val WATCHDOG_INTERVAL_MS: Long = 30_000L
 
         /** vc209: a persisted-failure sidecar never legitimately holds more keys than the listing cap. */

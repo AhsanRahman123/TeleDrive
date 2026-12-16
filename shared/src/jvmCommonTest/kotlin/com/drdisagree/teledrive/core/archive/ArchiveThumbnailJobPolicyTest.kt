@@ -120,8 +120,11 @@ class ArchiveThumbnailJobPolicyTest {
     @Test
     fun `stall is detected only for a running job with remaining work past the threshold`() {
         val running = snapshot(done = 178, total = 257, lastProgressAtMillis = 10_000L)
-        assertFalse(archiveThumbStallDetected(running, nowMillis = 10_000L + 179_999L))
-        assertTrue(archiveThumbStallDetected(running, nowMillis = 10_000L + 180_000L))
+        // vc240: threshold (240 s) is strictly above the 180 s per-target
+        // deadline, so a target settles STALL_TIMEOUT before STALLED.
+        assertFalse(archiveThumbStallDetected(running, nowMillis = 10_000L + 180_000L))
+        assertFalse(archiveThumbStallDetected(running, nowMillis = 10_000L + 239_999L))
+        assertTrue(archiveThumbStallDetected(running, nowMillis = 10_000L + 240_000L))
         assertFalse(
             archiveThumbStallDetected(
                 running.copy(done = 257), nowMillis = 10_000L + 999_999L
