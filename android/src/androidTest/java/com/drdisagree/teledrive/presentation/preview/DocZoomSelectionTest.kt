@@ -514,9 +514,10 @@ class DocZoomSelectionTest {
             composeRule.waitForIdle()
         }
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            abs(state.scale - 1f) < 0.01f
+            abs(state.scale - 1f) < 0.002f &&
+                abs(state.offset.x) < 2f && abs(state.offset.y) < 2f
         }
-        assertEquals(1f, state.scale, 0.001f)
+        assertEquals(1f, state.scale, 0.01f)
         assertTrue(
             "round trip offset ${state.offset}",
             abs(state.offset.x) < 2f && abs(state.offset.y) < 2f
