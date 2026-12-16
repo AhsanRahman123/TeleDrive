@@ -90,6 +90,56 @@ class FakeTransferDao : TransferDao {
     override fun observeCountByState(state: TransferState): Flow<Int> =
         version.map { snapshot().count { it.state == state } }
 
+    // vc241: faithful section page/count (same filter/sort as the SQL).
+    private fun sectionMatches(
+        states: List<String>, search: String, typeGroup: Int
+    ): List<TransferEntity> = snapshot().filter { row ->
+        row.state.name in states &&
+            (search.isEmpty() || row.displayName.contains(search, ignoreCase = true)) &&
+            when (typeGroup) {
+                1 -> row.type in setOf(
+                    TransferType.DOWNLOAD, TransferType.RESTORE, TransferType.ARCHIVE_DOWNLOAD
+                )
+                2 -> row.type in setOf(TransferType.UPLOAD, TransferType.BACKUP)
+                3 -> row.state == TransferState.FAILED
+                4 -> row.state == TransferState.COMPLETED
+                else -> true
+            }
+    }
+
+    override fun observeSectionPage(
+        states: List<String>, search: String, typeGroup: Int, sort: Int, limit: Int
+    ): Flow<List<TransferEntity>> = version.map {
+        val sorted = when (sort) {
+            1 -> sectionMatches(states, search, typeGroup)
+                .sortedWith(compareByDescending<TransferEntity> { it.sizeBytes }
+                    .thenBy { it.createdAt }.thenBy { it.id })
+            2 -> sectionMatches(states, search, typeGroup)
+                .sortedWith(compareBy<TransferEntity> { it.sizeBytes }
+                    .thenBy { it.createdAt }.thenBy { it.id })
+            3 -> sectionMatches(states, search, typeGroup)
+                .sortedWith(compareByDescending<TransferEntity> { it.createdAt }
+                    .thenBy { it.createdAt }.thenBy { it.id })
+            4 -> sectionMatches(states, search, typeGroup)
+                .sortedWith(compareBy<TransferEntity> { it.createdAt }.thenBy { it.id })
+            5 -> sectionMatches(states, search, typeGroup)
+                .sortedWith(compareBy<TransferEntity> { it.displayName.lowercase() }
+                    .thenBy { it.createdAt }.thenBy { it.id })
+            6 -> sectionMatches(states, search, typeGroup)
+                .sortedWith(compareByDescending<TransferEntity> {
+                    if (it.sizeBytes > 0) it.transferredBytes.toDouble() / it.sizeBytes else 0.0
+                }.thenBy { it.createdAt }.thenBy { it.id })
+            else -> sectionMatches(states, search, typeGroup)
+                .sortedWith(compareByDescending<TransferEntity> { it.priority }
+                    .thenBy { it.createdAt }.thenBy { it.id })
+        }
+        sorted.take(limit)
+    }
+
+    override fun observeSectionMatchCount(
+        states: List<String>, search: String, typeGroup: Int
+    ): Flow<Int> = version.map { sectionMatches(states, search, typeGroup).size }
+
     override fun observeActiveForFile(fileId: String): Flow<TransferEntity?> = version.map {
         snapshot().filter {
             it.fileId == fileId && it.state in setOf(TransferState.QUEUED, TransferState.RUNNING)
