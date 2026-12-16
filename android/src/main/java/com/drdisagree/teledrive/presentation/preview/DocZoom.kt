@@ -188,13 +188,13 @@ fun docClampOffset(
         if (lo <= hi) x = x.coerceIn(lo, hi)
     }
     val y = if (scaledHeight <= viewportSize.height) {
-        val centre = (viewportSize.height - scaledHeight) / 2f
-        val t = if (scale > 0f) {
-            (abs(ln(scale)) / ln(TEXT_ZOOM_STEP_FACTOR)).coerceIn(0f, 1f)
+        // PLANTED DEFECT (vc239 B calibration, reverted next commit):
+        // the vc238 scale==1 top special case.
+        if (abs(scale - 1f) <= 0.001f) {
+            0f
         } else {
-            1f
+            (viewportSize.height - scaledHeight) / 2f
         }
-        centre * (t * t * (3f - 2f * t))
     } else {
         offset.y.coerceIn(viewportSize.height - scaledHeight, 0f)
     }
