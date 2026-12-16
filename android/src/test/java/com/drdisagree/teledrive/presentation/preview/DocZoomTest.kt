@@ -281,7 +281,9 @@ class DocZoomTest {
             val wordCentre = Offset(188f, 220f)
             val startScreen = docContentToScreen(wordCentre, state.scale, state.offset)
             repeat(3) { state.zoomIn() }
-            assertTrue("base $base zoomed", state.scale > 1.9f)
+            // Ladder from 0.7 totals 0.8/1.0/1.25 (transform 1.79);
+            // from 1 and 2 the transform reaches ~1.95/1.91.
+            assertTrue("base $base zoomed", state.scale > 1.7f)
             repeat(3) { state.zoomOut() }
             assertEquals("base $base scale", 1f, state.scale, 0.001f)
             assertTrue(
