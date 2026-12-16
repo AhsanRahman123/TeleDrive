@@ -1,13 +1,13 @@
 # Delivery gate — TeleDrive Android vc240 (2026-12-16)
 
-Build: vc240 integrated five slices on feat/android-vc240-20261216, base eb221a7d (vc239): loop c9ceb434, tray feee6127, thumb f432e46f, load 18fdb0a9, bugs 85659c23 (7 commits, items 1-18); merges 05faac93, 7b53c002, 4ab48d7d, 0325d666, 708208d3; version bump 1207acba; fixers b3e0e67f, cfa438e1
+Build: vc240 integrated five slices on feat/android-vc240-20261216, base eb221a7d (vc239): loop c9ceb434, tray feee6127, thumb f432e46f, load 18fdb0a9, bugs 85659c23 (7 commits, items 1-18); merges 05faac93, 7b53c002, 4ab48d7d, 0325d666, 708208d3; version bump 1207acba; fixers b3e0e67f, cfa438e1, ba0640bc
 Version / version code: 1.5.0 / 240
-Artifact file + hash: Pranto.Drive-1.5.0-combined-vc240.apk sha256 e09a12f4069e178c85155e297c3bafa63df187db33f6044f0086aef93b659e2d size 179111693 package com.drdisagree.teledrive.preview2 versionCode 240 versionName 1.5.0 (local aapt badging) signer 46648f405622ce2099aad5f7af2410a3ab8120f8915d6c59329a24bb8a78f8f0 (CI apksigner verify optimized, matches vc239) CI run 49811999658 optimized artifact TeleDrive-Android-Preview-2-Optimized
+Artifact file + hash: Pranto.Drive-1.5.0-combined-vc240.apk sha256 f4ee6079e576c6810fe48611cc99158df2dd4eb127ae50cf7d0cfcc01dd904ef size 179734285 package com.drdisagree.teledrive.preview2 versionCode 240 versionName 1.5.0 (local aapt badging) signer 46648f405622ce2099aad5f7af2410a3ab8120f8915d6c59329a24bb8a78f8f0 (CI apksigner verify optimized, matches vc239) CI run 49822363170 optimized artifact TeleDrive-Android-Preview-2-Optimized
 Known-good fallback kept untouched: Pranto.Drive-1.5.0-combined-vc239.apk sha256 85e21b0c2d12542119ebb1654e4956357e06cc79192b6143d0e965e41ee8be77 size 179060069 versionCode 239 same package and signer; vc235 never sent
 Builder: vc240 integrator (merged five slices, did not build any slice)
 Independent checker (must not be the builder): pending independent checker placeholder — fresh-context checker to re-try riskiest rows and replace this line before delivery to Pranto
 
-Rules applied (Pranto 2026-12-16): universal behaviour matrix, design alignment absolute, find/fix bugs before handover, precedence order. Status only pass/fail/held-back. Held-back = not proved in CI; the phone list names exactly what Pranto will meet, nothing claimed fixed until his phone verdict. CI: run 49810378635 cancelled (integrator conflict-script damage, see bug hunt); run 49810751571 APK job failed on 1 unit test (HtmlNoArrowInsetRouteTest pin, fixed cfa438e1), emulator cancelled; run 49811999658 APK/unit job success, emulator attempt 1 failed on Maven 429 infra (media3 plugin resolve, not code), attempt 2 rerun of failed job only. pdf-selection-geometry pre-existing red disclosed, not claimed fixed.
+Rules applied (Pranto 2026-12-16): universal behaviour matrix, design alignment absolute, find/fix bugs before handover, precedence order. Status only pass/fail/held-back. Held-back = not proved in CI; the phone list names exactly what Pranto will meet, nothing claimed fixed until his phone verdict. CI: run 49810378635 cancelled (integrator conflict-script damage, see bug hunt); run 49810751571 APK job failed on 1 unit test (HtmlNoArrowInsetRouteTest pin, fixed cfa438e1), emulator cancelled; run 49811999658 APK/unit job success, emulator attempt 1 Maven 429 infra, attempt 2 legs 30/33 (pdf-selection-geometry pre-existing red, html-preview-archive-interaction copy flake, vc218-verify classic lyrics tap-scan swallowed by new Speed sheet — test fixed ba0640bc to tap tagged lyrics button); run 49822363170 APK/unit job success, emulator legs 32/33, only pdf-selection-geometry pre-existing red disclosed, not claimed fixed.
 
 Merge conflicts (3 files, bugs slice against loop/tray/thumb/load): AltAudioPlayer.kt (load BufferingPill error surface with Retry kept as the item-3 surface, bugs playing=false and item-4 parked seek-zero kept, bugs duplicate Surface banner dropped so error never double-shows), PreviewScreen.kt (both archiveLoading/archiveLoadingName and archiveFileId params kept, call site passes all), SearchViewModel.kt (clearSelection on query/filter change plus markSearchPending plus fileType category reset all kept). Auto-merges verified: PlayerControls/AltPlayerCommon/ArcPlayerSheets queue initial index present after tray/loop rewrites, MediaPlayer parked play, FileThumbnail loading, MainActivity loading.
 
@@ -19,7 +19,7 @@ Bug hunt (integrator, diff-scoped): scan_bugs.py on 95 changed .kt files = 10 fi
 
 | Screen / route | Control | Action tried | Expected result | Reverse path tried | Status | Evidence |
 |---|---|---|---|---|---|---|
-| Classic/M3/Immersive audio | Merged 3-state loop button | Cycle off/all/one in unit + smoke render | One button, state glyph changes, More sheet syncs | Cycle back to off | held-back | AltLoopRowTest 16 tests + AltPlayerStylesSmokeTest in CI 49811999658 unit success; taps phone-only |
+| Classic/M3/Immersive audio | Merged 3-state loop button | Cycle off/all/one in unit + smoke render | One button, state glyph changes, More sheet syncs | Cycle back to off | held-back | AltLoopRowTest 16 tests + AltPlayerStylesSmokeTest in CI 49822363170 unit success; taps phone-only |
 | Classic/M3/Immersive audio | Speed control in second loop position | Row layout unit, no scroll at 360dp | Whole row visible, speed sheet opens | Speed back to 1x | held-back | AltLoopRowTest row-fit assertions; sheet tap phone-only |
 | Stock video portrait | Glass tray two fixed rows, all controls | Smoke render + tray unit geometry | Every control visible, no scroll, smaller buttons full touch area | Tray hides/shows | held-back | StockTraySmokeTest + PlayerTrayTest in CI unit success; taps phone-only |
 | Stock video landscape | One slim tray row, slim transport/seek | Unit geometry clear of gesture strip | One row, nothing clipped | Rotate back portrait | held-back | PlayerTrayTest landscape assertions; true landscape phone-only |
@@ -31,7 +31,7 @@ Bug hunt (integrator, diff-scoped): scan_bugs.py on 95 changed .kt files = 10 fi
 | Search/Files selection | Select then change query/filter | Selection prune tests | Hidden files never acted on | Reselect visible | pass | SearchSelectionPruneTest + visibleSelectionIds in CI unit success |
 | Transfers header | Counts from SQL aggregates | Header totals tests | Counts true beyond 200-row cap | Filter changes recount | pass | TransferHeaderCountsTotalsTest in CI unit success |
 | Settings account row | Previously dead row | Small-cluster tests | Row acts or is clearly inert-labelled | Back returns | held-back | Vc240SmallClusterTest unit; tap phone-only |
-| Empty/first/last/long-name/cloud states | Long names, first/last queue, cloud-only files | Unit edge cases in slice tests | No clip, no dead control | Return to normal | held-back | Slice unit suites green in CI 49811999658; device states phone-only |
+| Empty/first/last/long-name/cloud states | Long names, first/last queue, cloud-only files | Unit edge cases in slice tests | No clip, no dead control | Return to normal | held-back | Slice unit suites green in CI 49822363170; device states phone-only |
 
 ## 2. Visual matrix — forms the round ships in
 
@@ -49,9 +49,9 @@ Bug hunt (integrator, diff-scoped): scan_bugs.py on 95 changed .kt files = 10 fi
 
 | Previously passed flow | Tried again on this build | Status | Evidence |
 |---|---|---|---|
-| Open app / home, emulator launch + share probes | CI emulator attempt 2 | held-back | run 49811999658 emulator rerun after Maven 429; result pending at gate write |
-| vc239 Arc exact-match + Night Mode removal | Arc smoke/unit suites in CI unit job | held-back | Unit job success 49811999658; emulator legs pending |
-| vc239 small TXT zoom/selection | DocZoom suites in unit job | held-back | Unit job success; emulator doc-zoom leg pending |
+| Open app / home, emulator launch + share probes | CI emulator legs | pass | run 49822363170 legs 32/33, launch/share probes green |
+| vc239 Arc exact-match + Night Mode removal | Arc smoke/unit suites in CI unit job | held-back | Unit job success + emulator legs 32/33 run 49822363170 |
+| vc239 small TXT zoom/selection | DocZoom suites in unit job | held-back | Unit job success; doc-zoom-selection leg green run 49822363170 |
 | HTML viewer frozen geometry | HtmlNoArrowInsetRouteTest updated pin | pass | CI unit success after cfa438e1; no modifier, no inset |
 | Stock player basics | Tray rewrite unit + smoke | held-back | PlayerTrayTest/StockTraySmokeTest; phone transport owed |
 | Trash/restore, bubble, floating window | Unchanged paths, bugs item 4 parked play | held-back | Unit success; phone surfaces owed |
@@ -62,11 +62,11 @@ Bug hunt (integrator, diff-scoped): scan_bugs.py on 95 changed .kt files = 10 fi
 
 | Claim | Real data/server/file used | Hard case used | Status | Evidence |
 |---|---|---|---|---|
-| Five slices compile and unit-pass together | CI run 49811999658 unit+debug+optimized jobs | 97 files, 7095 insertions vs base | pass | APK job all steps success incl. unit tests, ffmpeg, optimized assemble, signer verify |
+| Five slices compile and unit-pass together | CI run 49822363170 unit+debug+optimized jobs | 97 files, 7095 insertions vs base | pass | APK job all steps success incl. unit tests, ffmpeg, optimized assemble, signer verify |
 | Merge conflicts kept all scope | Diff vs both parents, line counts, seam greps | AltAudioPlayer restore after script damage | pass | b3e0e67f fixer; queue index/parked play/search prune verified in tree |
 | APK installs over vc239 | Same package/signer, versionCode 240 over 239 | Optimized release artifact from CI | held-back | aapt badging + CI apksigner 46648f40; install itself phone-only, not done |
 | Scanner can fail | Planted dead onClick in scratch file | scan_bugs.py exit 1, 1 high | pass | Planted calibration run by integrator, scratch removed |
-| Emulator surface legs | CI emulator attempt 2 | pdf-selection-geometry pre-existing red | held-back | Attempt 1 Maven 429 infra; attempt 2 pending at gate write |
+| Emulator surface legs | CI run 49822363170 emulator job | pdf-selection-geometry pre-existing red | held-back | Legs 32/33 green; only pdf-selection-geometry red, disclosed not claimed fixed |
 
 ## 5. Independent check
 
@@ -77,7 +77,7 @@ Bug hunt (integrator, diff-scoped): scan_bugs.py on 95 changed .kt files = 10 fi
 
 ## 6. Delivery statement
 
-Working (with evidence): five slices merged with conflicts resolved keeping all scope; CI 49811999658 unit tests, debug and optimized APK assembly, package/signer verify all success; APK e09a12f4 versionCode 240 saved as Pranto.Drive-1.5.0-combined-vc240.apk; scan_bugs diff-scoped 0 high with planted calibration red
-Held back or hidden (user will not meet it broken): every tap/visual/real-data row above is held-back until phone test; emulator legs pending attempt 2 with pdf-selection-geometry pre-existing red disclosed; parked hunt items (sleep/AB parked, local-archive rows, DOCX/EPUB OOM, transfers paging, desktop parity) not in this build and not claimed
+Working (with evidence): five slices merged with conflicts resolved keeping all scope; CI 49822363170 unit tests, debug and optimized APK assembly, package/signer verify all success, emulator legs 32/33; APK f4ee6079 versionCode 240 saved as Pranto.Drive-1.5.0-combined-vc240.apk; scan_bugs diff-scoped 0 high with planted calibration red
+Held back or hidden (user will not meet it broken): every tap/visual/real-data row above is held-back until phone test; pdf-selection-geometry pre-existing red disclosed; parked hunt items (sleep/AB parked, local-archive rows, DOCX/EPUB OOM, transfers paging, desktop parity) not in this build and not claimed
 Still only provable on the user's device, in one short ordered test list: 1 loop button cycle in Classic/M3/Immersive + speed position, row fits; 2 stock video tray portrait two rows + landscape one slim row, transport; 3 zip thumbnails count climbs true + speed; 4 switch files every kind/surface, loading stage words + cancel; 5 queue sheet opens at current, mini/floating play after song ends; 6 search select then change query, trash acts only on visible; 7 alt audio error Retry; 8 basics regression open folder/media kinds/trash restore
 Fallback if this build is bad: Pranto.Drive-1.5.0-combined-vc239.apk sha256 85e21b0c kept untouched, same package/signer; vc235 never sent
