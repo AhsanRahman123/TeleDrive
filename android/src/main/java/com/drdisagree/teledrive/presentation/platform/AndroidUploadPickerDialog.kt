@@ -923,7 +923,10 @@ private fun UploadPickerListItem(
                 kindLabel = if (entry.isDirectory) "Folder" else "File",
                 tileDp = 54f,
                 realThumbnail = true,
-                placeholderNumberOnly = false
+                placeholderNumberOnly = false,
+                // Video play icon owns BottomEnd (22dp + 4dp padding):
+                // the pill fits beside it, never under it.
+                reservedEndDp = 24f
             )
         }
         Spacer(Modifier.width(12.dp))
@@ -996,7 +999,8 @@ private fun UploadPickerGridItem(
                     tileDp = 96f,
                     tileWidthDp = 240f,
                     realThumbnail = true,
-                    placeholderNumberOnly = false
+                    placeholderNumberOnly = false,
+                    reservedEndDp = 22f
                 )
                 if (showSelection) {
                     Checkbox(
