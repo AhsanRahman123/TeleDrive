@@ -60,6 +60,22 @@ interface TelegramClient {
     /** Deletes the channel and everything in it, for every member. */
     suspend fun deleteStorageChannel(chatId: Long)
 
+    /**
+     * vc242: hidden backup-mirror channels this account belongs to
+     * (Backup 1/2/3 title, no storage marker, other members remain).
+     * Identification only — nothing is left or forgotten here.
+     */
+    suspend fun listBackupChannels(): List<BackupChannelInfo> = emptyList()
+
+    /**
+     * vc242: forget one backup channel's local history
+     * (DeleteChatHistory, local-only, revoke=false) and leave it
+     * (LeaveChat). The channel, its files and other admins on the
+     * server are untouched. Implementations re-verify eligibility
+     * before acting and return false when it no longer holds.
+     */
+    suspend fun leaveBackupChannel(chatId: Long): Boolean = false
+
     /** True when the chat is reachable, false when gone, null when unclear. */
     suspend fun chatExists(chatId: Long): Boolean?
 

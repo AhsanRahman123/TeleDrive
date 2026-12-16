@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.domain.repository
 
+import com.drdisagree.teledrive.core.telegram.BackupChannelInfo
 import com.drdisagree.teledrive.domain.model.ThumbnailPolicy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -65,6 +66,17 @@ interface CacheRepository {
      * while transfers are unfinished.
      */
     suspend fun compactDriveIndex(): IndexCompactionResult = IndexCompactionResult()
+
+    /** vc242: hidden backup channels this account belongs to. */
+    suspend fun listBackupChannels(): List<BackupChannelInfo> = emptyList()
+
+    /**
+     * vc242: leave the named backup channels and forget their local
+     * history, measuring the Telegram database folder before/after so
+     * freed space is reported honestly.
+     */
+    suspend fun leaveBackupChannels(chatIds: List<Long>): BackupLeaveResult =
+        BackupLeaveResult(failedCount = chatIds.size)
 
     suspend fun thumbnailManagerSummary(): ThumbnailManagerSummary =
         ThumbnailManagerSummary()

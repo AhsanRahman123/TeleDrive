@@ -81,6 +81,13 @@ data class AppDataBreakdownRow(
 )
 
 /** Result of compacting the Pranto Drive index (checkpoint + VACUUM). */
+data class BackupLeaveResult(
+    val leftCount: Int = 0,
+    val failedCount: Int = 0,
+    /** Telegram database folder shrinkage measured around the leave. */
+    val databaseFreedBytes: Long = 0L
+)
+
 data class IndexCompactionResult(
     val freedBytes: Long = 0L,
     /** Plain reason when compaction did not run (e.g. transfers active). */

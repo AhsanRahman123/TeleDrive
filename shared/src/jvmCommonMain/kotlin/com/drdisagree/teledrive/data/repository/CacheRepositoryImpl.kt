@@ -21,6 +21,7 @@ import com.drdisagree.teledrive.domain.repository.ThumbnailFolderUsage
 import com.drdisagree.teledrive.domain.repository.ThumbnailManagerSummary
 import com.drdisagree.teledrive.domain.repository.ThumbnailTargetType
 import com.drdisagree.teledrive.domain.repository.ThumbnailQueueItem
+import com.drdisagree.teledrive.core.telegram.BackupChannelInfo
 import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.data.local.dao.CacheDao
 import com.drdisagree.teledrive.data.local.dao.ThumbnailDao
@@ -32,10 +33,12 @@ import com.drdisagree.teledrive.domain.repository.CacheFolderUsage
 import com.drdisagree.teledrive.domain.repository.CacheManagerSummary
 import com.drdisagree.teledrive.domain.repository.CacheRemovalResult
 import com.drdisagree.teledrive.domain.repository.AppDataKind
+import com.drdisagree.teledrive.domain.repository.BackupLeaveResult
 import com.drdisagree.teledrive.domain.repository.IndexCompactionResult
 import com.drdisagree.teledrive.data.local.database.TeleDriveDatabase
 import androidx.room.useWriterConnection
 import java.io.File
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
@@ -641,6 +644,29 @@ class CacheRepositoryImpl(
      * untouched. Skipped while transfers are unfinished so the brief
      * write lock never stalls a transfer's bookkeeping.
      */
+    override suspend fun listBackupChannels(): List<BackupChannelInfo> =
+        telegramClient.listBackupChannels()
+
+    override suspend fun leaveBackupChannels(chatIds: List<Long>): BackupLeaveResult {
+        val dbDir = File(storagePaths.filesDir, "tdlib/db")
+        fun dbBytes(): Long =
+            if (!dbDir.exists()) 0L
+            else dbDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        val before = dbBytes()
+        var left = 0
+        for (chatId in chatIds) {
+            if (telegramClient.leaveBackupChannel(chatId)) left++
+        }
+        if (left > 0) delay(2_000)
+        val freed = (before - dbBytes()).coerceAtLeast(0L)
+        SafeLog.d(TAG, "Left $left backup channels, database freed $freed bytes")
+        return BackupLeaveResult(
+            leftCount = left,
+            failedCount = chatIds.size - left,
+            databaseFreedBytes = freed
+        )
+    }
+
     override suspend fun compactDriveIndex(): IndexCompactionResult {
         if (hasUnfinishedTransfers()) {
             return IndexCompactionResult(
@@ -655,10 +681,10 @@ class CacheRepositoryImpl(
         ).sumOf { if (it.isFile) it.length() else 0L }
         val before = withContext(Dispatchers.IO) { indexBytes() }
         val outcome = runCatching {
-            database.useWriterConnection { connection ->
-                connection.executeSQL("PRAGMA wal_checkpoint(TRUNCATE)")
-                connection.executeSQL("VACUUM")
-                connection.executeSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+            database.useWriterConnection<Unit> { transactor ->
+                transactor.usePrepared("PRAGMA wal_checkpoint(TRUNCATE)") { it.step() }
+                transactor.usePrepared("VACUUM") { it.step() }
+                transactor.usePrepared("PRAGMA wal_checkpoint(TRUNCATE)") { it.step() }
             }
         }
         if (outcome.isFailure) {

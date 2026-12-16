@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.drdisagree.teledrive.core.telegram.BackupChannelInfo
 import com.drdisagree.teledrive.domain.repository.CacheEntryUsage
 import com.drdisagree.teledrive.domain.repository.CacheFolderUsage
 import com.drdisagree.teledrive.domain.repository.CacheManagerSummary
@@ -231,6 +232,9 @@ fun CacheManagerScreen(
     var showAppDataBreakdown by remember { mutableStateOf(false) }
     var confirmClearAppData by remember { mutableStateOf<AppDataKind?>(null) }
     var confirmCompactIndex by remember { mutableStateOf(false) }
+    // vc242: backup-channel leave+forget confirm flow (never automatic).
+    var backupChannels by remember { mutableStateOf<List<BackupChannelInfo>?>(null) }
+    var checkingBackups by remember { mutableStateOf(false) }
     // Note 6 status line data — the same permanent counter Settings shows.
     val strandedCopies by settingsViewModel.strandedUploadCopies.collectAsStateWithLifecycle()
 
@@ -678,6 +682,29 @@ fun CacheManagerScreen(
                                             enabled = !busy,
                                             onClick = { confirmCompactIndex = true }
                                         ) { Text("Compact") }
+                                    }
+                                    AppDataKind.TELEGRAM_DATABASE -> {
+                                        Spacer(Modifier.width(space.sm))
+                                        TextButton(
+                                            enabled = !busy && !checkingBackups,
+                                            onClick = {
+                                                scope.launch {
+                                                    checkingBackups = true
+                                                    try {
+                                                        val found = repository.listBackupChannels()
+                                                        if (found.isEmpty()) {
+                                                            message = "No backup channels found for this account."
+                                                        } else {
+                                                            backupChannels = found
+                                                        }
+                                                    } catch (e: Exception) {
+                                                        message = "Could not check backup channels just now."
+                                                    } finally {
+                                                        checkingBackups = false
+                                                    }
+                                                }
+                                            }
+                                        ) { Text(if (checkingBackups) "Checking…" else "Check backups") }
                                     }
                                     AppDataKind.LOCAL_COPIES -> {
                                         Spacer(Modifier.width(space.sm))
@@ -1270,6 +1297,73 @@ fun CacheManagerScreen(
         )
     }
 
+    backupChannels?.let { channels ->
+        AlertDialog(
+            onDismissRequest = { backupChannels = null },
+            title = { Text("Leave backup channels on this account?") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "These hidden backup channels keep their full message history " +
+                            "inside the Telegram database on this phone, even though the " +
+                            "app never reads them. That history is a big part of the " +
+                            "database size above."
+                    )
+                    channels.forEach { channel ->
+                        Text(
+                            "• ${channel.title} (${channel.memberCount} members)",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    Text(
+                        "Leaving removes only this account from them and forgets their " +
+                            "history on this phone. The channels, their files and the " +
+                            "other admins stay exactly as they are, and backups keep " +
+                            "working for them. This account will no longer see the " +
+                            "backups; another admin can add it back any time. Your " +
+                            "drives are not touched. Nothing happens until you tap Leave."
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        val ids = channels.map { it.chatId }
+                        backupChannels = null
+                        scope.launch {
+                            busy = true
+                            try {
+                                val result = repository.leaveBackupChannels(ids)
+                                summary = repository.cacheManagerSummary()
+                                message = when {
+                                    result.leftCount == 0 ->
+                                        "No backup channel was left — nothing changed."
+                                    result.databaseFreedBytes > 0L ->
+                                        "Left ${result.leftCount} backup channels · database " +
+                                            "freed ${Formatters.bytes(result.databaseFreedBytes)}"
+                                    else ->
+                                        "Left ${result.leftCount} backup channels · their " +
+                                            "history is forgotten; the database file may " +
+                                            "shrink on a later pass."
+                                }
+                                refreshKey++
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    }
+                ) { Text("Leave") }
+            },
+            dismissButton = {
+                TextButton(onClick = { backupChannels = null }) { Text("Cancel") }
+            }
+        )
+    }
+
     confirmClearPile?.let { pileKey ->
         val pile = piles.firstOrNull { it.key == pileKey }
         AlertDialog(
@@ -1336,7 +1430,9 @@ fun CacheManagerScreen(
  */
 internal fun appDataRowText(kind: AppDataKind): Pair<String, String> = when (kind) {
     AppDataKind.TELEGRAM_DATABASE -> "Telegram database" to
-        "Telegram's message database — grows with your drives, cannot be cleared without signing out."
+        "Telegram's message database — grows with your drives and with hidden backup " +
+            "channels. It is never deleted; Check backups can leave those channels on " +
+            "this account and forget their history here."
     AppDataKind.DRIVE_INDEX -> "Pranto Drive index" to
         "The app's own list of your files and folders. Compact gives back its empty space."
     AppDataKind.LOCAL_COPIES -> "Local copies" to

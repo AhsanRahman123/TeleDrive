@@ -622,6 +622,76 @@ class DesktopTelegramClient(
         SafeLog.d(TAG, "Deleted a storage channel")
     }
 
+    override suspend fun listBackupChannels(): List<BackupChannelInfo> {
+        awaitAuthorized()
+        val candidates = LinkedHashSet<Long>()
+        runCatching { send(TdApi.SearchChats("Backup", CHAT_SEARCH_LIMIT)) }
+            .getOrNull()?.chatIds?.forEach { candidates.add(it) }
+        for (chatList in listOf(TdApi.ChatListMain(), TdApi.ChatListArchive())) {
+            loadEveryChat(chatList)
+            runCatching { send(TdApi.GetChats(chatList, CHAT_LIST_LIMIT)) }
+                .getOrNull()?.chatIds?.forEach { candidates.add(it) }
+        }
+        return candidates.mapNotNull { chatId -> backupChannelInfo(chatId) }
+            .sortedBy { it.title }
+            .also { SafeLog.d(TAG, "Found ${it.size} backup channels") }
+    }
+
+    private suspend fun backupChannelInfo(chatId: Long): BackupChannelInfo? =
+        runCatching {
+            val chat = send<TdApi.Chat>(TdApi.GetChat(chatId))
+            if (!isBackupChannelTitle(chat.title)) return@runCatching null
+            val type = chat.type as? TdApi.ChatTypeSupergroup ?: return@runCatching null
+            if (!type.isChannel) return@runCatching null
+            val supergroup = send<TdApi.Supergroup>(TdApi.GetSupergroup(type.supergroupId))
+            val fullInfo = send<TdApi.SupergroupFullInfo>(
+                TdApi.GetSupergroupFullInfo(type.supergroupId)
+            )
+            val isCreator = supergroup.status is TdApi.ChatMemberStatusCreator
+            val eligible = backupChannelEligible(
+                title = chat.title,
+                hasStorageMarker = fullInfo.description.contains(STORAGE_CHAT_MARKER),
+                isChannel = true,
+                isPrivate = supergroup.usernames?.activeUsernames.isNullOrEmpty(),
+                isCreatorOrAdministrator = isCreator ||
+                    supergroup.status is TdApi.ChatMemberStatusAdministrator,
+                memberCount = fullInfo.memberCount
+            )
+            if (!eligible) {
+                null
+            } else {
+                BackupChannelInfo(
+                    chatId = chatId,
+                    title = chat.title,
+                    memberCount = fullInfo.memberCount,
+                    isCreator = isCreator
+                )
+            }
+        }.getOrNull()
+
+    override suspend fun leaveBackupChannel(chatId: Long): Boolean {
+        awaitAuthorized()
+        // Re-verify at action time: a channel that stopped qualifying
+        // (marker appeared, members left, title changed) is not touched.
+        val info = backupChannelInfo(chatId) ?: return false
+        SafeLog.d(TAG, "Leaving backup channel ${info.title} (${info.memberCount} members)")
+        // Forget local history first (local-only: revoke=false deletes
+        // nothing on the server), then leave. Other admins and the
+        // channel itself stay exactly as they are.
+        runCatching {
+            send<TdApi.Ok>(TdApi.DeleteChatHistory(chatId, true, false))
+        }.onFailure {
+            SafeLog.w(TAG, "Forgetting backup channel history failed", it)
+        }
+        return runCatching {
+            send<TdApi.Ok>(TdApi.LeaveChat(chatId))
+            true
+        }.onFailure {
+            SafeLog.w(TAG, "Leaving backup channel failed", it)
+        }.getOrDefault(false)
+    }
+
+
 
     private fun driveTitle(label: String): String {
         val trimmed = label.trim()
