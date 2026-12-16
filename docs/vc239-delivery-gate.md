@@ -5,7 +5,7 @@ Version / version code: 1.5.0 / 239
 Artifact file + hash: Pranto.Drive-1.5.0-combined-vc239.apk sha256 85e21b0c2d12542119ebb1654e4956357e06cc79192b6143d0e965e41ee8be77 size 179060069 package com.drdisagree.teledrive.preview2 versionCode 239 (binary-manifest parsed locally) signer 46648f405622ce2099aad5f7af2410a3ab8120f8915d6c59329a24bb8a78f8f0 (CI apksigner verify, matches vc238) CI run 49726002950 optimized artifact; first run 49725280988 cancelled after compile failure (Brush.verticalGradient colour-list, fixed da62e3c4)
 Known-good fallback kept untouched: Pranto.Drive-1.5.0-combined-vc238.apk sha256 1281bdc7f025bdaa05fb78b3cc1eaa512bfd5cdfecf58d3f37009dee0054ae08 size 179682657 versionCode 238 same package and signer; vc235 never sent
 Builder: vc239 integrator (merged slices A+B, did not build either slice)
-Independent checker (must not be the builder): pending — independent checker to be assigned by parent, not the integrator
+Independent checker (must not be the builder): independent checker (fresh-context adversarial re-check 2026-12-16, did not build slices A/B or the integration)
 
 Rules applied (Pranto 2026-12-16): universal behaviour matrix, design alignment absolute, find/fix bugs before handover, precedence order. Status only pass/fail/held-back. Held-back = not proved in CI; the phone list names exactly what Pranto will meet, nothing claimed fixed until his phone verdict. Emulator: CI 49726002950, 32/33 legs green, only pre-existing pdf-selection-geometry red (job conclusion failure for that leg alone); APK/unit job success.
 
@@ -84,8 +84,88 @@ Bug hunt (integrator, diff-scoped): scan_bugs.py on 20 changed files = 14 findin
 
 - Checker read the diff and the filled rows above, then re-tried the highest
   risk rows without trusting the builder's summary.
-- Checker verdict:
-- Rows the checker changed from pass to fail/held-back: pending checker
+- Checker verdict: DELIVER WITH HELD-BACKS — APK/CI claims verified by the
+  checker personally; riskiest rows re-tried from code, tests and CI
+  artifacts; no fail row found; held-backs below are truly held (untapped
+  Arc rail/transport/landscape controls, 15 unshot visual forms, install,
+  pdf-selection-geometry pre-existing red). Nothing claimed fixed until
+  Pranto's phone verdict on the ordered list in section 6.
+- Rows the checker changed from pass to fail/held-back: none. One evidence
+  wording correction: the PDF-selection regression row says "(CI leg
+  green)" — that leg is RED (pre-existing); the row status held-back is
+  correct, the parenthetical is wrong. No other fabricated evidence found:
+  every named screenshot exists in the CI 49726002950
+  emulator-smoke-evidence artifact and the bright-frame/More shots were
+  viewed by the checker.
+- Checker APK verification (own parse, no builder numbers trusted):
+  179060069 bytes, sha256
+  85e21b0c2d12542119ebb1654e4956357e06cc79192b6143d0e965e41ee8be77,
+  binary manifest package com.drdisagree.teledrive.preview2, versionName
+  1.5.0, versionCode 239 (238 absent); v2 signing-block cert extracted and
+  openssl-verified: sha256
+  46648f405622ce2099aad5f7af2410a3ab8120f8915d6c59329a24bb8a78f8f0
+  (CN=TeleDrive Android Preview), byte-identical cert in the vc238 APK
+  (179682657 bytes, sha256 1281bdc7... re-verified, fallback untouched).
+- Checker CI verification: run 49726002950 head da62e3c4 (gate commit
+  bd8a9819 is docs-only on top), APK job success; class-results.txt from
+  the artifact read directly: 32/33 legs exit 0, only
+  pdf-selection-geometry exit 1 (pre-existing, disclosed).
+- Checker re-tries: (1) Bright-frame Arc chrome — only two picture
+  overlays exist in ArcVideoPlayerLayout (whisper gradients 0.32/72dp top,
+  0.38/132dp bottom, token-driven); the other black-alpha boxes are the
+  More/AB panel dim layers (0.45, pre-existing); portrait rail buttons are
+  bare (clip + clickable, no disc background); pill is black 0.52
+  translucent; viewed video-portrait-light-bright.png: white outline
+  glyphs + shadow readable, mid-frame bare, no fog, no white scrim.
+  Contrast unit asserts >=3:1 glyph/accent/filename/times on shadowed
+  whisper over pure white. (2) Landscape insets — topRowInsetsDp adds
+  nav start AND end insets to the 12dp base, wired from
+  WindowInsets.navigationBars calculateStart/EndPadding; unit covers
+  strip-right, strip-left, both, portrait; true-landscape tap honestly
+  held-back. (3) Small TXT — clamp centre blend is smoothstep in
+  ln(scale): checker-computed y at scale 0.999/1/1.001 moves 0.018px for
+  a 300px centre (continuous); reset lands explicitly at top
+  (docResetOffset); one chrome owner = settledPage for header/counter/
+  content/pill while arrows keep currentPage stepping; neighbour renders
+  blank Box, never spinner (Files pager + archive overlay both);
+  magnifier 32dp radius/56dp lift with pill-overlap shift-and-recheck,
+  pill clamped above navigationBars bottom inset on Files/local/archive
+  routes. inkBounds keyed per document state (rememberDocZoomState by
+  file id), reported once per contentSize — same-size base-scale change
+  remains needs-validation, on the phone list. (4) Night Mode — grep of
+  HEAD main sources: no nightDim/arcNightDim/"Night Mode" cell/slider/
+  overlay anywhere (only the ARC_ABSENT_LABELS guard and a removal
+  comment; MainActivity uiMode is unrelated); at base it was
+  session-only, never persisted, so no upgrade dim trap; More grid 13
+  cells reflow 4/4/4/1 spacer-filled, screenshot viewed: Timer follows
+  Equalizer, no hole, Favorites last-row cell same width (androidTest
+  asserts panel wrap + first/last width + all 13 cells tapped with
+  effects + Night count 0). (5) Sheets Dark/Light/glass — arcVideoChrome
+  panel/sheet tokens byte-identical to base (surface floor 0.83, opaque
+  panel, sheetContainer F4F4F8/202020, border, ink, accent); only the
+  scrim/disc token overrides were removed and no sheet composable reads
+  scrimTop/scrimBottom/discSurface (grep of ArcPlayerSheets = 0), so
+  sheets cannot have changed. (6) Stock + HTML zero diff — name-only diff
+  37480558..HEAD is 21 files, no PlayerControls/AltPlayer/HTML/audio-Arc
+  files; vc238 passes (EQ/sheets, portrait dark, landscape audio,
+  TXT/MD pinch+selection) have green CI legs in this run.
+- Checker planted-defect logic: (a) 0.83 scrim restored via the whisper
+  tokens goes red (cap asserts <=0.32/<=0.38 + strictly-fading +
+  bare-mid-frame); a scrim Box added bypassing the tokens would NOT be
+  caught by unit tests and screenshot tests capture without pixel
+  asserts — gap named for next round, current code verified clean by
+  grep. (b) scale==1 clamp special case goes red: continuity assert
+  <1px vs a centre-height jump; actually planted in slice B (run
+  49709296461, 3 red, reverted dc401553). (c) Night cell re-added goes
+  red three ways: source-scan unit, androidTest tag/text count 0,
+  ARC_ABSENT_LABELS; even a cell renamed "Night" trips the androidTest
+  text count.
+- Checker bug hunt: scan_bugs.py re-run by checker on changed main +
+  androidTest files = 14 findings, 2 high, exactly as the gate states;
+  both high are the pre-existing More/AB panel tap-consumer clickable{}
+  (present at base 37480558, intentional scrim-close blockers), 12 medium
+  are Thread.sleep in androidTest only. No confirmed new bug; no code
+  changed by the checker.
 
 ## 6. Delivery statement
 
