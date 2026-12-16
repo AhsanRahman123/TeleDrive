@@ -56,6 +56,12 @@ interface LocalArchiveReader {
     fun list(file: File): List<ArchiveEntry>
 
     /**
+     * vc240 item 16: listing plus whether a cap cut it short — a
+     * silently truncated listing reads as the whole archive.
+     */
+    fun listListing(file: File): ArchiveListing = ArchiveListing(list(file), truncated = false)
+
+    /**
      * Writes the bytes of the entry at [entryIndex] in [list]'s order to [output].
      *
      * vc206: [shouldAbort] is polled between copy chunks (never mid-chunk),
@@ -80,6 +86,12 @@ interface LocalArchiveReader {
         shouldAbort: () -> Boolean = { false }
     )
 }
+
+/** vc240 item 16: entries plus the honest truncation flag. */
+data class ArchiveListing(
+    val entries: List<ArchiveEntry>,
+    val truncated: Boolean
+)
 
 fun localArchiveReader(format: LocalArchiveFormat): LocalArchiveReader = when (format) {
     LocalArchiveFormat.SEVEN_Z -> SevenZLocalArchiveReader
@@ -233,10 +245,31 @@ object SevenZLocalArchiveReader : LocalArchiveReader {
                             }
                             else -> {
                                 consecutiveZeroReads = 0
+                                // vc240 item 18: mirror ZIP — abort
+                                // mid-write when output exceeds the
+                                // recorded entry size (zip-bomb guard),
+                                // instead of writing unbounded first.
+                                // Empty-stream entries record 0 and
+                                // produce 0; any byte from one is the
+                                // same violation.
+                                if (counting.bytesWritten + count > entry.size) {
+                                    throw ArchiveException(
+                                        ArchiveErrorKind.CORRUPT,
+                                        "This 7z entry produced more data than " +
+                                            "its recorded size. The archive may be damaged."
+                                    )
+                                }
                                 counting.write(buffer, 0, count)
                             }
                         }
                     }
+                }
+                if (counting.bytesWritten != entry.size) {
+                    throw ArchiveException(
+                        ArchiveErrorKind.CORRUPT,
+                        "This 7z entry produced ${counting.bytesWritten} of " +
+                            "${entry.size} recorded bytes. The archive may be damaged."
+                    )
                 }
             }
         } catch (failure: org.apache.commons.compress.MemoryLimitException) {
@@ -285,20 +318,31 @@ object SevenZLocalArchiveReader : LocalArchiveReader {
 
 class TarLocalArchiveReader(private val compressed: Boolean) : LocalArchiveReader {
 
-    override fun list(file: File): List<ArchiveEntry> = open(file).use { archive ->
-        buildList {
+    override fun list(file: File): List<ArchiveEntry> = listListing(file).entries
+
+    override fun listListing(file: File): ArchiveListing = open(file).use { archive ->
+        val entries = buildList {
             while (size < MAX_TAR_ENTRIES) {
                 val entry = archive.nextEntry ?: break
+                val sizeBytes = entry.size.coerceAtLeast(0L)
                 add(
                     ArchiveEntry(
                         name = entry.name,
-                        sizeBytes = entry.size.coerceAtLeast(0L),
-                        compressedBytes = 0L,
+                        sizeBytes = sizeBytes,
+                        // vc240 item 16: plain TAR stores entries
+                        // uncompressed — stored == size, not 0 (the
+                        // header claimed "0 B stored, 100% saved").
+                        // Compressed TAR's per-entry packed size is
+                        // genuinely unknown: 0, and the header says so.
+                        compressedBytes = if (compressed) 0L else sizeBytes,
                         isDirectory = entry.isDirectory
                     )
                 )
             }
         }
+        // One probe past the cap: more entries exist than are shown.
+        val truncated = entries.size >= MAX_TAR_ENTRIES && archive.nextEntry != null
+        ArchiveListing(entries, truncated)
     }
 
     override fun extract(

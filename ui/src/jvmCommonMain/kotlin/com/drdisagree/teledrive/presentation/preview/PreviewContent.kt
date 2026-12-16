@@ -80,7 +80,9 @@ sealed interface PreviewContent {
     data class Archive(
         val entries: List<ArchiveEntry>,
         val format: String,
-        val remote: Boolean = false
+        val remote: Boolean = false,
+        /** vc240 item 16: the listing hit its cap; more entries exist. */
+        val truncated: Boolean = false
     ) : PreviewContent
 
     data class RequiresDownload(val sizeBytes: Long) : PreviewContent

@@ -261,11 +261,13 @@ fun SearchScreen(
                         }
                     },
                     actions = {
+                        if (state.results.isNotEmpty()) {
                         TooltipIconButton(tooltip = stringResource(Res.string.common_select), onClick = viewModel::startSelectionMode) {
                             Icon(
                                 Icons.Filled.CheckBoxOutlineBlank,
                                 contentDescription = stringResource(Res.string.common_select)
                             )
+                        }
                         }
                     }
                 )
@@ -295,8 +297,10 @@ fun SearchScreen(
                 // that type; "All types" clears it. A menu, not chips:
                 // a section can hold hundreds of types, and a menu
                 // scrolls through all of them without crowding the row.
-                if (initialCategory == FileCategory.DOCUMENT ||
-                    initialCategory == FileCategory.ARCHIVE
+                // vc240 item 17: the Type selector follows the CURRENT
+                // category, not the route the screen was opened with.
+                if (state.filters.category == FileCategory.DOCUMENT ||
+                    state.filters.category == FileCategory.ARCHIVE
                 ) {
                     Box {
                         FilterChip(
@@ -507,6 +511,17 @@ fun SearchScreen(
                                     showSelectionMenu = true
                                 }
                         )
+                    }
+                    if (state.resultsTruncated) {
+                        item(key = "results_truncated") {
+                            Text(
+                                text = "Showing the first ${state.results.size} matches. " +
+                                    "Narrow the search to see the rest.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+                            )
+                        }
                     }
                 }
                 DesktopScrollEdgeControls(

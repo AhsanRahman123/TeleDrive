@@ -2,6 +2,7 @@ package com.drdisagree.teledrive.presentation.transfers
 
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTask
+import com.drdisagree.teledrive.domain.model.TransferTotals
 
 /**
  * vc189 Note 17 §5.3 (L8/L9): the Transfers header counts, as a pure function
@@ -49,3 +50,16 @@ fun transferHeaderCounts(active: List<TransferTask>): TransferHeaderCounts {
     }
     return TransferHeaderCounts(uploading = uploading, downloading = downloading, queued = queued)
 }
+
+
+/**
+ * vc240 item 13: header counts from the SQL aggregate — exact at any
+ * queue size and unaffected by the screen's search/type filter, unlike
+ * counting the 200-row-capped visible list.
+ */
+fun transferHeaderCounts(totals: TransferTotals): TransferHeaderCounts =
+    TransferHeaderCounts(
+        uploading = totals.runningUploadingCount,
+        downloading = totals.runningDownloadingCount,
+        queued = totals.queuedCount
+    )

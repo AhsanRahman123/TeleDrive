@@ -267,6 +267,8 @@ class SettingsRepositoryImpl(
                 ?: defaults.transferRetryCount,
             transfersSortOrder = this[PreferenceKeys.TRANSFERS_SORT_ORDER]
                 ?: defaults.transfersSortOrder,
+            transfersPauseHeld = this[PreferenceKeys.TRANSFERS_PAUSE_HELD]
+                ?: defaults.transfersPauseHeld,
             allowMeteredTransfers = this[PreferenceKeys.ALLOW_METERED_TRANSFERS]
                 ?: defaults.allowMeteredTransfers,
             debugLogging = this[PreferenceKeys.DEBUG_LOGGING] ?: defaults.debugLogging
@@ -360,6 +362,7 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.TRANSFER_CONCURRENCY] = prefs.transferConcurrency
         this[PreferenceKeys.TRANSFER_RETRY_COUNT] = prefs.transferRetryCount
         this[PreferenceKeys.TRANSFERS_SORT_ORDER] = prefs.transfersSortOrder
+        this[PreferenceKeys.TRANSFERS_PAUSE_HELD] = prefs.transfersPauseHeld
         this[PreferenceKeys.ALLOW_METERED_TRANSFERS] = prefs.allowMeteredTransfers
         this[PreferenceKeys.DEBUG_LOGGING] = prefs.debugLogging
     }

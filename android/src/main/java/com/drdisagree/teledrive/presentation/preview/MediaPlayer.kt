@@ -433,7 +433,18 @@ fun MediaPlayer(
                             isAudio = isAudioNow,
                             player = activePlayer,
                             isPlaying = { activePlayer.isPlaying },
-                            play = { activePlayer.play() },
+                            play = {
+                                // vc240 item 4: ended + play() is a
+                                // dead button; restart from zero.
+                                if (parkedPlayAction(
+                                        activePlayer.playbackState ==
+                                            androidx.media3.common.Player.STATE_ENDED
+                                    ) == ParkedPlayAction.SEEK_ZERO_AND_PLAY
+                                ) {
+                                    activePlayer.seekTo(0)
+                                }
+                                activePlayer.play()
+                            },
                             pause = { activePlayer.pause() },
                             release = { activePlayer.release() },
                             restart = {

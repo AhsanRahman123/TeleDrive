@@ -279,10 +279,25 @@ private fun GalleryTabSelector(
     // in the selected or unselected state; the outer Row scrolls instead.
     // The scroll is horizontal-only, so it does not fight the screen's
     // vertical scrolling or pull gestures.
+    // vc240 item 17: the selected segment scrolls into view — the
+    // 500dp row in a narrower viewport could leave it off-screen.
+    val scrollState = rememberScrollState()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    LaunchedEffect(selected) {
+        val segmentPx = with(density) { (500.dp / GalleryTab.entries.size).toPx() }
+        val index = GalleryTab.entries.indexOf(selected).coerceAtLeast(0)
+        val target = galleryTabScrollTarget(
+            selectedIndex = index,
+            segmentPx = segmentPx.toInt(),
+            viewportPx = scrollState.viewportSize,
+            maxScrollPx = scrollState.maxValue
+        )
+        if (target != null) scrollState.animateScrollTo(target)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(scrollState)
             .padding(horizontal = space.lg, vertical = space.sm)
     ) {
         SingleChoiceSegmentedButtonRow(modifier = Modifier.width(500.dp)) {
@@ -1353,6 +1368,10 @@ fun GalleryScreen(
                             onValueChange = { viewModel.setAdvancedFilters(minSizeMb = it) },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
+                            isError = gallerySizeInputInvalid(state.filters.minSizeMb),
+                            supportingText = if (gallerySizeInputInvalid(state.filters.minSizeMb)) {
+                                { Text("Enter a number of MB, or leave blank") }
+                            } else null,
                             label = { Text("Min size (MB)") }
                         )
                         OutlinedTextField(
@@ -1360,6 +1379,10 @@ fun GalleryScreen(
                             onValueChange = { viewModel.setAdvancedFilters(maxSizeMb = it) },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
+                            isError = gallerySizeInputInvalid(state.filters.maxSizeMb),
+                            supportingText = if (gallerySizeInputInvalid(state.filters.maxSizeMb)) {
+                                { Text("Enter a number of MB, or leave blank") }
+                            } else null,
                             label = { Text("Max size (MB)") }
                         )
                     }
@@ -1369,6 +1392,10 @@ fun GalleryScreen(
                             onValueChange = { viewModel.setAdvancedFilters(modifiedAfterDate = it) },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
+                            isError = galleryDateInputInvalid(state.filters.modifiedAfterDate),
+                            supportingText = if (galleryDateInputInvalid(state.filters.modifiedAfterDate)) {
+                                { Text("Use YYYY-MM-DD, or leave blank") }
+                            } else null,
                             label = { Text("Modified from") },
                             placeholder = { Text("YYYY-MM-DD") }
                         )
@@ -1377,6 +1404,10 @@ fun GalleryScreen(
                             onValueChange = { viewModel.setAdvancedFilters(modifiedBeforeDate = it) },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
+                            isError = galleryDateInputInvalid(state.filters.modifiedBeforeDate),
+                            supportingText = if (galleryDateInputInvalid(state.filters.modifiedBeforeDate)) {
+                                { Text("Use YYYY-MM-DD, or leave blank") }
+                            } else null,
                             label = { Text("Modified to") },
                             placeholder = { Text("YYYY-MM-DD") }
                         )
@@ -1825,3 +1856,20 @@ fun GalleryScreen(
     }
 }
 
+
+
+/**
+ * vc240 item 17: scroll offset that centres the selected gallery tab
+ * segment, clamped to the scrollable range; null when nothing can
+ * scroll (viewport not measured yet or everything already fits).
+ */
+internal fun galleryTabScrollTarget(
+    selectedIndex: Int,
+    segmentPx: Int,
+    viewportPx: Int,
+    maxScrollPx: Int
+): Int? {
+    if (viewportPx <= 0 || maxScrollPx <= 0 || segmentPx <= 0) return null
+    val centre = selectedIndex * segmentPx + segmentPx / 2
+    return (centre - viewportPx / 2).coerceIn(0, maxScrollPx)
+}

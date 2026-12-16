@@ -142,7 +142,10 @@ fun ChannelsScreen(
         )
     }
 
-    renameTarget?.let { channel ->
+    // vc240 item 17: dialogs resolve their channel from the LIVE list
+    // by id, so counts/name never come from a stale snapshot.
+    renameTarget?.let { snapshot ->
+        val channel = channels.firstOrNull { it.chatId == snapshot.chatId } ?: snapshot
         ChannelNameDialog(
             title = stringResource(Res.string.channels_rename_drive),
             description = stringResource(Res.string.channels_renames_channel_telegram_well),
@@ -156,7 +159,8 @@ fun ChannelsScreen(
         )
     }
 
-    deleteTarget?.let { channel ->
+    deleteTarget?.let { snapshot ->
+        val channel = channels.firstOrNull { it.chatId == snapshot.chatId } ?: snapshot
         DeleteChannelDialog(
             channel = channel,
             onConfirm = {
@@ -410,11 +414,21 @@ private fun DeleteChannelDialog(
         text = {
             Column {
                 Text(
-                    text = stringResource(
-                        Res.string.channels_delete_message,
-                        channel.fileCount,
-                        Formatters.bytes(channel.storedBytes)
-                    ),
+                    // vc240 item 2: an unindexed drive's local count is 0
+                    // by construction — the dialog must state the REMOTE
+                    // count that will actually be destroyed, and must
+                    // not claim a stored size it has not measured.
+                    text = if (channel.isIndexed) {
+                        stringResource(
+                            Res.string.channels_delete_message,
+                            channelDeleteFileCount(channel),
+                            Formatters.bytes(channel.storedBytes)
+                        )
+                    } else {
+                        "The channel and all ${channelDeleteFileCount(channel)} files " +
+                            "in it are deleted from Telegram for good. " +
+                            "This cannot be undone."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -507,3 +521,12 @@ private fun ChannelNameDialog(
 
 private const val ROW_FADE_MS = 180
 private const val CONTAINER_FADE_MS = 220
+
+
+/**
+ * vc240 item 2: files a channel delete actually destroys — the indexed
+ * count for an indexed drive, the remote count for one never opened
+ * (whose local index, and therefore [DriveChannel.fileCount], is 0).
+ */
+internal fun channelDeleteFileCount(channel: DriveChannel): Int =
+    if (channel.isIndexed) channel.fileCount else channel.remoteFileCount

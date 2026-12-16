@@ -443,6 +443,10 @@ class FileRepositoryImpl(
         val existingNames = fileDao.namesInFolder(targetFolderId).toMutableList()
         val localCopies = mutableListOf<FileEntity>()
         val remoteCopies = mutableListOf<PendingRemoteCopy>()
+        // vc240 item 10: a local-only copy whose bytes could not be
+        // duplicated is a FAILURE, never a recorded ghost with the
+        // original size and no file behind it.
+        var localCopyError: AppError? = null
 
         // Prepare records once, preserving the user's selection order and unique names.
         // A remote-backed source already has a durable Telegram copy; duplicating its local
@@ -462,6 +466,11 @@ class FileRepositoryImpl(
                 withContext(Dispatchers.IO) {
                     duplicateLocalCopy(source.localPath, name)
                 }
+            }
+            if (!isRemoteBacked && localPath == null) {
+                localCopyError = AppError.NoLocalCopy
+                SafeLog.w(TAG, "Copy: local bytes for '${source.name}' unavailable; not recorded")
+                continue
             }
 
             val now = System.currentTimeMillis()
@@ -509,7 +518,7 @@ class FileRepositoryImpl(
             SafeLog.d(TAG, "Copy: ${localCopies.size} local copies recorded")
         }
         var copied = localCopies.size
-        var lastError: AppError? = null
+        var lastError: AppError? = localCopyError
 
         // Batch by source chat because a forward cannot mix channels. A copy whose source
         // messages are all known is forwarded inside the chat and relabelled with its own
@@ -1127,10 +1136,25 @@ class FileRepositoryImpl(
     }
 
     private fun duplicateLocalCopy(sourcePath: String?, name: String): String? {
-        val source = sourcePath?.let(::File)?.takeIf { it.exists() } ?: return null
-        val target = File(source.parentFile, name)
-        return runCatching { source.copyTo(target, overwrite = false).absolutePath }
-            .getOrNull()
+        val source = sourcePath?.let(::File)?.takeIf { it.isFile } ?: return null
+        val parent = source.parentFile ?: return null
+        // The on-disk name only needs to be free in THIS directory; the
+        // record keeps the user's copy name (vc240 item 10: a same-name
+        // file beside the source used to fail the copy into a ghost).
+        val diskName = FileNameUtils.uniqueName(FileNameUtils.sanitize(name)) { candidate ->
+            File(parent, candidate).exists()
+        }
+        val target = File(parent, diskName)
+        return runCatching {
+            val written = source.copyTo(target, overwrite = false)
+            check(written.length() == source.length()) {
+                "copied ${written.length()} of ${source.length()} bytes"
+            }
+            written.absolutePath
+        }.getOrElse {
+            target.delete()
+            null
+        }
     }
 
     override suspend fun moveFolder(id: String, targetParentId: String?): AppResult<Unit> {

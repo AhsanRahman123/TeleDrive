@@ -290,7 +290,9 @@ fun HomeScreen(
                             DriveAvatarSwitcher(
                                 channel = channel,
                                 canCycle = driveCount > 1,
-                                onCycle = viewModel::cycleDrive,
+                                onCycle = { direction, onResult ->
+                                    viewModel.cycleDrive(direction, onResult)
+                                },
                                 size = AVATAR_SIZE,
                                 contentDescription = stringResource(
                                     Res.string.home_open_drives

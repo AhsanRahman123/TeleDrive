@@ -139,6 +139,8 @@ data class UserPreferences(
     val transferConcurrency: Int = 2,
     val transferRetryCount: Int = 3,
     val transfersSortOrder: String = "PRIORITY",
+    /** vc240 item 12: Pause-all hold survives process death. */
+    val transfersPauseHeld: Boolean = false,
     val allowMeteredTransfers: Boolean = true,
     val debugLogging: Boolean = false,
 

@@ -63,6 +63,9 @@ class DesktopTransferScheduler(
     }
 
     override suspend fun pause() {
+        // vc240 item 12: keep the shared drainer latch in step (the
+        // persisted flag is written by the repository).
+        drainer.setPauseHold(true)
         val active = synchronized(stateLock) {
             globallyPaused = true
             requested.set(false)
@@ -76,6 +79,7 @@ class DesktopTransferScheduler(
     }
 
     override fun resume(allowMetered: Boolean) {
+        drainer.setPauseHold(false)
         synchronized(stateLock) { globallyPaused = false }
         kick(allowMetered)
     }

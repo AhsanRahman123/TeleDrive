@@ -18,7 +18,9 @@ data class SearchUiState(
      * discovery list behind the Type selector. Empty outside the
      * category sections.
      */
-    val fileTypes: List<FileTypeCount> = emptyList()
+    val fileTypes: List<FileTypeCount> = emptyList(),
+    /** vc240 item 17: more matches exist than the shown cap. */
+    val resultsTruncated: Boolean = false
 ) {
     val selectionMode: Boolean get() = selection.isNotEmpty()
     val selectedFiles: List<DriveFile> get() = results.filter { it.id in selection }

@@ -119,6 +119,33 @@ fun SettingsClickRow(
     }
 }
 
+/** vc240 item 17: an information row — no click, no button role, no ripple. */
+@Composable
+fun SettingsInfoRow(
+    title: String,
+    subtitle: String? = null,
+    icon: ImageVector? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = space.lg, vertical = space.md),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RowIcon(icon)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            subtitle?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun RowIcon(icon: ImageVector?) {
     icon ?: return

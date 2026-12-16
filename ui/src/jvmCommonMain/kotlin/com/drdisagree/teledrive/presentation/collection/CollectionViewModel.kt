@@ -338,6 +338,11 @@ class CollectionViewModel(
             }
             if (queued > 0) {
                 _messages.tryEmit(UiText.Resource(Res.string.files_queued_for_download, queued))
+            } else if (ids.isNotEmpty()) {
+                // vc240 item 17: total failure is said, not silent.
+                _messages.tryEmit(
+                    UiText.Plain("None of the selected files could be queued for download.")
+                )
             }
         }
     }

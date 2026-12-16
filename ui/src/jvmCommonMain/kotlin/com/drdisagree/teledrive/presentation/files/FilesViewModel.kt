@@ -186,8 +186,11 @@ class FilesViewModel(
 
     fun setKindFilter(kind: FileKind?) {
         kindFilterTouched = true
+        // vc240 item 1: changing what is shown clears the selection —
+        // a hidden file must never be acted on (Gallery parity; the
+        // old code cleared only folders, leaving hidden files live).
+        if (kindFilter.value != kind) clearSelection()
         kindFilter.value = kind
-        if (kind != null) folderSelection.value = emptySet()
         viewModelScope.launch {
             settingsRepository.update { prefs ->
                 prefs.copy(
@@ -201,6 +204,7 @@ class FilesViewModel(
 
     fun setIncludeSubfolders(include: Boolean) {
         kindFilterTouched = true
+        if (includeSubfolders.value != include) clearSelection()
         includeSubfolders.value = include
         viewModelScope.launch {
             settingsRepository.update { prefs ->
@@ -262,6 +266,11 @@ class FilesViewModel(
 
     private val _messages = MutableSharedFlow<UiText>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
+
+    /** vc240 item 17: surface a plain message (e.g. unreadable pick). */
+    fun notify(message: UiText) {
+        _messages.tryEmit(message)
+    }
 
     private val _folderInfoTarget = MutableStateFlow<DriveFolder?>(null)
     val folderInfoTarget: StateFlow<DriveFolder?> = _folderInfoTarget.asStateFlow()

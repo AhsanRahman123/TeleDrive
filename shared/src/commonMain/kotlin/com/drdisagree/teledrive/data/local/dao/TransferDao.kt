@@ -325,10 +325,17 @@ interface TransferDao {
            COALESCE(SUM(CASE WHEN state IN ('QUEUED', 'RUNNING', 'PAUSED') AND type IN ('UPLOAD', 'BACKUP') THEN 1 ELSE 0 END), 0) AS uploadingUnfinishedCount,
            COALESCE(SUM(CASE WHEN state IN ('QUEUED', 'RUNNING', 'PAUSED') AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN 1 ELSE 0 END), 0) AS downloadingUnfinishedCount,
            COALESCE(SUM(CASE WHEN state = 'COMPLETED' AND type IN ('UPLOAD', 'BACKUP') THEN 1 ELSE 0 END), 0) AS uploadingCompletedCount,
-           COALESCE(SUM(CASE WHEN state = 'COMPLETED' AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN 1 ELSE 0 END), 0) AS downloadingCompletedCount
+           COALESCE(SUM(CASE WHEN state = 'COMPLETED' AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN 1 ELSE 0 END), 0) AS downloadingCompletedCount,
+           COALESCE(SUM(CASE WHEN state = 'RUNNING' AND type IN ('UPLOAD', 'BACKUP') THEN 1 ELSE 0 END), 0) AS runningUploadingCount,
+           COALESCE(SUM(CASE WHEN state = 'RUNNING' AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN 1 ELSE 0 END), 0) AS runningDownloadingCount,
+           COALESCE(SUM(CASE WHEN state = 'QUEUED' THEN 1 ELSE 0 END), 0) AS queuedCount
            FROM transfers WHERE state IN ('QUEUED', 'RUNNING', 'PAUSED', 'COMPLETED')"""
     )
     fun observeUnfinishedTotals(): Flow<UnfinishedTransferTotals>
+
+    /** vc240 item 9: any transfer whose working files must survive a cache clear. */
+    @Query("SELECT COUNT(*) FROM transfers WHERE state IN ('QUEUED', 'RUNNING', 'PAUSED')")
+    suspend fun unfinishedTransferCount(): Int
 }
 
 /** Room row for [TransferDao.observeUnfinishedTotals]; column aliases match the field names. */
@@ -340,5 +347,8 @@ data class UnfinishedTransferTotals(
     val uploadingUnfinishedCount: Int = 0,
     val downloadingUnfinishedCount: Int = 0,
     val uploadingCompletedCount: Int = 0,
-    val downloadingCompletedCount: Int = 0
+    val downloadingCompletedCount: Int = 0,
+    val runningUploadingCount: Int = 0,
+    val runningDownloadingCount: Int = 0,
+    val queuedCount: Int = 0
 )

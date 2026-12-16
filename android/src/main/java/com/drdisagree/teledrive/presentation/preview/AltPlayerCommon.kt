@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
@@ -1192,7 +1193,12 @@ internal fun AltQueueBody(
                 )
             }
         }
+        // vc240 item 14: open at the current track.
         LazyColumn(
+            state = rememberLazyListState(
+                initialFirstVisibleItemIndex =
+                    queueSheetInitialIndex(state.currentQueueIndex, state.queueItems.size)
+            ),
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(vertical = 8.dp)
         ) {

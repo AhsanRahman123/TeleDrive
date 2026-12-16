@@ -145,7 +145,10 @@ class TransferRepositoryImpl(
                     uploadingUnfinishedCount = it.uploadingUnfinishedCount,
                     downloadingUnfinishedCount = it.downloadingUnfinishedCount,
                     uploadingCompletedCount = it.uploadingCompletedCount,
-                    downloadingCompletedCount = it.downloadingCompletedCount
+                    downloadingCompletedCount = it.downloadingCompletedCount,
+                    runningUploadingCount = it.runningUploadingCount,
+                    runningDownloadingCount = it.runningDownloadingCount,
+                    queuedCount = it.queuedCount
                 )
             }
             .distinctUntilChanged()
@@ -290,6 +293,7 @@ class TransferRepositoryImpl(
         val availableBytes = storageInspector.availableBytes()
         var queued = 0
         var waiting = 0
+        var skipped = 0
 
         for (chunk in fileIds.chunked(SQL_BATCH)) enqueueLock.withLock {
             val alreadyQueued = transferDao.unfinishedFileIds(chunk).toSet()
@@ -300,9 +304,21 @@ class TransferRepositoryImpl(
             val now = System.currentTimeMillis()
             val transfers = mutableListOf<TransferEntity>()
             for (fileId in chunk) {
+                // vc240 parked: batch skips are counted and logged with
+                // their reason, never silent (UI surfacing needs an API
+                // change and stays parked).
                 if (fileId in alreadyQueued) continue
-                val entity = fileDao.byId(fileId) ?: continue
-                if (entity.localPath == null) continue
+                val entity = fileDao.byId(fileId)
+                if (entity == null) {
+                    skipped++
+                    SafeLog.w(TAG, "enqueueBatch: skipped $fileId (no such file)")
+                    continue
+                }
+                if (entity.localPath == null) {
+                    skipped++
+                    SafeLog.w(TAG, "enqueueBatch: skipped '${entity.name}' (no local copy)")
+                    continue
+                }
                 val scratch = if (prefs.encryptFiles) {
                     minOf(entity.sizeBytes, FileParts.PART_SIZE)
                 } else {
@@ -315,7 +331,11 @@ class TransferRepositoryImpl(
                     requiredScratchBytes = scratch,
                     splitsIfTooLarge = true
                 )
-                if (rejected != null) continue
+                if (rejected != null) {
+                    skipped++
+                    SafeLog.w(TAG, "enqueueBatch: skipped '${entity.name}' (rejected: $rejected)")
+                    continue
+                }
                 fileDao.setBackupStateIfLocalOnly(entity.id, BackupState.QUEUED)
                 transfers += TransferEntity(
                     id = UUID.randomUUID().toString(),
@@ -323,7 +343,10 @@ class TransferRepositoryImpl(
                     fileId = entity.id,
                     displayName = entity.name,
                     localPath = null,
-                    chatId = entity.chatId,
+                    // vc240 parked: pin the destination drive at
+                    // enqueue — a later channel switch must not
+                    // redirect a queued upload into the new drive.
+                    chatId = entity.chatId ?: prefs.storageChatId,
                     messageId = null,
                     remoteFileId = null,
                     sizeBytes = entity.sizeBytes,
@@ -338,6 +361,9 @@ class TransferRepositoryImpl(
                 transferDao.upsertAll(transfers)
                 queued += transfers.size
             }
+        }
+        if (skipped > 0) {
+            SafeLog.w(TAG, "enqueueBatch: $queued queued, $waiting already queued, $skipped skipped")
         }
         if (queued > 0 || waiting > 0) kickWorker()
         return queued
@@ -408,7 +434,8 @@ class TransferRepositoryImpl(
                     entity.id,
                     entity.name,
                     entity.sizeBytes,
-                    entity.chatId,
+                    // vc240 parked: pin destination drive at enqueue.
+                    entity.chatId ?: prefs.storageChatId,
                     type,
                     priority,
                     sessionId
@@ -478,7 +505,11 @@ class TransferRepositoryImpl(
      */
     private suspend fun resumeExistingDownload(id: String) {
         val requeuedWhileHeld = workerControlLock.withLock {
-            if (!transferScheduler.isPauseHeld()) return@withLock false
+            if (!transferScheduler.isPauseHeld() &&
+                !settingsRepository.preferences.first().transfersPauseHeld
+            ) {
+                return@withLock false
+            }
             val transfer = transferDao.byId(id) ?: return@withLock true
             if (transfer.type.isReportOnly) {
                 // Mirror resume()'s report-only handling, minus the scheduler
@@ -546,7 +577,14 @@ class TransferRepositoryImpl(
         if (transfer.state == TransferState.PAUSED || transfer.state == TransferState.FAILED) {
             transferDao.setState(id, TransferState.QUEUED, System.currentTimeMillis())
             val prefs = settingsRepository.preferences.first()
-            transferScheduler.resume(prefs.allowMeteredTransfers)
+            // vc240 item 12: one row's Resume must not disarm Pause
+            // all — while held it re-queues and waits, exactly like
+            // resumeExistingDownload; only Resume all releases.
+            if (transferScheduler.isPauseHeld() || prefs.transfersPauseHeld) {
+                kickWorker()
+            } else {
+                transferScheduler.resume(prefs.allowMeteredTransfers)
+            }
             backupSessionTracker.refresh(transfer.backupSessionId)
         } else if (transfer.state == TransferState.QUEUED) {
             // vc189 Note 17 §5.2.1 (L6): a QUEUED row whose worker died gets a
@@ -602,6 +640,8 @@ class TransferRepositoryImpl(
     }
 
     override suspend fun pauseAll() = workerControlLock.withLock {
+        // vc240 item 12: persist first — the hold must survive death.
+        settingsRepository.update { it.copy(transfersPauseHeld = true) }
         // vc188 Note 4: latch the archive viewer's queue FIRST, so when the
         // archive tail below cancels the currently-running step, the
         // viewer's drain/batch loops already see the latch at their next
@@ -634,6 +674,7 @@ class TransferRepositoryImpl(
     }
 
     override suspend fun resumeAll() = workerControlLock.withLock {
+        settingsRepository.update { it.copy(transfersPauseHeld = false) }
         // vc188 Note 4: release the archive queue latch unconditionally —
         // it governs not-yet-started in-ZIP downloads, which have no rows
         // for dao.resumeAll to change, so it must clear even when that

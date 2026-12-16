@@ -88,17 +88,34 @@ class HomeViewModel(
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 1)
 
-    fun cycleDrive(direction: Int) {
+    fun cycleDrive(direction: Int, onResult: (Boolean) -> Unit = {}) {
         viewModelScope.launch {
             val channels = channelRepository.observeChannels().first()
-            if (channels.size < 2) return@launch
+            if (channels.size < 2) {
+                onResult(false)
+                return@launch
+            }
             val index = channels.indexOfFirst { it.isActive }
-            if (index < 0) return@launch
+            if (index < 0) {
+                onResult(false)
+                return@launch
+            }
             val target = channels[(index + direction).mod(channels.size)]
-            if (channelRepository.switchTo(target.chatId) is AppResult.Success) {
-                _messages.tryEmit(
-                    UiText.Resource(Res.string.home_switched_drive, target.displayName)
-                )
+            when (val result = channelRepository.switchTo(target.chatId)) {
+                is AppResult.Success -> {
+                    _messages.tryEmit(
+                        UiText.Resource(Res.string.home_switched_drive, target.displayName)
+                    )
+                    onResult(true)
+                }
+                // vc240 item 17: a failed switch is said at once, and
+                // the avatar animates back instead of sitting blank.
+                is AppResult.Failure -> {
+                    _messages.tryEmit(
+                        UiText.Plain("Could not switch drive. Try again.")
+                    )
+                    onResult(false)
+                }
             }
         }
     }

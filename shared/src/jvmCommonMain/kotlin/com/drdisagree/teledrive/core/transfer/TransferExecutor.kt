@@ -508,6 +508,19 @@ class TransferExecutor(
                 entity, sourceFile, chatId, manifest, encrypt, previewPath,
                 checkControl = { checkControl(transfer.id) }
             )
+                // vc240 item 8: part uploads had NO stall timeout and
+                // pause was only seen when an event arrived — a dead
+                // connection wedged the row RUNNING and Pause did
+                // nothing. Same watchdog as single upload/download;
+                // sealing is local work, so stall monitoring suspends
+                // (and resets) while it runs, pause polling does not.
+                .failWhenIdle(transfer.id, messages.uploadStalled) { event ->
+                    if (event is PartUploadEvent.Sealing) {
+                        false to true
+                    } else {
+                        true to true
+                    }
+                }
                 .collect { event ->
                     currentCoroutineContext().ensureActive()
                     when (event) {

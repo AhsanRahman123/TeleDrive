@@ -179,6 +179,11 @@ class SyncRepositoryImpl(
         val snapshots = mutableListOf<RemoteDocument>()
         var fromMessageId = 0L
         var pages = 0
+        // vc240 item 7: prune (finishSync partial=false) is only safe
+        // when the scan PROVABLY reached the end of the channel. The
+        // page cap and flood-wait retries used to exhaust the loop
+        // and still prune every unseen row.
+        var scanComplete = false
 
         while (pages++ < MAX_PAGES) {
             val page = try {
@@ -186,12 +191,18 @@ class SyncRepositoryImpl(
             } catch (e: TelegramException) {
                 if (e.isRateLimit) {
                     delay((((e.retryAfterSeconds ?: 5) + 1) * 1000L).milliseconds)
+                    // A flood-wait retry is not a fetched page; it must
+                    // not eat the page budget (vc240 item 7).
+                    pages--
                     continue
                 }
                 throw e
             }
             SafeLog.d(TAG, "Sync page ${page.documents.size} documents")
-            if (page.documents.isEmpty() && page.nextFromMessageId == 0L) break
+            if (page.documents.isEmpty() && page.nextFromMessageId == 0L) {
+                scanComplete = true
+                break
+            }
 
             var reachedKnown = false
             val known = existingForPage(page.documents)
@@ -228,15 +239,24 @@ class SyncRepositoryImpl(
                     partial = true
                 )
             }
-            if (page.nextFromMessageId == 0L) break
+            if (page.nextFromMessageId == 0L) {
+                scanComplete = true
+                break
+            }
             fromMessageId = page.nextFromMessageId
         }
 
+        if (!scanComplete) {
+            SafeLog.w(
+                TAG,
+                "Sync scan incomplete after $pages pages; skipping prune and snapshot refresh"
+            )
+        }
         val result = finishSync(
             chatId, seenMessageIds, mappedBeforeScan, inserted, updated, locked,
-            partial = incremental
+            partial = syncIsPartial(incremental, scanComplete)
         )
-        if (!incremental) {
+        if (!incremental && scanComplete) {
             runCatching { indexSnapshot.refresh(chatId, channelDocuments, snapshots) }
                 .onFailure { SafeLog.w(TAG, "Index snapshot refresh failed", it) }
         }
@@ -884,3 +904,11 @@ class SyncRepositoryImpl(
         private const val LIVE_BATCH_MS = 2_000L
     }
 }
+
+
+/**
+ * vc240 item 7: a sync may prune only after a complete full scan.
+ * Incremental scans and cap/flood-truncated scans are partial.
+ */
+internal fun syncIsPartial(incremental: Boolean, scanComplete: Boolean): Boolean =
+    incremental || !scanComplete

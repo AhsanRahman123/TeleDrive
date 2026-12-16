@@ -855,7 +855,9 @@ fun PdfPreview(
     }
 
     val density = LocalDensity.current
-    val topPadPx = with(density) { (PreviewTopBarHeight + 8.dp).toPx() }.toInt()
+    // vc240 item 15: honour the host's chrome padding (archive 56dp,
+    // local 0dp) instead of always assuming the main preview's bar.
+    val topPadPx = with(density) { (chromeTopPadding + 8.dp).toPx() }.toInt()
     val spacingPx = with(density) { 8.dp.toPx() }.toInt()
     val layout = if (pageSizes != null && viewport.width > 0) {
         pdfContentLayout(
@@ -2010,6 +2012,7 @@ fun PdfPreview(
             val lineTopY = offset.y + scale *
                 (layout.tops[selPill.pageIndex] + firstLine.top * layout.heights[selPill.pageIndex])
             var pillHeightPx by remember { mutableIntStateOf(0) }
+            var pillWidthPx by remember { mutableIntStateOf(0) }
             val densityPill = LocalDensity.current
             val gapPx = with(densityPill) { 8.dp.toPx() }
             Surface(
@@ -2022,13 +2025,24 @@ fun PdfPreview(
                 shadowElevation = 0.dp,
                 modifier = Modifier
                     .offset {
+                        // vc240 item 15: clamp inside the viewport on
+                        // BOTH edges — a selection at the right edge
+                        // pushed the pill off-screen (clipped Copy).
                         IntOffset(
-                            anchorX.roundToInt().coerceAtLeast(0),
-                            (lineTopY - pillHeightPx - gapPx).roundToInt()
-                                .coerceAtLeast(0)
+                            pdfPillClamp(
+                                anchorX.roundToInt(), pillWidthPx, viewport.width
+                            ),
+                            pdfPillClamp(
+                                (lineTopY - pillHeightPx - gapPx).roundToInt(),
+                                pillHeightPx,
+                                viewport.height
+                            )
                         )
                     }
-                    .onSizeChanged { pillHeightPx = it.height }
+                    .onSizeChanged {
+                        pillHeightPx = it.height
+                        pillWidthPx = it.width
+                    }
                     // The tests' chrome-exclusion seam: the pill's
                     // exact root bounds, so highlight masks can
                     // subtract the pill precisely.
@@ -3217,3 +3231,11 @@ private const val MAX_SCALE = 6f
 private const val PDF_FLING_MIN_VELOCITY = 50f
 private const val DOUBLE_TAP_SCALE = 2.5f
 private const val ZOOM_ANIMATION_MS = 250
+
+
+/**
+ * vc240 item 15: clamp a pill's offset so the whole pill stays inside
+ * the viewport; a pill wider than the viewport pins to the start edge.
+ */
+internal fun pdfPillClamp(offsetPx: Int, pillPx: Int, viewportPx: Int): Int =
+    offsetPx.coerceIn(0, maxOf(0, viewportPx - pillPx))

@@ -420,7 +420,9 @@ fun TransfersScreen(
         // the old 5 s staleness split flipped RUNNING rows running↔waiting
         // every second (the 0/4/5/6 flicker) and hard-coded "downloading"
         // for uploads. Staleness above still only zeroes a displayed speed.
-        val headerCounts = transferHeaderCounts(visibleActive)
+        // vc240 item 13: aggregate counts, not the capped/filtered list.
+        val headerCounts = state.unfinishedTotals?.let { transferHeaderCounts(it) }
+            ?: transferHeaderCounts(visibleActive)
         val visiblePaused = filterAndSort(state.paused)
         val visibleFailed = filterAndSort(state.failed)
         val visibleCompleted = filterAndSort(state.completed)

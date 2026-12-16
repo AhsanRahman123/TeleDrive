@@ -210,7 +210,8 @@ fun CollectionScreen(
                             )
                         }
                     }
-                    if (!selectionMode) {
+                    // vc240 item 17: no Select dead-end on an empty list.
+                    if (!selectionMode && (files.itemCount > 0 || folders.isNotEmpty())) {
                         TooltipIconButton(tooltip = stringResource(Res.string.common_select), onClick = viewModel::startSelectionMode) {
                             Icon(
                                 Icons.Filled.CheckBoxOutlineBlank,

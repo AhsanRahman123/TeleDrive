@@ -827,6 +827,7 @@ fun PreviewScreen(
             }
             state.archivePreview?.let { preview ->
                 ArchiveEntryPreviewOverlay(
+                    archiveFileId = state.archivePreviewFileId,
                     preview = preview,
                     archiveLoading = state.archivePreviewLoading,
                     archiveLoadingName = state.archivePreviewLoadingName,
@@ -1918,6 +1919,8 @@ internal fun ArchiveEntryPreviewOverlay(
     // acknowledged over the old entry until it lands.
     archiveLoading: Boolean = false,
     archiveLoadingName: String? = null,
+    // vc240 item 5: identity anchor for entry playback/resume.
+    archiveFileId: String? = null,
     pagerCount: Int,
     pagerPosition: Int,
     pagerResyncCount: Int,
@@ -2241,7 +2244,7 @@ internal fun ArchiveEntryPreviewOverlay(
                                     isAudio = true
                                 ),
                                 title = preview.name,
-                                fileId = "archive-entry-${preview.name}",
+                                fileId = archiveEntryPlaybackId(archiveFileId, preview.entryIndex, preview.name),
                                 dataSourceFactory = dataSourceFactory,
                                 isActivePage = true,
                                 onPreviousFile = stepToPreviousEntry,
@@ -2280,7 +2283,7 @@ internal fun ArchiveEntryPreviewOverlay(
                         MediaPlayer(
                             content = PreviewContent.LocalMedia(preview.path, isAudio = true),
                             title = preview.name,
-                            fileId = "archive-entry-${preview.name}",
+                            fileId = archiveEntryPlaybackId(archiveFileId, preview.entryIndex, preview.name),
                             dataSourceFactory = dataSourceFactory,
                             isActivePage = true,
                             onPreviousFile = stepToPreviousEntry,
@@ -2341,7 +2344,7 @@ internal fun ArchiveEntryPreviewOverlay(
                     is ArchiveEntryPreview.Video -> MediaPlayer(
                         content = PreviewContent.LocalMedia(preview.path, isAudio = false),
                         title = preview.name,
-                        fileId = "archive-entry-${preview.name}",
+                        fileId = archiveEntryPlaybackId(archiveFileId, preview.entryIndex, preview.name),
                         dataSourceFactory = dataSourceFactory,
                         isActivePage = true,
                         // Prev/next step through the archive's video queue
@@ -3353,7 +3356,12 @@ private fun ArchiveList(
                             modifier = Modifier.padding(top = space.xs)
                         )
                         Text(
-                            text = if (saved > 0) {
+                            // vc240 item 16: stored==0 with real content
+                            // means packed size unknown (compressed TAR),
+                            // never "0 B stored · 100% saved".
+                            text = if (storedBytes == 0L && originalBytes > 0) {
+                                "${Formatters.bytes(originalBytes)} unpacked · packed size unknown"
+                            } else if (saved > 0) {
                                 stringResource(
                                     Res.string.preview_archive_packed_summary_saved,
                                     Formatters.bytes(storedBytes),
@@ -3371,6 +3379,15 @@ private fun ArchiveList(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(top = 2.dp)
                         )
+                        if (archive.truncated) {
+                            Text(
+                                text = "Showing the first ${archive.entries.size} entries. " +
+                                    "This archive has more.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
                         // vc205: shown when the header's search button
                         // toggles it on, and for as long as a query is
                         // active (filtering) — same query state and

@@ -391,6 +391,8 @@ private class FakeTransferDao : TransferDao {
         rows.values.filter { it.backupSessionId == sessionId }
 
     // vc189 Note 17: mirrors the real DAO's SQL aggregate over unfinished rows.
+    override suspend fun unfinishedTransferCount(): Int = 0
+
     override fun observeUnfinishedTotals(): Flow<com.drdisagree.teledrive.data.local.dao.UnfinishedTransferTotals> {
         val unfinished = rows.values.filter {
             it.state in setOf(TransferState.QUEUED, TransferState.RUNNING, TransferState.PAUSED)

@@ -30,8 +30,12 @@ object Formatters {
 
     fun speed(bytesPerSecond: Long): String = "${bytes(bytesPerSecond)}/s"
 
-    fun percent(fraction: Float): String =
-        "${(fraction.coerceIn(0f, 1f) * 100).roundToInt()}%"
+    fun percent(fraction: Float): String {
+        // vc240 item 17: 99.6% must not read "100%" while work remains.
+        val clamped = fraction.coerceIn(0f, 1f)
+        val value = if (clamped >= 1f) 100 else (clamped * 100).toInt()
+        return "$value%"
+    }
 
     fun date(epochMillis: Long): String =
         DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(epochMillis))

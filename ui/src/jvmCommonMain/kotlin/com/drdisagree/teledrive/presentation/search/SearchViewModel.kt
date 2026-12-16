@@ -121,7 +121,7 @@ class SearchViewModel(
                 !filterValues.backedUpOnly && !filterValues.notBackedUpOnly &&
                 filterValues.minSizeMb == null
             ) {
-                flowOf(emptyList())
+                flowOf(emptyList<com.drdisagree.teledrive.domain.model.DriveFile>() to false)
             } else {
                 searching.update { true }
                 fileRepository.observeFiles(
@@ -145,7 +145,7 @@ class SearchViewModel(
                     val typed = filterValues.fileType?.let { type ->
                         list.filter { fileMatchesType(it, type) }
                     } ?: list
-                    typed.take(500)
+                    typed.take(SEARCH_RESULT_LIMIT) to (typed.size > SEARCH_RESULT_LIMIT)
                 }
             }
         }
@@ -210,11 +210,12 @@ class SearchViewModel(
         results,
         searching,
         folderResults
-    ) { text, filterValues, resultList, isSearching, folderList ->
+    ) { text, filterValues, resultPair, isSearching, folderList ->
         SearchUiState(
             query = text,
             filters = filterValues,
-            results = resultList,
+            results = resultPair.first,
+            resultsTruncated = resultPair.second,
             folders = folderList,
             searching = isSearching,
             searched = text.isNotBlank() || filterValues != SearchFilters()
@@ -223,7 +224,7 @@ class SearchViewModel(
 
     val uiState: StateFlow<SearchUiState> = combine(base, selection) { state, selected ->
         // Results change as the query does, so a selection cannot outlive them.
-        state.copy(selection = selected.intersect(state.results.map { it.id }.toSet()))
+        state.copy(selection = visibleSelectionIds(selected, state.results.map { it.id }))
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SearchUiState())
 
     fun startSelectionMode() {
@@ -261,10 +262,10 @@ class SearchViewModel(
         selection.value = uiState.value.results.map { it.id }.toSet()
     }
 
-    fun hasSelection(): Boolean = selection.value.isNotEmpty()
+    fun hasSelection(): Boolean = uiState.value.selection.isNotEmpty()
 
     fun copyToClipboardSelected() {
-        val ids = selection.value.toList()
+        val ids = uiState.value.selection.toList()
         if (ids.isEmpty()) return
         clearSelection()
         clipboard.copy(CutItems(fileIds = ids, folderIds = emptyList(), isCut = false))
@@ -274,7 +275,7 @@ class SearchViewModel(
     }
 
     fun cutSelected() {
-        val ids = selection.value.toList()
+        val ids = uiState.value.selection.toList()
         if (ids.isEmpty()) return
         clearSelection()
         clipboard.cut(CutItems(fileIds = ids, folderIds = emptyList()))
@@ -285,7 +286,7 @@ class SearchViewModel(
 
     /** vc235 item 1: multi-select Share with link fallback. */
     fun shareSelected() {
-        val ids = selection.value.toList()
+        val ids = uiState.value.selection.toList()
         if (ids.isEmpty()) return
         clearSelection()
         viewModelScope.launch {
@@ -302,7 +303,7 @@ class SearchViewModel(
 
     /** vc235 item 1: multi-select Copy link. */
     fun copyLinksSelected() {
-        val ids = selection.value.toList()
+        val ids = uiState.value.selection.toList()
         if (ids.isEmpty()) return
         clearSelection()
         viewModelScope.launch {
@@ -312,7 +313,7 @@ class SearchViewModel(
     }
 
     fun downloadSelected() {
-        val ids = selection.value.toList()
+        val ids = uiState.value.selection.toList()
         clearSelection()
         viewModelScope.launch {
             var queued = 0
@@ -321,18 +322,23 @@ class SearchViewModel(
             }
             if (queued > 0) {
                 _messages.tryEmit(UiText.Resource(Res.string.files_queued_for_download, queued))
+            } else if (ids.isNotEmpty()) {
+                // vc240 item 17: total failure is said, not silent.
+                _messages.tryEmit(
+                    UiText.Plain("None of the selected files could be queued for download.")
+                )
             }
         }
     }
 
     fun favoriteSelected() {
-        val ids = selection.value.toList()
+        val ids = uiState.value.selection.toList()
         clearSelection()
         viewModelScope.launch { fileRepository.setFilesFavorite(ids, true) }
     }
 
     fun setSelectedAvailableOffline(available: Boolean) {
-        val ids = selection.value.toList()
+        val ids = uiState.value.selection.toList()
         clearSelection()
         viewModelScope.launch {
             val queued = makeAvailableOffline(ids, available = available)
@@ -343,7 +349,7 @@ class SearchViewModel(
     }
 
     fun trashSelected() {
-        val ids = selection.value.toList()
+        val ids = uiState.value.selection.toList()
         clearSelection()
         viewModelScope.launch {
             withContext(NonCancellable) { trashRepository.moveFilesToTrash(ids) }
@@ -351,22 +357,42 @@ class SearchViewModel(
     }
 
     fun setQuery(value: String) {
+        // vc240 item 1: a new query hides the old results — the old
+        // selection must not act on files no longer shown (Gallery
+        // clears on every filter change; Search now matches).
+        if (query.value != value) clearSelection()
         query.update { value }
         markSearchPending()
     }
 
     fun setCategory(category: FileCategory?) {
-        filters.update { it.copy(category = category) }
+        if (filters.value.category != category) clearSelection()
+        filters.update {
+            it.copy(
+                category = category,
+                // vc240 item 17: a type chosen in Documents/Archives
+                // does not follow the user into another category.
+                fileType = if (category == FileCategory.DOCUMENT ||
+                    category == FileCategory.ARCHIVE
+                ) {
+                    it.fileType
+                } else {
+                    null
+                }
+            )
+        }
         markSearchPending()
     }
 
     /** vc205 (report 84 note 2): choose a discovered type, or null for all types. */
     fun setFileType(type: String?) {
+        if (filters.value.fileType != type) clearSelection()
         filters.update { it.copy(fileType = type) }
         markSearchPending()
     }
 
     fun setBackedUpOnly(value: Boolean) {
+        if (filters.value.backedUpOnly != value) clearSelection()
         filters.update {
             it.copy(backedUpOnly = value, notBackedUpOnly = if (value) false else it.notBackedUpOnly)
         }
@@ -374,6 +400,7 @@ class SearchViewModel(
     }
 
     fun setNotBackedUpOnly(value: Boolean) {
+        if (filters.value.notBackedUpOnly != value) clearSelection()
         filters.update {
             it.copy(notBackedUpOnly = value, backedUpOnly = if (value) false else it.backedUpOnly)
         }
@@ -386,4 +413,21 @@ class SearchViewModel(
         }
         markSearchPending()
     }
+
+    companion object {
+        /** vc240 item 17: the disclosed result cap. */
+        const val SEARCH_RESULT_LIMIT = 500
+    }
 }
+
+/**
+ * vc240 item 1: the only selection an action may ever see — ids still
+ * present in the visible results. The raw selection can briefly hold
+ * ids a query/filter change just hid; intersecting here (and clearing
+ * on every query/filter change) means trash/download/share can never
+ * touch a hidden file.
+ */
+internal fun visibleSelectionIds(
+    selection: Set<String>,
+    resultIds: List<String>
+): Set<String> = selection.intersect(resultIds.toSet())
