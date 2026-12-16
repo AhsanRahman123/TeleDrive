@@ -23,11 +23,12 @@ class PlayerSession {
     var sleepTimerDeadlineMillis by mutableLongStateOf(0L)
 
     // vc235 Arc video player: session-held like the fields above. Mirror
-    // flips the picture horizontally, nightDim is the black-overlay alpha
-    // (0..0.8), the AB points are positions in ms (-1 = unset), and
-    // endOfVideoTimer stops at the end instead of advancing the queue.
+    // flips the picture horizontally, the AB points are positions in
+    // ms (-1 = unset), and endOfVideoTimer stops at the end instead
+    // of advancing the queue. (vc239: the night-dim state is removed
+    // entirely; it was session-only, never persisted, so no upgrade
+    // can resurrect a dimmed picture.)
     var mirror by mutableStateOf(false)
-    var nightDim by mutableFloatStateOf(0f)
     var abRepeatA by mutableLongStateOf(-1L)
     var abRepeatB by mutableLongStateOf(-1L)
     var endOfVideoTimer by mutableStateOf(false)
