@@ -5,9 +5,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,6 +58,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -373,85 +377,108 @@ internal fun AltPlayerClassic(
                     )
                 }
                 Spacer(Modifier.height(20.dp))
-                // Utility squares + the filled speed circle (benchmark's
-                // six-slot bottom row).
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .testTag(ALT_BOTTOM_ROW_TAG),
-                    verticalAlignment = Alignment.CenterVertically
+                // vc240: Timer | Loop (merged 3-state) | Speed (second
+                // loop position) | Lyrics | Shuffle | Queue. The whole
+                // row is visible without scrolling at 360dp portrait
+                // (312dp available: six 48dp touch targets, 44/46dp
+                // visuals centred inside) and landscape centres the
+                // capped cluster instead of stretching. The old row
+                // overflowed by 48dp behind a horizontal scroll, which
+                // left the speed circle half off-screen.
+                val loopMode = altLoopMode(state.repeatAll, state.repeatOne)
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    AltSquare(
-                        active = state.sleepDeadlineMs > 0L,
-                        onClick = { showTimerSheet = true },
-                        modifier = Modifier.testTag(ALT_TIMER_BUTTON_TAG)
-                    ) {
-                        if (sleepRemaining != null) {
-                            Text(
-                                text = sleepRemaining,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = scheme.primary
-                            )
-                        } else {
-                            Icon(Icons.Filled.Timer, null, modifier = Modifier.size(22.dp))
-                        }
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    AltSquare(
-                        active = state.repeatAll,
-                        onClick = { actions.onToggleRepeatAll() }
-                    ) {
-                        Icon(Icons.Filled.Repeat, "Repeat all", modifier = Modifier.size(22.dp))
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    AltSquare(
-                        active = state.repeatOne,
-                        onClick = { actions.onToggleRepeatOne() }
-                    ) {
-                        Icon(Icons.Filled.RepeatOne, "Repeat one", modifier = Modifier.size(22.dp))
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    AltSquare(
-                        active = view == AltView.Lyrics,
-                        onClick = {
-                            view = if (view == AltView.Lyrics) AltView.Player else AltView.Lyrics
-                        },
-                        modifier = Modifier.testTag(ALT_LYRICS_BUTTON_TAG)
-                    ) {
-                        Icon(Icons.Filled.Lyrics, null, modifier = Modifier.size(22.dp))
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    AltSquare(
-                        active = state.shuffle,
-                        onClick = { actions.onToggleShuffle() }
-                    ) {
-                        Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(22.dp))
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    AltSquare(
-                        active = view == AltView.Queue,
-                        onClick = {
-                            view = if (view == AltView.Queue) AltView.Player else AltView.Queue
-                        },
-                        modifier = Modifier.testTag(ALT_QUEUE_BUTTON_TAG)
-                    ) {
-                        Icon(Icons.Filled.QueueMusic, null, modifier = Modifier.size(22.dp))
-                    }
-                    Spacer(Modifier.weight(1f))
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(46.dp)
-                            .clip(CircleShape)
-                            .background(state.accent)
-                            .testTag(ALT_SPEED_BUTTON_TAG)
-                            .clickable { showSpeedSheet = true },
-                        contentAlignment = Alignment.Center
+                            .widthIn(max = ALT_CLASSIC_ROW_MAX_WIDTH_DP.dp)
+                            .fillMaxWidth()
+                            .testTag(ALT_BOTTOM_ROW_TAG),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = altSpeedLabel(state.speed),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = guardedGlyphColor(Color.White, state.accent, Color.Black)
-                        )
+                        AltSquare(
+                            active = state.sleepDeadlineMs > 0L,
+                            onClick = { showTimerSheet = true },
+                            modifier = Modifier.testTag(ALT_TIMER_BUTTON_TAG)
+                        ) {
+                            if (sleepRemaining != null) {
+                                Text(
+                                    text = sleepRemaining,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = scheme.primary
+                                )
+                            } else {
+                                Icon(Icons.Filled.Timer, null, modifier = Modifier.size(22.dp))
+                            }
+                        }
+                        AltSquare(
+                            active = loopMode != AltLoopMode.OFF,
+                            onClick = { cycleAltLoop(state, actions, reverse = false) },
+                            onLongClick = { cycleAltLoop(state, actions, reverse = true) },
+                            contentDescription = altLoopContentDescription(loopMode),
+                            stateDescription = altLoopLabel(loopMode),
+                            modifier = Modifier.testTag(ALT_LOOP_BUTTON_TAG)
+                        ) {
+                            Icon(
+                                if (loopMode == AltLoopMode.ONE) {
+                                    Icons.Filled.RepeatOne
+                                } else {
+                                    Icons.Filled.Repeat
+                                },
+                                null,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        // Speed circle: 46dp visual in a 48dp touch target,
+                        // centre aligned with the squares.
+                        Box(
+                            modifier = Modifier
+                                .size(ALT_LOOP_TOUCH_DP.dp)
+                                .clip(CircleShape)
+                                .testTag(ALT_SPEED_BUTTON_TAG)
+                                .clickable { showSpeedSheet = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(state.accent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = altSpeedLabel(state.speed),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = guardedGlyphColor(Color.White, state.accent, Color.Black)
+                                )
+                            }
+                        }
+                        AltSquare(
+                            active = view == AltView.Lyrics,
+                            onClick = {
+                                view = if (view == AltView.Lyrics) AltView.Player else AltView.Lyrics
+                            },
+                            modifier = Modifier.testTag(ALT_LYRICS_BUTTON_TAG)
+                        ) {
+                            Icon(Icons.Filled.Lyrics, null, modifier = Modifier.size(22.dp))
+                        }
+                        AltSquare(
+                            active = state.shuffle,
+                            onClick = { actions.onToggleShuffle() }
+                        ) {
+                            Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(22.dp))
+                        }
+                        AltSquare(
+                            active = view == AltView.Queue,
+                            onClick = {
+                                view = if (view == AltView.Queue) AltView.Player else AltView.Queue
+                            },
+                            modifier = Modifier.testTag(ALT_QUEUE_BUTTON_TAG)
+                        ) {
+                            Icon(Icons.Filled.QueueMusic, null, modifier = Modifier.size(22.dp))
+                        }
                     }
                 }
             }
@@ -492,34 +519,64 @@ internal fun AltPill(
     ) { content() }
 }
 
+/**
+ * Classic utility square: 44dp visual centred in a 48dp touch target
+ * (vc240). [onLongClick] is opt-in (the merged loop button's reverse
+ * cycle); squares without it keep plain tap behaviour.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun AltSquare(
     active: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    contentDescription: String? = null,
+    stateDescription: String? = null,
     content: @Composable () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
+    // Captured under distinct names: inside semantics{} the receiver's
+    // own contentDescription property would shadow the parameters.
+    val loopCd = contentDescription
+    val loopSd = stateDescription
     Box(
         modifier = modifier
-            .size(44.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(
-                if (active) scheme.primaryContainer.copy(alpha = 0.72f)
-                else scheme.surfaceContainerHigh.copy(alpha = 0.55f)
+            .size(ALT_LOOP_TOUCH_DP.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .then(
+                if (loopCd != null || loopSd != null) {
+                    Modifier.semantics(mergeDescendants = true) {
+                        if (loopCd != null) this.contentDescription = loopCd
+                        if (loopSd != null) this.stateDescription = loopSd
+                    }
+                } else {
+                    Modifier
+                }
             )
-            .border(
-                1.dp,
-                if (active) scheme.primary else scheme.onSurface.copy(alpha = 0.3f),
-                RoundedCornerShape(12.dp)
-            )
-            .clickable { onClick() },
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center
     ) {
-        androidx.compose.runtime.CompositionLocalProvider(
-            androidx.compose.material3.LocalContentColor provides
-                if (active) scheme.primary else scheme.onSurface
-        ) { content() }
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    if (active) scheme.primaryContainer.copy(alpha = 0.72f)
+                    else scheme.surfaceContainerHigh.copy(alpha = 0.55f)
+                )
+                .border(
+                    1.dp,
+                    if (active) scheme.primary else scheme.onSurface.copy(alpha = 0.3f),
+                    RoundedCornerShape(12.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.material3.LocalContentColor provides
+                    if (active) scheme.primary else scheme.onSurface
+            ) { content() }
+        }
     }
 }
 

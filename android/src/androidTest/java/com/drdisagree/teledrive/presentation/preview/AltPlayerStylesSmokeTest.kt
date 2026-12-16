@@ -25,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.Density
@@ -76,6 +77,8 @@ class AltPlayerStylesSmokeTest {
         var timerClears = 0
         var queuePicks = mutableListOf<Int>()
         var backgroundToggles = 0
+        var repeatAllToggles = 0
+        var repeatOneToggles = 0
     }
 
     private fun state(
@@ -92,7 +95,9 @@ class AltPlayerStylesSmokeTest {
                 synced = true
             )
         ),
-        lyricsPositionMs: Long = 30_000L
+        lyricsPositionMs: Long = 30_000L,
+        repeatAll: Boolean = false,
+        repeatOne: Boolean = false
     ): AltPlayerState = AltPlayerState(
         isPlaying = true,
         ended = false,
@@ -107,8 +112,8 @@ class AltPlayerStylesSmokeTest {
         accent = Color(0xFFB33A3A),
         accentDark = Color(0xFF4A1F1F),
         shuffle = false,
-        repeatAll = false,
-        repeatOne = false,
+        repeatAll = repeatAll,
+        repeatOne = repeatOne,
         speed = speed,
         volume = 0.8f,
         sleepDeadlineMs = sleepDeadlineMs,
@@ -131,8 +136,8 @@ class AltPlayerStylesSmokeTest {
         onSeekTo = { counter.seeks += it },
         onSeekBy = { },
         onToggleShuffle = { },
-        onToggleRepeatAll = { },
-        onToggleRepeatOne = { },
+        onToggleRepeatAll = { counter.repeatAllToggles++ },
+        onToggleRepeatOne = { counter.repeatOneToggles++ },
         onSetSpeed = { counter.speeds += it },
         onSetVolume = { },
         onSetSleepTimerMinutes = { counter.timerMinutes += it },
@@ -602,5 +607,104 @@ class AltPlayerStylesSmokeTest {
                 "width=${seek.width}, root width=${root.width}",
             seek.width >= root.width * 0.6f
         )
+    }
+
+    // ---- vc240 LOOP: merged 3-state loop, speed second, rows fit ----
+
+    @Test
+    fun classicLoopRowFits360PortraitAndCyclesBothWays() {
+        val counter = Counter()
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(2f)) {
+                Box(
+                    Modifier
+                        .requiredSize(360.dp, 800.dp)
+                        .testTag("altBoundsRoot")
+                ) {
+                    MaterialTheme { AltPlayerClassic(state(), actions(counter)) }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val root = composeRule.onNodeWithTag("altBoundsRoot")
+            .fetchSemanticsNode().boundsInRoot
+        val tags = listOf(
+            ALT_TIMER_BUTTON_TAG, ALT_LOOP_BUTTON_TAG, ALT_SPEED_BUTTON_TAG,
+            ALT_LYRICS_BUTTON_TAG, ALT_QUEUE_BUTTON_TAG
+        )
+        val bounds = tags.map { tag ->
+            composeRule.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+        }
+        for ((tag, b) in tags.zip(bounds)) {
+            assertTrue("$tag fully inside 360dp surface: $b vs $root",
+                b.left >= root.left - 0.5f && b.right <= root.right + 0.5f)
+            // 48dp touch target at density 2.
+            assertTrue("$tag touch width >= 48dp: ${b.width}px", b.width >= 96f - 1f)
+            assertTrue("$tag touch height >= 48dp: ${b.height}px", b.height >= 96f - 1f)
+        }
+        // Timer | Loop | Speed | Lyrics | ... | Queue, centres aligned.
+        for (i in 0 until bounds.size - 1) {
+            assertTrue("row order at index $i", bounds[i].left < bounds[i + 1].left)
+            assertEquals(
+                "centres aligned at index $i",
+                bounds[i].center.y, bounds[i + 1].center.y, 1f
+            )
+        }
+        // Tap from Off goes to Loop all (one repeat-all toggle);
+        // long-press from Off reverses to Loop one (one repeat-one toggle).
+        composeRule.onNodeWithTag(ALT_LOOP_BUTTON_TAG).performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, counter.repeatAllToggles)
+        assertEquals(0, counter.repeatOneToggles)
+        composeRule.onNodeWithTag(ALT_LOOP_BUTTON_TAG)
+            .performTouchInput { longClick() }
+        composeRule.waitForIdle()
+        assertEquals(1, counter.repeatAllToggles)
+        assertEquals(1, counter.repeatOneToggles)
+    }
+
+    @Test
+    fun expressiveLoopSlotClears48TouchAndSpeedOpensSheet() {
+        val counter = Counter()
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(2f)) {
+                Box(Modifier.requiredSize(360.dp, 800.dp)) {
+                    MaterialTheme { AltPlayerExpressive(state(), actions(counter)) }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val loop = composeRule.onNodeWithTag(ALT_LOOP_BUTTON_TAG)
+            .fetchSemanticsNode().boundsInRoot
+        val speed = composeRule.onNodeWithTag(ALT_SPEED_BUTTON_TAG)
+            .fetchSemanticsNode().boundsInRoot
+        val timer = composeRule.onNodeWithTag(ALT_TIMER_BUTTON_TAG)
+            .fetchSemanticsNode().boundsInRoot
+        // Six slots at 360dp: 49.5dp wide x 48dp high (99x96px at density 2).
+        assertTrue("loop slot width >= 48dp: ${loop.width}px", loop.width >= 96f - 1f)
+        assertTrue("loop slot height >= 48dp: ${loop.height}px", loop.height >= 96f - 1f)
+        assertTrue("timer first, loop before speed (second loop position)",
+            timer.left < loop.left && loop.left < speed.left)
+        composeRule.onNodeWithTag(ALT_SPEED_BUTTON_TAG).performClick()
+        composeRule.onNodeWithText("Playback speed").assertIsDisplayed()
+    }
+
+    @Test
+    fun immersiveQueueLoopPillCarriesStateLabelAndCycles() {
+        val counter = Counter()
+        composeRule.setContent {
+            MaterialTheme {
+                AltPlayerImmersive(state(repeatOne = true), actions(counter))
+            }
+        }
+        composeRule.onNodeWithTag(ALT_QUEUE_BUTTON_TAG).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(ALT_LOOP_BUTTON_TAG).assertIsDisplayed()
+        composeRule.onNodeWithText("Loop one").assertIsDisplayed()
+        // Tap from Loop one turns loop off (one repeat-one toggle).
+        composeRule.onNodeWithTag(ALT_LOOP_BUTTON_TAG).performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, counter.repeatOneToggles)
+        assertEquals(0, counter.repeatAllToggles)
     }
 }

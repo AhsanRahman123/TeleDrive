@@ -4,7 +4,9 @@ import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +56,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.domain.model.PlayerTheme
@@ -217,6 +222,12 @@ internal fun AltPlayerImmersive(
                     }
 
                     AltView.Queue -> Column(modifier = Modifier.fillMaxSize()) {
+                        // vc240: Shuffle | Loop pill (merged 3-state, the
+                        // label itself carries the state). Two pills fit
+                        // the 256dp available at 360dp portrait; the old
+                        // three-pill row clipped its right pill. Tap
+                        // cycles, long-press reverses.
+                        val loopMode = altLoopMode(state.repeatAll, state.repeatOne)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -229,14 +240,13 @@ internal fun AltPlayerImmersive(
                                 onClick = { actions.onToggleShuffle() }
                             )
                             ImmersivePill(
-                                label = "Repeat all",
-                                active = state.repeatAll,
-                                onClick = { actions.onToggleRepeatAll() }
-                            )
-                            ImmersivePill(
-                                label = "Repeat one",
-                                active = state.repeatOne,
-                                onClick = { actions.onToggleRepeatOne() }
+                                label = altLoopLabel(loopMode),
+                                active = loopMode != AltLoopMode.OFF,
+                                onClick = { cycleAltLoop(state, actions, reverse = false) },
+                                onLongClick = { cycleAltLoop(state, actions, reverse = true) },
+                                contentDescription = altLoopContentDescription(loopMode),
+                                stateDescription = altLoopLabel(loopMode),
+                                modifier = Modifier.testTag(ALT_LOOP_BUTTON_TAG)
                             )
                         }
                         AltQueueBody(
@@ -361,11 +371,19 @@ internal fun AltPlayerImmersive(
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    // Utility row (D26): shuffle · repeat · background
-                    // playback — present in this style at last.
+                    // vc240 utility row: Shuffle | Loop (merged 3-state)
+                    // | More | Background. 40dp glyph visuals in 48dp
+                    // touch targets; 20dp between touch targets keeps
+                    // the old 28dp visual gap, centred, never stretched.
+                    // Speed stays in the dock capsule below — no second
+                    // speed button, and it never clipped there.
+                    val loopMode = altLoopMode(state.repeatAll, state.repeatOne)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
+                        horizontalArrangement = Arrangement.spacedBy(
+                            ALT_IMMERSIVE_UTILITY_TOUCH_GAP_DP.dp,
+                            Alignment.CenterHorizontally
+                        ),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         ImmersiveGlyphButton(
@@ -375,16 +393,22 @@ internal fun AltPlayerImmersive(
                             Icon(Icons.Filled.Shuffle, null, modifier = Modifier.size(22.dp))
                         }
                         ImmersiveGlyphButton(
-                            active = state.repeatAll,
-                            onClick = { actions.onToggleRepeatAll() }
+                            active = loopMode != AltLoopMode.OFF,
+                            onClick = { cycleAltLoop(state, actions, reverse = false) },
+                            onLongClick = { cycleAltLoop(state, actions, reverse = true) },
+                            contentDescription = altLoopContentDescription(loopMode),
+                            stateDescription = altLoopLabel(loopMode),
+                            modifier = Modifier.testTag(ALT_LOOP_BUTTON_TAG)
                         ) {
-                            Icon(Icons.Filled.Repeat, "Repeat all", modifier = Modifier.size(22.dp))
-                        }
-                        ImmersiveGlyphButton(
-                            active = state.repeatOne,
-                            onClick = { actions.onToggleRepeatOne() }
-                        ) {
-                            Icon(Icons.Filled.RepeatOne, "Repeat one", modifier = Modifier.size(22.dp))
+                            Icon(
+                                if (loopMode == AltLoopMode.ONE) {
+                                    Icons.Filled.RepeatOne
+                                } else {
+                                    Icons.Filled.Repeat
+                                },
+                                null,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
                         ImmersiveGlyphButton(
                             active = false,
@@ -548,52 +572,114 @@ private fun ImmersiveTransport(
     }
 }
 
+/**
+ * Immersive utility glyph: 40dp visual centred in a 48dp touch target
+ * (vc240). [onLongClick] is opt-in (the merged loop button's reverse
+ * cycle); other glyphs keep plain tap behaviour.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ImmersiveGlyphButton(
     active: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    contentDescription: String? = null,
+    stateDescription: String? = null,
     content: @Composable () -> Unit
 ) {
+    // Captured under distinct names: inside semantics{} the receiver's
+    // own contentDescription property would shadow the parameters.
+    val loopCd = contentDescription
+    val loopSd = stateDescription
     Box(
-        modifier = Modifier
-            .size(40.dp)
+        modifier = modifier
+            .size(ALT_LOOP_TOUCH_DP.dp)
             .clip(CircleShape)
-            .background(
-                if (active) Color.White.copy(alpha = 0.88f)
-                else Color.Black.copy(alpha = 0.38f)
+            .then(
+                if (loopCd != null || loopSd != null) {
+                    Modifier.semantics(mergeDescendants = true) {
+                        if (loopCd != null) this.contentDescription = loopCd
+                        if (loopSd != null) this.stateDescription = loopSd
+                    }
+                } else {
+                    Modifier
+                }
             )
-            .clickable { onClick() },
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center
     ) {
-        androidx.compose.runtime.CompositionLocalProvider(
-            androidx.compose.material3.LocalContentColor provides
-                if (active) Color.Black else Color.White
-        ) { content() }
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(
+                    if (active) Color.White.copy(alpha = 0.88f)
+                    else Color.Black.copy(alpha = 0.38f)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.material3.LocalContentColor provides
+                    if (active) Color.Black else Color.White
+            ) { content() }
+        }
     }
 }
 
+/**
+ * Immersive queue pill: 40dp visual height in a 48dp touch height
+ * (vc240). [onLongClick] is opt-in (the merged loop pill's reverse
+ * cycle); the Shuffle pill keeps plain tap behaviour.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ImmersivePill(
     label: String,
     active: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    contentDescription: String? = null,
+    stateDescription: String? = null
 ) {
+    // Captured under distinct names: inside semantics{} the receiver's
+    // own contentDescription property would shadow the parameters.
+    val loopCd = contentDescription
+    val loopSd = stateDescription
     Box(
-        modifier = Modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(
-                if (active) Color.White.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.12f)
+        modifier = modifier
+            .height(ALT_LOOP_TOUCH_DP.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .then(
+                if (loopCd != null || loopSd != null) {
+                    Modifier.semantics(mergeDescendants = true) {
+                        if (loopCd != null) this.contentDescription = loopCd
+                        if (loopSd != null) this.stateDescription = loopSd
+                    }
+                } else {
+                    Modifier
+                }
             )
-            .clickable { onClick() }
-            .padding(horizontal = 16.dp),
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (active) Color.Black else Color.White
-        )
+        Box(
+            modifier = Modifier
+                .height(40.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(
+                    if (active) Color.White.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.12f)
+                )
+                .padding(horizontal = 16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (active) Color.Black else Color.White
+            )
+        }
     }
 }
 
