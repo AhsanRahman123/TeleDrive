@@ -160,7 +160,12 @@ class LocalArchiveReaderTest {
             LocalArchiveFormat.TAR_COMPRESSED,
             LocalArchiveFormat.fromMimeType("application/x-compressed-tar")
         )
-        assertEquals(null, LocalArchiveFormat.fromMimeType("application/zip"))
+        // vc241: local ZIP/CBZ are extractable local formats now.
+        assertEquals(LocalArchiveFormat.ZIP, LocalArchiveFormat.fromMimeType("application/zip"))
+        assertEquals(
+            LocalArchiveFormat.CBZ,
+            LocalArchiveFormat.fromMimeType("application/vnd.comicbook+zip")
+        )
         for (format in LocalArchiveFormat.entries) {
             assertEquals(format, LocalArchiveFormat.fromArchiveLabel(format.archiveLabel))
         }
@@ -292,7 +297,7 @@ class LocalArchiveReaderTest {
         var polls = 0
         val out = ByteArrayOutputStream()
         try {
-            reader.extract(file, 0, out) { ++polls > 3 }
+            reader.extract(file, 0, out, shouldAbort = { ++polls > 3 })
             fail("expected CancellationException from the abort probe")
         } catch (expected: kotlinx.coroutines.CancellationException) {
             // The contract: cancellation, never a typed corruption failure
@@ -444,5 +449,144 @@ class LocalArchiveReaderTest {
         val listing = localArchiveReader(LocalArchiveFormat.TAR).listListing(file)
         assertEquals(TarLocalArchiveReader.MAX_TAR_ENTRIES, listing.entries.size)
         assertTrue(listing.truncated)
+    }
+
+    // ---- vc241: local ZIP/CBZ rows were dead; the reader behind them ----
+
+    private fun buildZip(entries: List<Pair<String, ByteArray>>): File {
+        val file = File.createTempFile("local-archive-reader-", ".zip")
+        file.deleteOnExit()
+        java.util.zip.ZipOutputStream(file.outputStream()).use { zip ->
+            for ((name, data) in entries) {
+                zip.putNextEntry(java.util.zip.ZipEntry(name))
+                zip.write(data)
+                zip.closeEntry()
+            }
+        }
+        return file
+    }
+
+    @Test
+    fun `zip listing and extraction round trip with duplicate names and folders`() {
+        val file = buildZip(
+            listOf(
+                "dir/" to ByteArray(0),
+                "dir/readme.txt" to "hello".toByteArray(),
+                "dup.bin" to byteArrayOf(1, 2, 3),
+                "dup.bin" to byteArrayOf(9, 8, 7, 6),
+                "../escape.txt" to "contained".toByteArray()
+            )
+        )
+        val reader = localArchiveReader(LocalArchiveFormat.ZIP)
+        val listing = reader.list(file)
+        assertEquals(
+            listOf("dir/", "dir/readme.txt", "dup.bin", "dup.bin", "../escape.txt"),
+            listing.map { it.name }
+        )
+        assertTrue(listing[0].isDirectory)
+        assertEquals("hello", String(extractToBytes(reader, file, 1)))
+        assertTrue(byteArrayOf(1, 2, 3).contentEquals(extractToBytes(reader, file, 2)))
+        assertTrue(byteArrayOf(9, 8, 7, 6).contentEquals(extractToBytes(reader, file, 3)))
+        // Traversal name extracts as bytes to the caller's stream only;
+        // destination containment is the download writer's sanitized path.
+        assertEquals("contained", String(extractToBytes(reader, file, 4)))
+        assertFalse(reader.listListing(file).truncated)
+    }
+
+    @Test
+    fun `cbz uses the zip reader and empty zip lists empty`() {
+        val empty = buildZip(emptyList())
+        assertEquals(
+            emptyList<Any>(),
+            localArchiveReader(LocalArchiveFormat.CBZ).list(empty)
+        )
+        val comic = buildZip(listOf("001.jpg" to byteArrayOf(5, 6)))
+        val reader = localArchiveReader(LocalArchiveFormat.CBZ)
+        assertEquals(listOf("001.jpg"), reader.list(comic).map { it.name })
+        assertTrue(byteArrayOf(5, 6).contentEquals(extractToBytes(reader, comic, 0)))
+    }
+
+    @Test
+    fun `zip expected name guard refuses a changed archive instead of a neighbour`() {
+        val file = buildZip(
+            listOf("a.txt" to "a".toByteArray(), "b.txt" to "b".toByteArray())
+        )
+        val reader = localArchiveReader(LocalArchiveFormat.ZIP)
+        try {
+            reader.extract(
+                file, 0, ByteArrayOutputStream(),
+                expectedEntryName = "b.txt"
+            )
+            fail("expected identity refusal")
+        } catch (expected: ArchiveException) {
+            assertEquals(ArchiveErrorKind.ENTRY_NOT_FOUND, expected.kind)
+        }
+        // Matching name extracts normally.
+        val out = ByteArrayOutputStream()
+        reader.extract(file, 1, out, expectedEntryName = "b.txt")
+        assertEquals("b", String(out.toByteArray()))
+    }
+
+    @Test
+    fun `zip folder entry and out of range index refuse honestly`() {
+        val file = buildZip(listOf("dir/" to ByteArray(0)))
+        val reader = localArchiveReader(LocalArchiveFormat.ZIP)
+        for (index in listOf(0, 5)) {
+            try {
+                extractToBytes(reader, file, index)
+                fail("expected refusal for index $index")
+            } catch (expected: ArchiveException) {
+                assertEquals(ArchiveErrorKind.ENTRY_NOT_FOUND, expected.kind)
+            }
+        }
+    }
+
+    @Test
+    fun `zip abort probe stops extraction as cancellation`() {
+        val file = buildZip(listOf("big.bin" to ByteArray(200_000) { 7 }))
+        val reader = localArchiveReader(LocalArchiveFormat.ZIP)
+        try {
+            reader.extract(
+                file, 0, ByteArrayOutputStream(),
+                shouldAbort = { true }
+            )
+            fail("expected cancellation")
+        } catch (expected: kotlinx.coroutines.CancellationException) {
+            // Cancellation, not corruption.
+        }
+    }
+
+    @Test
+    fun `password zip entry refuses with the password reason`() {
+        val file = File.createTempFile("local-archive-reader-", ".zip")
+        file.deleteOnExit()
+        val params = net.lingala.zip4j.model.ZipParameters().apply {
+            isEncryptFiles = true
+            encryptionMethod = net.lingala.zip4j.model.enums.EncryptionMethod.AES
+            fileNameInZip = "secret.txt"
+        }
+        net.lingala.zip4j.ZipFile(file, "pw".toCharArray()).use { zip ->
+            zip.addStream("secret".toByteArray().inputStream(), params)
+        }
+        val reader = localArchiveReader(LocalArchiveFormat.ZIP)
+        assertEquals(listOf("secret.txt"), reader.list(file).map { it.name })
+        try {
+            extractToBytes(reader, file, 0)
+            fail("expected password refusal")
+        } catch (expected: ArchiveException) {
+            assertEquals(ArchiveErrorKind.ENCRYPTED_ENTRY, expected.kind)
+            assertTrue(expected.message.orEmpty().contains("password-protected"))
+        }
+    }
+
+    @Test
+    fun `corrupt zip fails listing instead of returning garbage`() {
+        val file = tempFile(".zip", "this is not a zip at all".toByteArray())
+        try {
+            localArchiveReader(LocalArchiveFormat.ZIP).list(file)
+            fail("expected a listing failure")
+        } catch (expected: ArchiveException) {
+            assertEquals(ArchiveErrorKind.NOT_A_ZIP, expected.kind)
+        }
     }
 }
