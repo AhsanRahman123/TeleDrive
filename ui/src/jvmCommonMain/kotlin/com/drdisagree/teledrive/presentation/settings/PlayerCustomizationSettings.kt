@@ -58,8 +58,7 @@ internal fun playerTopRowButtonLabel(button: PlayerTopRowButton): String = when 
     PlayerTopRowButton.SUBTITLES -> "Subtitles"
     PlayerTopRowButton.FIT -> "Fit / video scale"
     PlayerTopRowButton.SHUFFLE -> "Shuffle"
-    PlayerTopRowButton.REPEAT_ALL -> "Repeat all"
-    PlayerTopRowButton.REPEAT_ONE -> "Repeat one"
+    PlayerTopRowButton.LOOP -> "Loop"
     PlayerTopRowButton.SLEEP_TIMER -> "Sleep timer"
     PlayerTopRowButton.PIP -> "Picture in picture"
     PlayerTopRowButton.LOCK -> "Lock controls"
@@ -81,7 +80,7 @@ internal fun PlayerTopRowPickerDialog(
     val pinned = PlayerTopRowCodec.parse(stored)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Player top row buttons") },
+        title = { Text("Player tray buttons") },
         text = {
             Column(
                 modifier = Modifier
@@ -90,7 +89,7 @@ internal fun PlayerTopRowPickerDialog(
                     .verticalScroll(rememberScrollState())
             ) {
                 Text(
-                    text = "Pinned buttons show on the video player's top row, " +
+                    text = "Pinned buttons show on the video player's control tray, " +
                         "in this order. Everything stays in More controls too.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -219,7 +218,7 @@ internal fun PlayerTopRowPickerDialog(
                         onChange(PlayerTopRowCodec.serialize(PlayerTopRowCodec.DEFAULT))
                     },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("Reset to default row") }
+                ) { Text("Reset to default tray") }
             }
         },
         confirmButton = {

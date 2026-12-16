@@ -1730,8 +1730,8 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
         }
         add(visible = isAndroid) {
             SettingsClickRow(
-                title = "Player top row buttons",
-                subtitle = "Pin, unpin and reorder the video top row",
+                title = "Player tray buttons",
+                subtitle = "Pin, unpin and reorder the video control tray",
                 onClick = { showPlayerTopRowDialog = true }
             )
         }
