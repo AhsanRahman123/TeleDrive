@@ -259,6 +259,12 @@ fun PlayerControls(
     var duration by remember(player) { mutableLongStateOf(player.duration.coerceAtLeast(0)) }
     var position by remember(player) { mutableLongStateOf(player.currentPosition.coerceAtLeast(0)) }
     var scrubTarget by remember(player) { mutableStateOf<Float?>(null) }
+    // Checker fix: same stale-closure race PendingScrub fixed for Arc
+    // — a fast tap fires change+finish before recomposition delivers
+    // scrubTarget back, so onScrubFinished reading the captured state
+    // committed nothing. The holder is written synchronously by
+    // onScrubChange; finish reads it exactly once.
+    val pendingScrub = remember(player) { PendingScrub() }
     var pendingSeek by remember(player) { mutableStateOf<Long?>(null) }
     var speed by session::speed
     var seekStepSeconds by session::seekStepSeconds
@@ -911,11 +917,11 @@ fun PlayerControls(
                     scrubTarget = scrubTarget,
                     onScrubChange = { value ->
                         onInteraction()
+                        pendingScrub.onValueChange(value.toLong())
                         scrubTarget = value
                     },
                     onScrubFinished = {
-                        scrubTarget?.let { target ->
-                            val millis = target.toLong()
+                        pendingScrub.finish()?.let { millis ->
                             position = millis
                             pendingSeek = millis
                             player.seekTo(millis)
@@ -1999,6 +2005,7 @@ private fun SeekControlsRow(
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 10.dp)
+                .testTag("stock-seek")
         )
         if (speed != 1f) {
             Text(

@@ -48,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -97,6 +98,7 @@ import com.drdisagree.teledrive.resources.bubble_open_transfers
 import com.drdisagree.teledrive.resources.bubble_queue_waiting
 import com.drdisagree.teledrive.resources.bubble_show_transfers
 import com.drdisagree.teledrive.resources.bubble_uploading
+import com.drdisagree.teledrive.presentation.navigation.TransferBubblePresence
 import com.drdisagree.teledrive.resources.common_backup_queued
 import com.drdisagree.teledrive.resources.common_cancel
 import com.drdisagree.teledrive.resources.common_pause
@@ -140,6 +142,14 @@ fun TransferWidgetOverlay(
     bottomLiftDp: Float = BOTTOM_NAV_LIFT_DP
 ) {
     val enabled by store.enabled.collectAsState()
+    // Checker fix: lists reserve dock clearance from the bubble's
+    // presence/lift, not the nav inset (nav-hidden screens inset 0
+    // while the dock still floats 252dp up). Publish enabled here;
+    // media-viewer hiding keeps the lists' inset stable.
+    DisposableEffect(enabled) {
+        TransferBubblePresence.setPresent(enabled)
+        onDispose { TransferBubblePresence.setPresent(false) }
+    }
     if (!enabled) return
     val viewModel: TransfersViewModel = koinViewModel()
     val state by viewModel.uiState.collectAsStateWithLifecycle()

@@ -86,6 +86,8 @@ import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollection
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.theme.space
+import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
+import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_back
 import com.drdisagree.teledrive.resources.common_actions
@@ -344,7 +346,13 @@ fun TrashScreen(
                     .padding(end = 10.dp)
                     .keyboardCollection(keyboard, state.rows.size, shortcuts)
                     .then(dragSelect),
-                contentPadding = padding.add(horizontal = 12.dp, top = 12.dp, bottom = 12.dp),
+                // Checker fix: nav-hidden list the bubble floats over.
+                contentPadding = padding.add(
+                    horizontal = 12.dp,
+                    top = 12.dp,
+                    bottom = 12.dp + LocalBottomBarInset.current +
+                        transferBubbleDockClearanceNow()
+                ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(

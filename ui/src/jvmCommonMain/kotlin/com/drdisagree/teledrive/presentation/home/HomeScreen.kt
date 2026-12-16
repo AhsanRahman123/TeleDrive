@@ -113,7 +113,7 @@ import com.drdisagree.teledrive.presentation.components.label
 import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollection
 import com.drdisagree.teledrive.presentation.gallery.GalleryTab
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
-import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearance
+import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
 import com.drdisagree.teledrive.presentation.platform.LocalPermissionRequester
 import com.drdisagree.teledrive.presentation.platform.LocalPlatformCapabilities
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
@@ -323,7 +323,7 @@ fun HomeScreen(
                 // old 64 dp floor in the rail form.
                 bottom = maxOf(
                     64.dp,
-                    transferBubbleDockClearance(LocalBottomBarInset.current)
+                    transferBubbleDockClearanceNow()
                 ) + LocalBottomBarInset.current
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)

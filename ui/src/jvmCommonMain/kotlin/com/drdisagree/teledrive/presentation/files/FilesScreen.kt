@@ -192,6 +192,7 @@ import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollecti
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.navigation.FabBottomBarInset
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
+import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
 import com.drdisagree.teledrive.presentation.platform.FileDropArea
 import com.drdisagree.teledrive.presentation.platform.LocalDeleteConsentLauncher
 import com.drdisagree.teledrive.presentation.platform.LocalFileRevealer
@@ -1989,7 +1990,10 @@ private fun FilesContent(
             // named top clearance below is measured from the pill's own
             // footprint in code; see FILES_SCROLL_PILL_TOP_CLEARANCE.
             top = FILES_SCROLL_PILL_TOP_CLEARANCE,
-            bottom = FILES_FLOATING_LAYER_CLEARANCE
+            bottom = maxOf(
+                FILES_FLOATING_LAYER_CLEARANCE,
+                transferBubbleDockClearanceNow()
+            )
         ),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)

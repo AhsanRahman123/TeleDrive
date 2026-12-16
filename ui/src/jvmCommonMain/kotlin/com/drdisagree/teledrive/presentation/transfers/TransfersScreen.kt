@@ -83,7 +83,7 @@ import com.drdisagree.teledrive.domain.model.TransferType
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.common.add
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
-import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearance
+import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
 import com.drdisagree.teledrive.presentation.components.CollectionShortcuts
 import com.drdisagree.teledrive.presentation.components.ConfirmDialog
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
@@ -557,7 +557,7 @@ fun TransfersScreen(
                 horizontal = space.lg,
                 top = space.lg,
                 bottom = space.lg + LocalBottomBarInset.current +
-                    transferBubbleDockClearance(LocalBottomBarInset.current)
+                    transferBubbleDockClearanceNow()
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
 ) {

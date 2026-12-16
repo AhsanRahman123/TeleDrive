@@ -57,4 +57,46 @@ class BottomStackInsetTest {
         assertEquals(72.dp, MiniPlayerStackHeight)
         assertEquals(MiniPlayerHeight + MiniPlayerGap, MiniPlayerStackHeight)
     }
+
+    @Test
+    fun `bubble clearance follows presence and lift, not nav inset`() {
+        // Checker fail: nav-hidden Transfers inset 0 reserved 0 while
+        // the dock top floats 252dp up. Presence-driven now.
+        assertEquals(
+            256.dp,
+            transferBubbleDockClearance(0.dp, bubblePresent = true)
+        )
+        assertEquals(
+            168.dp,
+            transferBubbleDockClearance(88.dp, bubblePresent = true)
+        )
+        assertEquals(
+            168.dp,
+            transferBubbleDockClearance(
+                160.dp, bubblePresent = true, miniVisible = true
+            )
+        )
+        // Nav-hidden + mini: inset 88, bubble lifted 72 more.
+        assertEquals(
+            240.dp,
+            transferBubbleDockClearance(
+                88.dp, bubblePresent = true, miniVisible = true
+            )
+        )
+        assertEquals(
+            232.dp,
+            transferBubbleDockClearance(
+                88.dp, bubblePresent = true, selectionLift = 64.dp
+            )
+        )
+        // No bubble: nothing, whatever the inset (desktop rail form).
+        assertEquals(
+            0.dp,
+            transferBubbleDockClearance(0.dp, bubblePresent = false)
+        )
+        assertEquals(
+            0.dp,
+            transferBubbleDockClearance(88.dp, bubblePresent = false)
+        )
+    }
 }

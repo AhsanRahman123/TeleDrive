@@ -221,4 +221,45 @@ class FloatingWindowLayoutTest {
             !FloatingWindowPolicy.shouldFloat(true, true, true, false, true)
         )
     }
+
+    @Test
+    fun rotateReclampsDisplayFraction() {
+        // Checker: displayFraction was remember(parked) only, so a
+        // portrait-large fraction stayed huge in landscape. The
+        // displayed fraction is now clampWidthFraction(raw, live
+        // size, aspect) every composition; pin that geometry.
+        val aspect = 16f / 9f
+        val portraitLarge = FloatingWindowLayout.largeWidthFraction(
+            360f, 800f, aspect
+        )
+        // Same raw fraction, landscape window: height cap wins.
+        val landscape = FloatingWindowLayout.clampWidthFraction(
+            portraitLarge, 800f, 360f, aspect
+        )
+        val landscapeHeight = FloatingWindowLayout.heightFor(
+            landscape * 800f, aspect
+        )
+        assertTrue(
+            "landscape height $landscapeHeight <= 60% of 360",
+            landscapeHeight <= 0.60f * 360f + 0.01f
+        )
+        assertTrue(landscape < portraitLarge)
+        // Rotating back restores the raw chosen fraction (raw state
+        // is preserved; only the display clamps).
+        assertEquals(
+            portraitLarge,
+            FloatingWindowLayout.clampWidthFraction(
+                portraitLarge, 360f, 800f, aspect
+            ),
+            0.001f
+        )
+        // Tall video aspect change also re-clamps.
+        val tall = FloatingWindowLayout.clampWidthFraction(
+            portraitLarge, 360f, 800f, 0.5f
+        )
+        assertTrue(
+            FloatingWindowLayout.heightFor(tall * 360f, 0.5f) <=
+                0.60f * 800f + 0.01f
+        )
+    }
 }

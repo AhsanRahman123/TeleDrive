@@ -73,6 +73,8 @@ import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollecti
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.platform.LocalFileSharer
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
+import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
+import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.collection_empty_title
 import com.drdisagree.teledrive.resources.collection_offline_download_missing
@@ -415,11 +417,14 @@ fun CollectionScreen(
                 .padding(top = padding.calculateTopPadding())
                 .keyboardCollection(keyboard, folders.size + files.itemCount, shortcuts)
                 .then(dragSelect),
+            // Checker fix: nav-hidden list the bubble floats over.
             contentPadding = PaddingValues(
                 start = 8.dp,
                 end = 8.dp,
                 top = 8.dp,
-                bottom = 8.dp + padding.calculateBottomPadding()
+                bottom = 8.dp + padding.calculateBottomPadding() +
+                    LocalBottomBarInset.current +
+                    transferBubbleDockClearanceNow()
             )
         ) {
             itemsIndexed(folders, key = { _, it -> "folder-${it.id}" }) { index, folder ->

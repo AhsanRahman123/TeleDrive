@@ -202,10 +202,51 @@ class TransferBubbleFitTest {
             TransferBubbleLayout.FAB_CLEARANCE_DP +
             TransferBubbleLayout.BUBBLE_SIZE_DP
         assertTrue(
-            TransferBubbleFit.dockClearanceDp(88f) >= aboveInset
+            TransferBubbleFit.dockClearanceDp(88f, bubblePresent = true) >= aboveInset
         )
-        // Rail form (no bottom bar): no clearance reserved.
-        assertEquals(0f, TransferBubbleFit.dockClearanceDp(0f), 0.001f)
+        // Checker geometry at inset=0 (nav-hidden Transfers/Search/
+        // Collection/Trash/Recent): the dock top is still 252dp up, so
+        // the full 256dp total is reserved above the zero inset.
+        assertEquals(
+            256f,
+            TransferBubbleFit.dockClearanceDp(0f, bubblePresent = true),
+            0.001f
+        )
+        // Nav-hidden + mini: inset 88 but bubble lifts 72 more.
+        assertEquals(
+            240f,
+            TransferBubbleFit.dockClearanceDp(
+                88f, bubblePresent = true, miniVisible = true
+            ),
+            0.001f
+        )
+        // Nav + mini: inset and lift grow together, floor holds.
+        assertEquals(
+            168f,
+            TransferBubbleFit.dockClearanceDp(
+                160f, bubblePresent = true, miniVisible = true
+            ),
+            0.001f
+        )
+        // Selection bar lift raises the bubble over Files.
+        assertEquals(
+            232f,
+            TransferBubbleFit.dockClearanceDp(
+                88f, bubblePresent = true, selectionLiftDp = 64f
+            ),
+            0.001f
+        )
+        // No bubble (disabled / desktop rail): nothing reserved.
+        assertEquals(
+            0f,
+            TransferBubbleFit.dockClearanceDp(0f, bubblePresent = false),
+            0.001f
+        )
+        assertEquals(
+            0f,
+            TransferBubbleFit.dockClearanceDp(88f, bubblePresent = false),
+            0.001f
+        )
         // The default spot itself sits inside that reserved zone.
         val windowHeight = 800f - 100f
         val def = TransferBubbleLayout.defaultOffset(400f, windowHeight)

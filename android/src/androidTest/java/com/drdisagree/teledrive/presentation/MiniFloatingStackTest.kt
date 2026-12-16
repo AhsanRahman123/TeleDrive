@@ -258,4 +258,95 @@ class MiniFloatingStackTest {
         assertNull(controller.floatingWidthFraction)
         assertNull(controller.floatingXDp)
     }
+
+    /**
+     * Checker fix: centre double-tap resizes like everywhere else
+     * (play state unchanged net), centre single tap is play/pause,
+     * and rotating the window re-clamps the displayed fraction.
+     */
+    @Test
+    fun floatingCentreDoubleTapResizesAndRotateReclamps() {
+        val controller = BackgroundPlaybackController()
+        var playing = true
+        var playCount = 0
+        var pauseCount = 0
+        val windowSize = mutableStateOf(DpSize(360.dp, 800.dp))
+        composeRule.setContent {
+            MaterialTheme {
+                val context = LocalContext.current
+                val player = remember { ExoPlayer.Builder(context).build() }
+                DisposableEffect(player) {
+                    onDispose { player.release() }
+                }
+                remember {
+                    controller.park(
+                        BackgroundPlaybackController.ParkedPlayback(
+                            fileId = "file-a",
+                            title = "movie.mp4",
+                            isAudio = false,
+                            player = player,
+                            isPlaying = { playing },
+                            play = { playing = true; playCount++ },
+                            pause = { playing = false; pauseCount++ },
+                            release = { }
+                        )
+                    )
+                    true
+                }
+                Box(modifier = Modifier.size(windowSize.value)) {
+                    controller.parked?.let { parked ->
+                        FloatingVideoPlayer(
+                            controller = controller,
+                            parked = parked,
+                            player = player,
+                            onOpen = { }
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val density = composeRule.density.density
+        fun windowWidthDp(): Float = composeRule
+            .onNodeWithTag("arc-floating-player")
+            .fetchSemanticsNode().boundsInRoot.width / density
+
+        val defaultWidth = windowWidthDp()
+        // Centre single tap: play/pause only, no resize.
+        composeRule.onNodeWithTag("arc-floating-play").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, pauseCount)
+        assertEquals(defaultWidth, windowWidthDp(), 2f)
+        // Wait out the double-tap window, then centre double-tap:
+        // resize, play state net unchanged (pause+play pair).
+        Thread.sleep(400)
+        composeRule.onNodeWithTag("arc-floating-play")
+            .performTouchInput { doubleClick(center) }
+        composeRule.waitForIdle()
+        composeRule.mainClock.advanceTimeBy(500)
+        composeRule.waitForIdle()
+        val largeWidth = windowWidthDp()
+        assertTrue(
+            "centre double-tap resized $defaultWidth -> $largeWidth",
+            largeWidth > defaultWidth + 10f
+        )
+        assertEquals("net play state unchanged", true, playing)
+        assertEquals(2, pauseCount)
+        assertEquals(1, playCount)
+
+        // Rotate: 800x360 window, displayed fraction re-clamps to
+        // the height cap (0.6*360*16/9 / 800 = 0.48 -> ~384dp),
+        // never the portrait-large fraction of the new width.
+        windowSize.value = DpSize(800.dp, 360.dp)
+        composeRule.waitForIdle()
+        val rotatedWidth = windowWidthDp()
+        assertTrue(
+            "rotated width ${rotatedWidth}dp within height cap",
+            rotatedWidth <= 400f
+        )
+        // Rotate back: chosen large size returns.
+        windowSize.value = DpSize(360.dp, 800.dp)
+        composeRule.waitForIdle()
+        assertEquals(largeWidth, windowWidthDp(), 3f)
+    }
 }

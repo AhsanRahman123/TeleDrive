@@ -109,6 +109,7 @@ import com.drdisagree.teledrive.presentation.platform.ProvidePlatformActions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 
@@ -566,7 +567,25 @@ internal fun FloatingVideoPlayer(
         var animCentre by remember {
             mutableStateOf<Pair<Float, Float>?>(null)
         }
-        val displayFraction = displayFractionState
+        // Checker fix: the double-tap Animatable job is owned and
+        // cancelled by pinch / a second double-tap / rotate, instead
+        // of fighting displayFractionState to its stale target.
+        var animJob by remember { mutableStateOf<Job?>(null) }
+        var lastCentreTapMs by remember { mutableStateOf(0L) }
+        // Checker fix: re-clamp the DISPLAYED fraction on every
+        // composition from the live screen size + aspect, so rotate /
+        // aspect / window-size changes can never leave the window
+        // wider/taller than the caps. The raw state (and the
+        // controller's remembered fraction) is preserved, so rotating
+        // back restores the chosen size.
+        val displayFraction = FloatingWindowLayout.clampWidthFraction(
+            displayFractionState, screenWidthDp, screenHeightDp, aspect
+        )
+        LaunchedEffect(screenWidthDp, screenHeightDp, aspect) {
+            animJob?.cancel()
+            animJob = null
+            animCentre = null
+        }
         val windowWidthDp = displayFraction * screenWidthDp
         val windowHeightDp = FloatingWindowLayout.heightFor(windowWidthDp, aspect)
 
@@ -613,6 +632,52 @@ internal fun FloatingVideoPlayer(
         val currentPosition by rememberUpdatedState(position)
         val currentWindowWidthDp by rememberUpdatedState(windowWidthDp)
         val currentWindowHeightDp by rememberUpdatedState(windowHeightDp)
+        val currentDisplayFraction by rememberUpdatedState(displayFraction)
+
+        // One double-tap size toggle for the whole window, centre
+        // included (checker decision: double-tap anywhere resizes;
+        // centre single tap stays play/pause).
+        fun toggleFloatingSize() {
+            animJob?.cancel()
+            val target = FloatingWindowLayout.doubleTapTarget(
+                currentFraction = currentDisplayFraction,
+                screenWidthDp = screenWidthDp,
+                screenHeightDp = screenHeightDp,
+                aspect = aspect
+            )
+            val centreX = currentPosition.x + currentWindowWidthDp / 2f
+            val centreY = currentPosition.y + currentWindowHeightDp / 2f
+            animCentre = centreX to centreY
+            controller.floatingWidthFraction = target
+            val targetWidth = target * screenWidthDp
+            val targetHeight = FloatingWindowLayout
+                .heightFor(targetWidth, aspect)
+            val targetPosition = FloatingWindowLayout
+                .clampPosition(
+                    x = centreX - targetWidth / 2f,
+                    y = centreY - targetHeight / 2f,
+                    screenWidthDp = screenWidthDp,
+                    screenHeightDp = screenHeightDp,
+                    windowWidthDp = targetWidth,
+                    windowHeightDp = targetHeight,
+                    statusInsetDp = statusInsetDp,
+                    navInsetDp = navInsetDp
+                )
+            controller.floatingXDp = targetPosition.x
+            controller.floatingYDp = targetPosition.y
+            animJob = scope.launch {
+                Animatable(currentDisplayFraction).animateTo(
+                    target,
+                    tween(300)
+                ) { displayFractionState = value }
+                animCentre = null
+                animJob = null
+            }
+        }
+        fun toggleFloatingPlay() {
+            if (parked.isPlaying()) parked.pause() else parked.play()
+            playing = parked.isPlaying()
+        }
 
         Box(
             modifier = Modifier
@@ -674,9 +739,11 @@ internal fun FloatingVideoPlayer(
                     .fillMaxSize()
                     .pointerInput(parked, aspect, screenWidthDp, screenHeightDp) {
                         detectTransformGestures { centroid, pan, zoom, _ ->
+                            animJob?.cancel()
+                            animJob = null
                             animCentre = null
                             val result = FloatingWindowLayout.pinch(
-                                currentFraction = displayFractionState,
+                                currentFraction = currentDisplayFraction,
                                 currentX = currentPosition.x,
                                 currentY = currentPosition.y,
                                 centroidX = currentPosition.x +
@@ -700,43 +767,7 @@ internal fun FloatingVideoPlayer(
                     }
                     .pointerInput(parked, aspect, screenWidthDp, screenHeightDp) {
                         detectTapGestures(
-                            onDoubleTap = {
-                                val target = FloatingWindowLayout.doubleTapTarget(
-                                    currentFraction = displayFractionState,
-                                    screenWidthDp = screenWidthDp,
-                                    screenHeightDp = screenHeightDp,
-                                    aspect = aspect
-                                )
-                                val centreX = currentPosition.x +
-                                    currentWindowWidthDp / 2f
-                                val centreY = currentPosition.y +
-                                    currentWindowHeightDp / 2f
-                                animCentre = centreX to centreY
-                                controller.floatingWidthFraction = target
-                                val targetWidth = target * screenWidthDp
-                                val targetHeight = FloatingWindowLayout
-                                    .heightFor(targetWidth, aspect)
-                                val targetPosition = FloatingWindowLayout
-                                    .clampPosition(
-                                        x = centreX - targetWidth / 2f,
-                                        y = centreY - targetHeight / 2f,
-                                        screenWidthDp = screenWidthDp,
-                                        screenHeightDp = screenHeightDp,
-                                        windowWidthDp = targetWidth,
-                                        windowHeightDp = targetHeight,
-                                        statusInsetDp = statusInsetDp,
-                                        navInsetDp = navInsetDp
-                                    )
-                                controller.floatingXDp = targetPosition.x
-                                controller.floatingYDp = targetPosition.y
-                                scope.launch {
-                                    Animatable(displayFractionState).animateTo(
-                                        target,
-                                        tween(300)
-                                    ) { displayFractionState = value }
-                                    animCentre = null
-                                }
-                            }
+                            onDoubleTap = { toggleFloatingSize() }
                         )
                     }
                     .testTag("floating-window-surface")
@@ -818,8 +849,20 @@ internal fun FloatingVideoPlayer(
             }
             IconButton(
                 onClick = {
-                    if (parked.isPlaying()) parked.pause() else parked.play()
-                    playing = parked.isPlaying()
+                    // Checker decision: centre double-tap resizes
+                    // like everywhere else; centre single tap is
+                    // play/pause, instantly (no double-tap wait).
+                    // The second tap undoes the first tap's toggle,
+                    // so play state is unchanged by a resize.
+                    val now = System.currentTimeMillis()
+                    if (now - lastCentreTapMs < 350L) {
+                        lastCentreTapMs = 0L
+                        toggleFloatingPlay()
+                        toggleFloatingSize()
+                    } else {
+                        lastCentreTapMs = now
+                        toggleFloatingPlay()
+                    }
                 },
                 modifier = Modifier
                     .align(Alignment.Center)

@@ -140,7 +140,11 @@ internal fun previousQueueTarget(
  * wrap, else null — playback stops at the last file and Next may stay
  * disabled there (glyph-only dim). Shuffle with a single file falls
  * through to the repeat-all rule instead of drawing from an empty
- * range.
+ * range. Checker fix (mirror of Previous): repeat-all with ONE file
+ * is not a wrap — target 0 is the current file, and a pager animate
+ * to the same page restarts nothing, so Next was enabled and dead.
+ * It returns null and the host's hasNextFile carries the same
+ * count>1 term, so Next disables glyph-only like the last file.
  */
 internal fun nextQueueTarget(
     position: Int,
@@ -152,7 +156,7 @@ internal fun nextQueueTarget(
     count <= 0 -> null
     shuffle && count > 1 -> if (candidate >= position) candidate + 1 else candidate
     position < count - 1 -> position + 1
-    repeatAll -> 0
+    repeatAll && count > 1 -> 0
     else -> null
 }
 

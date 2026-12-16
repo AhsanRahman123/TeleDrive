@@ -304,9 +304,9 @@ object TransferBubbleFit {
      * shell lift margin over the inset (100 - 88) + FAB zone (88) + bubble
      * (64) = 164, rounded up with air. Mirrored as
      * `TransferBubbleDockClearance` in the shared UI's BottomBarInset.kt,
-     * which the Transfers / Files / Gallery / Home lists consume; when
-     * slice A's mini-player grows the inset and the bubble lift together,
-     * this clearance above the inset is unchanged.
+     * which every list the bubble floats over consumes (Transfers, Files,
+     * Gallery, Home, Search, Collection, Trash, Recent). This is the
+     * floor; nav-hidden screens reserve more (see dockClearanceDp).
      */
     const val DOCK_CLEARANCE_ABOVE_BOTTOM_BAR_DP = 168f
 
@@ -370,12 +370,31 @@ object TransferBubbleFit {
     }
 
     /**
-     * Clearance to reserve above a bottom-bar inset of [bottomBarInsetDp]:
-     * the dock clearance in the bottom-bar form, nothing in the rail form
-     * (no bottom bar, no dock zone to clear).
+     * Clearance to reserve above a bottom-bar inset of [bottomBarInsetDp].
+     * Checker fix: this follows the bubble's presence and lift, never
+     * the nav inset — nav-hidden screens (Transfers/Search/Collection/
+     * Trash/Recent) inset 0 while the dock top still floats 252dp up
+     * (100 lift + 88 FAB zone + 64 bubble), so gating on inset>0
+     * reserved nothing there. Mini/selection lifts raise the bubble
+     * without growing a nav-hidden inset by the same amount, so the
+     * total is computed from the lift stack. Mirrors
+     * transferBubbleDockClearance in the shared UI's BottomBarInset.kt.
      */
-    fun dockClearanceDp(bottomBarInsetDp: Float): Float =
-        if (bottomBarInsetDp > 0f) DOCK_CLEARANCE_ABOVE_BOTTOM_BAR_DP else 0f
+    fun dockClearanceDp(
+        bottomBarInsetDp: Float,
+        bubblePresent: Boolean,
+        miniVisible: Boolean = false,
+        selectionLiftDp: Float = 0f
+    ): Float {
+        if (!bubblePresent) return 0f
+        val bubbleTopFromWindowBottom = 100f +
+            (if (miniVisible) 72f else 0f) + selectionLiftDp +
+            88f + TransferBubbleLayout.BUBBLE_SIZE_DP + 4f
+        return maxOf(
+            DOCK_CLEARANCE_ABOVE_BOTTOM_BAR_DP,
+            bubbleTopFromWindowBottom - bottomBarInsetDp
+        )
+    }
 }
 
 /**

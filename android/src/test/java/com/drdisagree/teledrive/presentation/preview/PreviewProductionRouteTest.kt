@@ -26,6 +26,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
@@ -379,5 +381,75 @@ class PreviewProductionRouteTest {
         const val EPUB_MIME = "application/epub+zip"
         const val DOCX_MIME =
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    }
+
+    /** Emits [progressEvents] progress ticks, then completes. */
+    private class ProgressFloodTelegramClient(
+        private val downloadedFile: File,
+        private val progressEvents: Int
+    ) : TelegramClient by unused() {
+        override fun downloadDocument(
+            remoteFileId: String,
+            chatId: Long?,
+            messageId: Long?,
+            queuePriority: Int
+        ): Flow<TelegramDownloadEvent> = flow {
+            val total = downloadedFile.length()
+            for (i in 1..progressEvents) {
+                emit(
+                    TelegramDownloadEvent.Progress(
+                        transferredBytes = total * i / progressEvents,
+                        totalBytes = total
+                    )
+                )
+            }
+            emit(
+                TelegramDownloadEvent.Completed(
+                    downloadedFile.absolutePath, total
+                )
+            )
+        }
+    }
+
+    /**
+     * Checker planted case: >64 forwarded progress events fill the
+     * channelFlow buffer while the collector is slow; the terminal
+     * content emission must still arrive, last. With trySend it was
+     * dropped and the viewer stuck on DownloadProgress with no Retry.
+     */
+    @Test
+    fun terminalContentArrivesAfterProgressFloodWithSlowCollector() {
+        val root = freshRoot()
+        val text = "terminal content after the flood"
+        val downloaded = writeCopy(root, "downloaded.txt", text.toByteArray())
+        val file = driveFile(
+            name = "notes.txt",
+            mimeType = "text/plain",
+            category = FileCategory.DOCUMENT,
+            sizeBytes = downloaded.length(),
+            remote = true
+        )
+        val emissions = runBlocking {
+            val collected = mutableListOf<PreviewContent>()
+            resolver(root, ProgressFloodTelegramClient(downloaded, 200))
+                .resolve(file)
+                .collect { content ->
+                    collected += content
+                    // Slow collector: the 64-slot channel buffer fills
+                    // with forwarded progress long before we drain it.
+                    delay(10)
+                }
+            collected
+        }
+        assertTrue(
+            "progress flooded: ${emissions.size} emissions",
+            emissions.count { it is PreviewContent.DownloadProgress } > 10
+        )
+        val last = emissions.last()
+        assertTrue(
+            "terminal content must arrive last, was $last " +
+                "(${emissions.size} emissions)",
+            last is PreviewContent.PlainText && last.text.contains(text)
+        )
     }
 }

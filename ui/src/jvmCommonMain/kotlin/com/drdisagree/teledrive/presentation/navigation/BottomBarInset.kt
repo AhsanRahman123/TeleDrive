@@ -1,8 +1,16 @@
 package com.drdisagree.teledrive.presentation.navigation
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.drdisagree.teledrive.presentation.transfers.MiniPlayerPresence
+import com.drdisagree.teledrive.presentation.transfers.SelectionBarPresence
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Added to scroll padding instead of resizing the screen, so showing the bar never moves the
@@ -57,21 +65,91 @@ fun miniPlayerBottomPadding(navVisible: Boolean): Dp =
     if (navVisible) 12.dp + 64.dp + MiniPlayerGap else 12.dp
 
 /**
- * vc238 slice E: bottom content clearance a list reserves ABOVE its
- * bottom-bar inset so its last row can scroll fully clear of the transfer
- * bubble at its default dock (bottom-right, above the FAB zone) — the
- * bubble must never rest over row controls or text (Pranto's 2026-12-16
- * Transfers screenshot: the bubble over the rows, its own text clipped).
- * Stack above the inset: shell lift margin (100 - 88) + FAB zone (88) +
- * bubble (64) = 164 dp, rounded up with air. Mirrors
- * TransferBubbleFit.DOCK_CLEARANCE_ABOVE_BOTTOM_BAR_DP on Android, which
- * the geometry tests pin; when the mini-player grows the inset and the
- * bubble lift together, this clearance above the inset is unchanged.
- * Consumed by the Transfers, Files, Gallery and Home lists — every
- * surface the bubble floats over.
+ * vc238 slice E + checker fix: bottom content clearance a list reserves
+ * ABOVE its bottom-bar inset so its last row can scroll fully clear of
+ * the transfer bubble at its default dock (bottom-right, above the FAB
+ * zone) — the bubble must never rest over row controls or text
+ * (Pranto's 2026-12-16 Transfers screenshot).
+ *
+ * The clearance follows the BUBBLE's presence and lift, never the nav
+ * inset: Transfers/Search/Collection/Trash/Recent are nav-hidden, so
+ * their inset is 0 while the bubble dock top still sits 252dp above
+ * the window bottom (100 shell lift + 88 FAB zone + 64 bubble) — gating
+ * on inset>0 reserved nothing exactly where the screenshot was taken.
+ * The bubble also lifts by the mini-player (72dp) and the Files
+ * selection bar, and those lifts do NOT grow the inset by the same
+ * amount on nav-hidden screens (mini alone insets 88, not 160), so the
+ * reserved total is computed from the actual lift stack:
+ * total = 100 lift + mini/selection lifts + 88 FAB zone + 64 bubble
+ * + 4 air; clearance above the inset = max(168 floor, total - inset).
+ * Nav+no-mini: 256-88=168. Nav+mini: 328-160=168. Hidden+no-mini:
+ * 256-0=256. Hidden+mini: 328-88=240. Selection adds its lift.
+ * Mirrors TransferBubbleFit.dockClearanceDp on Android, which the
+ * geometry tests pin at inset=0 as well as inset=88/160.
  */
 val TransferBubbleDockClearance: Dp = 168.dp
 
-/** [TransferBubbleDockClearance] in the bottom-bar form, nothing in the rail form. */
-fun transferBubbleDockClearance(bottomBarInset: Dp): Dp =
-    if (bottomBarInset > 0.dp) TransferBubbleDockClearance else 0.dp
+/** Shell lift the Android overlay always applies (BOTTOM_NAV_LIFT_DP). */
+val TransferBubbleShellLift: Dp = 100.dp
+
+/** FAB zone under the bubble's default dock (16 margin + 56 FAB + 16 air). */
+val TransferBubbleFabZone: Dp = 88.dp
+
+/** The bubble itself. */
+val TransferBubbleSize: Dp = 64.dp
+
+fun transferBubbleDockClearance(
+    bottomBarInset: Dp,
+    bubblePresent: Boolean,
+    miniVisible: Boolean = false,
+    selectionLift: Dp = 0.dp
+): Dp {
+    if (!bubblePresent) return 0.dp
+    val bubbleTopFromWindowBottom = TransferBubbleShellLift +
+        (if (miniVisible) MiniPlayerStackHeight else 0.dp) +
+        selectionLift + TransferBubbleFabZone + TransferBubbleSize + 4.dp
+    return maxOf(
+        TransferBubbleDockClearance,
+        bubbleTopFromWindowBottom - bottomBarInset
+    )
+}
+
+/**
+ * "The transfer bubble/strip overlay is enabled and floating over the
+ * lists" as a presence signal, same discipline as MiniPlayerPresence.
+ * The Android overlay publishes it; desktop never does (its rail-form
+ * lists keep their old clearance), and a disabled widget reserves
+ * nothing. Media-viewer hiding does not clear it: the lists behind the
+ * viewer keep a stable inset instead of jumping on return.
+ */
+object TransferBubblePresence {
+
+    private val _present = MutableStateFlow(false)
+
+    val present: StateFlow<Boolean> get() = _present.asStateFlow()
+
+    fun setPresent(present: Boolean) {
+        _present.value = present
+    }
+}
+
+/**
+ * The dock clearance for the list being composed, from the live stack:
+ * bubble presence + mini-player + selection-bar lift against this
+ * screen's bottom-bar inset. Every list the bubble floats over
+ * (Transfers, Files, Gallery, Home, Search, Collection, Trash,
+ * Recent) reserves inset + this, so the last row clears the dock on
+ * nav-visible and nav-hidden screens alike.
+ */
+@Composable
+fun transferBubbleDockClearanceNow(): Dp {
+    val bubblePresent by TransferBubblePresence.present.collectAsState()
+    val miniVisible by MiniPlayerPresence.visible.collectAsState()
+    val selectionLiftDp by SelectionBarPresence.liftDp.collectAsState()
+    return transferBubbleDockClearance(
+        bottomBarInset = LocalBottomBarInset.current,
+        bubblePresent = bubblePresent,
+        miniVisible = miniVisible,
+        selectionLift = selectionLiftDp.dp
+    )
+}

@@ -640,7 +640,7 @@ fun PreviewScreen(
                             playerSession.hasShuffleHistory(page, state.files.size),
                     hasNextFile = page < state.files.lastIndex ||
                             (playerSession.shuffle && state.files.size > 1) ||
-                            playerSession.repeatAll,
+                            (playerSession.repeatAll && state.files.size > 1),
                     queueItems = previewQueue,
                     currentQueueIndex = page,
                     onSelectQueueItem = { index ->
@@ -2180,7 +2180,7 @@ internal fun ArchiveEntryPreviewOverlay(
                             overlaySession.hasShuffleHistory(pagerPosition, pagerCount)
                         val archiveHasNext = pagerPosition < pagerCount - 1 ||
                             (overlaySession.shuffle && pagerCount > 1) ||
-                            overlaySession.repeatAll
+                            (overlaySession.repeatAll && pagerCount > 1)
                         if (archiveEntryUsesAltPlayer(preview, playerStyle)) {
                             AltAudioPlayer(
                                 style = playerStyle,
@@ -2344,7 +2344,7 @@ internal fun ArchiveEntryPreviewOverlay(
                             overlaySession.hasShuffleHistory(pagerPosition, pagerCount),
                         hasNextFile = pagerPosition < pagerCount - 1 ||
                             (overlaySession.shuffle && pagerCount > 1) ||
-                            overlaySession.repeatAll,
+                            (overlaySession.repeatAll && pagerCount > 1),
                         queueItems = queueItems,
                         currentQueueIndex = pagerPosition,
                         onSelectQueueItem = { index ->

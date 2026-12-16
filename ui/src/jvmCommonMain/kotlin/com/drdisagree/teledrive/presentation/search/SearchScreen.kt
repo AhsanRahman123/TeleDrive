@@ -84,6 +84,8 @@ import com.drdisagree.teledrive.presentation.components.liftedTopAppBarColors
 import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollection
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
+import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
+import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
 import com.drdisagree.teledrive.presentation.platform.LocalFileSharer
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
 import com.drdisagree.teledrive.resources.Res
@@ -423,11 +425,15 @@ fun SearchScreen(
                             shortcuts
                         )
                         .then(dragSelect),
+                    // Checker fix: nav-hidden list the bubble floats
+                    // over — reserve inset + dock clearance so the
+                    // last result scrolls clear of the bubble.
                     contentPadding = PaddingValues(
                         start = 12.dp,
                         end = 12.dp,
                         top = 12.dp,
-                        bottom = 12.dp
+                        bottom = 12.dp + LocalBottomBarInset.current +
+                            transferBubbleDockClearanceNow()
                     )
                 ) {
                     if (state.folders.isNotEmpty()) {

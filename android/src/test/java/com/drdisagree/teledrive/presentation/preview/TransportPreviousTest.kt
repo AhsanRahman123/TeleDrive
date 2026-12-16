@@ -193,7 +193,11 @@ class TransportPreviousTest {
         assertEquals(0, nextQueueTarget(4, 5, shuffle = false, repeatAll = true, candidate = 0))
         // Shuffle with one file has nowhere to go; repeat-all restarts it.
         assertNull(nextQueueTarget(0, 1, shuffle = true, repeatAll = false, candidate = 0))
-        assertEquals(0, nextQueueTarget(0, 1, shuffle = true, repeatAll = true, candidate = 0))
+        // Checker mirror of Previous: single-file repeat-all is not a
+        // wrap (target 0 = current file, pager animate restarts
+        // nothing) — null, so Next disables glyph-only, main+archive.
+        assertNull(nextQueueTarget(0, 1, shuffle = true, repeatAll = true, candidate = 0))
+        assertNull(nextQueueTarget(0, 1, shuffle = false, repeatAll = true, candidate = 0))
         assertNull(nextQueueTarget(0, 0, shuffle = false, repeatAll = true, candidate = 0))
     }
 

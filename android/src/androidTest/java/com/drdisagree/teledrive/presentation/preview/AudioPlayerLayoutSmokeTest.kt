@@ -34,9 +34,12 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
+import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -551,6 +554,90 @@ class AudioPlayerLayoutSmokeTest {
             "$chip=${boundsOf(audioChipTag(chip))}"
         }
         return "regions[$regions] chips[$chips]"
+    }
+
+
+    /**
+     * Checker fix: stock seek tap stale closure. A tap fires
+     * change+finish in one frame; exactly one seek must commit to
+     * near the tapped position (PendingScrub, like Arc), and a
+     * second tap near the start seeks back.
+     */
+    @Test
+    fun stockSeekTapCommitsSeek() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val wav = File(context.cacheDir, "stock-seek-fixture.wav")
+        writeSilentWav(wav, seconds = 60)
+        val player = ExoPlayer.Builder(context).build()
+        try {
+            player.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(wav)))
+            player.prepare()
+            val deadline = System.currentTimeMillis() + 10_000
+            while (player.duration <= 0 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(50)
+            }
+            assertTrue("fixture duration ${player.duration}", player.duration > 50_000)
+            composeRule.setContent {
+                MaterialTheme {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        PlayerControls(
+                            player = player,
+                            session = remember { PlayerSession() },
+                            visible = true,
+                            audioOnly = true,
+                            resizeMode = PlayerResizeMode.FIT,
+                            onCycleResizeMode = {},
+                            onInteraction = {},
+                            playerTheme = PlayerTheme.DARK,
+                            queueItems = listOf("Fixture Song"),
+                            currentQueueIndex = 0
+                        )
+                    }
+                }
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("stock-seek").performTouchInput {
+                click(Offset(width * 0.75f, height / 2f))
+            }
+            composeRule.waitForIdle()
+            assertTrue(
+                "tap seek position ${player.currentPosition} near 45s",
+                player.currentPosition in 35_000L..55_000L
+            )
+            composeRule.onNodeWithTag("stock-seek").performTouchInput {
+                click(Offset(width * 0.20f, height / 2f))
+            }
+            composeRule.waitForIdle()
+            assertTrue(
+                "tap seek back position ${player.currentPosition} near 12s",
+                player.currentPosition in 2_000L..22_000L
+            )
+        } finally {
+            player.release()
+        }
+    }
+
+    /** Minimal 8kHz mono 16-bit silent WAV ExoPlayer can prepare. */
+    private fun writeSilentWav(file: File, seconds: Int) {
+        val sampleRate = 8_000
+        val dataSize = sampleRate * seconds * 2
+        val out = java.io.BufferedOutputStream(FileOutputStream(file))
+        fun writeIntLE(v: Int) {
+            out.write(v and 0xff); out.write((v shr 8) and 0xff)
+            out.write((v shr 16) and 0xff); out.write((v shr 24) and 0xff)
+        }
+        fun writeShortLE(v: Int) {
+            out.write(v and 0xff); out.write((v shr 8) and 0xff)
+        }
+        out.write("RIFF".toByteArray()); writeIntLE(36 + dataSize)
+        out.write("WAVE".toByteArray())
+        out.write("fmt ".toByteArray()); writeIntLE(16)
+        writeShortLE(1); writeShortLE(1)
+        writeIntLE(sampleRate); writeIntLE(sampleRate * 2)
+        writeShortLE(2); writeShortLE(16)
+        out.write("data".toByteArray()); writeIntLE(dataSize)
+        out.write(ByteArray(dataSize))
+        out.close()
     }
 
     private fun boundsOf(tag: String): Bounds {

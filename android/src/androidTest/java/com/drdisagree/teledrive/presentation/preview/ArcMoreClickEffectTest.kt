@@ -2,11 +2,17 @@ package com.drdisagree.teledrive.presentation.preview
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -15,8 +21,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.media3.exoplayer.ExoPlayer
+import com.drdisagree.teledrive.core.media.LyricsContent
 import com.drdisagree.teledrive.domain.model.PlayerTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -40,9 +49,17 @@ class ArcMoreClickEffectTest {
         var info = 0
         var background = 0
         var favourite = 0
+        val lyricsVisible = mutableListOf<Boolean>()
+        val lyricsOffsets = mutableListOf<Long>()
+        val backgroundChanges = mutableListOf<Boolean>()
+        val floatingChanges = mutableListOf<Boolean>()
     }
 
-    private fun compose(counter: Counter) {
+    private fun compose(
+        counter: Counter,
+        withLyrics: Boolean = false,
+        lyricsSyncOffsetMs: Long = 0L
+    ) {
         composeRule.setContent {
             MaterialTheme {
                 val tokens = playerTokens(PlayerTheme.DARK, true)
@@ -72,9 +89,18 @@ class ArcMoreClickEffectTest {
                             currentQueueIndex = 0,
                             hasPrevious = true,
                             hasNext = true,
-                            lyricsState = null,
+                            lyricsState = if (withLyrics) {
+                                LyricsState.Found(
+                                    LyricsContent.fromText(
+                                        "[00:01.00]First fixture line\n" +
+                                            "[00:05.50]Second fixture line"
+                                    )!!
+                                )
+                            } else {
+                                null
+                            },
                             lyricsPositionMs = 30_000L,
-                            lyricsSyncOffsetMs = 0L,
+                            lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                             lyricsVisibleEnabled = true,
                             isFavourite = false
                         ),
@@ -99,6 +125,12 @@ class ArcMoreClickEffectTest {
                             lyricsRomanizationLanguages = emptySet(),
                             playerTheme = PlayerTheme.DARK,
                             tokens = tokens,
+                            onSetLyricsVisible = {
+                                counter.lyricsVisible += it
+                            },
+                            onSetLyricsSyncOffsetMs = {
+                                counter.lyricsOffsets += it
+                            },
                             onToggleFavourite = { counter.favourite++ },
                             onShare = { counter.share++ },
                             onShowInfo = { counter.info++ },
@@ -161,5 +193,244 @@ class ArcMoreClickEffectTest {
         composeRule.waitForIdle()
         assertEquals(2, counter.background)
         composeRule.onNodeWithTag("arc-overflow-volume").assertExists()
+    }
+
+    /**
+     * Checker planted-defect gap: audio Favorites row, header Info,
+     * lyrics toggle + offset steps/reset were never click-proved.
+     * Every row tapped once, effect asserted; a dead row goes red.
+     */
+    @Test
+    fun moreFavoritesInfoAndLyricsRowsFire() {
+        val counter = Counter()
+        compose(counter, withLyrics = true, lyricsSyncOffsetMs = 300L)
+
+        // Favorites row opens the Favorites sheet; its row toggles.
+        openMore()
+        composeRule.onAllNodesWithText("Favorites")[0]
+            .performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Tap to add to Favorites")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("Tap to add to Favorites")
+            .performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, counter.favourite)
+
+        // Header Info icon fires and closes the sheet.
+        openMore()
+        composeRule.onNodeWithContentDescription("Properties")
+            .performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, counter.info)
+        composeRule.onNodeWithTag("arc-overflow-title")
+            .assertDoesNotExist()
+
+        // Show-lyrics toggle fires once per tap, sheet stays open.
+        openMore()
+        composeRule.onNodeWithText("Show lyrics")
+            .performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(false), counter.lyricsVisible)
+
+        // Offset row expands; steps and reset fire exact values
+        // from the 300ms starting offset.
+        composeRule.onNodeWithText("Lyrics sync offset")
+            .performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("+0.5s").performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("-0.1s").performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Reset offset").performScrollTo()
+            .performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(800L, 200L, 0L), counter.lyricsOffsets)
+
+        // Lyrics row opens the lyrics sheet with the fixture line.
+        composeRule.onNodeWithTag("arc-overflow-lyrics")
+            .performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("First fixture line")
+            .assertIsDisplayed()
+    }
+
+    private fun composeVideo(counter: Counter) {
+        composeRule.setContent {
+            MaterialTheme {
+                val context = LocalContext.current
+                val player = remember { ExoPlayer.Builder(context).build() }
+                DisposableEffect(player) {
+                    onDispose { player.release() }
+                }
+                val session = remember { PlayerSession() }
+                Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
+                    ArcVideoControls(
+                        player = player,
+                        session = session,
+                        hasNextFile = true,
+                        queueItems = listOf("movie.mp4", "second.mp4"),
+                        currentQueueIndex = 0,
+                        visible = true,
+                        resizeMode = PlayerResizeMode.FIT,
+                        onCycleResizeMode = { },
+                        onInteraction = { },
+                        playerTheme = PlayerTheme.DARK,
+                        title = "movie.mp4",
+                        isFavourite = false,
+                        onToggleFavourite = { counter.favourite++ },
+                        onShare = { counter.share++ },
+                        onShowInfo = { counter.info++ },
+                        onRename = { counter.rename++ },
+                        onDelete = { counter.delete++ },
+                        backgroundPlayback = false,
+                        onBackgroundPlaybackChange = {
+                            counter.backgroundChanges += it
+                        },
+                        floatingWindow = true,
+                        onFloatingWindowChange = {
+                            counter.floatingChanges += it
+                        }
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+    }
+
+    private fun openVideoMore() {
+        composeRule.onNodeWithTag("arc-video-more").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("arc-video-more-panel")
+            .assertIsDisplayed()
+    }
+
+    private fun cell(label: String) =
+        composeRule.onNodeWithTag("arc-video-more-cell-$label")
+
+    private fun cellActive(label: String): Boolean =
+        cell(label).fetchSemanticsNode().config[
+            androidx.compose.ui.semantics.SemanticsProperties
+                .StateDescription
+        ] == "active"
+
+    /**
+     * Checker planted-defect gap: every Arc video More cell tapped
+     * once with its effect asserted (counter, sheet, label or active
+     * state) — a planted dead Mirror/Share/Properties cell goes red.
+     * Also pins the design fix: panel wraps its grid (not 92% of the
+     * window) and last-row cells keep the fixed 4-column width.
+     */
+    @Test
+    fun videoMoreEveryCellFiresAndGridAligns() {
+        val counter = Counter()
+        composeVideo(counter)
+        openVideoMore()
+
+        // Design alignment: 14 cells, panel height wraps the grid
+        // well under 92% of 800dp; last-row cell width == first-row.
+        val density = composeRule.density.density
+        val panel = composeRule.onNodeWithTag("arc-video-more-panel")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "panel height ${panel.height / density}dp wraps grid",
+            panel.height / density < 0.92f * 800f - 40f
+        )
+        val firstCell = cell("Background Play")
+            .fetchSemanticsNode().boundsInRoot
+        val lastCell = cell("Favorites")
+            .fetchSemanticsNode().boundsInRoot
+        assertEquals(firstCell.width, lastCell.width, 2f)
+        // Dedupe: no duplicate Favorite cell beside Favorites.
+        composeRule.onAllNodesWithTag("arc-video-more-cell-Favorite")
+            .assertCountEquals(0)
+
+        // Toggle cells that keep the panel open: active state flips.
+        cell("Background Play").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(true), counter.backgroundChanges)
+        cell("Floating window").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(false), counter.floatingChanges)
+        assertTrue("night inactive first", !cellActive("Night Mode"))
+        cell("Night Mode").performClick()
+        composeRule.waitForIdle()
+        assertTrue("night active after tap", cellActive("Night Mode"))
+        cell("Night Mode").performClick()
+        composeRule.waitForIdle()
+        assertTrue("night reverses", !cellActive("Night Mode"))
+        cell("Loop").performClick()
+        composeRule.waitForIdle()
+        cell("Loop all").assertIsDisplayed()
+        assertTrue("shuffle inactive first", !cellActive("Shuffle"))
+        cell("Shuffle").performClick()
+        composeRule.waitForIdle()
+        assertTrue("shuffle active after tap", cellActive("Shuffle"))
+
+        // Mirror flips and closes the panel so the flip is visible;
+        // reopening shows it active, second tap reverses.
+        assertTrue("mirror inactive first", !cellActive("Mirror"))
+        cell("Mirror").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("arc-video-more-panel")
+            .assertDoesNotExist()
+        openVideoMore()
+        assertTrue("mirror active after tap", cellActive("Mirror"))
+        cell("Mirror").performClick()
+        composeRule.waitForIdle()
+        openVideoMore()
+        assertTrue("mirror reverses", !cellActive("Mirror"))
+
+        // Sheet cells: Equalizer, Timer, AB Repeat open their
+        // surfaces; Back returns to the player.
+        cell("Equalizer").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(ARC_EQ_SHEET_TAG).assertIsDisplayed()
+        composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        composeRule.waitForIdle()
+        openVideoMore()
+        cell("Timer").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(ARC_TIMER_SHEET_TAG)
+            .assertIsDisplayed()
+        composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        composeRule.waitForIdle()
+        openVideoMore()
+        cell("AB Repeat").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Set A").assertIsDisplayed()
+        composeRule.activity.onBackPressedDispatcher.onBackPressed()
+        composeRule.waitForIdle()
+
+        // Host-action cells: counter fires, panel closes, reopen.
+        openVideoMore()
+        cell("Properties").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, counter.info)
+        openVideoMore()
+        cell("Share").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, counter.share)
+        openVideoMore()
+        cell("Delete").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, counter.delete)
+        openVideoMore()
+        cell("Rename").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, counter.rename)
+
+        // Favorites opens its sheet; the sheet row toggles.
+        openVideoMore()
+        cell("Favorites").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Tap to add to Favorites")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("Tap to add to Favorites")
+            .performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, counter.favourite)
     }
 }

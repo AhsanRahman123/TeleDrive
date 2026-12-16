@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -96,6 +97,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -921,7 +924,7 @@ fun ArcVideoControls(
 
             // More-controls floating panel (not a sheet): 4-column grid.
             if (showMore) {
-                Box(
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
                         // Dim layer: the panel sits cleanly above the
@@ -1078,19 +1081,9 @@ fun ArcVideoControls(
                             )
                         }
                         if (onToggleFavourite != null) {
-                            add(
-                                ArcMoreCell(
-                                    icon = if (isFavourite == true) {
-                                        Icons.Filled.Favorite
-                                    } else {
-                                        Icons.Filled.FavoriteBorder
-                                    },
-                                    label = "Favorite",
-                                    active = isFavourite == true
-                                ) {
-                                    onInteraction(); onToggleFavourite()
-                                }
-                            )
+                            // Checker LOW dedupe: one Favorites cell
+                            // (the sheet toggles), not Favorite +
+                            // Favorites duplicates side by side.
                             add(
                                 ArcMoreCell(
                                     Icons.Filled.PlaylistAdd,
@@ -1109,7 +1102,12 @@ fun ArcVideoControls(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth(if (isLandscape) 0.5f else 0.92f)
-                            .fillMaxHeight(0.92f)
+                            // Checker design fix: wrap the grid height,
+                            // capped at 92% (scrolls past that) —
+                            // fillMaxHeight(0.92f) left a mostly-empty
+                            // panel in portrait.
+                            .heightIn(max = maxHeight * 0.92f)
+                            .testTag("arc-video-more-panel")
                             .shadow(16.dp, RoundedCornerShape(16.dp))
                             .clip(RoundedCornerShape(16.dp))
                             .background(chrome.panel)
@@ -1126,6 +1124,17 @@ fun ArcVideoControls(
                                         modifier = Modifier
                                             .weight(1f)
                                             .clip(RoundedCornerShape(12.dp))
+                                            .testTag(
+                                                "arc-video-more-cell-" + cell.label
+                                            )
+                                            .semantics {
+                                                stateDescription =
+                                                    if (cell.active) {
+                                                        "active"
+                                                    } else {
+                                                        "inactive"
+                                                    }
+                                            }
                                             .clickable { cell.onClick() }
                                             .padding(vertical = 12.dp, horizontal = 4.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally
@@ -1156,6 +1165,9 @@ fun ArcVideoControls(
                                         )
                                     }
                                 }
+                                // Fixed 4-column grid: spacer-fill the
+                                // last row so its cells keep the grid
+                                // width instead of stretching.
                                 repeat(4 - rowCells.size) {
                                     Spacer(Modifier.weight(1f))
                                 }

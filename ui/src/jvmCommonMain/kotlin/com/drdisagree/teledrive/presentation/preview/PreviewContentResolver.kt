@@ -89,9 +89,15 @@ class PreviewContentResolver(
 
     fun resolve(file: DriveFile): Flow<PreviewContent> = channelFlow {
         // channelFlow: fetch progress arrives from the gate's
-        // forwarding coroutine, so emissions must be trySend-safe
-        // across coroutines (plain flow{} emit invariant).
-        trySend(PreviewContent.Loading)
+        // forwarding coroutine, so emissions must be channel-safe
+        // across coroutines (plain flow{} emit invariant). Checker
+        // fix: every terminal emission (Loading, content, Failed,
+        // READING, RequiresDownload, StreamedMedia) uses suspending
+        // send() — trySend ignored failure, and with the default
+        // 64-slot buffer filled by forwarded progress the terminal
+        // emission was dropped, sticking the viewer on progress with
+        // no Retry. Progress alone may trySend/drop.
+        send(PreviewContent.Loading)
         val localPath = file.localPath?.takeIf { File(it).exists() }
         if (localPath != null) {
             val content = fromLocal(file, localPath)
@@ -99,7 +105,7 @@ class PreviewContentResolver(
             // remote: entry extraction re-lists the online copy and picks by name +
             // occurrence in the same central-directory order, so its rows are tappable.
             // A local-ONLY zip stays remote = false with the existing local-only message.
-            trySend(
+            send(
                 if (content is PreviewContent.Archive &&
                     (content.format == "ZIP" || content.format == "CBZ" ||
                         content.format == "7Z") &&
@@ -115,21 +121,21 @@ class PreviewContentResolver(
 
         val remoteFileId = file.remoteFileId
         if (!file.hasRemoteCopy || remoteFileId == null) {
-            trySend(PreviewContent.Failed(Res.string.preview_no_copy_available))
+            send(PreviewContent.Failed(Res.string.preview_no_copy_available))
             return@channelFlow
         }
 
         // A ZIP with no local copy is browsed straight from its online copy with ranged reads;
         // the whole archive is never downloaded just to list it.
         if (isZipFile(file)) {
-            trySend(remoteArchive(file))
+            send(remoteArchive(file))
             return@channelFlow
         }
 
         // vc189 (Note 2): a remote-only 7z browses the same way — the service
         // reads its header through ranged reads and lists it from there.
         if (isSevenZFile(file)) {
-            trySend(remoteArchive(file, formatLabel = "7Z"))
+            send(remoteArchive(file, formatLabel = "7Z"))
             return@channelFlow
         }
 
@@ -146,7 +152,7 @@ class PreviewContentResolver(
             if (mediaParts.size == parts.size &&
                 (!file.isEncrypted || wrappedKeyRepository.exists(CryptoKeys.CONTENT))
             ) {
-                trySend(
+                send(
                     PreviewContent.StreamedMedia(
                         remoteFileId = remoteFileId,
                         isAudio = file.category == FileCategory.AUDIO,
@@ -162,7 +168,7 @@ class PreviewContentResolver(
 
         if (prefs.streamBeforeDownload && isMedia && parts.isEmpty()) {
             if (!file.isEncrypted) {
-                trySend(
+                send(
                     PreviewContent.StreamedMedia(
                         remoteFileId = remoteFileId,
                         isAudio = file.category == FileCategory.AUDIO,
@@ -174,7 +180,7 @@ class PreviewContentResolver(
             }
 
             if (wrappedKeyRepository.exists(CryptoKeys.CONTENT)) {
-                trySend(
+                send(
                     PreviewContent.StreamedMedia(
                         remoteFileId = remoteFileId,
                         isAudio = file.category == FileCategory.AUDIO,
@@ -212,7 +218,7 @@ class PreviewContentResolver(
             sizeBytes = file.sizeBytes
         )
         if (!autoFetchable) {
-            trySend(PreviewContent.RequiresDownload(file.sizeBytes))
+            send(PreviewContent.RequiresDownload(file.sizeBytes))
             return@channelFlow
         }
 
@@ -225,6 +231,8 @@ class PreviewContentResolver(
         var fetched = false
         val cached = fetchToCache(file) { progress ->
             fetched = true
+            // Progress may drop (the next tick supersedes it); only
+            // terminal emissions below use suspending send().
             trySend(
                 PreviewContent.DownloadProgress(
                     transferred = progress.transferred,
@@ -236,7 +244,7 @@ class PreviewContentResolver(
             )
         }
         if (cached == null) {
-            trySend(
+            send(
                 PreviewContent.Failed(
                     Res.string.preview_fetch_failed,
                     retryable = true
@@ -247,7 +255,7 @@ class PreviewContentResolver(
             // straight to content, so the cached HTML success path
             // emits exactly what it emitted before item 13.
             if (fetched) {
-                trySend(
+                send(
                     PreviewContent.DownloadProgress(
                         transferred = file.sizeBytes,
                         total = file.sizeBytes,
@@ -255,7 +263,7 @@ class PreviewContentResolver(
                     )
                 )
             }
-            trySend(fromLocal(file, cached.absolutePath))
+            send(fromLocal(file, cached.absolutePath))
         }
     }
         .catch { failure ->

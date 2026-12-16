@@ -69,6 +69,7 @@ import com.drdisagree.teledrive.presentation.components.liftedTopAppBarColors
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
+import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_back
@@ -483,7 +484,8 @@ fun RecentScreen(
                                 end = 8.dp,
                                 top = 4.dp,
                                 bottom = 8.dp + padding.calculateBottomPadding() +
-                                    LocalBottomBarInset.current
+                                    LocalBottomBarInset.current +
+                                    transferBubbleDockClearanceNow()
                             )
                         ) {
                             itemsIndexed(
