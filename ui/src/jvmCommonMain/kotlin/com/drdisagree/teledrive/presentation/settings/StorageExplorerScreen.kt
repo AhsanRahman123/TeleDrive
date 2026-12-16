@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
@@ -500,8 +501,8 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(snapshot.roots, key = { it.id }) { root ->
-                        StorageRootRow(root = root, onClick = {
+                    itemsIndexed(snapshot.roots, key = { _, it -> it.id }) { index, root ->
+                        StorageRootRow(root = root, number = index + 1, onClick = {
                             if (root.isDirectory) {
                                 currentRootId = root.id
                                 currentPath = root.path
@@ -530,9 +531,10 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                 modifier = Modifier.weight(1f).fillMaxWidth().then(entryDragSelect),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(filteredEntries, key = { it.path }) { entry ->
+                itemsIndexed(filteredEntries, key = { _, it -> it.path }) { index, entry ->
                     StorageEntryRow(
                         entry = entry,
+                        number = index + 1,
                         selected = entry.path in selectedPaths,
                         onSelect = { checked ->
                             selectedPaths = if (checked) selectedPaths + entry.path
@@ -702,6 +704,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
 @Composable
 private fun StorageRootRow(
     root: StorageExplorerRoot,
+    number: Int,
     onClick: () -> Unit
 ) {
     Card(
@@ -711,12 +714,21 @@ private fun StorageRootRow(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                if (root.isDirectory) Icons.Filled.Folder else Icons.Filled.InsertDriveFile,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(26.dp)
-            )
+            Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                Icon(
+                    if (root.isDirectory) Icons.Filled.Folder else Icons.Filled.InsertDriveFile,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(26.dp)
+                )
+                com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                    number = number,
+                    kindLabel = if (root.isDirectory) "Folder" else "File",
+                    tileDp = 44f,
+                    realThumbnail = true,
+                    placeholderNumberOnly = false
+                )
+            }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(root.name, style = MaterialTheme.typography.bodyLarge)
@@ -750,6 +762,7 @@ private fun StorageRootRow(
 @Composable
 private fun StorageEntryRow(
     entry: StorageExplorerEntry,
+    number: Int,
     selected: Boolean,
     onSelect: (Boolean) -> Unit,
     onTap: () -> Unit,
@@ -764,12 +777,21 @@ private fun StorageEntryRow(
                 checked = selected,
                 onCheckedChange = onSelect
             )
-            Icon(
-                if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.InsertDriveFile,
-                contentDescription = null,
-                tint = if (entry.canDelete) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                Icon(
+                    if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.InsertDriveFile,
+                    contentDescription = null,
+                    tint = if (entry.canDelete) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                    number = number,
+                    kindLabel = if (entry.isDirectory) "Folder" else "File",
+                    tileDp = 44f,
+                    realThumbnail = true,
+                    placeholderNumberOnly = false
+                )
+            }
             Spacer(Modifier.width(9.dp))
             Column(
                 // combinedClickable with a no-op long-click: the list's drag-select

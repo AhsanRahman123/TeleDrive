@@ -588,9 +588,10 @@ fun ThumbnailQueueScreen(
                                 .then(queueDragSelect),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            itemsIndexed(items, key = { _, item -> item.fileId }) { _, item ->
+                            itemsIndexed(items, key = { _, item -> item.fileId }) { index, item ->
                                 ThumbnailQueueRow(
                                     item = item,
+                                    number = offset + index + 1,
                                     selected = item.fileId in selectedIds,
                                     active = item.fileId in activeQueueIds,
                                     globallyPaused = queuePaused,
@@ -709,6 +710,7 @@ private fun ThumbnailQueueSortDropdown(
 @Composable
 private fun ThumbnailQueueRow(
     item: ThumbnailQueueItem,
+    number: Int,
     selected: Boolean,
     active: Boolean,
     globallyPaused: Boolean,
@@ -729,6 +731,7 @@ private fun ThumbnailQueueRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Checkbox(checked = selected, onCheckedChange = onSelect)
+            com.drdisagree.teledrive.presentation.components.NumberPill(number = number, kindLabel = "File")
             Column(modifier = Modifier.weight(1f)) {
                 Text(item.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
                 Text(

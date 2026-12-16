@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -315,7 +316,7 @@ fun EmptyItemsScreen(
                     }
                 }
                 else -> {
-                    items(matchingResults, key = { it.key }) { item ->
+                    itemsIndexed(matchingResults, key = { _, it -> it.key }) { index, item ->
                         val selected = item.key in selectedKeys
                         Row(
                             modifier = Modifier
@@ -344,6 +345,10 @@ fun EmptyItemsScreen(
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(horizontal = 8.dp).size(22.dp)
+                            )
+                            com.drdisagree.teledrive.presentation.components.NumberPill(
+                                number = index + 1,
+                                kindLabel = if (item.isFolder) "Folder" else "File"
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(

@@ -1204,12 +1204,8 @@ internal fun AltQueueBody(
         ) {
             itemsIndexed(state.queueItems) { index, name ->
                 val current = index == state.currentQueueIndex
-                Text(
-                    text = if (current) "▶  $name" else name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (current) guardedGlyphColor(MaterialTheme.colorScheme.primary, actions.tokens.discSurface, contentColor) else contentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
@@ -1217,7 +1213,21 @@ internal fun AltQueueBody(
                             onPicked()
                         }
                         .padding(horizontal = 24.dp, vertical = 12.dp)
-                )
+                ) {
+                    // vc241: number pill + ▶ current marker kept.
+                    com.drdisagree.teledrive.presentation.components.NumberPill(
+                        number = index + 1
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (current) "▶  $name" else name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = if (current) guardedGlyphColor(MaterialTheme.colorScheme.primary, actions.tokens.discSurface, contentColor) else contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
             if (state.queueItems.isEmpty()) {
                 item {

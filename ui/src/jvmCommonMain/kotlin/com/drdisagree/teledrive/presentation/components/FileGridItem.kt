@@ -51,7 +51,7 @@ fun FileGridItem(
     onToggleSelection: (() -> Unit)? = null,
     prominentSelectionCheckbox: Boolean = false,
     selectionMode: Boolean = false,
-    number: Int? = null
+    number: Int
 ) {
     Column(
         modifier = modifier

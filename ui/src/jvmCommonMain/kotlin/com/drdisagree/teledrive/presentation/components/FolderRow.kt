@@ -46,9 +46,12 @@ fun FolderRow(
     showSelectionCheckbox: Boolean = true,
     onToggleSelection: (() -> Unit)? = null,
     prominentSelectionCheckbox: Boolean = false,
-    selectionMode: Boolean = false
+    selectionMode: Boolean = false,
+    /** vc241: 1-based position in the visible mixed folder+file listing. */
+    number: Int
 ) {
     val compact = LocalCompactLayout.current
+    val showPills = LocalShowThumbnailPills.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -89,11 +92,19 @@ fun FolderRow(
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.primary
             )
-            // vc224: subtree downloaded-presence badge, bottom-left overlay.
+            // vc241 corner map: pill bottom-left, badge bottom-right
+            // when the pill is present.
+            NumberPillOverlay(
+                number = number,
+                kindLabel = "Folder",
+                tileDp = if (compact) 38f else 48f,
+                realThumbnail = true,
+                placeholderNumberOnly = false
+            )
             FolderDownloadBadge(
                 state = folder.downloadState,
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
+                    .align(if (showPills) Alignment.BottomEnd else Alignment.BottomStart)
                     .padding(2.dp),
                 size = if (compact) 14.dp else 16.dp
             )

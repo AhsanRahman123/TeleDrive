@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -48,7 +49,9 @@ fun AlbumCard(
     selectionMode: Boolean = false,
     selected: Boolean = false,
     onSelectionChange: ((Boolean) -> Unit)? = null,
-    onLongClick: () -> Unit = {}
+    onLongClick: () -> Unit = {},
+    /** vc241: 1-based position in the albums listing (own sequence). */
+    number: Int
 ) {
     val albumName = album.name ?: stringResource(Res.string.album_not_in_folder)
     Column(
@@ -66,7 +69,7 @@ fun AlbumCard(
             .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick)
             .padding(6.dp)
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
@@ -75,6 +78,14 @@ fun AlbumCard(
             contentAlignment = Alignment.Center
         ) {
             AlbumCover(album = album, albumName = albumName)
+            com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                number = number,
+                kindLabel = "Album",
+                tileDp = minOf(maxWidth, maxHeight).value,
+                tileWidthDp = maxWidth.value,
+                realThumbnail = true,
+                placeholderNumberOnly = false
+            )
             if (selectionMode && album.folderId != null && onSelectionChange != null) {
                 Checkbox(
                     checked = selected,
@@ -117,7 +128,9 @@ fun AlbumListItem(
     selectionMode: Boolean = false,
     selected: Boolean = false,
     onSelectionChange: ((Boolean) -> Unit)? = null,
-    onLongClick: () -> Unit = {}
+    onLongClick: () -> Unit = {},
+    /** vc241: 1-based position in the albums listing (own sequence). */
+    number: Int
 ) {
     val albumName = album.name ?: stringResource(Res.string.album_not_in_folder)
     Row(
@@ -145,6 +158,13 @@ fun AlbumListItem(
             contentAlignment = Alignment.Center
         ) {
             AlbumCover(album = album, albumName = albumName)
+            com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                number = number,
+                kindLabel = "Album",
+                tileDp = 76f,
+                realThumbnail = true,
+                placeholderNumberOnly = false
+            )
         }
         Column(
             modifier = Modifier
@@ -197,7 +217,10 @@ private fun AlbumCover(album: MediaAlbum, albumName: String) {
             contentDescription = albumName,
             // vc222: an album card is not a file — never badge it with its
             // cover file's downloaded state.
-            showDownloadedBadge = false
+            showDownloadedBadge = false,
+            // The album's own listing pill is drawn by the card; the
+            // cover file itself is not a listing item here.
+            number = null
         )
         coverFileId != null -> AlbumCoverImage(coverFileId = coverFileId, albumName = albumName)
         else -> Icon(

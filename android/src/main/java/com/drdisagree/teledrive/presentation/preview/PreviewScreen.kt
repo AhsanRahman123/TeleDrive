@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
@@ -181,6 +182,8 @@ import com.drdisagree.teledrive.presentation.components.neighbourPageShowsLoadin
 import com.drdisagree.teledrive.presentation.components.rememberLoadingVisible
 import com.drdisagree.teledrive.presentation.components.SelectionBarRow
 import com.drdisagree.teledrive.presentation.components.SelectionCheckbox
+import com.drdisagree.teledrive.presentation.components.NumberPillOverlay
+import com.drdisagree.teledrive.core.files.FileKind
 import com.drdisagree.teledrive.presentation.components.SortMenu
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.components.RenameDialog
@@ -3695,10 +3698,13 @@ private fun ArchiveList(
                     }
                 }
             }
-            items(
+            // vc241: number = position in the currently visible flattened
+            // rows (folders included), recomputed live on expand/collapse,
+            // in-archive search and sort — never entryIndex+1.
+            itemsIndexed(
                 rows,
-                key = { row -> archiveRowKey(row) }
-            ) { row ->
+                key = { _, row -> archiveRowKey(row) }
+            ) { index, row ->
                 val entryIndex = row.node.entryIndex
                 val selected = if (row.node.isDirectory) {
                     row.node.path in selectedFolders
@@ -3707,6 +3713,7 @@ private fun ArchiveList(
                 }
                 ArchiveRow(
                     row = row,
+                    number = index + 1,
                     thumbnailSize = thumbnailSize,
                     thumbnailStore = thumbnailStore,
                     archiveFile = archiveFile,
@@ -3970,6 +3977,7 @@ private val ARCHIVE_SORT_FIELDS = listOf(
 @Composable
 private fun ArchiveRow(
     row: ArchiveRowState,
+    number: Int,
     thumbnailSize: ThumbnailSize = ThumbnailSize.MEDIUM,
     onToggle: () -> Unit,
     thumbnailStore: ArchiveEntryThumbnailStore? = null,
@@ -4105,6 +4113,7 @@ private fun ArchiveRow(
                 )
             }
         }
+        var realThumbnail by remember(thumbnailKey) { mutableStateOf(false) }
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -4135,11 +4144,27 @@ private fun ArchiveRow(
                     sizeBytes = node.sizeBytes,
                     compressedBytes = node.compressedBytes,
                     cacheKey = thumbnailKey,
-                    placeholder = genericIcon
+                    placeholder = genericIcon,
+                    onLoadedChange = { realThumbnail = it }
                 )
             } else {
                 genericIcon()
             }
+            // vc241: same pill/corner map as FileThumbnail. Folder shows
+            // "N Folder" (fit permitting); file placeholder number-only
+            // top-left; real thumb bottom-left "N Kind", duration omitted
+            // (unknown in archive). Slot 40/56/80 rescales via tileDp.
+            NumberPillOverlay(
+                number = number,
+                kindLabel = if (node.isDirectory) "Folder" else FileKind.of(
+                    node.name,
+                    MimeTypes.fromFileName(node.name),
+                    FileCategory.fromMimeType(MimeTypes.fromFileName(node.name))
+                ).label,
+                tileDp = thumbnailSize.slotDp.toFloat(),
+                realThumbnail = node.isDirectory || realThumbnail,
+                placeholderNumberOnly = !node.isDirectory && !realThumbnail
+            )
         }
         Column(
             modifier = Modifier
@@ -4215,7 +4240,8 @@ private fun ArchiveEntryThumbnail(
     sizeBytes: Long,
     compressedBytes: Long,
     cacheKey: String,
-    placeholder: @Composable () -> Unit
+    placeholder: @Composable () -> Unit,
+    onLoadedChange: (Boolean) -> Unit = {}
 ) {
     val state by store.state(cacheKey).collectAsStateWithLifecycle()
     var loadFailed by remember(cacheKey) { mutableStateOf(false) }
@@ -4226,6 +4252,9 @@ private fun ArchiveEntryThumbnail(
         onDispose { store.release(cacheKey) }
     }
     val readyFile = (state as? ArchiveThumbState.Ready)?.file
+    LaunchedEffect(readyFile, loadFailed) {
+        onLoadedChange(readyFile != null && !loadFailed)
+    }
     if (readyFile != null && !loadFailed) {
         val context = LocalContext.current
         AsyncImage(

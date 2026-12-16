@@ -697,6 +697,15 @@ internal fun ArcQueueSheet(
                             tint = if (current) accent else tokens.secondary,
                             modifier = Modifier.size(24.dp)
                         )
+                        // vc241: number pill bottom-left on the icon box;
+                        // current marker (GraphicEq/accent) kept.
+                        com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                            number = index + 1,
+                            kindLabel = null,
+                            tileDp = 56f,
+                            realThumbnail = true,
+                            placeholderNumberOnly = false
+                        )
                     }
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {

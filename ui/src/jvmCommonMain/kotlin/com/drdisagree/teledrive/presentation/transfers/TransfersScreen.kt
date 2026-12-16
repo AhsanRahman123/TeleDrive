@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -768,7 +769,7 @@ fun TransfersScreen(
                     )
                 }
             }
-            section("active", activeTitle, visibleActive, activeTotal) { transfer ->
+            section("active", activeTitle, visibleActive, activeTotal, startNumber = 1) { transfer, number ->
                 // vc189 Note 17 §0/§5.2: the row affordance reflects the row's
                 // REAL state — the old code hard-coded a Pause icon for every
                 // Active row, so QUEUED rows (which cannot be paused; they
@@ -777,6 +778,7 @@ fun TransfersScreen(
                 val isQueued = transfer.state == TransferState.QUEUED
                 TransferRow(
                     transfer = transfer,
+                    number = number,
                     primaryIcon = if (isQueued) Icons.Filled.PlayArrow else Icons.Filled.Pause,
                     primaryLabel = stringResource(
                         if (isQueued) Res.string.common_resume else Res.string.common_pause
@@ -800,9 +802,10 @@ fun TransfersScreen(
                     modifier = itemModifier(transfer).then(dragModifier(transfer))
                 )
             }
-            section("paused", pausedTitle, visiblePaused, pausedTotal) { transfer ->
+            section("paused", pausedTitle, visiblePaused, pausedTotal, startNumber = 1 + visibleActive.size) { transfer, number ->
                 TransferRow(
                     transfer = transfer,
+                    number = number,
                     primaryIcon = Icons.Filled.PlayArrow,
                     primaryLabel = stringResource(Res.string.common_resume),
                     onPrimary = { viewModel.resume(transfer.id) },
@@ -823,6 +826,7 @@ fun TransfersScreen(
             }
             section(
                 "failed", failedTitle, visibleFailed, failedTotal,
+                startNumber = 1 + visibleActive.size + visiblePaused.size,
                 headerActions = {
                     // The failed group's bulk actions (field note 3): retry
                     // every failed record, or remove them all. "Remove" is
@@ -834,9 +838,10 @@ fun TransfersScreen(
                         Text("Remove all")
                     }
                 }
-            ) { transfer ->
+            ) { transfer, number ->
                 TransferRow(
                     transfer = transfer,
+                    number = number,
                     primaryIcon = Icons.Filled.Refresh,
                     primaryLabel = stringResource(Res.string.common_retry),
                     onPrimary = { viewModel.retry(transfer.id) },
@@ -852,7 +857,7 @@ fun TransfersScreen(
                     modifier = itemModifier(transfer)
                 )
             }
-            section("finished", finishedTitle, visibleCompleted, completedTotal) { transfer ->
+            section("finished", finishedTitle, visibleCompleted, completedTotal, startNumber = 1 + visibleActive.size + visiblePaused.size + visibleFailed.size) { transfer, number ->
                 val openActions = completedTransferOpenActions(transfer, fileOpener != null)
                 // vc181: the ⋮ "Open in Pranto Drive" item and a tap on the row
                 // itself resolve through the same pure target — fileId rows keep
@@ -867,6 +872,7 @@ fun TransfersScreen(
                 }
                 TransferRow(
                     transfer = transfer,
+                    number = number,
                     onRowTap = openInApp,
                     onOpenInApp = if (TransferOpenAction.OPEN_IN_APP in openActions) {
                         openInApp
@@ -981,7 +987,9 @@ private fun LazyListScope.section(
     transfers: List<TransferTask>,
     total: Int,
     headerActions: (@Composable () -> Unit)? = null,
-    content: @Composable (TransferTask) -> Unit
+    /** vc241: one sequence continues across sections; headers unnumbered. */
+    startNumber: Int,
+    content: @Composable (TransferTask, Int) -> Unit
 ) {
     if (transfers.isEmpty()) return
     item(key = "header-$sectionKey", contentType = "section-header") {
@@ -1000,12 +1008,12 @@ private fun LazyListScope.section(
             headerActions?.invoke()
         }
     }
-    items(
+    itemsIndexed(
         transfers,
-        key = { "$sectionKey-${it.id}" },
-        contentType = { "transfer-row" }
-    ) { transfer ->
-        content(transfer)
+        key = { _, it -> "$sectionKey-${it.id}" },
+        contentType = { _, _ -> "transfer-row" }
+    ) { index, transfer ->
+        content(transfer, startNumber + index)
     }
     val hidden = total - transfers.size
     if (hidden > 0) {
@@ -1059,6 +1067,7 @@ private fun transferRate(transfer: TransferTask): String {
 @Composable
 private fun TransferRow(
     transfer: TransferTask,
+    number: Int,
     primaryIcon: ImageVector? = null,
     primaryLabel: String? = null,
     onPrimary: (() -> Unit)? = null,
@@ -1115,7 +1124,7 @@ private fun TransferRow(
                     )
                     Spacer(Modifier.width(space.xs))
                 }
-                TransferThumbnail(transfer = transfer)
+                TransferThumbnail(transfer = transfer, number = number)
                 Spacer(Modifier.width(space.md))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(

@@ -114,6 +114,7 @@ class AlbumSelectionPointerTest {
                     itemsIndexed(albums, key = { _, album -> album.folderId ?: "" }) { _, album ->
                         AlbumCard(
                             album = album,
+                            number = 1,
                             onClick = {
                                 val folderId = album.folderId
                                 if (selectionMode && folderId != null) toggleAlbum(folderId)

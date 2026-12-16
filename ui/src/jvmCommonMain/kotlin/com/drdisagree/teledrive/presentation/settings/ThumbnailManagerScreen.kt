@@ -1162,9 +1162,10 @@ fun ThumbnailManagerScreen(
                         modifier = Modifier.fillMaxSize().then(folderDragSelect),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        itemsIndexed(folders, key = { _, folder -> folder.id }) { _, folder ->
+                        itemsIndexed(folders, key = { _, folder -> folder.id }) { index, folder ->
                             ThumbnailFolderRow(
                                 folder = folder,
+                                number = index + 1,
                                 selected = folder.id in selectedFolderIds,
                                 onSelectionChange = { checked ->
                                     selectedFolderIds = if (checked) selectedFolderIds + folder.id
@@ -1251,9 +1252,10 @@ fun ThumbnailManagerScreen(
                         modifier = Modifier.fillMaxSize().then(fileDragSelect),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        itemsIndexed(files, key = { _, file -> file.fileId }) { _, file ->
+                        itemsIndexed(files, key = { _, file -> file.fileId }) { index, file ->
                             ThumbnailFileRow(
                                 file = file,
+                                number = folders.size + pageOffset + index + 1,
                                 selected = file.fileId in selectedIds,
                                 onSelectionChange = { checked ->
                                     selectedIds = if (checked) selectedIds + file.fileId
@@ -1352,6 +1354,7 @@ private fun SummaryTile(
 @Composable
 private fun ThumbnailFolderRow(
     folder: ThumbnailFolderUsage,
+    number: Int,
     selected: Boolean,
     onSelectionChange: (Boolean) -> Unit,
     currentPolicy: ThumbnailPolicy,
@@ -1374,8 +1377,14 @@ private fun ThumbnailFolderRow(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = selected, onCheckedChange = onSelectionChange)
-                TooltipIconButton(tooltip = "Open folder", onClick = onOpen) {
-                    Icon(Icons.Filled.Folder, contentDescription = "Open folder", tint = MaterialTheme.colorScheme.primary)
+                Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                    TooltipIconButton(tooltip = "Open folder", onClick = onOpen) {
+                        Icon(Icons.Filled.Folder, contentDescription = "Open folder", tint = MaterialTheme.colorScheme.primary)
+                    }
+                    com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                        number = number, kindLabel = "Folder", tileDp = 44f,
+                        realThumbnail = true, placeholderNumberOnly = false
+                    )
                 }
                 Column(modifier = Modifier.weight(1f).clickable(onClick = onOpen)) {
                     Text(
@@ -1442,8 +1451,14 @@ private fun ThumbnailFolderRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Checkbox(checked = selected, onCheckedChange = onSelectionChange)
-        TooltipIconButton(tooltip = "Open folder", onClick = onOpen) {
-            Icon(Icons.Filled.Folder, contentDescription = "Open folder", tint = MaterialTheme.colorScheme.primary)
+        Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+            TooltipIconButton(tooltip = "Open folder", onClick = onOpen) {
+                Icon(Icons.Filled.Folder, contentDescription = "Open folder", tint = MaterialTheme.colorScheme.primary)
+            }
+            com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                number = number, kindLabel = "Folder", tileDp = 44f,
+                realThumbnail = true, placeholderNumberOnly = false
+            )
         }
         Column(modifier = Modifier.weight(1f).clickable(onClick = onOpen)) {
             Text(folder.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
@@ -1487,6 +1502,7 @@ private fun ThumbnailFolderRow(
 @Composable
 private fun ThumbnailFileRow(
     file: ThumbnailFileUsage,
+    number: Int,
     selected: Boolean,
     onSelectionChange: (Boolean) -> Unit,
     onPolicy: (ThumbnailPolicy) -> Unit,
@@ -1537,6 +1553,12 @@ private fun ThumbnailFileRow(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                        number = number,
+                        kindLabel = if (file.category == "VIDEO") "Video" else "Photo",
+                        tileDp = 58f,
+                        realThumbnail = file.isCached
+                    )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -1627,6 +1649,12 @@ private fun ThumbnailFileRow(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                number = number,
+                kindLabel = if (file.category == "VIDEO") "Video" else "Photo",
+                tileDp = 58f,
+                realThumbnail = file.isCached
+            )
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(file.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1)

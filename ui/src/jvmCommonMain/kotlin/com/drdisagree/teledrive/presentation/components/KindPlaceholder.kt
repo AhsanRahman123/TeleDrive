@@ -47,6 +47,8 @@ fun KindPlaceholder(
     ) {
         FileThumbnail(
             file = file,
+            // Single-file viewer placeholder, not a listing: no number.
+            number = null,
             modifier = Modifier.size(104.dp),
             showDownloadedBadge = false
         )

@@ -194,6 +194,7 @@ fun ExclusionsScreen(
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    com.drdisagree.teledrive.presentation.components.NumberPill(number = index + 1, kindLabel = "Rule")
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = displayValue(exclusion),

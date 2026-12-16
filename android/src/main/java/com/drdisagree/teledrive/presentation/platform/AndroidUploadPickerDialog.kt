@@ -36,10 +36,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
@@ -712,9 +714,10 @@ fun AndroidUploadPickerDialog(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                items(entries, key = { it.file.absolutePath }) { entry ->
+                                itemsIndexed(entries, key = { _, it -> it.file.absolutePath }) { index, entry ->
                                     UploadPickerGridItem(
                                         entry = entry,
+                                        number = index + 1,
                                         selected = entry.file.absolutePath in selectedPaths,
                                         showSelection = !folderMode,
                                         onClick = { entryTap(entry) },
@@ -747,9 +750,10 @@ fun AndroidUploadPickerDialog(
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                items(entries, key = { it.file.absolutePath }) { entry ->
+                                itemsIndexed(entries, key = { _, it -> it.file.absolutePath }) { index, entry ->
                                     UploadPickerListItem(
                                         entry = entry,
+                                        number = index + 1,
                                         selected = entry.file.absolutePath in selectedPaths,
                                         showSelection = !folderMode,
                                         onClick = { entryTap(entry) },
@@ -881,6 +885,7 @@ private object UploadPickerFolderSizeCache {
 @Composable
 private fun UploadPickerListItem(
     entry: UploadPickerEntry,
+    number: Int,
     selected: Boolean,
     showSelection: Boolean,
     onClick: () -> Unit,
@@ -906,11 +911,20 @@ private fun UploadPickerListItem(
         if (showSelection) {
             Checkbox(checked = selected, onCheckedChange = { onToggle() })
         }
-        UploadPickerPreview(
-            entry = entry,
-            modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-        )
+        Box(modifier = Modifier.size(54.dp)) {
+            UploadPickerPreview(
+                entry = entry,
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+            )
+            com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                number = number,
+                kindLabel = if (entry.isDirectory) "Folder" else "File",
+                tileDp = 54f,
+                realThumbnail = true,
+                placeholderNumberOnly = false
+            )
+        }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -949,6 +963,7 @@ private fun UploadPickerListItem(
 @Composable
 private fun UploadPickerGridItem(
     entry: UploadPickerEntry,
+    number: Int,
     selected: Boolean,
     showSelection: Boolean,
     onClick: () -> Unit,
@@ -974,6 +989,14 @@ private fun UploadPickerGridItem(
                 contentAlignment = Alignment.Center
             ) {
                 UploadPickerPreview(entry = entry, modifier = Modifier.fillMaxSize())
+                com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                    number = number,
+                    kindLabel = if (entry.isDirectory) "Folder" else "File",
+                    tileDp = 96f,
+                    tileWidthDp = 240f,
+                    realThumbnail = true,
+                    placeholderNumberOnly = false
+                )
                 if (showSelection) {
                     Checkbox(
                         checked = selected,

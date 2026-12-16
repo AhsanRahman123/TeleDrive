@@ -38,7 +38,7 @@ class FolderBadgeTest {
 
     private fun row(state: FolderDownloadState) {
         composeRule.setContent {
-            MaterialTheme { FolderRow(folder = fixture(state), onClick = {}) }
+            MaterialTheme { FolderRow(folder = fixture(state), number = 1, onClick = {}) }
         }
         composeRule.waitForIdle()
     }
@@ -64,7 +64,7 @@ class FolderBadgeTest {
     @Test fun folderGridItem_fullAndPartial_showBadges() {
         composeRule.setContent {
             MaterialTheme {
-                FolderGridItem(folder = fixture(FolderDownloadState.FULL), onClick = {}, onLongClick = {})
+                FolderGridItem(folder = fixture(FolderDownloadState.FULL), number = 1, onClick = {}, onLongClick = {})
             }
         }
         composeRule.waitForIdle()
@@ -74,7 +74,7 @@ class FolderBadgeTest {
     @Test fun folderBadge_flipsLiveAsStateChanges() {
         var state by mutableStateOf(FolderDownloadState.NONE)
         composeRule.setContent {
-            MaterialTheme { FolderRow(folder = fixture(state), onClick = {}) }
+            MaterialTheme { FolderRow(folder = fixture(state), number = 1, onClick = {}) }
         }
         composeRule.waitForIdle()
         composeRule.onAllNodesWithContentDescription(FOLDER_DOWNLOADED_CONTENT_DESCRIPTION).assertCountEquals(0)

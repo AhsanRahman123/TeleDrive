@@ -393,6 +393,7 @@ private fun AlbumGrid(
             ) { index, album ->
                 AlbumListItem(
                     album = album,
+                    number = index + 1,
                     onClick = {
                         val folderId = album.folderId
                         if (selectionMode && folderId != null) onToggleAlbum(folderId)
@@ -457,6 +458,7 @@ private fun AlbumGrid(
             ) { index, album ->
                 AlbumCard(
                     album = album,
+                    number = index + 1,
                     onClick = {
                         val folderId = album.folderId
                         if (selectionMode && folderId != null) onToggleAlbum(folderId)
@@ -514,10 +516,15 @@ fun GalleryScreen(
     // vc235 item 15: live numbering over media only (day headers unnumbered),
     // recomputed from the loaded snapshot so sort/filter/move renumber at once.
     val mediaNumbers = remember(media.itemSnapshotList) {
-        var next = 0
-        media.itemSnapshotList.map { item ->
-            if (item is GalleryListItem.Media) ++next else null
-        }
+        com.drdisagree.teledrive.presentation.components.mediaOnlyNumbers(
+            media.itemSnapshotList.map { item ->
+                when (item) {
+                    is GalleryListItem.Media -> true
+                    is GalleryListItem.DayHeader -> false
+                    null -> null
+                }
+            }
+        )
     }
     val shuffleScope = rememberCoroutineScope()
     // Note 37: Shuffle-all belongs to the audio contexts — the Audio tab, and
@@ -1652,7 +1659,7 @@ fun GalleryScreen(
                                     }
                                     FileListItem(
                                         file = file,
-                                        number = mediaNumbers.getOrNull(index),
+                                        number = mediaNumbers.getOrNull(index) ?: (index + 1),
                                         selected = file.id in state.selection,
                                         selectionMode = selectionMode,
                                         location = folderLocation,
@@ -1770,7 +1777,7 @@ fun GalleryScreen(
                                     }
                                     FileGridItem(
                                         file = file,
-                                        number = mediaNumbers.getOrNull(index),
+                                        number = mediaNumbers.getOrNull(index) ?: (index + 1),
                                         selected = file.id in state.selection,
                                         selectionMode = selectionMode,
                                         compact = true,

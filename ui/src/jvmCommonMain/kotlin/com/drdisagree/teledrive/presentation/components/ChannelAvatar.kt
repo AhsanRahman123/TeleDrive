@@ -33,7 +33,9 @@ import kotlin.math.absoluteValue
 fun ChannelAvatar(
     channel: DriveChannel,
     size: Dp = 48.dp,
-    contentDescription: String? = null
+    contentDescription: String? = null,
+    /** vc241: listing position; null only for a single avatar (switcher). */
+    number: Int? = null
 ) {
     Box(
         contentAlignment = Alignment.Center,
@@ -49,9 +51,7 @@ fun ChannelAvatar(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-            return@Box
-        }
-
+        } else {
         val gradient = TELEGRAM_GRADIENTS[(channel.chatId.absoluteValue % 7L).toInt()]
         Box(
             contentAlignment = Alignment.Center,
@@ -70,6 +70,16 @@ fun ChannelAvatar(
                         trim = LineHeightStyle.Trim.Both
                     )
                 )
+            )
+        }
+        }
+        if (number != null) {
+            NumberPillOverlay(
+                number = number,
+                kindLabel = "Channel",
+                tileDp = size.value,
+                realThumbnail = true,
+                placeholderNumberOnly = false
             )
         }
     }

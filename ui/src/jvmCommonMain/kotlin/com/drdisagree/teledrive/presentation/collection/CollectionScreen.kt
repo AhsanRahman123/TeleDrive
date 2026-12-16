@@ -431,6 +431,7 @@ fun CollectionScreen(
             itemsIndexed(folders, key = { _, it -> "folder-${it.id}" }) { index, folder ->
                 FolderRow(
                     folder = folder,
+                    number = index + 1,
                     selected = folder.id in folderSelection,
                     selectionMode = selectionMode,
                     showFavorite = viewModel.type != CollectionType.FAVORITES,
@@ -457,7 +458,7 @@ fun CollectionScreen(
                 val file = files[index] ?: return@items
                 FileListItem(
                     file = file,
-                    number = index + 1,
+                    number = folders.size + index + 1,
                     selected = file.id in selection,
                     selectionMode = selectionMode,
                     onClick = {

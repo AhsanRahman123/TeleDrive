@@ -43,7 +43,8 @@ fun FileThumbnail(
     contentScale: ContentScale = ContentScale.Crop,
     contentDescription: String? = file.name,
     showDownloadedBadge: Boolean = true,
-    /** vc235 item 15: 1-based number in the current listing, or null. */
+    /** vc241: 1-based visible-listing number. Null ONLY for single-file/
+     * viewer surfaces (explicit `number = null` + comment at call site). */
     number: Int? = null
 ) {
     // Text can carry one too: a note holding a link previews as that link.
@@ -178,25 +179,23 @@ fun FileThumbnail(
         // says the kind in big letters): NUMBER ONLY, top-left corner edge.
         // Offline is the word in its own pill, top-left on real thumbs.
         // Selection check stays top-right (owned by the tile).
-        if (showPills && number != null) {
-            val spec = thumbnailPillSpec(
+        if (number != null) {
+            // vc241: the ONE pill component; fit tiers drop kind/duration
+            // before the number could ever clip.
+            NumberPillOverlay(
                 number = number,
-                file = file,
+                kindLabel = com.drdisagree.teledrive.core.files.FileKind.of(file).label,
+                durationMs = file.durationMs,
                 tileDp = shortestSide.value,
+                tileWidthDp = maxWidth.value,
                 realThumbnail = loaded
             )
-            ThumbnailPill(
-                spec = spec,
-                modifier = Modifier
-                    .align(if (loaded) Alignment.BottomStart else Alignment.TopStart)
-                    .padding(spec.insetDp.dp)
-            )
-            if (loaded && file.isAvailableOffline) {
+            if (showPills && loaded && file.isAvailableOffline) {
                 OfflinePill(
                     tileDp = shortestSide.value,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(spec.insetDp.dp)
+                        .padding(if (shortestSide >= 96.dp) 6.dp else 4.dp)
                 )
             }
         }
