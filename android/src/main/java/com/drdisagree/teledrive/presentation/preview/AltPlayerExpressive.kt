@@ -4,7 +4,9 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +52,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.core.files.TextArrowInsetPolicy
@@ -332,9 +337,15 @@ internal fun AltPlayerExpressive(
             }
             Spacer(Modifier.height(12.dp))
 
-            // Connected button group: six slots. (When no card is open this
-            // is the page's bottom row and carries the bounds-test tag;
-            // with a card open the card region carries it instead.)
+            // vc240 connected button group: Timer | Shuffle | Loop
+            // (merged 3-state) | Speed (second loop position) | Lyrics
+            // | Queue. Six weight slots at 360dp portrait are 49.5dp
+            // wide x 48dp high — above 48dp touch on both axes (the old
+            // seven-slot row was 42dp wide). First/last corner radii
+            // stay on Timer/Queue. (When no card is open this is the
+            // page's bottom row and carries the bounds-test tag; with a
+            // card open the card region carries it instead.)
+            val loopMode = altLoopMode(state.repeatAll, state.repeatOne)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -346,7 +357,7 @@ internal fun AltPlayerExpressive(
                             Modifier
                         }
                     ),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                horizontalArrangement = Arrangement.spacedBy(ALT_EXPRESSIVE_SLOT_GAP_DP.dp)
             ) {
                 ExpressiveSlot(
                     active = state.sleepDeadlineMs > 0L,
@@ -365,6 +376,35 @@ internal fun AltPlayerExpressive(
                     }
                 }
                 ExpressiveSlot(
+                    active = state.shuffle, first = false, last = false,
+                    modifier = Modifier.weight(1f),
+                    onClick = { actions.onToggleShuffle() }
+                ) {
+                    Icon(Icons.Filled.Shuffle, null, tint = contentColor, modifier = Modifier.size(20.dp))
+                }
+                ExpressiveSlot(
+                    active = loopMode != AltLoopMode.OFF,
+                    first = false, last = false,
+                    modifier = Modifier.weight(1f).testTag(ALT_LOOP_BUTTON_TAG),
+                    onClick = { cycleAltLoop(state, actions, reverse = false) },
+                    onLongClick = { cycleAltLoop(state, actions, reverse = true) },
+                    contentDescription = altLoopContentDescription(loopMode),
+                    stateDescription = altLoopLabel(loopMode)
+                ) {
+                    Icon(
+                        if (loopMode == AltLoopMode.ONE) {
+                            Icons.Filled.RepeatOne
+                        } else {
+                            Icons.Filled.Repeat
+                        },
+                        null,
+                        // Active loop also takes primary ink, so the state
+                        // is never carried by the surface colour alone.
+                        tint = if (loopMode != AltLoopMode.OFF) scheme.primary else contentColor,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                ExpressiveSlot(
                     active = false, first = false, last = false,
                     modifier = Modifier.weight(1f).testTag(ALT_SPEED_BUTTON_TAG),
                     onClick = { showSpeedSheet = true }
@@ -374,35 +414,6 @@ internal fun AltPlayerExpressive(
                         text = altSpeedLabel(state.speed),
                         style = MaterialTheme.typography.labelLarge,
                         color = contentColor
-                    )
-                }
-                ExpressiveSlot(
-                    active = state.shuffle, first = false, last = false,
-                    modifier = Modifier.weight(1f),
-                    onClick = { actions.onToggleShuffle() }
-                ) {
-                    Icon(Icons.Filled.Shuffle, null, tint = contentColor, modifier = Modifier.size(20.dp))
-                }
-                ExpressiveSlot(
-                    active = state.repeatAll,
-                    first = false, last = false,
-                    modifier = Modifier.weight(1f),
-                    onClick = { actions.onToggleRepeatAll() }
-                ) {
-                    Icon(
-                        Icons.Filled.Repeat, "Repeat all",
-                        tint = contentColor, modifier = Modifier.size(20.dp)
-                    )
-                }
-                ExpressiveSlot(
-                    active = state.repeatOne,
-                    first = false, last = false,
-                    modifier = Modifier.weight(1f),
-                    onClick = { actions.onToggleRepeatOne() }
-                ) {
-                    Icon(
-                        Icons.Filled.RepeatOne, "Repeat one",
-                        tint = contentColor, modifier = Modifier.size(20.dp)
                     )
                 }
                 ExpressiveSlot(
@@ -483,6 +494,11 @@ internal fun AltPlayerExpressive(
     }
 }
 
+/**
+ * M3 Expressive connected-group slot. [onLongClick] is opt-in (the
+ * merged loop button's reverse cycle); other slots keep plain tap.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ExpressiveSlot(
     active: Boolean,
@@ -490,6 +506,9 @@ internal fun ExpressiveSlot(
     last: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    contentDescription: String? = null,
+    stateDescription: String? = null,
     content: @Composable () -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -499,12 +518,26 @@ internal fun ExpressiveSlot(
         topEnd = if (last) 24.dp else 6.dp,
         bottomEnd = if (last) 24.dp else 6.dp
     )
+    // Captured under distinct names: inside semantics{} the receiver's
+    // own contentDescription property would shadow the parameters.
+    val loopCd = contentDescription
+    val loopSd = stateDescription
     Box(
         modifier = modifier
             .fillMaxSize()
             .clip(shape)
             .background(if (active) scheme.primaryContainer.copy(alpha = 0.82f) else scheme.surfaceContainerHigh.copy(alpha = 0.72f))
-            .clickable { onClick() },
+            .then(
+                if (loopCd != null || loopSd != null) {
+                    Modifier.semantics(mergeDescendants = true) {
+                        if (loopCd != null) this.contentDescription = loopCd
+                        if (loopSd != null) this.stateDescription = loopSd
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center
     ) { content() }
 }

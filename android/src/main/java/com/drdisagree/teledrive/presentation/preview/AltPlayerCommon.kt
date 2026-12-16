@@ -114,6 +114,169 @@ internal const val ALT_TIMER_BUTTON_TAG = "altTimerButton"
 internal const val ALT_SPEED_BUTTON_TAG = "altSpeedButton"
 internal const val ALT_LYRICS_BUTTON_TAG = "altLyricsButton"
 internal const val ALT_QUEUE_BUTTON_TAG = "altQueueButton"
+internal const val ALT_LOOP_BUTTON_TAG = "altLoopButton"
+
+/**
+ * vc240 LOOP: the ONE merged loop button shared by Classic, M3 Expressive
+ * and Immersive (utility row + queue pills), replacing the separate
+ * Repeat all / Repeat one pair that overflowed Classic's row and clipped
+ * Immersive's queue pills. Tap cycles Off -> Loop all -> Loop one -> Off
+ * (Arc's existing order, so every style agrees); long-press is the
+ * two-way door back: Off -> Loop one -> Loop all -> Off.
+ *
+ * No state-model change: the two mutually exclusive booleans stay
+ * (session.repeatAll + player repeatMode), every step writes through the
+ * existing onToggleRepeatAll/onToggleRepeatOne actions, and the More
+ * sheet keeps its two direct toggle rows bound to the same state — so
+ * button, sheet, Arc pill and queue-end behaviour always agree.
+ * A dual-true input (defensive; the toggles never produce it) reads as
+ * Loop one, matching arcLoopMode, and one step clears it for good.
+ * State is never colour alone: Loop one carries the RepeatOne glyph
+ * (and the pill's own text label), Loop all the active surface/border/
+ * ink tokens, and every state has its own spoken description.
+ */
+internal enum class AltLoopMode { OFF, ALL, ONE }
+
+internal fun altLoopMode(all: Boolean, one: Boolean): AltLoopMode = when {
+    one -> AltLoopMode.ONE
+    all -> AltLoopMode.ALL
+    else -> AltLoopMode.OFF
+}
+
+internal fun nextLoopMode(all: Boolean, one: Boolean, reverse: Boolean): AltLoopMode =
+    when (altLoopMode(all, one)) {
+        AltLoopMode.OFF -> if (reverse) AltLoopMode.ONE else AltLoopMode.ALL
+        AltLoopMode.ALL -> if (reverse) AltLoopMode.OFF else AltLoopMode.ONE
+        AltLoopMode.ONE -> if (reverse) AltLoopMode.ALL else AltLoopMode.OFF
+    }
+
+internal enum class AltLoopToggle { REPEAT_ALL, REPEAT_ONE }
+
+/**
+ * The exact toggle sequence that lands on [nextLoopMode] through the
+ * existing actions (toggleAll flips all and clears one when turning all
+ * on; toggleOne flips one and clears all when turning one on). Normal
+ * states follow Arc's proven sequence — All -> One is toggleAll then
+ * toggleOne — and the dual-true input is cleared in the same step.
+ * Host-tested in AltLoopRowTest against those toggle semantics.
+ */
+internal fun loopCycleToggles(
+    all: Boolean,
+    one: Boolean,
+    reverse: Boolean
+): List<AltLoopToggle> = when (nextLoopMode(all, one, reverse)) {
+    AltLoopMode.OFF -> buildList {
+        if (one) add(AltLoopToggle.REPEAT_ONE)
+        if (all) add(AltLoopToggle.REPEAT_ALL)
+    }
+    AltLoopMode.ALL -> when {
+        all && !one -> emptyList()
+        // One -> All: toggleAll alone (it clears one). Dual: toggleOne
+        // alone (all already on, one turns off).
+        one && !all -> listOf(AltLoopToggle.REPEAT_ALL)
+        one && all -> listOf(AltLoopToggle.REPEAT_ONE)
+        else -> listOf(AltLoopToggle.REPEAT_ALL)
+    }
+    AltLoopMode.ONE -> when {
+        one -> emptyList()
+        // All -> One: Arc's sequence. Off -> One (reverse): toggleOne.
+        all -> listOf(AltLoopToggle.REPEAT_ALL, AltLoopToggle.REPEAT_ONE)
+        else -> listOf(AltLoopToggle.REPEAT_ONE)
+    }
+}
+
+/** Execute one merged-loop step through the existing toggle actions. */
+internal fun cycleAltLoop(state: AltPlayerState, actions: AltPlayerActions, reverse: Boolean) {
+    loopCycleToggles(state.repeatAll, state.repeatOne, reverse).forEach { toggle ->
+        when (toggle) {
+            AltLoopToggle.REPEAT_ALL -> actions.onToggleRepeatAll()
+            AltLoopToggle.REPEAT_ONE -> actions.onToggleRepeatOne()
+        }
+    }
+}
+
+internal fun altLoopLabel(mode: AltLoopMode): String = when (mode) {
+    AltLoopMode.OFF -> "Loop off"
+    AltLoopMode.ALL -> "Loop all"
+    AltLoopMode.ONE -> "Loop one"
+}
+
+internal fun altLoopContentDescription(mode: AltLoopMode): String = when (mode) {
+    AltLoopMode.OFF -> "Loop off. Tap for loop all, long-press for loop one"
+    AltLoopMode.ALL -> "Loop all. Tap for loop one, long-press to turn loop off"
+    AltLoopMode.ONE -> "Loop one. Tap to turn loop off, long-press for loop all"
+}
+
+/**
+ * vc240 row geometry, shared by the layouts and AltLoopRowTest so the
+ * fit proof measures the same numbers the rows are built from.
+ * Every control in these rows carries a >=48dp touch target; Classic
+ * keeps its 44dp squares / 46dp speed circle as the visual inside it.
+ */
+internal const val ALT_LOOP_TOUCH_DP = 48f
+
+/** Classic bottom row visuals in order: Timer, Loop, Speed, Lyrics,
+ * Shuffle, Queue. */
+internal val ALT_CLASSIC_VISUAL_WIDTHS_DP: List<Float> =
+    listOf(44f, 44f, 46f, 44f, 44f, 44f)
+
+/** Classic cluster cap: landscape centres this width instead of
+ * stretching the row across the screen (visual gaps ~10dp there). */
+internal const val ALT_CLASSIC_ROW_MAX_WIDTH_DP = 320f
+
+internal fun altClassicRowTouchGapDp(
+    availableWidthDp: Float,
+    visualWidthsDp: List<Float> = ALT_CLASSIC_VISUAL_WIDTHS_DP
+): Float {
+    if (visualWidthsDp.size < 2) return 0f
+    val rowWidth = minOf(availableWidthDp, ALT_CLASSIC_ROW_MAX_WIDTH_DP)
+    return (rowWidth - ALT_LOOP_TOUCH_DP * visualWidthsDp.size) /
+        (visualWidthsDp.size - 1)
+}
+
+internal fun altClassicRowFits(
+    availableWidthDp: Float,
+    visualWidthsDp: List<Float> = ALT_CLASSIC_VISUAL_WIDTHS_DP
+): Boolean =
+    visualWidthsDp.all { it <= ALT_LOOP_TOUCH_DP } &&
+        altClassicRowTouchGapDp(availableWidthDp, visualWidthsDp) >= 0f
+
+/** M3 Expressive connected group: equal weight slots, 3dp gaps. */
+internal const val ALT_EXPRESSIVE_SLOT_GAP_DP = 3f
+
+internal fun altExpressiveSlotWidthDp(
+    availableWidthDp: Float,
+    slotCount: Int,
+    gapDp: Float = ALT_EXPRESSIVE_SLOT_GAP_DP
+): Float =
+    if (slotCount <= 0) 0f
+    else (availableWidthDp - gapDp * (slotCount - 1)) / slotCount
+
+/** Immersive utility row: 40dp glyph visuals in 48dp touch targets,
+ * 20dp between touch targets keeps the old 28dp visual gap. */
+internal const val ALT_IMMERSIVE_UTILITY_TOUCH_GAP_DP = 20f
+
+internal fun altImmersiveUtilityWidthDp(controlCount: Int): Float =
+    if (controlCount <= 0) 0f
+    else ALT_LOOP_TOUCH_DP * controlCount +
+        ALT_IMMERSIVE_UTILITY_TOUCH_GAP_DP * (controlCount - 1)
+
+/**
+ * Immersive queue pills: 16dp horizontal padding inside a 40dp visual
+ * pill (48dp touch height). Label width is estimated conservatively at
+ * 9dp per character (labelLarge) so the fit check fails safe; the old
+ * three-pill row (Shuffle / Repeat all / Repeat one) must NOT fit the
+ * 256dp available at 360dp portrait — that was the clipped defect.
+ */
+internal fun altImmersiveQueuePillsFit(
+    availableWidthDp: Float,
+    labels: List<String>,
+    gapDp: Float = 8f
+): Boolean {
+    if (labels.isEmpty()) return true
+    val pillsWidth = labels.sumOf { (it.length * 9 + 32).toDouble() }.toFloat()
+    return pillsWidth + gapDp * (labels.size - 1) <= availableWidthDp
+}
 
 /** Wavy seek bar (Limusic Classic/M3E): the played portion waves while
  * playing, flattens while paused or scrubbing. Tap = seek now; drag = live
