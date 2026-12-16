@@ -55,6 +55,11 @@ import androidx.compose.material.icons.filled.Flip
     import androidx.compose.ui.unit.dp
     import coil3.request.ImageRequest
     import com.drdisagree.teledrive.presentation.components.EmptyState
+    import com.drdisagree.teledrive.presentation.components.FileLoading
+    import com.drdisagree.teledrive.presentation.components.FileLoadingState
+    import com.drdisagree.teledrive.presentation.components.LoadingStage
+    import com.drdisagree.teledrive.presentation.components.imageDecodeShowsLoading
+    import com.drdisagree.teledrive.presentation.components.rememberLoadingVisible
     import com.drdisagree.teledrive.resources.Res
     import com.drdisagree.teledrive.resources.common_download
 import com.drdisagree.teledrive.resources.common_move_trash
@@ -144,6 +149,11 @@ import com.drdisagree.teledrive.resources.preview_remove_favorites
         onToggleFavorite: (() -> Unit)? = null
     ) {
         var undecodable by remember(model) { mutableStateOf(false) }
+        // vc240: decode state for the FIRST picture of this model.
+        // Later displayModel swaps (rotate/flip bakes) keep the
+        // previous picture up (vc202 never-blank rule), so only the
+        // initial decode shows the loading screen.
+        var decoded by remember(model) { mutableStateOf(false) }
         if (undecodable) {
             EmptyState(
                 icon = Icons.Filled.BrokenImage,
@@ -250,6 +260,7 @@ import com.drdisagree.teledrive.resources.preview_remove_favorites
             ImageRequest.Builder(context)
                 .data(displayModel)
                 .listener(
+                    onSuccess = { _, _ -> decoded = true },
                     onError = { _, _ -> undecodable = true }
                 )
                 .build()
@@ -272,6 +283,29 @@ import com.drdisagree.teledrive.resources.preview_remove_favorites
             },
             modifier = Modifier.fillMaxSize()
         )
+        // vc240: name + "Preparing the picture…" until the first
+        // decode lands (anti-flash via rememberLoadingVisible; the
+        // controls below compose after, so they stay reachable, and
+        // this layer consumes no taps).
+        val showDecodeLoading = rememberLoadingVisible(
+            loading = imageDecodeShowsLoading(decoded, undecodable),
+            immediate = true,
+            key = model
+        )
+        if (showDecodeLoading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+            ) {
+                FileLoading(
+                    state = FileLoadingState(
+                        stage = LoadingStage.DECODING,
+                        name = contentDescription
+                    )
+                )
+            }
+        }
         if (controlsVisible) {
             // vc230: one composed control set. The column carries the
             // SAME 16 dp side/bottom margins the bottom bar has always

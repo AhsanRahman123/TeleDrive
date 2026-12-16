@@ -77,7 +77,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -170,7 +169,16 @@ import com.drdisagree.teledrive.presentation.components.EmptyState
 import com.drdisagree.teledrive.presentation.components.KindPlaceholder
 import com.drdisagree.teledrive.presentation.components.ErrorState
 import com.drdisagree.teledrive.presentation.components.FileInfoSheet
+import com.drdisagree.teledrive.presentation.components.FileLoading
+import com.drdisagree.teledrive.presentation.components.FileLoadingOverlay
+import com.drdisagree.teledrive.presentation.components.FileLoadingState
+import com.drdisagree.teledrive.presentation.components.LoadingStage
+import com.drdisagree.teledrive.presentation.components.InlineLoading
 import com.drdisagree.teledrive.presentation.components.LoadingState
+import com.drdisagree.teledrive.presentation.components.archiveSwitchShowsLoading
+import com.drdisagree.teledrive.presentation.components.htmlHostShowsLoading
+import com.drdisagree.teledrive.presentation.components.neighbourPageShowsLoading
+import com.drdisagree.teledrive.presentation.components.rememberLoadingVisible
 import com.drdisagree.teledrive.presentation.components.SelectionBarRow
 import com.drdisagree.teledrive.presentation.components.SelectionCheckbox
 import com.drdisagree.teledrive.presentation.components.SortMenu
@@ -194,13 +202,6 @@ import com.drdisagree.teledrive.core.media.ArchiveEntryThumbnailStore
 import com.drdisagree.teledrive.core.media.ArchiveThumbnailEntryRef
 import com.drdisagree.teledrive.core.media.ArchiveThumbState
 import com.drdisagree.teledrive.resources.Res
-import com.drdisagree.teledrive.resources.preview_stage_queued
-import com.drdisagree.teledrive.resources.preview_stage_fetching
-import com.drdisagree.teledrive.resources.preview_stage_retrying
-import com.drdisagree.teledrive.resources.preview_stage_copying
-import com.drdisagree.teledrive.resources.preview_stage_decrypting
-import com.drdisagree.teledrive.resources.preview_stage_reading
-import com.drdisagree.teledrive.resources.preview_progress_speed
 import com.drdisagree.teledrive.resources.common_actions
 import com.drdisagree.teledrive.resources.common_back
 import com.drdisagree.teledrive.resources.common_cancel
@@ -256,9 +257,6 @@ import com.drdisagree.teledrive.resources.preview_move_to_trash
 import com.drdisagree.teledrive.resources.preview_no_preview
 import com.drdisagree.teledrive.resources.preview_open_with
 import com.drdisagree.teledrive.resources.preview_open_with_failed
-import com.drdisagree.teledrive.resources.preview_entry_loading
-import com.drdisagree.teledrive.resources.preview_preparing
-import com.drdisagree.teledrive.resources.preview_progress_bytes
 import com.drdisagree.teledrive.resources.preview_remove_favorites
 import com.drdisagree.teledrive.resources.preview_requires_download
 import com.drdisagree.teledrive.resources.preview_share_chooser_title
@@ -350,7 +348,7 @@ fun PreviewScreen(
     // the press. For non-archive previews no handler is registered and no preview is
     // open, so this is exactly the old plain onBack().
     val stepBack: () -> Unit = {
-        if (state.archivePreview != null) {
+        if (state.archivePreview != null || state.archivePreviewLoading) {
             viewModel.dismissArchivePreview()
         } else if (archiveBackHandler?.invoke() != true) {
             onBack()
@@ -564,7 +562,11 @@ fun PreviewScreen(
                         .collectAsStateWithLifecycle()
                     collected
                 } else {
-                    PreviewContent.Loading
+                    // vc240: the neighbour page acknowledges the switch
+                    // with its own name + spinner as it slides in —
+                    // never a blank page (vc239's blank is superseded
+                    // by Pranto's loading-everywhere order).
+                    PreviewContent.Loading(name = file.name)
                 }
                 PreviewPage(
                     loadLinkMetadata = { url -> viewModel.linkPreview(url) },
@@ -804,9 +806,30 @@ fun PreviewScreen(
                     onDelete = { deleteTarget = currentFile }
                 )
             }
+            // vc240: first entry open — extraction runs before any
+            // preview exists, so the loading screen stands over the
+            // archive list with the entry's name and a reachable back
+            // (stepBack cancels the load, staying on the list).
+            if (state.archivePreview == null &&
+                archiveSwitchShowsLoading(state.archivePreviewLoading, hasCurrentPreview = false)
+            ) {
+                FileLoadingOverlay(
+                    state = FileLoadingState(
+                        stage = LoadingStage.EXTRACTING,
+                        name = state.archivePreviewLoadingName,
+                        cancellable = true
+                    ),
+                    // Below the header band: the top-bar back stays
+                    // visible and tappable above the loading scrim.
+                    modifier = Modifier.padding(top = PreviewTopBarHeight),
+                    onCancel = stepBack
+                )
+            }
             state.archivePreview?.let { preview ->
                 ArchiveEntryPreviewOverlay(
                     preview = preview,
+                    archiveLoading = state.archivePreviewLoading,
+                    archiveLoadingName = state.archivePreviewLoadingName,
                     pagerCount = state.archivePreviewEntries.size.coerceAtLeast(1),
                     pagerPosition = state.archivePreviewPosition.coerceAtLeast(0),
                     pagerResyncCount = state.archivePreviewResyncCount,
@@ -1429,89 +1452,35 @@ private fun PreviewPage(
         }
     }
     when (content) {
-        // vc239 slice B: a neighbour page mid-transition is blank;
-        // only the settled owner page shows its loading state.
-        is PreviewContent.Loading -> if (isActivePage) {
-            LoadingState()
-        } else {
-            Box(modifier = Modifier.fillMaxSize())
-        }
-        is PreviewContent.DownloadProgress -> Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 48.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = stringResource(Res.string.preview_preparing, file.name),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(bottom = 20.dp)
+        // vc240: every page tells loading — the settled page and the
+        // neighbour sliding in alike (switch acknowledgement: name +
+        // spinner immediately, never a blank slide).
+        is PreviewContent.Loading -> FileLoading(
+            state = FileLoadingState(
+                stage = content.stage,
+                name = content.name ?: file.name
             )
-            // vc238 item 13: the stage, immediately — queued / fetching
-            // / retrying / copying / decrypting / reading — so the
-            // screen always says what is actually happening. The bar
-            // is determinate only while bytes are truly moving toward
-            // a known total; queued/copying/reading are indeterminate
-            // rather than pinned at the total.
-            Text(
-                text = stringResource(
-                    when (content.stage) {
-                        PreviewFetchStage.QUEUED -> Res.string.preview_stage_queued
-                        PreviewFetchStage.FETCHING -> Res.string.preview_stage_fetching
-                        PreviewFetchStage.RETRYING -> Res.string.preview_stage_retrying
-                        PreviewFetchStage.COPYING -> Res.string.preview_stage_copying
-                        PreviewFetchStage.DECRYPTING -> Res.string.preview_stage_decrypting
-                        PreviewFetchStage.READING -> Res.string.preview_stage_reading
-                    }
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(bottom = space.md)
+        )
+        // vc238 item 13 corridor, now on the shared component: stage
+        // words immediately, percent only while bytes truly move
+        // toward a known total, true speed/elapsed where they exist.
+        is PreviewContent.DownloadProgress -> FileLoading(
+            state = FileLoadingState(
+                stage = when (content.stage) {
+                    PreviewFetchStage.QUEUED -> LoadingStage.QUEUED
+                    PreviewFetchStage.FETCHING -> LoadingStage.FETCHING
+                    PreviewFetchStage.RETRYING -> LoadingStage.RETRYING
+                    PreviewFetchStage.COPYING -> LoadingStage.COPYING
+                    PreviewFetchStage.DECRYPTING -> LoadingStage.DECRYPTING
+                    PreviewFetchStage.READING -> LoadingStage.READING
+                },
+                name = file.name,
+                transferredBytes = content.transferred,
+                totalBytes = content.total,
+                speedBytesPerSec = content.speedBytesPerSec,
+                elapsedMs = content.elapsedMs
             )
-            val determinate = content.total > 0 &&
-                (content.stage == PreviewFetchStage.FETCHING ||
-                    content.stage == PreviewFetchStage.RETRYING)
-            if (determinate) {
-                LinearWavyProgressIndicator(
-                    progress = {
-                        (content.transferred.toFloat() / content.total).coerceIn(0f, 1f)
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else {
-                LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
-            }
-            Text(
-                text = stringResource(
-                    Res.string.preview_progress_bytes,
-                    Formatters.bytes(content.transferred),
-                    Formatters.bytes(content.total)
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = space.md)
-            )
-            content.speedBytesPerSec?.let { speed ->
-                Text(
-                    text = stringResource(
-                        Res.string.preview_progress_speed,
-                        Formatters.bytes(speed),
-                        (content.elapsedMs / 1000L).toString()
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = space.xs)
-                )
-            }
-        }
+        )
 
         is PreviewContent.Image -> ZoomableImage(
             model = content.model,
@@ -1688,7 +1657,12 @@ private fun PreviewPage(
             // the left edge. The WebView gets the full width again,
             // exactly the vc217 geometry (call shape as in 9722f07e);
             // the ‹ › arrows overlay the page edges as they did then.
-            HtmlPreview(html = content.text, truncated = content.truncated, textScale = textScale)
+            HtmlHostWithLoading(
+                html = content.text,
+                truncated = content.truncated,
+                textScale = textScale,
+                name = file.name
+            )
             TextZoomButtons(
                 scale = textScale,
                 onZoomIn = { textScale = textZoomIn(textScale) },
@@ -1889,6 +1863,44 @@ private fun PreviewPage(
 }
 
 /**
+ * vc240 HTML host overlay: the frozen HtmlPreview internals are
+ * untouched; the HOST shows name + "Drawing the page…" over the blank
+ * WebView until the page reports finished, then lifts it (300 ms
+ * minimum visible, so a fast page does not flash). Zoom buttons and
+ * headers are composed by callers after this, so they stay reachable
+ * above the overlay; system back is never intercepted.
+ */
+@Composable
+internal fun HtmlHostWithLoading(
+    html: String,
+    truncated: Boolean,
+    textScale: Float,
+    name: String?,
+    modifier: Modifier = Modifier
+) {
+    var pageFinished by remember(html) { mutableStateOf(false) }
+    Box(modifier = modifier.fillMaxSize()) {
+        HtmlPreview(
+            html = html,
+            truncated = truncated,
+            textScale = textScale,
+            onPageFinished = { pageFinished = true }
+        )
+        val showLoading = rememberLoadingVisible(
+            loading = htmlHostShowsLoading(pageFinished),
+            immediate = true,
+            key = html
+        )
+        if (showLoading) {
+            FileLoadingOverlay(
+                state = FileLoadingState(stage = LoadingStage.RENDERING, name = name),
+                scrim = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+            )
+        }
+    }
+}
+
+/**
  * An archive entry opened in place: the verified temp extraction shown with the app's own
  * image viewer / audio player / text view. Read-only; closing deletes the temp file.
  *
@@ -1902,6 +1914,10 @@ private fun PreviewPage(
 @Composable
 internal fun ArchiveEntryPreviewOverlay(
     preview: ArchiveEntryPreview,
+    // vc240: a switch is extracting the incoming entry; its name is
+    // acknowledged over the old entry until it lands.
+    archiveLoading: Boolean = false,
+    archiveLoadingName: String? = null,
     pagerCount: Int,
     pagerPosition: Int,
     pagerResyncCount: Int,
@@ -2032,6 +2048,9 @@ internal fun ArchiveEntryPreviewOverlay(
     // settles again the pager is recomposed and this effect (re-keyed
     // on the flag) resyncs it to the published position as before.
     val overlayHtmlDirect = archiveHtmlComposedDirectly(preview)
+    // vc240: host-overlay state for the direct HTML route; keyed by
+    // entry so each document starts un-finished again.
+    var htmlPageFinished by remember(preview.entryIndex) { mutableStateOf(false) }
     // Keyed on the resync count as well as the position: a failed or refused step
     // never changes pagerPosition, so the count is what re-runs this effect and
     // scrolls the pager back to the published page after such a step.
@@ -2083,7 +2102,8 @@ internal fun ArchiveEntryPreviewOverlay(
                 HtmlPreview(
                     html = directHtmlEntry.text,
                     truncated = directHtmlEntry.truncated,
-                    textScale = overlayTextScale
+                    textScale = overlayTextScale,
+                    onPageFinished = { htmlPageFinished = true }
                 )
             }
         } else {
@@ -2099,11 +2119,20 @@ internal fun ArchiveEntryPreviewOverlay(
             userScrollEnabled = archivePagerUserScrollEnabled(preview),
             modifier = Modifier.fillMaxSize()
         ) { page ->
-            if (!viewerPageShowsChrome(page, pagerPosition, pagerCount)) {
-                // vc239 slice B: neighbour entry blank, not a spinner
-                // sliding over the settled entry; the zoom pill and
-                // header below are composed once, outside the pager.
-                Box(modifier = Modifier.fillMaxSize())
+            if (neighbourPageShowsLoading(
+                    isSettledPage = viewerPageShowsChrome(page, pagerPosition, pagerCount)
+                )
+            ) {
+                // vc240: neighbour entry acknowledges the switch with
+                // its own name + spinner as it slides in, never blank;
+                // the zoom pill and header below are composed once,
+                // outside the pager.
+                FileLoading(
+                    state = FileLoadingState(
+                        stage = LoadingStage.EXTRACTING,
+                        name = queueItems.getOrNull(page)
+                    )
+                )
             } else {
                 when (preview) {
                     is ArchiveEntryPreview.Image -> ZoomableImage(
@@ -2449,12 +2478,10 @@ internal fun ArchiveEntryPreviewOverlay(
                         // published preview and disappear when the Video
                         // state (or an error) replaces it. No timer, no
                         // extraction change — presentation only.
-                        CircularProgressIndicator()
-                        Text(
-                            text = stringResource(Res.string.preview_entry_loading),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = space.sm, bottom = 20.dp)
+                        // vc240: shared inline form, plain stage words.
+                        InlineLoading(
+                            stage = LoadingStage.EXTRACTING,
+                            modifier = Modifier.padding(bottom = 20.dp)
                         )
                         Button(onClick = onPlayVideo) {
                             Text(text = stringResource(Res.string.player_play))
@@ -2590,6 +2617,37 @@ internal fun ArchiveEntryPreviewOverlay(
             }
         }
         } // vc212: else — non-HTML entries keep the pager host above.
+        // vc240 HTML host overlay: sibling over the direct HTML route
+        // only; the vc212 composition shape above is unchanged, and
+        // the side arrows + header composed below stay reachable.
+        if (directHtmlEntry != null) {
+            val showHtmlLoading = rememberLoadingVisible(
+                loading = htmlHostShowsLoading(htmlPageFinished),
+                immediate = true,
+                key = directHtmlEntry.entryIndex
+            )
+            if (showHtmlLoading) {
+                FileLoadingOverlay(
+                    state = FileLoadingState(
+                        stage = LoadingStage.RENDERING,
+                        name = directHtmlEntry.name
+                    ),
+                    scrim = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                )
+            }
+        }
+        // vc240 archive switch: the incoming entry's name + stage over
+        // the old entry (the flag the ViewModel always set but no UI
+        // rendered). Arrows + header below compose after this, so
+        // back/stepping stay reachable; system back is untouched.
+        if (archiveSwitchShowsLoading(archiveLoading, hasCurrentPreview = true)) {
+            FileLoadingOverlay(
+                state = FileLoadingState(
+                    stage = LoadingStage.EXTRACTING,
+                    name = archiveLoadingName
+                )
+            )
+        }
         // vc208 NAV: in-viewer Previous/Next side arrows over the overlay
         // pager, stepping through the SAME onPageSelected path the header
         // < > pair and a settled swipe use (viewerStepTarget, linear, no

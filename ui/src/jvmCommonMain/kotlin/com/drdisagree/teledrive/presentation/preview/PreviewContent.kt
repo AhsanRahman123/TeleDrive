@@ -1,6 +1,7 @@
 package com.drdisagree.teledrive.presentation.preview
 
 import org.jetbrains.compose.resources.StringResource
+import com.drdisagree.teledrive.presentation.components.LoadingStage
 import com.drdisagree.teledrive.core.media.MediaPart
 import com.drdisagree.teledrive.domain.model.DriveFile
 import com.drdisagree.teledrive.domain.model.TransferTask
@@ -12,9 +13,27 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 
+/** vc240: one fetch-stage -> plain loading-stage mapping, both routes. */
+fun PreviewFetchStage.toLoadingStage(): LoadingStage = when (this) {
+    PreviewFetchStage.QUEUED -> LoadingStage.QUEUED
+    PreviewFetchStage.FETCHING -> LoadingStage.FETCHING
+    PreviewFetchStage.RETRYING -> LoadingStage.RETRYING
+    PreviewFetchStage.COPYING -> LoadingStage.COPYING
+    PreviewFetchStage.DECRYPTING -> LoadingStage.DECRYPTING
+    PreviewFetchStage.READING -> LoadingStage.READING
+}
+
 sealed interface PreviewContent {
 
-    data object Loading : PreviewContent
+    /**
+     * vc240: loading carries its payload — the file [name] being opened
+     * and the plain [stage] — so a switch acknowledges WHAT is loading
+     * instead of a bare spinner (or, on a neighbour page, blank).
+     */
+    data class Loading(
+        val name: String? = null,
+        val stage: LoadingStage = LoadingStage.OPENING
+    ) : PreviewContent
 
     /**
      * vc238 item 13: stage-bearing fetch progress. [stage] is emitted

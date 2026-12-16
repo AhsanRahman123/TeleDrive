@@ -31,6 +31,8 @@ data class PreviewUiState(
     val archiveVideoQueuePosition: Int = -1,
     /** A pager step is extracting its entry; the current page stays up (or shows loading) until it lands. */
     val archivePreviewLoading: Boolean = false,
+    /** vc240: the incoming entry's name while [archivePreviewLoading], so the switch acknowledges WHAT is loading over the old entry. */
+    val archivePreviewLoadingName: String? = null,
     /**
      * Monotonic count of in-zip pager steps that failed or were refused. A failed step
      * never moves the published preview or [archivePreviewPosition], so this counter is

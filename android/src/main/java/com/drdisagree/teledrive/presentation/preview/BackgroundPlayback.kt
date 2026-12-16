@@ -72,7 +72,13 @@ class BackgroundPlaybackController {
          * plays, resume store cleared) — the mini-player and the Arc
          * floating player call exactly this.
          */
-        val restart: () -> Unit = {}
+        val restart: () -> Unit = {},
+        /** vc240: live buffering for the mini/floating sign. */
+        val isBuffering: () -> Boolean = { false },
+        /** vc240: live playback-error code name, or null. */
+        val playbackError: () -> String? = { null },
+        /** vc240: retry a failed parked track (re-prepare + play). */
+        val retry: () -> Unit = {}
     )
 
     /** The parked playback, if any. Compose state: the mini-player in

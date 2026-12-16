@@ -80,7 +80,12 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.drdisagree.teledrive.presentation.components.BufferingPill
+import com.drdisagree.teledrive.presentation.components.InlineLoading
+import com.drdisagree.teledrive.presentation.components.LoadingStage
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
+import com.drdisagree.teledrive.presentation.components.LocalReducedMotion
+import com.drdisagree.teledrive.presentation.components.miniShowsLoading
 import com.drdisagree.teledrive.presentation.navigation.MiniPlayerHeight
 import com.drdisagree.teledrive.presentation.navigation.miniPlayerBottomPadding
 import com.drdisagree.teledrive.presentation.preview.FloatingWindowLayout
@@ -89,6 +94,7 @@ import com.drdisagree.teledrive.presentation.transfers.MiniPlayerPresence
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_expand
 import com.drdisagree.teledrive.resources.player_pause
+import com.drdisagree.teledrive.resources.player_playback_failed
 import com.drdisagree.teledrive.resources.player_play
 import com.drdisagree.teledrive.resources.player_stop_background_playback
 import com.drdisagree.teledrive.resources.preview_previous
@@ -283,7 +289,18 @@ class MainActivity : FragmentActivity() {
             // open; the platform default offered only "Select all" on
             // first composition. See TextToolbarPolicy.
             ProvideAppTextToolbar {
-            CompositionLocalProvider(LocalAndroidLayout provides true) {
+            CompositionLocalProvider(
+                LocalAndroidLayout provides true,
+                // vc240: system animator scale 0 = reduced motion;
+                // loading signs go still instead of spinning.
+                LocalReducedMotion provides (
+                    android.provider.Settings.Global.getFloat(
+                        contentResolver,
+                        android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                        1f
+                    ) == 0f
+                )
+            ) {
                 ProvidePlatformActions(
                     // vc186 A6: the floating transfer widget's tap lands here;
                     // TeleDriveApp already navigates to Route.Transfers for
@@ -408,9 +425,15 @@ internal fun MiniPlayerBar(
 ) {
     val parked = controller.parked ?: return
     var playing by remember(parked) { mutableStateOf(parked.isPlaying()) }
+    // vc240: mini state — buffering spinner / error words, polled with
+    // the play state (the parked player is an opaque handle here).
+    var buffering by remember(parked) { mutableStateOf(parked.isBuffering()) }
+    var playbackError by remember(parked) { mutableStateOf(parked.playbackError()) }
     LaunchedEffect(parked) {
         while (true) {
             playing = parked.isPlaying()
+            buffering = parked.isBuffering()
+            playbackError = parked.playbackError()
             kotlinx.coroutines.delay(500L)
         }
     }
@@ -444,7 +467,18 @@ internal fun MiniPlayerBar(
                     .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(imageVector = Icons.Filled.MusicNote, contentDescription = null)
+                if (miniShowsLoading(buffering, playbackError)) {
+                    InlineLoading(
+                        stage = LoadingStage.BUFFERING,
+                        name = if (playbackError != null) {
+                            stringResource(Res.string.player_playback_failed)
+                        } else {
+                            null
+                        }
+                    )
+                } else {
+                    Icon(imageVector = Icons.Filled.MusicNote, contentDescription = null)
+                }
                 Text(
                     text = parked.title,
                     style = MaterialTheme.typography.bodyMedium,
@@ -469,7 +503,11 @@ internal fun MiniPlayerBar(
             }
             IconButton(
                 onClick = {
-                    if (parked.isPlaying()) parked.pause() else parked.play()
+                    if (playbackError != null) {
+                        parked.retry()
+                        playbackError = null
+                        buffering = true
+                    } else if (parked.isPlaying()) parked.pause() else parked.play()
                     playing = parked.isPlaying()
                 }
             ) {
@@ -516,9 +554,13 @@ internal fun FloatingVideoPlayer(
     onOpen: (String) -> Unit
 ) {
     var playing by remember(parked) { mutableStateOf(parked.isPlaying()) }
+    var buffering by remember(parked) { mutableStateOf(parked.isBuffering()) }
+    var playbackError by remember(parked) { mutableStateOf(parked.playbackError()) }
     LaunchedEffect(parked) {
         while (true) {
             playing = parked.isPlaying()
+            buffering = parked.isBuffering()
+            playbackError = parked.playbackError()
             kotlinx.coroutines.delay(500L)
         }
     }
@@ -845,6 +887,25 @@ internal fun FloatingVideoPlayer(
                     imageVector = Icons.Filled.Forward5,
                     contentDescription = "Forward 5 seconds",
                     tint = ComposeColor.White
+                )
+            }
+            // vc240: floating buffering/error sign, centre, tap-through
+            // (the centre play button below composes after it).
+            if (miniShowsLoading(buffering, playbackError)) {
+                BufferingPill(
+                    error = playbackError?.let {
+                        stringResource(Res.string.player_playback_failed)
+                    },
+                    onRetry = if (playbackError != null) {
+                        {
+                            parked.retry()
+                            playbackError = null
+                            buffering = true
+                        }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.align(Alignment.Center)
                 )
             }
             IconButton(

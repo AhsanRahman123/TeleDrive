@@ -85,23 +85,12 @@ fun FileThumbnail(
             .coerceAtLeast(DOWNLOADED_BADGE_MIN_SIZE)
         val showDuration = shortestSide >= DURATION_MIN_SIDE
 
-        if (supportsThumbnail && (file.hasLocalCopy || file.hasRemoteCopy) && !failed) {
-            AsyncImage(
-                model = ThumbnailModel(file.id, thumbnailRevision),
-                contentDescription = contentDescription,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = contentScale,
-                onError = { failed = true },
-                onSuccess = { loaded = true }
-            )
-        } else {
-            // No thumbnail (or it failed to load): the placeholder names the
-            // file type under the category icon. Very small slots (the 38.dp
-            // compact list thumb) keep the plain icon — there is no room for
-            // a readable label. vc189 Note 18: the label and icon sizes come
-            // from the shared TypeLabelSizing rule, so grid tiles (100+ dp)
-            // get a proportionally big label and list tiles scale with their
-            // slot, under the same rule as every other layout.
+        // vc240: the type placeholder stands UNDER the thumbnail
+        // while it loads (and stays on failure) — never a blank tile
+        // that reads as a broken/empty file. The real thumbnail
+        // covers it the moment it lands; pill/badge logic below is
+        // untouched (thumbs-counter slice owns that).
+        if (thumbnailShowsPlaceholder(loaded, failed)) {
             val labelSizeSp = typeLabelFontSizeSp(shortestSide.value)
             FileTypePlaceholder(
                 name = file.name,
@@ -114,6 +103,16 @@ fun FileThumbnail(
                 },
                 labelSize = labelSizeSp?.sp ?: 11.sp,
                 showLabel = labelSizeSp != null
+            )
+        }
+        if (supportsThumbnail && (file.hasLocalCopy || file.hasRemoteCopy) && !failed) {
+            AsyncImage(
+                model = ThumbnailModel(file.id, thumbnailRevision),
+                contentDescription = contentDescription,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = contentScale,
+                onError = { failed = true },
+                onSuccess = { loaded = true }
             )
         }
 

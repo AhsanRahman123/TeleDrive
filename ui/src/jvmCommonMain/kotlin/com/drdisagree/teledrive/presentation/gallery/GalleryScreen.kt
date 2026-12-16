@@ -67,6 +67,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -134,6 +136,7 @@ import androidx.compose.ui.unit.dp
 import org.koin.compose.viewmodel.koinViewModel
 import androidx.window.core.layout.WindowSizeClass
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.drdisagree.teledrive.resources.Res
@@ -213,6 +216,11 @@ import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControl
 import com.drdisagree.teledrive.presentation.components.onDesktopContextClick
 import com.drdisagree.teledrive.presentation.components.FileListItem
 import com.drdisagree.teledrive.presentation.components.LoadingState
+import com.drdisagree.teledrive.presentation.components.InlineLoading
+import com.drdisagree.teledrive.presentation.components.LoadingStage
+import com.drdisagree.teledrive.presentation.components.PagingAppendLoading
+import com.drdisagree.teledrive.presentation.components.searchShowsLoading
+import com.drdisagree.teledrive.presentation.components.pagingAppendShowsLoading
 import com.drdisagree.teledrive.presentation.components.RenameDialog
 import com.drdisagree.teledrive.presentation.components.SortMenu
 import com.drdisagree.teledrive.presentation.components.keyboardCollection
@@ -1494,6 +1502,7 @@ fun GalleryScreen(
                 onClear = if (selectionMode) viewModel::clearSelection else null
             )
             val mediaCommandFocusRequester = rememberCollectionCommandFocusRequester()
+            Box(modifier = Modifier.fillMaxSize()) {
             RefreshableContent(
                 isRefreshing = refreshing,
                 onRefresh = viewModel::refresh,
@@ -1642,6 +1651,16 @@ fun GalleryScreen(
                                 null -> Unit
                             }
                         }
+                        // vc240: paging append tells loading at the end.
+                        if (pagingAppendShowsLoading(
+                                appendLoading = media.loadState.append is LoadState.Loading,
+                                itemCount = media.itemCount
+                            )
+                        ) {
+                            item(key = "paging-append-loading") {
+                                PagingAppendLoading()
+                            }
+                        }
                     }
                         DesktopScrollEdgeControls(
                             state = mediaListState,
@@ -1751,6 +1770,18 @@ fun GalleryScreen(
                                 null -> Unit
                             }
                         }
+                        if (pagingAppendShowsLoading(
+                                appendLoading = media.loadState.append is LoadState.Loading,
+                                itemCount = media.itemCount
+                            )
+                        ) {
+                            item(
+                                key = "paging-append-loading",
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) {
+                                PagingAppendLoading()
+                            }
+                        }
                     }
                         DesktopScrollEdgeControls(
                             state = mediaGridState,
@@ -1766,6 +1797,29 @@ fun GalleryScreen(
                         )
                     }
                 }
+            }
+            // vc240: searching told from the keystroke, through the
+            // debounce, as a tap-through pill over the media — stale
+            // results never sit there saying nothing.
+            if (searchShowsLoading(
+                    query = state.filters.searchQuery,
+                    filtersActive = state.hasActiveFilters,
+                    searching = state.searching,
+                    debouncePending = state.searching
+                )
+            ) {
+                InlineLoading(
+                    stage = LoadingStage.SEARCHING,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 8.dp)
+                        .background(
+                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                            RoundedCornerShape(50)
+                        )
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
             }
         }
     }

@@ -178,6 +178,8 @@ import com.drdisagree.teledrive.presentation.components.FolderInfoSheet
 import com.drdisagree.teledrive.presentation.components.FolderPickerDialog
 import com.drdisagree.teledrive.presentation.components.FolderRow
 import com.drdisagree.teledrive.presentation.components.LoadingState
+import com.drdisagree.teledrive.presentation.components.PagingAppendLoading
+import com.drdisagree.teledrive.presentation.components.pagingAppendShowsLoading
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
 import com.drdisagree.teledrive.presentation.components.MenuAction
 import com.drdisagree.teledrive.presentation.components.RefreshAction
@@ -2201,6 +2203,19 @@ private fun FilesContent(
                             onShowContextMenu()
                         }
                 )
+            }
+        }
+        // vc240: paging append tells loading at the list end.
+        if (pagingAppendShowsLoading(
+                appendLoading = files.loadState.append is LoadState.Loading,
+                itemCount = files.itemCount
+            )
+        ) {
+            item(
+                key = "paging-append-loading",
+                span = { GridItemSpan(maxLineSpan) }
+            ) {
+                PagingAppendLoading()
             }
         }
         }

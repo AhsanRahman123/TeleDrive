@@ -935,7 +935,7 @@ class PreviewViewModel(
                 .stateIn(
                     viewModelScope,
                     SharingStarted.WhileSubscribed(5_000),
-                    PreviewContent.Loading
+                    PreviewContent.Loading(name = file.name)
                 )
         }
 
@@ -1628,7 +1628,8 @@ class PreviewViewModel(
                 archivePreviewFileId = file.id,
                 archiveVideoQueue = pagerIndices,
                 archiveVideoQueuePosition = pagerPosition,
-                archivePreviewLoading = false
+                archivePreviewLoading = false,
+                archivePreviewLoadingName = null
             )
         }
         // MF-1: release only the preview side's own busy claim — a running
@@ -1749,7 +1750,12 @@ class PreviewViewModel(
         // its loading state), and this load's teardown will only ever clear
         // a preview-owned mark.
         claimArchivePreviewBusy(entryIndex)
-        _uiState.update { it.copy(archivePreviewLoading = previous != null) }
+        _uiState.update {
+            it.copy(
+                archivePreviewLoading = true,
+                archivePreviewLoadingName = displayName
+            )
+        }
         val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             // If this job is cancelled while waiting for the gate, lock()
             // throws before the try is entered and nothing is held. The gate
@@ -2002,7 +2008,12 @@ class PreviewViewModel(
                     // token; a download's mark is never cleared here), and
                     // always drop the preview loading state.
                     clearArchiveBusy(archivePreviewBusyOwner)
-                    _uiState.update { it.copy(archivePreviewLoading = false) }
+                    _uiState.update {
+                        it.copy(
+                            archivePreviewLoading = false,
+                            archivePreviewLoadingName = null
+                        )
+                    }
                 }
             }
             } finally {
@@ -2081,7 +2092,12 @@ class PreviewViewModel(
                 // so its preview-owned busy claim is released — but a busy
                 // mark owned by a running download is left untouched.
                 clearArchiveBusy(archivePreviewBusyOwner)
-                _uiState.update { it.copy(archivePreviewLoading = false) }
+                _uiState.update {
+                        it.copy(
+                            archivePreviewLoading = false,
+                            archivePreviewLoadingName = null
+                        )
+                    }
                 // vc184 A5: if the abandoned load was the autoplay
                 // extraction of the placeholder the user has settled BACK
                 // onto, settling here is a fresh landing — re-arm the
@@ -2189,7 +2205,8 @@ class PreviewViewModel(
                 archivePreviewFileId = null,
                 archiveVideoQueue = emptyList(),
                 archiveVideoQueuePosition = -1,
-                archivePreviewLoading = false
+                archivePreviewLoading = false,
+                archivePreviewLoadingName = null
             )
         }
         // MF-1: only the preview side's own busy claim is released here, via

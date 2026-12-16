@@ -109,7 +109,8 @@ private data class GalleryBrowseState(
     val tab: GalleryTab,
     val sortField: FileSortField,
     val sortDirection: SortDirection,
-    val filters: GalleryFilters
+    val filters: GalleryFilters,
+    val searching: Boolean = false
 )
 
 /** vc191 Note 6: the albums slice of uiState, decoupled from its load. */
@@ -590,12 +591,18 @@ class GalleryViewModel(
             }
         }
 
-    private val browseState = combine(tab, sort, filters) { currentTab, sortValue, currentFilters ->
+    // vc240: searching = typed query still inside the debounce window,
+    // so the screen can say so from the keystroke instead of sitting
+    // on stale results saying nothing.
+    private val browseState = combine(
+        tab, sort, filters, debouncedQuery
+    ) { currentTab, sortValue, currentFilters, debounced ->
         GalleryBrowseState(
             tab = currentTab,
             sortField = sortValue.first,
             sortDirection = sortValue.second,
-            filters = currentFilters
+            filters = currentFilters,
+            searching = currentFilters.searchQuery != debounced
         )
     }
 
@@ -635,6 +642,7 @@ class GalleryViewModel(
             albumSortField = extras.albumSortField,
             albumSortDirection = extras.albumSortDirection,
             filters = browse.filters,
+            searching = browse.searching,
             selection = selected,
             albumSelection = selectedAlbums,
             capabilities = capabilities,
