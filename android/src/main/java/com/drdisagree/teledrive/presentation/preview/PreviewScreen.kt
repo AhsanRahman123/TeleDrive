@@ -434,7 +434,9 @@ fun PreviewScreen(
     // vc189 Note 6: report settled pages so the ViewModel can keep the
     // process-death record above current.
     LaunchedEffect(pagerState) {
-        snapshotFlow { pagerState.currentPage }
+        // vc239 slice B: the settled page, not the halfway-flipping
+        // currentPage — the record is where the viewer reopens.
+        snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .collect { page -> viewModel.onViewerPageSettled(page) }
     }
@@ -449,7 +451,12 @@ fun PreviewScreen(
             previewScope.launch { pagerState.animateScrollToPage(target) }
         }
     }
-    val pagedFile = state.files[pagerState.currentPage.coerceAtMost(state.files.lastIndex)]
+    // vc239 slice B: one chrome owner — the settled page owns the
+    // header title/counter/actions, content resolution and the zoom
+    // pill at every frame of a transition (viewerChromeOwnerPage);
+    // currentPage still drives arrow stepping so rapid steps queue.
+    val chromeOwnerPage = viewerChromeOwnerPage(pagerState.settledPage, state.files.size)
+    val pagedFile = state.files[chromeOwnerPage]
     // The pager holds a snapshot, so the open row is read live and edits made elsewhere show at
     // once.
     val liveFile by viewModel.observeFile(pagedFile.id)
@@ -546,12 +553,13 @@ fun PreviewScreen(
                 key = { state.files[it].id }
             ) { page ->
                 val file = state.files[page]
-                // vc238 item 13: only the current page resolves. A
-                // composed neighbour used to start its own competing
-                // fetch while swiping; now it shows Loading and its
-                // fetch starts only when it becomes the current page
-                // (the resolver gate serialises anything still running).
-                val content = if (pagerState.currentPage == page) {
+                // vc238 item 13 + vc239 slice B: only the settled
+                // (chrome-owner) page resolves. A composed neighbour
+                // starts no competing fetch and renders BLANK — never
+                // a spinner sliding over the loaded page, never a
+                // second zoom pill — until it settles and its fetch
+                // starts (the resolver gate serialises the rest).
+                val content = if (viewerPageShowsChrome(page, pagerState.settledPage, state.files.size)) {
                     val collected by viewModel.contentFor(file)
                         .collectAsStateWithLifecycle()
                     collected
@@ -566,7 +574,7 @@ fun PreviewScreen(
                     onArchiveThumbnailSizeChange = viewModel::setArchiveThumbnailSize,
                     file = file,
                     content = content,
-                    isActivePage = pagerState.currentPage == page,
+                    isActivePage = viewerPageShowsChrome(page, pagerState.settledPage, state.files.size),
                     previewBackgroundMode = previewBackgroundMode,
                     playerTheme = playerTheme,
                     playerStyle = playerStyle,
@@ -757,7 +765,7 @@ fun PreviewScreen(
             ) {
                 PreviewPagerTopBar(
                     currentFile = currentFile,
-                    subtitle = "$previewFolderName · ${pagerState.currentPage + 1}/${state.files.size}",
+                    subtitle = "$previewFolderName · ${chromeOwnerPage + 1}/${state.files.size}",
                     onBack = stepBack,
                     onEditNote = onEditNote,
                     onShowInfo = { viewModel.showInfo(currentFile) },
@@ -1421,7 +1429,13 @@ private fun PreviewPage(
         }
     }
     when (content) {
-        is PreviewContent.Loading -> LoadingState()
+        // vc239 slice B: a neighbour page mid-transition is blank;
+        // only the settled owner page shows its loading state.
+        is PreviewContent.Loading -> if (isActivePage) {
+            LoadingState()
+        } else {
+            Box(modifier = Modifier.fillMaxSize())
+        }
         is PreviewContent.DownloadProgress -> Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1693,7 +1707,9 @@ private fun PreviewPage(
                 // transform surface as the document below.
                 DocZoomSurface(
                     state = docZoom,
-                    contentPadding = previewTextContentPadding()
+                    contentPadding = previewTextContentPadding(),
+                    bottomInsetPx = WindowInsets.navigationBars
+                        .getBottom(LocalDensity.current).toFloat()
                 ) {
                     SavedLink(
                         textScale = textScale,
@@ -1720,7 +1736,9 @@ private fun PreviewPage(
                     onOpenUrl = { url -> openUrl(largeLinkContext, url) },
                     headerInsetPx = with(LocalDensity.current) {
                         PreviewTopBarHeight.toPx()
-                    }
+                    },
+                    bottomInsetPx = WindowInsets.navigationBars
+                        .getBottom(LocalDensity.current).toFloat()
                 )
             } else {
                 val linkContext = LocalContext.current
@@ -1736,7 +1754,9 @@ private fun PreviewPage(
                     contentPadding = previewTextContentPadding(),
                     headerInsetPx = with(LocalDensity.current) {
                         PreviewTopBarHeight.toPx()
-                    }
+                    },
+                    bottomInsetPx = WindowInsets.navigationBars
+                        .getBottom(LocalDensity.current).toFloat()
                 ) {
                     // vc238 item 15: app-owned selection (DocSelection);
                     // the truncated notice is not a selectable node.
@@ -2079,8 +2099,11 @@ internal fun ArchiveEntryPreviewOverlay(
             userScrollEnabled = archivePagerUserScrollEnabled(preview),
             modifier = Modifier.fillMaxSize()
         ) { page ->
-            if (page != pagerPosition) {
-                LoadingState()
+            if (!viewerPageShowsChrome(page, pagerPosition, pagerCount)) {
+                // vc239 slice B: neighbour entry blank, not a spinner
+                // sliding over the settled entry; the zoom pill and
+                // header below are composed once, outside the pager.
+                Box(modifier = Modifier.fillMaxSize())
             } else {
                 when (preview) {
                     is ArchiveEntryPreview.Image -> ZoomableImage(
@@ -2500,7 +2523,9 @@ internal fun ArchiveEntryPreviewOverlay(
                                 renderLinks = false,
                                 headerInsetPx = with(LocalDensity.current) {
                                     PreviewTopBarHeight.toPx()
-                                }
+                                },
+                                bottomInsetPx = WindowInsets.navigationBars
+                                    .getBottom(LocalDensity.current).toFloat()
                             )
                         } else {
                         val overlayContext = LocalContext.current
@@ -2512,7 +2537,9 @@ internal fun ArchiveEntryPreviewOverlay(
                             contentPadding = previewTextContentPadding(),
                             headerInsetPx = with(LocalDensity.current) {
                                 PreviewTopBarHeight.toPx()
-                            }
+                            },
+                            bottomInsetPx = WindowInsets.navigationBars
+                                .getBottom(LocalDensity.current).toFloat()
                         ) {
                         // vc212: in-archive small documents get the
                         // same selection as the Files route — copy OUT

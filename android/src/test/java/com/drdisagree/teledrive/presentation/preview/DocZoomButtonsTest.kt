@@ -25,11 +25,20 @@ class DocZoomButtonsTest {
 
     @Test
     fun `short document centres when zoomed and sits at top at fit`() {
+        // vc239 slice B: this is the END of a continuous blend, not
+        // a scale==1 special case — at 0.999/1.001 the offset is
+        // within 1px of fit (DocZoomTest continuity), and by one
+        // ladder rung (1.25) the short document is fully centred.
         val fit = docClampOffset(Offset(0f, 500f), 1f, short, viewport)
         assertEquals(0f, fit.y, 0f)
         val zoomed = docClampOffset(Offset(0f, 0f), 1.25f, short, viewport)
         // Scaled height 750 in a 2000 viewport: centred, not top-pinned.
         assertEquals((2000f - 750f) / 2f, zoomed.y, 0.01f)
+        val midway = docClampOffset(Offset(0f, 0f), 1.118f, short, viewport)
+        assertTrue(
+            "blend is gradual, midway y=${midway.y}",
+            midway.y > 0f && midway.y < (2000f - 600f * 1.118f) / 2f
+        )
     }
 
     @Test

@@ -5,7 +5,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -16,18 +15,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToDown
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
@@ -38,7 +33,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.drawText
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.presentation.common.SelectableTextHost
@@ -163,34 +158,91 @@ fun docHandleTip(
 
 /**
  * Toolbar pill position: above the selection when it clears the
- * header, below it otherwise; x centred on the selection and
- * clamped inside the viewport. The pill never sits under the header
- * and never jumps between variants — it is one stable app pill.
+ * header, below it otherwise; x centred on the selection. The pill
+ * is coerced FULLY inside the viewport on both axes — above
+ * [headerInsetPx] and above the navigation-bar [bottomInsetPx] —
+ * on every branch (vc239 slice B: the margin arrives as
+ * [marginPx], converted from dp by the caller, never a raw px
+ * constant, and the below branch no longer clips at the bottom).
  */
 fun docToolbarPosition(
     selectionTopLeft: Offset,
     selectionBottomRight: Offset,
     pillSize: IntSize,
     viewportSize: IntSize,
-    headerInsetPx: Float
+    headerInsetPx: Float,
+    marginPx: Float,
+    bottomInsetPx: Float = 0f
 ): Offset {
-    val margin = 12f
+    val maxX = maxOf(0f, viewportSize.width - pillSize.width.toFloat())
+    val maxY = maxOf(
+        0f, viewportSize.height - bottomInsetPx - pillSize.height.toFloat()
+    )
     val centreX = (selectionTopLeft.x + selectionBottomRight.x) / 2f
-    val x = (centreX - pillSize.width / 2f)
-        .coerceIn(0f, maxOf(0f, viewportSize.width - pillSize.width.toFloat()))
-    val aboveY = selectionTopLeft.y - pillSize.height - margin
+    val x = (centreX - pillSize.width / 2f).coerceIn(0f, maxX)
+    val aboveY = selectionTopLeft.y - pillSize.height - marginPx
     val y = if (aboveY >= headerInsetPx) {
         aboveY
     } else {
-        (selectionBottomRight.y + margin)
-            .coerceAtMost(maxOf(headerInsetPx, viewportSize.height - pillSize.height.toFloat()))
-    }
+        selectionBottomRight.y + marginPx
+    }.coerceIn(minOf(headerInsetPx, maxY), maxY)
     return Offset(x, y)
 }
 
-/** Magnifier lens centre: above the finger character. */
-fun docMagnifierCentre(charCentre: Offset, radiusPx: Float, liftPx: Float): Offset =
-    Offset(charCentre.x, charCentre.y - liftPx)
+/** Magnifier lens radius (vc239 slice B: 44dp covered the pill). */
+const val DOC_MAGNIFIER_RADIUS_DP: Float = 32f
+
+/** Magnifier lift above the finger character (vc239 slice B). */
+const val DOC_MAGNIFIER_LIFT_DP: Float = 56f
+
+/**
+ * Magnifier lens centre: above the finger character by [liftPx],
+ * clamped fully inside [viewportSize] and clear of the Copy pill
+ * ([pillBounds]) — the lens rect never intersects the pill, so the
+ * words under the finger and the pill stay readable together.
+ * Without a viewport (pure geometry callers) it is the raw lift.
+ */
+fun docMagnifierCentre(
+    charCentre: Offset,
+    radiusPx: Float,
+    liftPx: Float,
+    viewportSize: IntSize = IntSize.Zero,
+    pillBounds: Rect? = null
+): Offset {
+    val raw = Offset(charCentre.x, charCentre.y - liftPx)
+    if (viewportSize == IntSize.Zero) return raw
+    fun clamped(c: Offset): Offset = Offset(
+        c.x.coerceIn(
+            minOf(radiusPx, viewportSize.width / 2f),
+            maxOf(radiusPx, viewportSize.width - radiusPx)
+        ),
+        c.y.coerceIn(
+            minOf(radiusPx, viewportSize.height / 2f),
+            maxOf(radiusPx, viewportSize.height - radiusPx)
+        )
+    )
+    fun lens(c: Offset) = Rect(
+        c.x - radiusPx, c.y - radiusPx, c.x + radiusPx, c.y + radiusPx
+    )
+    val centre = clamped(raw)
+    val pill = pillBounds ?: return centre
+    if (!lens(centre).overlaps(pill)) return centre
+    // Shift clear of the pill: above it first (the lens already
+    // lives above the finger), then below, then either side. Each
+    // candidate is re-clamped and re-checked, so a shift that the
+    // viewport edge pushes back onto the pill is never accepted.
+    val candidates = listOf(
+        Offset(centre.x, pill.top - radiusPx),
+        Offset(centre.x, pill.bottom + radiusPx),
+        Offset(pill.left - radiusPx, centre.y),
+        Offset(pill.right + radiusPx, centre.y)
+    )
+    for (candidate in candidates) {
+        val placed = clamped(candidate)
+        if (!lens(placed).overlaps(pill)) return placed
+    }
+    return centre
+}
 
 /** Where a screen point lands inside the magnifier lens. */
 fun docMagnifierMapPoint(
@@ -552,6 +604,39 @@ class DocSelectionController : SelectableTextHost {
         return paths
     }
 
+    /**
+     * Union of every rendered line's ink rect in content space
+     * (vc239 slice B), or null before any node lays out. The zoom
+     * clamp uses it to keep short-line ink on screen; line rects
+     * (not node bounds) are what make a one-word line in a
+     * full-width node read as short.
+     */
+    fun inkBounds(): Rect? {
+        var union: Rect? = null
+        for (node in orderedNodes()) {
+            val layout = node.layout ?: continue
+            val origin = contentOriginOf(node) ?: continue
+            for (line in 0 until layout.lineCount) {
+                val left = layout.getLineLeft(line)
+                val right = layout.getLineRight(line)
+                if (right <= left) continue
+                val rect = Rect(
+                    origin.x + left,
+                    origin.y + layout.getLineTop(line),
+                    origin.x + right,
+                    origin.y + layout.getLineBottom(line)
+                )
+                union = union?.let {
+                    Rect(
+                        minOf(it.left, rect.left), minOf(it.top, rect.top),
+                        maxOf(it.right, rect.right), maxOf(it.bottom, rect.bottom)
+                    )
+                } ?: rect
+            }
+        }
+        return union
+    }
+
     /** Magnifier draw data: node layout + screen origin + char centre. */
     fun magnifierData(): Triple<SelectableTextNode, Offset, Offset>? {
         val at = magnifier ?: return null
@@ -578,7 +663,8 @@ class DocSelectionController : SelectableTextHost {
 fun DocSelectionOverlay(
     controller: DocSelectionController,
     headerInsetPx: Float,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    bottomInsetPx: Float = 0f
 ) {
     // Read version so register/layout changes redraw the overlay.
     @Suppress("UNUSED_VARIABLE") val version = controller.version
@@ -593,20 +679,10 @@ fun DocSelectionOverlay(
     val onSurfaceColor = MaterialTheme.colorScheme.onSurface
     val clipboard = LocalClipboardManager.current
 
-    var overlaySize by remember { mutableStateOf(IntSize.Zero) }
-    var overlayCoordinates by remember {
-        mutableStateOf<LayoutCoordinates?>(null)
-    }
-    var pillSize by remember { mutableStateOf(IntSize.Zero) }
     DisposableEffect(controller) {
         onDispose { controller.pillBounds = null }
     }
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .onSizeChanged { overlaySize = it }
-            .onGloballyPositioned { overlayCoordinates = it }
-    ) {
+    Box(modifier = modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             for (path in controller.highlightPaths()) {
                 drawPath(path, highlightColor)
@@ -639,17 +715,19 @@ fun DocSelectionOverlay(
             // wrong text as soon as the document was zoomed.
             controller.magnifierData()?.let { (node, screenOrigin, charCentre) ->
                 val layout = node.layout ?: return@let
-                val lensRadius = 44.dp.toPx()
-                val rawCentre = docMagnifierCentre(
-                    charCentre, lensRadius, liftPx = 64.dp.toPx()
-                )
-                val lensCentre = Offset(
-                    rawCentre.x.coerceIn(
-                        lensRadius, maxOf(lensRadius, size.width - lensRadius)
+                // vc239 slice B: 32dp radius / 56dp lift, clamped
+                // inside the viewport and clear of the Copy pill
+                // (pillBounds is registered in the pill's layout
+                // phase, before this draw).
+                val lensRadius = DOC_MAGNIFIER_RADIUS_DP.dp.toPx()
+                val lensCentre = docMagnifierCentre(
+                    charCentre = charCentre,
+                    radiusPx = lensRadius,
+                    liftPx = DOC_MAGNIFIER_LIFT_DP.dp.toPx(),
+                    viewportSize = IntSize(
+                        size.width.roundToInt(), size.height.roundToInt()
                     ),
-                    rawCentre.y.coerceIn(
-                        lensRadius, maxOf(lensRadius, size.height - lensRadius)
-                    )
+                    pillBounds = controller.pillBounds
                 )
                 val lensPath = Path().apply {
                     addOval(
@@ -681,81 +759,79 @@ fun DocSelectionOverlay(
 
         // Pill bounds: the selection's, or — for a whole-document
         // Select all whose anchor chunk scrolled away — a fixed
-        // spot above the bottom edge, so Copy stays reachable.
-        val bounds = controller.selectionScreenBounds()
-            ?: if (controller.wholeDocumentCopy != null &&
-                overlaySize != IntSize.Zero
-            ) {
-                val cx = overlaySize.width / 2f
-                val cy = overlaySize.height - with(density) { 120.dp.toPx() }
-                Rect(cx, cy, cx, cy)
-            } else {
-                null
-            }
-        if (bounds != null) {
-            val measured = if (pillSize != IntSize.Zero) {
-                pillSize
-            } else {
-                IntSize(
-                    with(density) { 176.dp.toPx() }.roundToInt(),
-                    with(density) { 44.dp.toPx() }.roundToInt()
-                )
-            }
-            val position = docToolbarPosition(
-                selectionTopLeft = bounds.topLeft,
-                selectionBottomRight = bounds.bottomRight,
-                pillSize = measured,
-                viewportSize = overlaySize,
-                headerInsetPx = headerInsetPx
-            )
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = surfaceColor,
-                tonalElevation = 4.dp,
-                modifier = Modifier
-                    .offset {
-                        IntOffset(
-                            position.x.roundToInt().coerceAtLeast(0),
-                            position.y.roundToInt()
-                        )
-                    }
-                    .onSizeChanged { pillSize = it }
-                    .onGloballyPositioned { pill ->
-                        val overlay = overlayCoordinates
-                        if (overlay != null && pill.isAttached &&
-                            overlay.isAttached
-                        ) {
-                            val topLeft =
-                                pill.positionInRoot() - overlay.positionInRoot()
-                            controller.pillBounds = Rect(
-                                topLeft.x, topLeft.y,
-                                topLeft.x + pill.size.width,
-                                topLeft.y + pill.size.height
+        // anchor one margin above the navigation inset, so Copy
+        // stays reachable and fully inside the viewport.
+        // vc239 slice B: the pill is MEASURED in its own layout
+        // pass before it is placed or drawn (no 176x44dp fallback
+        // size shifting on the second frame, the 'CopyCopy' jump),
+        // and its registered bounds are the placed bounds.
+        val selectionBounds = controller.selectionScreenBounds()
+        if (selectionBounds != null || controller.wholeDocumentCopy != null) {
+            Layout(
+                modifier = Modifier.fillMaxSize(),
+                content = {
+                    Surface(
+                        shape = MaterialTheme.shapes.large,
+                        color = surfaceColor,
+                        tonalElevation = 4.dp
+                    ) {
+                        Row {
+                            Text(
+                                text = stringResource(Res.string.preview_pdf_copy),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = onSurfaceColor,
+                                modifier = Modifier
+                                    .clickable {
+                                        clipboard.setText(
+                                            AnnotatedString(controller.copyText())
+                                        )
+                                        controller.clear()
+                                    }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                            )
+                            Text(
+                                text = stringResource(Res.string.common_select_all),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = onSurfaceColor,
+                                modifier = Modifier
+                                    .clickable { controller.selectAll() }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
                             )
                         }
                     }
-            ) {
-                Row {
-                    Text(
-                        text = stringResource(Res.string.preview_pdf_copy),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = onSurfaceColor,
-                        modifier = Modifier
-                            .clickable {
-                                clipboard.setText(
-                                    AnnotatedString(controller.copyText())
-                                )
-                                controller.clear()
-                            }
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                }
+            ) { measurables, constraints ->
+                val placeable = measurables.first().measure(
+                    Constraints(
+                        maxWidth = constraints.maxWidth,
+                        maxHeight = constraints.maxHeight
                     )
-                    Text(
-                        text = stringResource(Res.string.common_select_all),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = onSurfaceColor,
-                        modifier = Modifier
-                            .clickable { controller.selectAll() }
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                )
+                val marginPx = 12.dp.toPx()
+                val bounds = selectionBounds ?: run {
+                    val cx = constraints.maxWidth / 2f
+                    val cy = constraints.maxHeight - bottomInsetPx - marginPx
+                    Rect(cx, cy, cx, cy)
+                }
+                val position = docToolbarPosition(
+                    selectionTopLeft = bounds.topLeft,
+                    selectionBottomRight = bounds.bottomRight,
+                    pillSize = IntSize(placeable.width, placeable.height),
+                    viewportSize = IntSize(
+                        constraints.maxWidth, constraints.maxHeight
+                    ),
+                    headerInsetPx = headerInsetPx,
+                    marginPx = marginPx,
+                    bottomInsetPx = bottomInsetPx
+                )
+                controller.pillBounds = Rect(
+                    position.x, position.y,
+                    position.x + placeable.width,
+                    position.y + placeable.height
+                )
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    placeable.place(
+                        position.x.roundToInt(), position.y.roundToInt()
                     )
                 }
             }

@@ -24,6 +24,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
@@ -144,10 +145,25 @@ fun clampDocTransformScale(scale: Float, baseScale: Float): Float =
 /**
  * Clamp the layer [offset] so the scaled content covers the viewport
  * where it is larger than it and centres where it is smaller.
- * vc238 item 14: a short document centres vertically whenever the
- * transform is away from fit; only at fit (scale 1) does it sit at
- * the top. vc237 forced the top at every scale, so a button zoom on
- * a short document snapped the page instead of anchoring it.
+ *
+ * vc239 slice B (small-TXT zoom sticking): the vertical centre for a
+ * short document is a CONTINUOUS blend, not vc238's scale==1 top
+ * special case. At fit the document sits at the top (offset 0); as
+ * the transform moves away from fit in either direction the offset
+ * eases to fully centred by one ladder rung
+ * ([TEXT_ZOOM_STEP_FACTOR]) and stays centred beyond it. The old
+ * special case snapped between top and centre across an epsilon of
+ * scale — the sticking Pranto filmed at his 70% base. Continuity is
+ * pinned by DocZoomTest (0.999/1/1.001 move <1px; restoring the
+ * special case turns it red). Reset-to-fit still lands explicitly
+ * at the top ([docResetOffset]).
+ *
+ * [inkBounds] is the rendered text's ink rect in content space, when
+ * the host knows it: while the scaled ink fits the viewport width,
+ * x is clamped so the ink can never be walked off either edge — a
+ * one-word line in a full-width layout otherwise slides left out of
+ * view under centre-focal button zoom. Full-width ink wider than
+ * the viewport pans exactly as before.
  * Transform origin is the content's top-left:
  * screen = content x scale + offset.
  */
@@ -155,24 +171,59 @@ fun docClampOffset(
     offset: Offset,
     scale: Float,
     contentSize: IntSize,
-    viewportSize: IntSize
+    viewportSize: IntSize,
+    inkBounds: Rect? = null
 ): Offset {
     if (contentSize == IntSize.Zero || viewportSize == IntSize.Zero) return offset
     val scaledWidth = contentSize.width * scale
     val scaledHeight = contentSize.height * scale
-    val x = if (scaledWidth <= viewportSize.width) {
+    var x = if (scaledWidth <= viewportSize.width) {
         (viewportSize.width - scaledWidth) / 2f
     } else {
         offset.x.coerceIn(viewportSize.width - scaledWidth, 0f)
     }
+    if (inkBounds != null && (inkBounds.right - inkBounds.left) * scale <= viewportSize.width) {
+        val lo = -inkBounds.left * scale
+        val hi = viewportSize.width - inkBounds.right * scale
+        if (lo <= hi) x = x.coerceIn(lo, hi)
+    }
     val y = if (scaledHeight <= viewportSize.height) {
-        if (abs(scale - 1f) <= 0.001f) {
-            0f
+        val centre = (viewportSize.height - scaledHeight) / 2f
+        val t = if (scale > 0f) {
+            (abs(ln(scale)) / ln(TEXT_ZOOM_STEP_FACTOR)).coerceIn(0f, 1f)
         } else {
-            (viewportSize.height - scaledHeight) / 2f
+            1f
         }
+        centre * (t * t * (3f - 2f * t))
     } else {
         offset.y.coerceIn(viewportSize.height - scaledHeight, 0f)
+    }
+    return Offset(x, y)
+}
+
+/**
+ * Where reset-to-fit lands: transform 1, a short document explicitly
+ * at the TOP (never wherever the centre blend left it), a tall
+ * document keeping its reading position clamped into the fit scroll
+ * range. The return path stays two-way and smooth because
+ * animateResetToFit interpolates to exactly this offset.
+ */
+fun docResetOffset(
+    offset: Offset,
+    contentSize: IntSize,
+    viewportSize: IntSize,
+    inkBounds: Rect? = null
+): Offset {
+    if (contentSize == IntSize.Zero || viewportSize == IntSize.Zero) {
+        return Offset(0f, offset.y)
+    }
+    val x = docClampOffset(Offset.Zero, 1f, contentSize, viewportSize, inkBounds).x
+    val y = if (contentSize.height <= viewportSize.height) {
+        0f
+    } else {
+        offset.y.coerceIn(
+            (viewportSize.height - contentSize.height).toFloat(), 0f
+        )
     }
     return Offset(x, y)
 }
@@ -209,14 +260,15 @@ fun docZoomStep(
     event: PinchEvent,
     baseScale: Float,
     contentSize: IntSize,
-    viewportSize: IntSize
+    viewportSize: IntSize,
+    inkBounds: Rect? = null
 ): DocZoomStep {
     val unchanged = DocZoomStep(scale, offset, spendsDrag = false)
     if (event.pressedCount < 1) return unchanged
     if (event.pressedCount != event.prevPressedCount) return unchanged
     if (event.pressedCount == 1) {
         if (event.pan == Offset.Zero) return unchanged
-        val newOffset = docClampOffset(offset + event.pan, scale, contentSize, viewportSize)
+        val newOffset = docClampOffset(offset + event.pan, scale, contentSize, viewportSize, inkBounds)
         return DocZoomStep(scale, newOffset, spendsDrag = newOffset != offset)
     }
     val zoom = if (event.zoom <= 0f || abs(ln(event.zoom)) < PINCH_ZOOM_DEADBAND_LOG) {
@@ -234,7 +286,8 @@ fun docZoomStep(
         event.centroid + event.pan - contentPoint * newScale,
         newScale,
         contentSize,
-        viewportSize
+        viewportSize,
+        inkBounds
     )
     return DocZoomStep(
         newScale,
@@ -254,7 +307,8 @@ fun docZoomTo(
     focal: Offset,
     baseScale: Float,
     contentSize: IntSize,
-    viewportSize: IntSize
+    viewportSize: IntSize,
+    inkBounds: Rect? = null
 ): DocZoomStep {
     val newScale = clampDocTransformScale(targetScale, baseScale)
     val contentPoint = docScreenToContent(focal, scale, offset)
@@ -262,7 +316,8 @@ fun docZoomTo(
         focal - contentPoint * newScale,
         newScale,
         contentSize,
-        viewportSize
+        viewportSize,
+        inkBounds
     )
     return DocZoomStep(
         newScale,
@@ -309,14 +364,16 @@ fun docZoomInterpolate(
     focal: Offset,
     baseScale: Float,
     contentSize: IntSize,
-    viewportSize: IntSize
+    viewportSize: IntSize,
+    inkBounds: Rect? = null
 ): DocZoomStep {
     val f = fraction.coerceIn(0f, 1f)
     val scale = kotlin.math.exp(
         ln(startScale) + (ln(targetScale) - ln(startScale)) * f
     )
     return docZoomTo(
-        startScale, startOffset, scale, focal, baseScale, contentSize, viewportSize
+        startScale, startOffset, scale, focal, baseScale, contentSize, viewportSize,
+        inkBounds
     )
 }
 
@@ -349,6 +406,15 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
         internal set
 
     var contentSize by mutableStateOf(IntSize.Zero)
+        internal set
+
+    /**
+     * Rendered-text ink bounds in content space, reported by the
+     * surface from the selection nodes (vc239 slice B): the clamp
+     * keeps short-line ink on screen while it fits the viewport.
+     * Null (saved-link card, not yet laid out) pans as before.
+     */
+    var inkBounds by mutableStateOf<Rect?>(null)
         internal set
 
     /** What the zoom pill shows: base text size x transform zoom. */
@@ -403,7 +469,7 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
         pendingTargetTotal = null
         val step = docZoomTo(
             scale, offset, targetTotal / baseScale, buttonFocal(),
-            baseScale, contentSize, viewportSize
+            baseScale, contentSize, viewportSize, inkBounds
         )
         scale = step.scale
         offset = step.offset
@@ -420,7 +486,7 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
         cancelAnimation()
         pendingTargetTotal = null
         scale = 1f
-        offset = docClampOffset(Offset(0f, offset.y), 1f, contentSize, viewportSize)
+        offset = docResetOffset(offset, contentSize, viewportSize, inkBounds)
     }
 
     fun cancelAnimation() {
@@ -447,9 +513,7 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
         pendingTargetTotal = baseScale
         val startScale = scale
         val startOffset = offset
-        val targetOffset = docClampOffset(
-            Offset(0f, offset.y), 1f, contentSize, viewportSize
-        )
+        val targetOffset = docResetOffset(offset, contentSize, viewportSize, inkBounds)
         animationJob = scope.launch {
             val frames = DOC_ZOOM_ANIMATION_FRAMES
             for (frame in 1..frames) {
@@ -486,7 +550,7 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
                 val eased = f * f * (3f - 2f * f)
                 val step = docZoomInterpolate(
                     startScale, startOffset, targetScale, eased, focal,
-                    baseScale, contentSize, viewportSize
+                    baseScale, contentSize, viewportSize, inkBounds
                 )
                 scale = step.scale
                 offset = step.offset
@@ -528,6 +592,9 @@ fun DocZoomSurface(
     // the selection pill clamps below it and button zoom anchors on
     // the visible centre.
     headerInsetPx: Float = 0f,
+    // vc239 slice B: navigation-bar height overlaying the viewport
+    // bottom, so the selection pill clamps fully above it.
+    bottomInsetPx: Float = 0f,
     content: @Composable () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -557,6 +624,20 @@ fun DocZoomSurface(
         docContentToScreen(point, state.scale, state.offset)
     }
     selection.contentScale = { state.scale }
+    // vc239 slice B: report the ink bounds once per laid-out size
+    // (content space, so pan/zoom frames do not recompute them) for
+    // the clamp's short-line x anchor.
+    var inkReportedFor by remember(state) { mutableStateOf(IntSize.Zero) }
+    androidx.compose.runtime.LaunchedEffect(selection.version, state.contentSize) {
+        if (state.contentSize != IntSize.Zero &&
+            state.contentSize != inkReportedFor
+        ) {
+            selection.inkBounds()?.let { ink ->
+                state.inkBounds = ink
+                inkReportedFor = state.contentSize
+            }
+        }
+    }
     state.selectionCentre = { selection.selectionCentreScreen() }
     state.headerInsetPx = headerInsetPx
     Box(modifier = modifier.fillMaxSize()) {
@@ -723,7 +804,8 @@ fun DocZoomSurface(
                                         ),
                                         baseScale = state.baseScale,
                                         contentSize = state.contentSize,
-                                        viewportSize = state.viewportSize
+                                        viewportSize = state.viewportSize,
+                                        inkBounds = state.inkBounds
                                     )
                                     if (step.spendsDrag) {
                                         state.scale = step.scale
@@ -792,7 +874,8 @@ fun DocZoomSurface(
                                     value,
                                     state.scale,
                                     state.contentSize,
-                                    state.viewportSize
+                                    state.viewportSize,
+                                    state.inkBounds
                                 )
                                 if (clamped == last && value != last) {
                                     flingJob?.cancel()
@@ -849,7 +932,8 @@ fun DocZoomSurface(
     }
     DocSelectionOverlay(
         controller = selection,
-        headerInsetPx = headerInsetPx
+        headerInsetPx = headerInsetPx,
+        bottomInsetPx = bottomInsetPx
     )
     }
 }

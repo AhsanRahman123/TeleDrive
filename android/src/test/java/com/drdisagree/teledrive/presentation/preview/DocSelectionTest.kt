@@ -150,7 +150,8 @@ class DocSelectionTest {
             selectionBottomRight = Offset(600f, 260f),
             pillSize = pill,
             viewportSize = viewport,
-            headerInsetPx = 180f
+            headerInsetPx = 180f,
+            marginPx = 12f
         )
         assertTrue(nearTop.y >= 180f)
         assertEquals(260f + 12f, nearTop.y, 0.01f)
@@ -160,7 +161,8 @@ class DocSelectionTest {
             selectionBottomRight = Offset(990f, 1060f),
             pillSize = pill,
             viewportSize = viewport,
-            headerInsetPx = 180f
+            headerInsetPx = 180f,
+            marginPx = 12f
         )
         assertEquals(1000f - 110f - 12f, mid.y, 0.01f)
         assertTrue(mid.x + pill.width <= viewport.width)
@@ -183,6 +185,108 @@ class DocSelectionTest {
         )
         assertEquals(centre.x, mapped.x, 0.01f)
         assertEquals(centre.y, mapped.y, 0.01f)
+    }
+
+    @Test
+    fun `toolbar margin is density scaled and pill stays fully inside`() {
+        // vc239 slice B: the margin arrives in px converted from
+        // 12dp by the caller (density 2.625 -> 31.5px, not raw
+        // 12px), and the pill is coerced fully inside the viewport
+        // above the navigation inset on every branch.
+        val viewport = IntSize(1000, 2000)
+        val pill = IntSize(320, 110)
+        val margin = 12f * 2.625f
+        val nearBottom = docToolbarPosition(
+            selectionTopLeft = Offset(400f, 1950f),
+            selectionBottomRight = Offset(600f, 1990f),
+            pillSize = pill,
+            viewportSize = viewport,
+            headerInsetPx = 180f,
+            marginPx = margin,
+            bottomInsetPx = 100f
+        )
+        assertTrue("x inside ${nearBottom.x}", nearBottom.x >= 0f &&
+            nearBottom.x + pill.width <= viewport.width)
+        assertTrue(
+            "y inside above nav ${nearBottom.y}",
+            nearBottom.y >= 180f &&
+                nearBottom.y + pill.height <= viewport.height - 100f
+        )
+        // Select-all fallback anchor: a point one margin above the
+        // nav inset; the pill lands above it, fully inside.
+        val anchorY = viewport.height - 100f - margin
+        val selectAll = docToolbarPosition(
+            selectionTopLeft = Offset(500f, anchorY),
+            selectionBottomRight = Offset(500f, anchorY),
+            pillSize = pill,
+            viewportSize = viewport,
+            headerInsetPx = 180f,
+            marginPx = margin,
+            bottomInsetPx = 100f
+        )
+        assertTrue(
+            "select-all pill inside $selectAll",
+            selectAll.x >= 0f && selectAll.x + pill.width <= viewport.width &&
+                selectAll.y >= 180f &&
+                selectAll.y + pill.height <= viewport.height - 100f
+        )
+        // Below-selection branch honours the dp margin exactly.
+        val below = docToolbarPosition(
+            selectionTopLeft = Offset(400f, 200f),
+            selectionBottomRight = Offset(600f, 260f),
+            pillSize = pill,
+            viewportSize = viewport,
+            headerInsetPx = 180f,
+            marginPx = margin,
+            bottomInsetPx = 100f
+        )
+        assertEquals(260f + margin, below.y, 0.01f)
+    }
+
+    @Test
+    fun `magnifier is 32dp radius 56dp lift and clears the pill`() {
+        // vc239 slice B: smaller lens, and its rect never intersects
+        // the Copy pill or leaves the viewport, wherever the finger
+        // character and pill sit.
+        assertEquals(32f, DOC_MAGNIFIER_RADIUS_DP, 0f)
+        assertEquals(56f, DOC_MAGNIFIER_LIFT_DP, 0f)
+        val density = 2.625f
+        val radius = DOC_MAGNIFIER_RADIUS_DP * density
+        val lift = DOC_MAGNIFIER_LIFT_DP * density
+        val viewport = IntSize(1000, 2000)
+        val pills = listOf(
+            Rect(340f, 700f, 660f, 810f),
+            Rect(0f, 180f, 320f, 290f),
+            Rect(680f, 1790f, 1000f, 1900f),
+            Rect(340f, 945f, 660f, 1055f)
+        )
+        for (pill in pills) {
+            for (cx in listOf(0f, 120f, 500f, 880f, 1000f)) {
+                for (cy in listOf(200f, 700f, 1000f, 1500f, 1990f)) {
+                    val centre = docMagnifierCentre(
+                        charCentre = Offset(cx, cy),
+                        radiusPx = radius,
+                        liftPx = lift,
+                        viewportSize = viewport,
+                        pillBounds = pill
+                    )
+                    val lens = Rect(
+                        centre.x - radius, centre.y - radius,
+                        centre.x + radius, centre.y + radius
+                    )
+                    assertTrue(
+                        "lens $lens inside viewport (char $cx,$cy pill $pill)",
+                        lens.left >= 0f && lens.top >= 0f &&
+                            lens.right <= viewport.width &&
+                            lens.bottom <= viewport.height
+                    )
+                    assertFalse(
+                        "lens $lens must not intersect pill $pill (char $cx,$cy)",
+                        lens.overlaps(pill)
+                    )
+                }
+            }
+        }
     }
 
     @Test

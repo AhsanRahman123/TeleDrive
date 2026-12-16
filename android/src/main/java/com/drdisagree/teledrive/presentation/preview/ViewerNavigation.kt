@@ -154,6 +154,27 @@ fun archiveQueueItems(listingNames: List<String>, pagerIndices: List<Int>): List
 fun toggledControlsVisible(current: Boolean): Boolean = !current
 
 /**
+ * vc239 slice B — one chrome owner for the viewer pagers. During a
+ * swipe or animated step the pager composes BOTH pages and
+ * currentPage flips at the halfway threshold, which used to show
+ * two zoom pills, a neighbour spinner over loaded text and a title
+ * swapping mid-motion. The SETTLED page owns all chrome — header
+ * title/counter, content resolution, zoom pill, selection overlay —
+ * at every frame; a neighbour page is blank (never a spinner) until
+ * it settles and becomes the owner. The Files pager, the in-zip
+ * pager (settled = the published entry position) and the single-page
+ * local route (owner 0 of 1) all read these two functions, so the
+ * routes cannot disagree. Side arrows and header steppers keep
+ * their existing currentPage stepping (rapid steps still queue).
+ */
+fun viewerChromeOwnerPage(settledPage: Int, pageCount: Int): Int =
+    if (pageCount <= 0) 0 else settledPage.coerceIn(0, pageCount - 1)
+
+/** True only for the one settled page that owns chrome/content. */
+fun viewerPageShowsChrome(page: Int, settledPage: Int, pageCount: Int): Boolean =
+    pageCount > 0 && page == viewerChromeOwnerPage(settledPage, pageCount)
+
+/**
  * vc188 Note 10 — whether the in-zip overlay's header shows for [preview]:
  * media entries (image / audio / video) follow the overlay's controls state,
  * so the header hides and returns together with the controls those surfaces
@@ -224,7 +245,8 @@ fun viewerHasNextFile(currentPage: Int, pageCount: Int): Boolean =
  * already reserves) and header steppers remain the file switch.
  *
  * The input is the settled page's own [PreviewContent] — the exact value
- * `PreviewViewModel.contentFor` resolved for `pagerState.currentPage` and
+ * `PreviewViewModel.contentFor` resolved for the settled chrome-owner
+ * page (vc239 slice B) and
  * the same value the pager's page composable branches on — never a
  * parallel guess from the file name or category. Still-[PreviewContent.Loading]
  * (type not yet known) and every other settled type keep swiping enabled,
