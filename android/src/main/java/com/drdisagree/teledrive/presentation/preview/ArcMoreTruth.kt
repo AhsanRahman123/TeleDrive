@@ -12,6 +12,15 @@ import kotlin.math.roundToInt
 /** AB repeat is only active with both points set and B after A. */
 internal fun abRepeatActive(aMs: Long, bMs: Long): Boolean = aMs >= 0L && bMs > aMs
 
+/**
+ * vc241: where the AB watcher must seek at [positionMs] — back to A
+ * once playback reaches B, null while inside the loop or disarmed.
+ * One pure rule for the Arc in-player watcher and the parked guard,
+ * so both fire on exactly the same condition.
+ */
+internal fun abRepeatSeekTarget(aMs: Long, bMs: Long, positionMs: Long): Long? =
+    if (abRepeatActive(aMs, bMs) && positionMs >= bMs) aMs else null
+
 /** Set B is only meaningful once A exists and playback has passed it. */
 internal fun abSetBEnabled(aMs: Long, positionMs: Long): Boolean =
     aMs >= 0L && positionMs > aMs

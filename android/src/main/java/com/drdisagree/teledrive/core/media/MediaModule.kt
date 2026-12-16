@@ -53,5 +53,7 @@ val mediaModule = module {
     // vc200 Item 8: the app-level background-playback controller (parked
     // player + mini-player state), adopted/released by MediaPlayer and
     // read by MainActivity's mini-player bar.
-    singleOf(::BackgroundPlaybackController)
+    // vc241: explicit lambda — the controller's constructor carries
+    // defaulted test seams (scope/clock) Koin must not try to resolve.
+    single { BackgroundPlaybackController() }
 }

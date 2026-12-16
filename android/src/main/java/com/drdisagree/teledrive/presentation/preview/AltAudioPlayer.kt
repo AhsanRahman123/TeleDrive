@@ -218,6 +218,10 @@ internal fun AltAudioPlayer(
     LaunchedEffect(holder, isActivePage) {
         if (!isActivePage || holder.value != null) return@LaunchedEffect
         backgroundController.reclaim(fileId)?.let { parked ->
+            // vc241: restore the parked sleep deadline into this
+            // fresh session (see MediaPlayer) — countdown, cancel
+            // and in-player enforcement all resume from it.
+            parked.session?.let { session.restoreParkedTimerStateFrom(it) }
             holder.value = parked.player as ExoPlayer
             backgroundController.noteFullPlayerStarted(fileId)
             return@LaunchedEffect
@@ -307,7 +311,14 @@ internal fun AltAudioPlayer(
                             retry = {
                                 activePlayer.prepare()
                                 activePlayer.playWhenReady = true
-                            }
+                            },
+                            // vc241: parked sleep enforcement — the
+                            // controller guard reads this session
+                            // while the player UI is gone (all alt
+                            // styles arm the same deadline).
+                            session = session,
+                            currentPositionMs = { activePlayer.currentPosition },
+                            seekToMs = { target -> activePlayer.seekTo(target) }
                         )
                     )
                 } else {

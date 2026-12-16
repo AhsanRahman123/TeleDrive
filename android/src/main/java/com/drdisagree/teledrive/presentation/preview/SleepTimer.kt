@@ -41,6 +41,15 @@ fun sleepTimerRemainingMillis(deadlineMillis: Long, nowMillis: Long): Long =
     (deadlineMillis - nowMillis).coerceAtLeast(0L)
 
 /**
+ * vc241: the deadline has been reached. Wall-clock, exactly like the
+ * in-player effects (an absolute deadline counted down with delay):
+ * pausing playback does not stretch the timer, parked or not. The
+ * unset deadline 0 is never due.
+ */
+fun sleepTimerDue(deadlineMillis: Long, nowMillis: Long): Boolean =
+    deadlineMillis > 0L && nowMillis >= deadlineMillis
+
+/**
  * vc200 Item 11: the live countdown text for [remainingMillis] —
  * `mm:ss` under an hour, `h:mm:ss` at an hour and beyond. A positive
  * sub-second remainder still reads `0:01` (the timer is armed until it

@@ -28,10 +28,18 @@ class FloatingWindowLayoutTest {
     }
 
     @Test
-    fun pinchWidthClampsTo40And92Percent() {
+    fun pinchWidthClampsToControlsFloorAnd92Percent() {
+        // vc241: the old 40% floor (144dp on this phone) was smaller
+        // than the window's own controls; 16:9 now floors at the
+        // 212dp the control geometry needs.
         assertEquals(
-            0.40f,
+            212f / w,
             FloatingWindowLayout.clampWidthFraction(0.10f, w, h, aspect169),
+            0.001f
+        )
+        assertEquals(
+            212f / w,
+            FloatingWindowLayout.clampWidthFraction(0.40f, w, h, aspect169),
             0.001f
         )
         assertEquals(
@@ -187,6 +195,122 @@ class FloatingWindowLayoutTest {
             FloatingWindowLayout.doubleTapTarget(0.55f, w, h, aspect169),
             0.001f
         )
+    }
+
+    // ---- vc241: min size vs controls overlap/clip ----
+
+    /** Control rects (x, y, size) the floating composable lays out. */
+    private fun controlRects(widthDp: Float, heightDp: Float): List<FloatArray> {
+        val corner = FloatingWindowLayout.CORNER_BUTTON_DP
+        val centre = FloatingWindowLayout.CENTRE_BUTTON_DP
+        return listOf(
+            floatArrayOf(0f, 0f, corner), // expand, top-start
+            floatArrayOf(widthDp - corner, 0f, corner), // close, top-end
+            floatArrayOf(0f, heightDp - corner, corner), // back-5
+            floatArrayOf(
+                FloatingWindowLayout.PREVIOUS_OFFSET_DP,
+                heightDp - corner, corner
+            ), // previous
+            floatArrayOf(widthDp - corner, heightDp - corner, corner), // fwd-5
+            floatArrayOf(
+                (widthDp - centre) / 2f, (heightDp - centre) / 2f, centre
+            ) // centre play/pause
+        )
+    }
+
+    private fun assertNoControlOverlap(widthDp: Float, heightDp: Float, label: String) {
+        val rects = controlRects(widthDp, heightDp)
+        for (i in rects.indices) {
+            val a = rects[i]
+            assertTrue("$label rect$i clipped left", a[0] >= -0.01f)
+            assertTrue("$label rect$i clipped top", a[1] >= -0.01f)
+            assertTrue("$label rect$i clipped right", a[0] + a[2] <= widthDp + 0.01f)
+            assertTrue("$label rect$i clipped bottom", a[1] + a[2] <= heightDp + 0.01f)
+            for (j in i + 1 until rects.size) {
+                val b = rects[j]
+                val overlapX = minOf(a[0] + a[2], b[0] + b[2]) - maxOf(a[0], b[0])
+                val overlapY = minOf(a[1] + a[2], b[1] + b[2]) - maxOf(a[1], b[1])
+                assertTrue(
+                    "$label rect$i overlaps rect$j by ${overlapX}x$overlapY " +
+                        "at ${widthDp}x$heightDp",
+                    overlapX <= 0.01f || overlapY <= 0.01f
+                )
+            }
+        }
+    }
+
+    @Test
+    fun minWidthForControlsByAspect() {
+        assertEquals(212f, FloatingWindowLayout.minWidthDpForControls(16f / 9f), 0.01f)
+        assertEquals(132f, FloatingWindowLayout.minWidthDpForControls(9f / 16f), 0.01f)
+        assertEquals(132f, FloatingWindowLayout.minWidthDpForControls(1f), 0.01f)
+        // Very wide video is height-bound: 84dp tall x 2.6 aspect.
+        assertEquals(84f * 2.6f, FloatingWindowLayout.minWidthDpForControls(2.6f), 0.01f)
+        assertEquals(132f, FloatingWindowLayout.minWidthDpForControls(0.4f), 0.01f)
+    }
+
+    @Test
+    fun pinchMinimumNeverOverlapsControls() {
+        // Every aspect the player can present, portrait + landscape,
+        // pinched as small as the clamp allows: no overlap, no clip.
+        val aspects = listOf(0.4f, 9f / 16f, 3f / 4f, 1f, 4f / 3f, 16f / 9f, 2.39f, 2.6f)
+        val screens = listOf(360f to 800f, 800f to 360f, 320f to 640f)
+        for ((screenW, screenH) in screens) {
+            for (aspect in aspects) {
+                val fraction = FloatingWindowLayout.clampWidthFraction(
+                    0.01f, screenW, screenH, aspect
+                )
+                val width = fraction * screenW
+                val height = FloatingWindowLayout.heightFor(width, aspect)
+                assertNoControlOverlap(
+                    width, height,
+                    "screen ${screenW}x$screenH aspect $aspect"
+                )
+            }
+        }
+    }
+
+    @Test
+    fun rememberedFractionBelowFloorDisplaysAtFloor() {
+        // A size pinched under the old 40% floor is remembered raw;
+        // display clamps up to the controls floor, spot stays clamped
+        // on-screen at the larger size.
+        val fraction = FloatingWindowLayout.clampWidthFraction(0.40f, w, h, aspect169)
+        val width = fraction * w
+        assertEquals(212f, width, 0.5f)
+        val height = FloatingWindowLayout.heightFor(width, aspect169)
+        val pos = FloatingWindowLayout.clampPosition(
+            x = w - 8f - 144f, y = h - 200f,
+            screenWidthDp = w, screenHeightDp = h,
+            windowWidthDp = width, windowHeightDp = height,
+            statusInsetDp = status, navInsetDp = nav
+        )
+        assertTrue(pos.x + width <= w - 8f + 0.01f)
+        assertTrue(pos.y + height <= h - (nav + 84f) + 0.01f)
+    }
+
+    @Test
+    fun dragClampsClearOfSideGestureStrip() {
+        // Landscape: gesture strip on the end edge (48dp inset).
+        val width = 320f
+        val height = FloatingWindowLayout.heightFor(width, aspect169)
+        val clamped = FloatingWindowLayout.clampPosition(
+            x = 5000f, y = 100f,
+            screenWidthDp = 800f, screenHeightDp = 360f,
+            windowWidthDp = width, windowHeightDp = height,
+            statusInsetDp = 0f, navInsetDp = 0f,
+            navLeftInsetDp = 0f, navRightInsetDp = 48f
+        )
+        assertEquals(800f - 48f - 8f - width, clamped.x, 0.01f)
+        // Strip on the start edge instead (other rotation).
+        val clampedStart = FloatingWindowLayout.clampPosition(
+            x = -500f, y = 100f,
+            screenWidthDp = 800f, screenHeightDp = 360f,
+            windowWidthDp = width, windowHeightDp = height,
+            statusInsetDp = 0f, navInsetDp = 0f,
+            navLeftInsetDp = 48f, navRightInsetDp = 0f
+        )
+        assertEquals(48f + 8f, clampedStart.x, 0.01f)
     }
 
     @Test

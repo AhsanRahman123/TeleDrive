@@ -253,6 +253,11 @@ fun MediaPlayer(
         // vc200 Item 8: a parked player for THIS file is reclaimed, not
         // rebuilt — same instance, position and play state preserved.
         backgroundController.reclaim(fileId)?.let { parked ->
+            // vc241: the sleep deadline / AB points parked with the
+            // player come back into this fresh session, so the
+            // countdown shows, cancel works, and the in-player
+            // effects enforce again (the parked guard has stopped).
+            parked.session?.let { session.restoreParkedTimerStateFrom(it) }
             holder.value = parked.player as ExoPlayer
             backgroundController.noteFullPlayerStarted(fileId)
             return@LaunchedEffect
@@ -468,7 +473,13 @@ fun MediaPlayer(
                             retry = {
                                 activePlayer.prepare()
                                 activePlayer.playWhenReady = true
-                            }
+                            },
+                            // vc241: parked sleep/AB enforcement —
+                            // the controller guard reads this session
+                            // while the player UI is gone.
+                            session = session,
+                            currentPositionMs = { activePlayer.currentPosition },
+                            seekToMs = { target -> activePlayer.seekTo(target) }
                         )
                     )
                 } else {
