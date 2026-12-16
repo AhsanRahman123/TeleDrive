@@ -577,9 +577,11 @@ class PreviewContentResolver(
         } else {
             LocalArchiveFormat.TAR
         }
+        val listing = localArchiveReader(format).listListing(File(path))
         PreviewContent.Archive(
-            entries = localArchiveReader(format).list(File(path)),
-            format = format.archiveLabel
+            entries = listing.entries,
+            format = format.archiveLabel,
+            truncated = listing.truncated
         )
     }.getOrElse {
         SafeLog.w(TAG, "Could not read TAR archive metadata", it)

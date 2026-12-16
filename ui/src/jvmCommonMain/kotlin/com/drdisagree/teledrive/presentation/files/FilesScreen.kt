@@ -528,7 +528,14 @@ fun FilesScreen(
     val folderUploadPicker = LocalFolderPicker.current
     val onPickUploadFolder = {
         folderUploadPicker.pick { result ->
-            if (result is PickResult.Picked) viewModel.importAndUpload(listOf(result.path))
+            when (result) {
+                is PickResult.Picked -> viewModel.importAndUpload(listOf(result.path))
+                // vc240 item 17: an unreadable folder pick is said.
+                is PickResult.Unreadable -> viewModel.notify(
+                    UiText.Plain("That folder could not be read. Pick another one.")
+                )
+                is PickResult.Canceled -> Unit
+            }
         }
     }
 

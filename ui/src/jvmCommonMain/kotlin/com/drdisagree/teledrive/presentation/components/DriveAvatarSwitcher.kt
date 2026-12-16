@@ -41,7 +41,7 @@ import kotlin.time.Duration.Companion.milliseconds
 fun DriveAvatarSwitcher(
     channel: DriveChannel,
     canCycle: Boolean,
-    onCycle: (Int) -> Unit,
+    onCycle: (Int, (Boolean) -> Unit) -> Unit,
     size: Dp = 48.dp,
     contentDescription: String? = null
 ) {
@@ -90,7 +90,15 @@ fun DriveAvatarSwitcher(
                                 tween(EXIT_MILLIS)
                             )
                             incoming = direction
-                            onCycle(direction)
+                            // vc240 item 17: failure restores the
+                            // avatar immediately; the timeout below is
+                            // only a safety net for a slow success.
+                            onCycle(direction) { switched ->
+                                if (!switched && incoming != 0) {
+                                    incoming = 0
+                                    scope.launch { offset.animateTo(0f, spring()) }
+                                }
+                            }
                             delay(SWITCH_TIMEOUT_MILLIS.milliseconds)
                             if (incoming != 0) {
                                 incoming = 0

@@ -80,6 +80,15 @@ import kotlin.time.Duration.Companion.milliseconds
 
 private const val BYTES_PER_MEGABYTE = 1024L * 1024L
 
+/** vc240 item 17: nonblank size text that is not a non-negative number. */
+internal fun gallerySizeInputInvalid(value: String): Boolean =
+    value.isNotBlank() && (value.trim().toLongOrNull()?.let { it < 0 } ?: true)
+
+/** vc240 item 17: nonblank date text that is not YYYY-MM-DD. */
+internal fun galleryDateInputInvalid(value: String): Boolean =
+    value.isNotBlank() &&
+        runCatching { java.time.LocalDate.parse(value.trim()) }.isFailure
+
 private fun String.toSizeBytes(): Long? = trim().toLongOrNull()
     ?.takeIf { it >= 0L }
     ?.coerceAtMost(Long.MAX_VALUE / BYTES_PER_MEGABYTE)

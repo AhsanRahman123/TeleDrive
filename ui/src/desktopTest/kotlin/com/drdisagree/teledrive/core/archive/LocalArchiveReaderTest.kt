@@ -8,6 +8,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -84,6 +85,10 @@ class LocalArchiveReaderTest {
         assertEquals(entries.map { it.first }, listing.map { it.name })
         assertEquals(entries.map { it.second.size.toLong() }, listing.map { it.sizeBytes })
 
+        // vc240 item 16: plain TAR stored size == entry size, not 0.
+        assertEquals(listing.map { it.sizeBytes }, listing.map { it.compressedBytes })
+        assertFalse(reader.listListing(file).truncated)
+
         // Listing-index identity: the second dup.bin extracts its own bytes.
         assertEquals("hello", String(extractToBytes(reader, file, 0)))
         assertTrue(byteArrayOf(1, 2, 3).contentEquals(extractToBytes(reader, file, 1)))
@@ -100,6 +105,8 @@ class LocalArchiveReaderTest {
         val reader = localArchiveReader(LocalArchiveFormat.TAR_COMPRESSED)
 
         assertEquals(listOf("a.txt", "b/c.txt"), reader.list(file).map { it.name })
+        // vc240 item 16: compressed TAR packed size is unknown (0).
+        assertTrue(reader.list(file).all { it.compressedBytes == 0L })
         assertEquals("second", String(extractToBytes(reader, file, 1)))
     }
 
@@ -426,5 +433,16 @@ class LocalArchiveReaderTest {
     private companion object {
         const val SOLID_LZMA2_BASE64: String =
             "N3q8ryccAATYrNGKvAEAAAAAAAAjAAAAAAAAAAELJGHgF4kBJV0AMxpKrAxywc9JGeUFv8oZbYE7e61ecBHbs+rUTaDpIeYVhEGC8BmG9mSkibIkWDKukJFrt41dhlE99b/DlQPTIgWk7SGcunrvv+w+8hoGm6GhUr5iy9u7AOHKGziooEJiJEOCApQWEWGtR52Ilt06ScZlF/igyg4NegEbQ8GAmXagQyAG0yG5J/l0gnPbLyiNgVlNhGKmQK2Jts7JrBpCu+ON5EzKZw/X8YL27rVCbjj9YURv6XEbiv4YJDVm9SKKZSfFRSVbKABgT/GjHas3DpHL5FI28Ynr5DtaqrVTuEx11IdmU+2Nmpii6AdIwbfs79ak4NFQKnP/8egf9Cna79ioB3z5PONx9QdspI3YC+g6Bn/LJnujHXT62hp2JJYDomEkFv8AAACBMweuD9U40RhXJNP+s3AiCMv8CUERn2PanhsyE6s64n4cYOoJYrTahTa+wpE4Jbr20IZhmTU74jBrreg3loqQFY6KeisVGZ5PpoaQZISwVzYYCSruW1G1PEsEbGYrR28Ml69/7KctUvQYjLNHpXwryadiz9ABBWqZS6yf6E7A9NNGLpvAcAPzbqgAAAAXBoEtAQmAjwAHCwEAASMDAQEFXQAQAAAMgMoKAWkVm/oAAA=="
+    }
+
+    @Test
+    fun `tar listing past the cap reports truncated`() {
+        val many = (0..TarLocalArchiveReader.MAX_TAR_ENTRIES).map {
+            "f$it.txt" to byteArrayOf(1)
+        }
+        val file = tempFile(".tar", buildTar(compress = false, many))
+        val listing = localArchiveReader(LocalArchiveFormat.TAR).listListing(file)
+        assertEquals(TarLocalArchiveReader.MAX_TAR_ENTRIES, listing.entries.size)
+        assertTrue(listing.truncated)
     }
 }

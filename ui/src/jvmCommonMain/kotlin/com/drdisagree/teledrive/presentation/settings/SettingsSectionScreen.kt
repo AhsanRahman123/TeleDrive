@@ -448,7 +448,9 @@ private fun AccountSection(
 
     SettingsGroup {
         add {
-            SettingsClickRow(
+            // vc240 item 17: account identity is information, not a
+            // dead button.
+            SettingsInfoRow(
                 title = state.user?.let {
                     listOf(it.firstName, it.lastName).filter(String::isNotBlank)
                         .joinToString(" ")
@@ -465,8 +467,7 @@ private fun AccountSection(
                         }
                     )
                     if (state.user?.isPremium == true) append(" · Premium (4 GB uploads)")
-                },
-                onClick = { }
+                }
             )
         }
         add {
@@ -741,8 +742,14 @@ private fun StorageSection(
                     ?: stringResource(Res.string.settings_download_location_default),
                 onClick = {
                     downloadFolderPicker.pick { result ->
-                        if (result is PickResult.Picked) {
-                            viewModel.update { it.copy(downloadDirectory = result.path) }
+                        when (result) {
+                            is PickResult.Picked ->
+                                viewModel.update { it.copy(downloadDirectory = result.path) }
+                            // vc240 item 17: unreadable pick is said.
+                            is PickResult.Unreadable -> viewModel.notify(
+                                UiText.Resource(Res.string.settings_folder_unreadable)
+                            )
+                            is PickResult.Canceled -> Unit
                         }
                     }
                 }

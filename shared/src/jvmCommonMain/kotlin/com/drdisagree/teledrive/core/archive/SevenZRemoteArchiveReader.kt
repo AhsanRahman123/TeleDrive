@@ -260,6 +260,17 @@ class SevenZRemoteArchiveReader(
                             }
                             else -> {
                                 consecutiveZeroReads = 0
+                                // vc240 item 18: abort mid-write past
+                                // the recorded size (ZIP parity) —
+                                // the final check alone wrote the
+                                // whole bomb first.
+                                if (produced + count > entry.size) {
+                                    throw ArchiveException(
+                                        ArchiveErrorKind.CORRUPT,
+                                        "\"${entry.name}\" produced more data " +
+                                            "than its recorded ${entry.size} bytes."
+                                    )
+                                }
                                 out.write(buffer, 0, count)
                                 produced += count
                             }

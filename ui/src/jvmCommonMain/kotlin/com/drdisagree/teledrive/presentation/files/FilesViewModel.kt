@@ -267,6 +267,11 @@ class FilesViewModel(
     private val _messages = MutableSharedFlow<UiText>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
 
+    /** vc240 item 17: surface a plain message (e.g. unreadable pick). */
+    fun notify(message: UiText) {
+        _messages.tryEmit(message)
+    }
+
     private val _folderInfoTarget = MutableStateFlow<DriveFolder?>(null)
     val folderInfoTarget: StateFlow<DriveFolder?> = _folderInfoTarget.asStateFlow()
 

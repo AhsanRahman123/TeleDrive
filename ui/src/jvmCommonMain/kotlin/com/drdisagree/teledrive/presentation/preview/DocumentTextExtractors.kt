@@ -658,7 +658,7 @@ fun extractOfficeText(file: File, kind: DocumentKind): DocumentExtraction {
     return runCatching {
         ZipFile(file).use { zip ->
             fun entryBytes(name: String): ByteArray? =
-                zip.getEntry(name)?.let { entry -> zip.getInputStream(entry).readBytes() }
+                zip.getEntry(name)?.let { entry -> zip.getInputStream(entry).readBoundedBytes() }
             when (kind) {
                 DocumentKind.DOCX -> {
                     val xml = entryBytes("word/document.xml")
@@ -684,7 +684,7 @@ fun extractOfficeText(file: File, kind: DocumentKind): DocumentExtraction {
                     val sheets = sheetEntries.mapIndexed { index, entry ->
                         (sheetNames.getOrNull(index)?.takeIf { it.isNotBlank() }
                             ?: "Sheet ${index + 1}") to
-                            zip.getInputStream(entry).readBytes()
+                            zip.getInputStream(entry).readBoundedBytes()
                     }
                     val text = xlsxToText(entryBytes("xl/sharedStrings.xml"), sheets)
                     if (documentTextIsContentless(text)) return DocumentExtraction.Failed
@@ -696,7 +696,7 @@ fun extractOfficeText(file: File, kind: DocumentKind): DocumentExtraction {
                             val match = Regex("""ppt/slides/slide(\d+)\.xml""")
                                 .find(entry.name) ?: return@mapNotNull null
                             (match.groupValues[1].toIntOrNull() ?: return@mapNotNull null) to
-                                zip.getInputStream(entry).readBytes()
+                                zip.getInputStream(entry).readBoundedBytes()
                         }
                     if (slides.isEmpty()) return DocumentExtraction.Failed
                     val text = pptxToText(slides)
@@ -719,7 +719,7 @@ fun extractEpubText(file: File): DocumentExtraction {
     return runCatching {
         ZipFile(file).use { zip ->
             fun entryBytes(name: String): ByteArray? =
-                zip.getEntry(name)?.let { entry -> zip.getInputStream(entry).readBytes() }
+                zip.getEntry(name)?.let { entry -> zip.getInputStream(entry).readBoundedBytes() }
             // A book carrying an encryption file is DRM-protected (or at best
             // font-obfuscated); Tier 1 says so honestly instead of showing garbage.
             if (zip.getEntry("META-INF/encryption.xml") != null) {
@@ -837,3 +837,31 @@ fun extractDocumentText(file: File, mimeType: String, displayName: String): Docu
             extractOfficeText(file, kind)
         null -> DocumentExtraction.Failed
     }
+
+
+/**
+ * vc240 parked: bounded entry read. A crafted DOCX/XLSX/PPTX/EPUB entry
+ * could inflate without limit into memory (readBytes); past the cap the
+ * extraction fails honestly instead of OOM-killing the process. 32 MiB
+ * is far beyond any real document.xml/chapter (text caps are 1-2M
+ * chars) while bounding the blast radius.
+ */
+internal const val DOCUMENT_ENTRY_MAX_BYTES: Int = 32 * 1024 * 1024
+
+internal fun java.io.InputStream.readBoundedBytes(
+    maxBytes: Int = DOCUMENT_ENTRY_MAX_BYTES
+): ByteArray = use { input ->
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    while (true) {
+        val count = input.read(buffer)
+        if (count < 0) break
+        if (out.size() + count > maxBytes) {
+            throw java.io.IOException(
+                "Document entry exceeds ${maxBytes / (1024 * 1024)} MiB; refusing to load it"
+            )
+        }
+        out.write(buffer, 0, count)
+    }
+    out.toByteArray()
+}
