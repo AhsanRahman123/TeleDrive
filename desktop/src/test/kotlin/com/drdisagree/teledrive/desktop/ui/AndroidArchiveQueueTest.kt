@@ -42,6 +42,7 @@ import com.drdisagree.teledrive.presentation.preview.PreviewViewModel
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.preview_archive_entry_saving
 import com.drdisagree.teledrive.resources.preview_archive_entry_saved
+import com.drdisagree.teledrive.resources.preview_archive_local_only
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.OutputStream
@@ -553,9 +554,10 @@ class AndroidArchiveQueueTest {
         reporter: ArchiveDownloadReporter,
         telegram: com.drdisagree.teledrive.core.telegram.TelegramClient =
             archiveFakeTelegram(zipBytes),
-        queueControl: ArchiveDownloadQueueControl = ArchiveDownloadQueueControl()
+        queueControl: ArchiveDownloadQueueControl = ArchiveDownloadQueueControl(),
+        fileOverride: DriveFile? = null
     ): Pair<PreviewViewModel, DriveFile> {
-        val file = zipFile(zipBytes)
+        val file = fileOverride ?: zipFile(zipBytes)
         val settings = FakeSettingsRepository()
         val filePartDao = archiveTestProxy<FilePartDao> { method, _ ->
             when (method) {
@@ -1270,6 +1272,107 @@ class AndroidArchiveQueueTest {
         assertEquals(
             TransferState.CANCELLED,
             transferDao.rows.getValue(queuedId).state
+        )
+    }
+
+    // ---- vc241: local-only archive rows were dead ----
+
+    @Test
+    fun `local only zip rows preview download and extract all from the device copy`() {
+        val entries = listOf(
+            "pic.jpg" to ByteArray(64) { 9 },
+            "notes.txt" to "hello local".toByteArray(),
+            "dir/data.bin" to ByteArray(32) { 3 }
+        )
+        val zipBytes = archiveZipBytes(entries)
+        val localFile = File.createTempFile("vc241-local-", ".zip")
+        localFile.writeBytes(zipBytes)
+        localFile.deleteOnExit()
+        val writer = RecordingDownloadWriter()
+        val tracker = ArchiveDownloadTracker(FakeTransferDao().dao, ArchiveExtractionJobs())
+        val localOnly = zipFile(zipBytes).copy(
+            name = "local.zip",
+            localPath = localFile.absolutePath,
+            chatId = null,
+            messageId = null,
+            remoteFileId = null,
+            remoteUniqueId = null,
+            backupState = BackupState.NONE
+        )
+        val (viewModel, file) = buildViewModel(
+            zipBytes, writer, tracker, fileOverride = localOnly
+        )
+        rule.setContent { MaterialTheme { } }
+        val messages = CopyOnWriteArrayList<UiText>()
+        CoroutineScope(Dispatchers.Default).launch {
+            viewModel.messages.collect { messages += it }
+        }
+        awaitListing(viewModel, file)
+        assertEquals(
+            entries.map { it.first },
+            viewModel.uiState.value.archiveListings.getValue(file.id).map { it.name }
+        )
+
+        // Row tap previews the image from the local copy (was: dead row).
+        viewModel.onArchiveEntryTap(file, 0)
+        waitUntil("local image preview published") {
+            viewModel.uiState.value.archivePreview?.entryIndex == 0
+        }
+        viewModel.dismissArchivePreview()
+
+        // Row download extracts the text entry to Downloads.
+        viewModel.downloadArchiveEntry(file, 1)
+        waitUntil("local entry extracted") { writer.writtenNames == listOf("notes.txt") }
+
+        // Extract all saves every entry, structure plan included.
+        viewModel.extractAllArchiveEntries(file)
+        waitUntil("extract all saved every entry") {
+            writer.writtenNames.sorted() ==
+                listOf("data.bin", "notes.txt", "notes.txt", "pic.jpg")
+        }
+        // The old local-only refusal never fired.
+        assertTrue(
+            messages.filterIsInstance<UiText.Resource>().none {
+                it.resource ==
+                    Res.string.preview_archive_local_only
+            }
+        )
+    }
+
+    @Test
+    fun `local only cbz rows preview comic pages from the device copy`() {
+        val entries = listOf(
+            "001.jpg" to ByteArray(64) { 1 },
+            "002.jpg" to ByteArray(64) { 2 }
+        )
+        val zipBytes = archiveZipBytes(entries)
+        val localFile = File.createTempFile("vc241-local-", ".cbz")
+        localFile.writeBytes(zipBytes)
+        localFile.deleteOnExit()
+        val writer = RecordingDownloadWriter()
+        val tracker = ArchiveDownloadTracker(FakeTransferDao().dao, ArchiveExtractionJobs())
+        val localOnly = zipFile(zipBytes).copy(
+            name = "comic.cbz",
+            mimeType = "application/vnd.comicbook+zip",
+            localPath = localFile.absolutePath,
+            chatId = null,
+            messageId = null,
+            remoteFileId = null,
+            remoteUniqueId = null,
+            backupState = BackupState.NONE
+        )
+        val (viewModel, file) = buildViewModel(
+            zipBytes, writer, tracker, fileOverride = localOnly
+        )
+        rule.setContent { MaterialTheme { } }
+        awaitListing(viewModel, file)
+        viewModel.onArchiveEntryTap(file, 1)
+        waitUntil("local cbz page preview published") {
+            viewModel.uiState.value.archivePreview?.entryIndex == 1
+        }
+        assertEquals(
+            listOf(0, 1),
+            viewModel.uiState.value.archivePreviewEntries
         )
     }
 }

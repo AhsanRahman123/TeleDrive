@@ -120,6 +120,9 @@ internal class PreviewFakeFilePartDao : FilePartDao {
 }
 
 internal class PreviewFakeDownloadWriter : DownloadWriter {
+    /** vc241: saved file names, in write order (local-archive tests). */
+    val writtenNames = java.util.concurrent.CopyOnWriteArrayList<String>()
+
     override fun write(
         fileName: String,
         mimeType: String,
@@ -128,6 +131,7 @@ internal class PreviewFakeDownloadWriter : DownloadWriter {
     ): String {
         val out = ByteArrayOutputStream()
         body(out)
+        writtenNames += fileName
         return "/Downloads/TeleDrive/$fileName"
     }
 
@@ -231,7 +235,8 @@ internal fun buildPreviewViewModel(
     onlineLyricsLookup: com.drdisagree.teledrive.core.media.OnlineLyricsLookup =
         com.drdisagree.teledrive.core.media.OnlineLyricsLookup.disabled(),
     // vc211: exposed so a test can prove a flow did NOT write prefs.
-    settings: PreviewFakeSettings = PreviewFakeSettings(prefs)
+    settings: PreviewFakeSettings = PreviewFakeSettings(prefs),
+    downloadWriter: PreviewFakeDownloadWriter = PreviewFakeDownloadWriter()
 ): PreviewViewModel {
     val paths = object : AppStoragePaths {
         override val filesDir: File = rootDir
@@ -245,7 +250,6 @@ internal fun buildPreviewViewModel(
         ActiveChannel(unused<SettingsRepository>()),
         unused<FolderTombstoneDao>()
     )
-    val downloadWriter = PreviewFakeDownloadWriter()
     val remoteArchiveService = RemoteArchiveService(
         telegramClient = telegram,
         filePartDao = PreviewFakeFilePartDao(),

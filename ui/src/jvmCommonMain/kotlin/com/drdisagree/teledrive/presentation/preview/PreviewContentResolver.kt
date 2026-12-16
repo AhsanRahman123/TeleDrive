@@ -103,8 +103,10 @@ class PreviewContentResolver(
             val content = fromLocal(file, localPath)
             // A ZIP with BOTH copies keeps its (identical) local listing, but is marked
             // remote: entry extraction re-lists the online copy and picks by name +
-            // occurrence in the same central-directory order, so its rows are tappable.
-            // A local-ONLY zip stays remote = false with the existing local-only message.
+            // occurrence in the same central-directory order, so its rows are tappable
+            // (and its entry thumbnails generate through the remote store).
+            // A local-ONLY archive stays remote = false and extracts from the
+            // local copy (vc241 — its rows were dead before).
             send(
                 if (content is PreviewContent.Archive &&
                     (content.format == "ZIP" || content.format == "CBZ" ||
@@ -517,7 +519,16 @@ class PreviewContentResolver(
                 )
             }
         }.getOrNull()
-        if (zip4jListing != null) return PreviewContent.Archive(zip4jListing, format)
+        if (zip4jListing != null) {
+            // vc241: honest cap — a huge local ZIP shows its first entries
+            // with the truncation notice instead of building an unbounded
+            // list (the ranged reader refuses past the same count).
+            return PreviewContent.Archive(
+                entries = zip4jListing.take(MAX_LOCAL_ARCHIVE_ENTRIES),
+                format = format,
+                truncated = zip4jListing.size > MAX_LOCAL_ARCHIVE_ENTRIES
+            )
+        }
 
         // Fallback to the app's own ranged reader. zip4j refuses to even LIST an
         // archive when any entry uses a compression method it does not implement —
@@ -533,19 +544,20 @@ class PreviewContentResolver(
         } catch (failure: ArchiveException) {
             when (failure.kind) {
                 ArchiveErrorKind.NOT_A_ZIP ->
-                    PreviewContent.Failed(Res.string.preview_archive_not_zip)
+                    PreviewContent.Failed(Res.string.preview_archive_not_zip, retryable = true)
                 ArchiveErrorKind.MULTI_DISK ->
-                    PreviewContent.Failed(Res.string.preview_archive_multi_disk)
+                    PreviewContent.Failed(Res.string.preview_archive_multi_disk, retryable = true)
                 ArchiveErrorKind.CORRUPT ->
-                    PreviewContent.Failed(Res.string.preview_archive_corrupt)
+                    PreviewContent.Failed(Res.string.preview_archive_corrupt, retryable = true)
                 else -> PreviewContent.Failed(
                     Res.string.preview_archive_failed,
-                    messageText = failure.message
+                    messageText = failure.message,
+                    retryable = true
                 )
             }
         } catch (failure: Exception) {
             SafeLog.w(TAG, "Could not list local ZIP", failure)
-            PreviewContent.Failed(Res.string.preview_archive_failed)
+            PreviewContent.Failed(Res.string.preview_archive_failed, retryable = true)
         }
     }
 
@@ -561,10 +573,26 @@ class PreviewContentResolver(
             // Listing delegates to the local readers (vc181 B10): the entries
             // produced are exactly the ones the open-coded listing produced,
             // and the same readers now also extract for preview/download.
-            "application/x-7z-compressed" -> runCatching {
-                val entries = localArchiveReader(LocalArchiveFormat.SEVEN_Z).list(File(path))
-                PreviewContent.Archive(entries, LocalArchiveFormat.SEVEN_Z.archiveLabel)
-            }.getOrElse { PreviewContent.Failed(Res.string.preview_archive_failed) }
+            "application/x-7z-compressed" -> try {
+                val listing = localArchiveReader(LocalArchiveFormat.SEVEN_Z)
+                    .listListing(File(path))
+                PreviewContent.Archive(
+                    entries = listing.entries,
+                    format = LocalArchiveFormat.SEVEN_Z.archiveLabel,
+                    truncated = listing.truncated
+                )
+            } catch (failure: ArchiveException) {
+                // vc241: name the true cause (password / unsupported codec /
+                // corruption) instead of one generic failure, with Retry.
+                PreviewContent.Failed(
+                    Res.string.preview_archive_failed,
+                    messageText = failure.message,
+                    retryable = true
+                )
+            } catch (failure: Exception) {
+                SafeLog.w(TAG, "Could not list local 7z", failure)
+                PreviewContent.Failed(Res.string.preview_archive_failed, retryable = true)
+            }
 
             "application/x-tar" -> readTar(path, compressed = false)
             "application/x-compressed-tar" -> readTar(path, compressed = true)
@@ -586,7 +614,7 @@ class PreviewContentResolver(
         )
     }.getOrElse {
         SafeLog.w(TAG, "Could not read TAR archive metadata", it)
-        PreviewContent.Failed(Res.string.preview_archive_failed)
+        PreviewContent.Failed(Res.string.preview_archive_failed, retryable = true)
     }
 
     /**
@@ -757,6 +785,9 @@ class PreviewContentResolver(
         const val HTML_PREVIEW_LIMIT = 10L * 1024 * 1024
 
         private const val HTML_LIMIT = 10 * 1024 * 1024
+
+        /** vc241: local listing cap, ranged-ZIP-reader parity (200k). */
+        private const val MAX_LOCAL_ARCHIVE_ENTRIES = 200_000
     }
 }
 

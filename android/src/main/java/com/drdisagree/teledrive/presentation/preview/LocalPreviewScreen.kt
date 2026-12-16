@@ -84,9 +84,9 @@ import org.koin.compose.koinInject
  * overflow menu, no DB actions — it resolves the path through
  * [PreviewContentResolver.resolveLocalPath] and renders exactly the content
  * kinds that resolver can produce for a local file, reusing the Files
- * viewer's own components. An archive saved as the file itself is NOT browsed
- * here (that needs the preview ViewModel's extraction plumbing); it falls
- * back to Unsupported with "Open with…", as do unknown types.
+ * viewer's own components. vc241: an archive saved as the file itself IS
+ * browsed here now (LocalArchiveBrowser — same list/overlay as Files);
+ * only unknown types fall back to Unsupported with "Open with…".
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 @OptIn(ExperimentalMaterial3Api::class)
@@ -135,9 +135,19 @@ fun LocalPreviewScreen(
             subtitleAppearance = SubtitleAppearanceStore.load(context)
         }
     }
-    val content by remember(localPath, displayName) {
+    // vc241: Retry on a failed resolve re-runs it in place.
+    var resolveGeneration by remember(localPath, displayName) {
+        androidx.compose.runtime.mutableIntStateOf(0)
+    }
+    val content by remember(localPath, displayName, resolveGeneration) {
         resolver.resolveLocalPath(localPath, displayName)
     }.collectAsStateWithLifecycle(initialValue = PreviewContent.Loading(name = displayName))
+    // vc241: archive entry preview open -> host header stands down (the
+    // overlay has its own); header back steps inside the archive first.
+    var archiveEntryOpen by remember(localPath) { mutableStateOf(false) }
+    var archiveBackAction by remember(localPath) {
+        mutableStateOf<(() -> Unit)?>(null)
+    }
     // vc186 A3: same tap-to-toggle wiring as the other viewer routes. This
     // screen previously called MediaPlayer / ZoomableImage with their
     // default controlsVisible = true and a no-op change callback, so a tap
@@ -175,7 +185,7 @@ fun LocalPreviewScreen(
     // (which keeps the header, mirroring the main route's
     // `chromeVisible || !immersive`) gets top padding instead.
     val immersive = content is PreviewContent.LocalMedia || content is PreviewContent.Image
-    val headerShown = controlsVisible || !immersive
+    val headerShown = (controlsVisible || !immersive) && !archiveEntryOpen
     val localView = LocalView.current
     val localActivity = LocalActivity.current
     LaunchedEffect(headerShown, localActivity) {
@@ -200,7 +210,7 @@ fun LocalPreviewScreen(
     CompositionLocalProvider(LocalShowSnackbarMessage provides showSnackbarMessage) {
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
-            modifier = if (immersive) {
+            modifier = if (immersive || archiveEntryOpen) {
                 Modifier.fillMaxSize()
             } else {
                 Modifier
@@ -520,13 +530,21 @@ fun LocalPreviewScreen(
                     reason = stringResource(current.reasonRes)
                 )
 
-                // Stated limitation: the archive browser is not wired into
-                // this screen, so an archive as the saved file itself gets
-                // the same Unsupported + "Open with…" fallback.
-                is PreviewContent.Archive -> LocalUnsupported(
+                // vc241: browse the archive in place — rows preview by
+                // kind and extract, exactly like the Files route.
+                is PreviewContent.Archive -> LocalArchiveBrowser(
+                    archive = current,
                     localPath = localPath,
                     displayName = displayName,
-                    reason = stringResource(Res.string.preview_no_preview_for_type)
+                    prefs = localPrefs,
+                    onPrefsChange = { transform ->
+                        localScope.launch { settingsRepository.update(transform) }
+                    },
+                    dataSourceFactory = dataSourceFactory,
+                    onBack = onBack,
+                    showSnackbarMessage = showSnackbarMessage,
+                    onEntryOpenChange = { archiveEntryOpen = it },
+                    onBackActionChange = { archiveBackAction = it }
                 )
 
                 // Neither can be produced by resolveLocalPath; render them
@@ -539,7 +557,12 @@ fun LocalPreviewScreen(
                 )
 
                 is PreviewContent.Failed -> ErrorState(
-                    message = current.messageText ?: stringResource(current.messageRes)
+                    message = current.messageText ?: stringResource(current.messageRes),
+                    onRetry = if (current.retryable) {
+                        { resolveGeneration++ }
+                    } else {
+                        null
+                    }
                 )
             }
         }
@@ -566,7 +589,18 @@ fun LocalPreviewScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = {
+                            // vc241: inside an archive, header back steps
+                            // (close preview / clear search / collapse)
+                            // before leaving the screen.
+                            if (content is PreviewContent.Archive) {
+                                archiveBackAction?.invoke() ?: onBack()
+                            } else {
+                                onBack()
+                            }
+                        }
+                    ) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(Res.string.common_back)
@@ -586,7 +620,7 @@ fun LocalPreviewScreen(
 }
 
 @Composable
-private fun LocalUnsupported(
+internal fun LocalUnsupported(
     localPath: String?,
     displayName: String,
     reason: String

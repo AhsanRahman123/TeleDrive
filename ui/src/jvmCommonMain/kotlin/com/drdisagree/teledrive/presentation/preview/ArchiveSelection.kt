@@ -40,6 +40,16 @@ fun isExtensionlessTextEntryName(entryName: String): Boolean {
     return base.lowercase() in EXTENSIONLESS_TEXT_BASENAMES
 }
 
+/**
+ * vc241: every archive FILE row is actionable — tap previews or extracts,
+ * the trailing button extracts — whether the listing came from the online
+ * copy or a local copy on this device. This was gated on `archive.remote`
+ * in the Android list, which made every local archive row literally
+ * unclickable. Folder rows expand/collapse instead. Pure so the regression
+ * is pinned by a unit test, not only by a phone tap.
+ */
+fun archiveFileRowActionable(isDirectory: Boolean): Boolean = !isDirectory
+
 fun archiveEntryTapAction(entry: ArchiveEntry): ArchiveEntryTapAction {
     if (entry.isDirectory) return ArchiveEntryTapAction.DOWNLOAD
     val mimeType = MimeTypes.fromFileName(entry.name)
@@ -385,6 +395,26 @@ fun planArchiveFolderDownloads(
         )
     }
 }
+
+/**
+ * vc241: Extract-all — every non-directory entry in listing order, each
+ * saved into its in-archive parent folder so the whole structure is
+ * recreated under Downloads (the folder-download destination rule applied
+ * to the archive root). Directory entries themselves plan nothing.
+ */
+fun planArchiveExtractAll(listing: List<ArchiveEntry>): List<ArchiveDownloadStep> =
+    listing.indices.mapNotNull { index ->
+        val entry = listing[index]
+        if (entry.isDirectory) return@mapNotNull null
+        val occurrence = archiveEntryOccurrence(listing, index)
+        if (occurrence < 0) null
+        else ArchiveDownloadStep(
+            entryIndex = index,
+            entryName = entry.name,
+            occurrence = occurrence,
+            subFolderPath = archiveEntryParentPath(entry)
+        )
+    }
 
 /**
  * Merges a direct file selection with folder selections into one plan. An entry covered

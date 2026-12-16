@@ -8,12 +8,12 @@ import java.io.File
 import java.io.OutputStream
 
 /**
- * Extracts single entries out of a LOCAL 7z / TAR archive — the sibling of
- * [RemoteArchiveService] for the formats that can only be browsed from a
- * local copy. Same contracts as the remote service: extraction for preview
- * goes to a caller-owned temp file (caller deletes), extraction for download
- * is saved through the normal download writer in the archive's library
- * folder. The ZIP path is not involved in any way.
+ * Extracts single entries out of a LOCAL archive (ZIP/CBZ/7z/TAR since
+ * vc241) — the sibling of [RemoteArchiveService] for copies already on this
+ * device. Same contracts as the remote service: extraction for preview goes
+ * to a caller-owned temp file (caller deletes), extraction for download is
+ * saved through the normal download writer (whose sanitized folder segments
+ * keep a hostile entry path inside the download root).
  */
 class LocalArchiveService(
     private val downloadWriter: DownloadWriter,
@@ -47,7 +47,11 @@ class LocalArchiveService(
                     CountingOutputStream(output, onProgress)
                 }
                 localArchiveReader(format)
-                    .extract(File(localPath), entryIndex, target, shouldAbort)
+                    .extract(
+                        File(localPath), entryIndex, target,
+                        expectedEntryName = entryName,
+                        shouldAbort = shouldAbort
+                    )
             }
         } catch (failure: Throwable) {
             // vc203: Throwable, not Exception — temp cleanup on ANY
@@ -74,16 +78,51 @@ class LocalArchiveService(
         entryIndex: Int,
         entryName: String,
         subFolderPath: String? = null,
-        onProgress: ((transferredBytes: Long) -> Unit)? = null
+        onProgress: ((transferredBytes: Long) -> Unit)? = null,
+        shouldAbort: () -> Boolean = { false }
     ): String {
-        val temp = extractEntryToTempFile(localPath, format, entryIndex, entryName, onProgress)
+        val libraryPath = folderPathResolver.pathOf(file.folderId)
+        val folderPath = listOf(libraryPath, subFolderPath.orEmpty())
+            .filter { it.isNotBlank() }
+            .joinToString("/")
+        return extractEntryToFolder(
+            localPath, format, entryIndex, entryName, folderPath, onProgress, shouldAbort
+        )
+    }
+
+    /**
+     * vc241: the no-DriveFile twin for an archive opened straight from
+     * device storage (LocalPreviewScreen) — saved through the same download
+     * writer, recreating [subFolderPath] under Downloads.
+     */
+    suspend fun extractEntryToDownloads(
+        localPath: String,
+        format: LocalArchiveFormat,
+        entryIndex: Int,
+        entryName: String,
+        subFolderPath: String? = null,
+        onProgress: ((transferredBytes: Long) -> Unit)? = null,
+        shouldAbort: () -> Boolean = { false }
+    ): String = extractEntryToFolder(
+        localPath, format, entryIndex, entryName,
+        subFolderPath.orEmpty(), onProgress, shouldAbort
+    )
+
+    private suspend fun extractEntryToFolder(
+        localPath: String,
+        format: LocalArchiveFormat,
+        entryIndex: Int,
+        entryName: String,
+        folderPath: String,
+        onProgress: ((transferredBytes: Long) -> Unit)?,
+        shouldAbort: () -> Boolean
+    ): String {
+        val temp = extractEntryToTempFile(
+            localPath, format, entryIndex, entryName, onProgress, shouldAbort
+        )
         try {
             val fileName = entryName.substringAfterLast('/').substringAfterLast('\\')
                 .ifBlank { "unnamed" }
-            val libraryPath = folderPathResolver.pathOf(file.folderId)
-            val folderPath = listOf(libraryPath, subFolderPath.orEmpty())
-                .filter { it.isNotBlank() }
-                .joinToString("/")
             val savedPath = downloadWriter.write(
                 fileName = fileName,
                 mimeType = MimeTypes.fromFileName(fileName),

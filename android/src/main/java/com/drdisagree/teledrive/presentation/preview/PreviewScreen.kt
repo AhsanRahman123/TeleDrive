@@ -60,6 +60,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -189,7 +190,6 @@ import com.drdisagree.teledrive.presentation.components.FileTypePlaceholder
 import com.drdisagree.teledrive.presentation.components.typeLabelFontSizeSp
 import com.drdisagree.teledrive.presentation.components.typePlaceholderIconSizeDp
 import com.drdisagree.teledrive.presentation.transfers.MediaViewerPresence
-import com.drdisagree.teledrive.presentation.components.iconFor
 import androidx.compose.ui.layout.ContentScale
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -248,8 +248,11 @@ import com.drdisagree.teledrive.resources.preview_thumbnail_size
 import com.drdisagree.teledrive.resources.preview_thumbnail_small
 import com.drdisagree.teledrive.resources.preview_confirm_trash_file_message
 import com.drdisagree.teledrive.resources.preview_download_view
+import com.drdisagree.teledrive.resources.preview_archive_empty
+import com.drdisagree.teledrive.resources.preview_archive_extract_all
+import com.drdisagree.teledrive.resources.preview_archive_local_hint
+import com.drdisagree.teledrive.resources.preview_archive_no_matches
 import com.drdisagree.teledrive.resources.preview_archive_remote_hint
-import com.drdisagree.teledrive.resources.preview_extraction_supported_yet_download
 import com.drdisagree.teledrive.resources.preview_file_info
 import com.drdisagree.teledrive.resources.preview_next
 import com.drdisagree.teledrive.resources.preview_previous
@@ -259,6 +262,7 @@ import com.drdisagree.teledrive.resources.preview_open_with
 import com.drdisagree.teledrive.resources.preview_open_with_failed
 import com.drdisagree.teledrive.resources.preview_remove_favorites
 import com.drdisagree.teledrive.resources.preview_requires_download
+import com.drdisagree.teledrive.resources.common_share
 import com.drdisagree.teledrive.resources.preview_share_chooser_title
 import com.drdisagree.teledrive.resources.preview_share_copy
 import com.drdisagree.teledrive.resources.preview_truncated_download_view
@@ -700,6 +704,8 @@ fun PreviewScreen(
                     onArchiveEntryDownload = { entryIndex -> viewModel.downloadArchiveEntry(file, entryIndex) },
 
                     onArchiveEntryTap = { entryIndex -> viewModel.onArchiveEntryTap(file, entryIndex) },
+                    onArchiveExtractAll = { viewModel.extractAllArchiveEntries(file) },
+                    onArchiveCancelBatch = viewModel::cancelArchiveDownloads,
                     onArchiveDownloadSelected = { entries, folders ->
                         viewModel.downloadArchiveSelection(file, entries, folders)
                     },
@@ -843,6 +849,14 @@ fun PreviewScreen(
                     onPlayVideo = viewModel::playCurrentArchiveVideo,
                     onDownload = viewModel::downloadCurrentArchiveEntry,
                     onInfo = viewModel::showArchiveEntryInfo,
+                    onShare = {
+                        shareArchiveEntryPreview(
+                            context = context,
+                            preview = preview,
+                            chooserTitle = shareChooserTitle,
+                            onFailureMessage = showSnackbarMessage
+                        )
+                    },
                     // vc191 S2 (Note 7): an in-zip entry's Drive-side
                     // containing folder is the archive file's own folder —
                     // the same action, name and navigation as the main
@@ -1389,6 +1403,8 @@ private fun PreviewPage(
     onArchiveEntryDownload: (Int) -> Unit,
     onArchiveEntryTap: (Int) -> Unit,
     onArchiveDownloadSelected: (Set<Int>, Set<String>) -> Unit,
+    onArchiveExtractAll: () -> Unit = {},
+    onArchiveCancelBatch: () -> Unit = {},
     archiveEntryBusyIndex: Int?,
     archiveBatchProgress: ArchiveBatchProgress?,
     archiveQueuedDownloads: Int = 0,
@@ -1803,6 +1819,22 @@ private fun PreviewPage(
             onEntryTap = onArchiveEntryTap,
             onEntryDownload = onArchiveEntryDownload,
             onDownloadSelected = onArchiveDownloadSelected,
+            onExtractAll = onArchiveExtractAll,
+            onCancelBatch = onArchiveCancelBatch,
+            // vc241: local listing -> bounded local image thumbnails from
+            // the device copy; remote listings keep the remote store.
+            localThumbnailSource = if (!content.remote) {
+                val format = com.drdisagree.teledrive.core.archive.LocalArchiveFormat
+                    .fromArchiveLabel(content.format)
+                val localPath = file.localPath?.takeIf { java.io.File(it).exists() }
+                if (format != null && localPath != null) {
+                    LocalArchiveThumbSource(localPath, format)
+                } else {
+                    null
+                }
+            } else {
+                null
+            },
             sortField = archiveSortField,
             sortDirection = archiveSortDirection,
             onSortChange = onArchiveSortChange,
@@ -1931,6 +1963,8 @@ internal fun ArchiveEntryPreviewOverlay(
     onPlayVideo: () -> Unit = {},
     onDownload: () -> Unit = {},
     onInfo: () -> Unit = {},
+    // vc241: Share the open entry (extracted temp / text). Null hides it.
+    onShare: (() -> Unit)? = null,
     // vc191 S2 (Note 7): opens the containing folder of the archive file
     // itself (see the call site); null hides the action.
     onOpenContainingFolder: (() -> Unit)? = null,
@@ -2853,6 +2887,14 @@ internal fun ArchiveEntryPreviewOverlay(
                         contentDescription = stringResource(Res.string.preview_file_info)
                     )
                 }
+                if (onShare != null) {
+                    IconButton(onClick = onShare) {
+                        Icon(
+                            Icons.Filled.Share,
+                            contentDescription = stringResource(Res.string.common_share)
+                        )
+                    }
+                }
                 // vc191 S2 (Note 7): the in-zip header had no file menu at
                 // all; this overflow carries the one Drive-side file action
                 // that applies to an entry preview — "Open containing
@@ -2934,7 +2976,7 @@ private fun previewTextContentPadding(): PaddingValues =
         )
 
 @Composable
-private fun ArchiveList(
+internal fun ArchiveList(
     archive: PreviewContent.Archive,
     archiveFile: DriveFile? = null,
     busyEntryIndex: Int? = null,
@@ -2943,6 +2985,17 @@ private fun ArchiveList(
     onEntryTap: (Int) -> Unit = {},
     onEntryDownload: (Int) -> Unit = {},
     onDownloadSelected: (Set<Int>, Set<String>) -> Unit = { _, _ -> },
+    // vc241: Extract all + batch Cancel + local thumbnails. All default
+    // off/null so existing callers keep their exact behaviour; the local
+    // routes pass them. (Number-pills slice: ArchiveRow itself is touched
+    // only by the localThumbnail slot below — no trailing-area change.)
+    onExtractAll: (() -> Unit)? = null,
+    onCancelBatch: (() -> Unit)? = null,
+    localThumbnailSource: LocalArchiveThumbSource? = null,
+    // vc241: the device-storage browser's host already insets below its
+    // header, so it passes plain padding instead of the Files route's
+    // top-bar clearance (which would double-pad the list).
+    listContentPadding: PaddingValues = previewContentPadding(),
     sortField: FileSortField = FileSortField.NAME,
     sortDirection: SortDirection = SortDirection.ASCENDING,
     onSortChange: (FileSortField, SortDirection) -> Unit = { _, _ -> },
@@ -3008,8 +3061,9 @@ private fun ArchiveList(
     val selectionMode = selectedEntries.isNotEmpty() || selectedFolders.isNotEmpty()
     val busy = busyEntryIndex != null
     val listState = rememberLazyListState()
-    // vc182 item 6: on-demand entry thumbnails for remote archives only (local
-    // archives keep generic icons). The store holds per-key state entirely
+    // vc182 item 6: on-demand entry thumbnails through the remote store.
+    // vc241: local listings extract bounded image thumbnails locally
+    // instead (LocalArchiveThumbnails.kt). The store holds per-key state entirely
     // outside this list's UI state; rows ask it individually as they compose.
     val thumbnailStore = if (archiveFile != null) {
         koinInject<ArchiveEntryThumbnailStore>()
@@ -3226,8 +3280,10 @@ private fun ArchiveList(
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().then(if (archive.remote) dragSelect else Modifier),
-            contentPadding = previewContentPadding(),
+            // vc241: drag selection on local listings too — it was remote-only,
+            // so a local archive could not select anything at all.
+            modifier = Modifier.fillMaxSize().then(dragSelect),
+            contentPadding = listContentPadding,
             verticalArrangement = Arrangement.spacedBy(space.xs)
         ) {
             item {
@@ -3289,9 +3345,13 @@ private fun ArchiveList(
                             // nothing selected it prompts for a selection —
                             // Gallery/Files simply have no such action
                             // outside selection mode; the prompt is this
-                            // viewer's equivalent. Remote archives only:
-                            // local archives have no entry-thumbnail store.
-                            if (thumbnailStore != null && archiveFile != null) {
+                            // viewer's equivalent. Generate is remote-only
+                            // (local archives have no entry-thumbnail
+                            // store); vc241 Extract all shows wherever the
+                            // caller wires it, local archives included.
+                            if ((thumbnailStore != null && archiveFile != null) ||
+                                onExtractAll != null
+                            ) {
                                 Box {
                                     IconButton(onClick = { showArchiveMenu = true }) {
                                         Icon(
@@ -3305,6 +3365,29 @@ private fun ArchiveList(
                                         expanded = showArchiveMenu,
                                         onDismissRequest = { showArchiveMenu = false }
                                     ) {
+                                        if (onExtractAll != null) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        stringResource(
+                                                            Res.string.preview_archive_extract_all
+                                                        )
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Filled.Download,
+                                                        contentDescription = null
+                                                    )
+                                                },
+                                                enabled = files.isNotEmpty(),
+                                                onClick = {
+                                                    showArchiveMenu = false
+                                                    onExtractAll()
+                                                }
+                                            )
+                                        }
+                                        if (thumbnailStore != null && archiveFile != null) {
                                         DropdownMenuItem(
                                             text = { Text("Generate thumbnails") },
                                             leadingIcon = {
@@ -3327,6 +3410,7 @@ private fun ArchiveList(
                                                 }
                                             }
                                         )
+                                        }
                                     }
                                 }
                             }
@@ -3484,15 +3568,27 @@ private fun ArchiveList(
                                     .fillMaxWidth()
                                     .padding(top = space.md)
                             )
-                            Text(
-                                text = stringResource(
-                                    Res.string.preview_archive_entry_saving,
-                                    "${batchProgress.done}/${batchProgress.total}"
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = space.xs)
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = stringResource(
+                                        Res.string.preview_archive_entry_saving,
+                                        "${batchProgress.done}/${batchProgress.total}"
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .padding(top = space.xs)
+                                        .weight(1f)
+                                )
+                                // vc241: cancel beside the honest counts —
+                                // the reverse path for Extract all /
+                                // Download selected, in place.
+                                if (onCancelBatch != null) {
+                                    TextButton(onClick = onCancelBatch) {
+                                        Text(stringResource(Res.string.common_cancel))
+                                    }
+                                }
+                            }
                         }
                         if (generationProgress != null &&
                             (generationProgress.status.isActive ||
@@ -3710,7 +3806,33 @@ private fun ArchiveList(
                     thumbnailSize = thumbnailSize,
                     thumbnailStore = thumbnailStore,
                     archiveFile = archiveFile,
-                    canDownload = archive.remote && !row.node.isDirectory,
+                    // vc241 ROOT CAUSE of the dead local rows: this gate
+                    // was `archive.remote && ...`, and ArchiveRow only
+                    // installs its click handler when canDownload — so
+                    // every file row of a local archive was literally
+                    // not clickable, with no extract button either. Local
+                    // entries extract from the device copy through the
+                    // same callbacks, so every file row is actionable.
+                    canDownload = archiveFileRowActionable(row.node.isDirectory),
+                    localThumbnail = if (thumbnailStore == null &&
+                        localThumbnailSource != null && entryIndex != null &&
+                        !row.node.isDirectory &&
+                        localArchiveThumbEligible(row.node.name, row.node.sizeBytes)
+                    ) {
+                        {
+                            LocalArchiveEntryThumbnail(
+                                source = localThumbnailSource,
+                                entryIndex = entryIndex,
+                                entryName = archive.entries[entryIndex].name,
+                                sizeBytes = row.node.sizeBytes,
+                                compressedBytes = row.node.compressedBytes,
+                                modifiedAtMillis = row.node.modifiedAtMillis,
+                                placeholder = { ArchiveRowGenericIcon(row, thumbnailSize) }
+                            )
+                        }
+                    } else {
+                        null
+                    },
                     isBusy = busyEntryIndex != null && busyEntryIndex == entryIndex,
                     selectionMode = selectionMode,
                     selected = selected,
@@ -3761,6 +3883,25 @@ private fun ArchiveList(
                     }
                 )
             }
+            if (rows.isEmpty()) {
+                item {
+                    // vc241: honest empty states — an empty archive and a
+                    // search with no matches previously showed header +
+                    // footer with nothing between.
+                    Text(
+                        text = stringResource(
+                            if (filtering) {
+                                Res.string.preview_archive_no_matches
+                            } else {
+                                Res.string.preview_archive_empty
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = space.lg)
+                    )
+                }
+            }
             item {
                 Text(
                     text = if (archive.remote) {
@@ -3771,7 +3912,13 @@ private fun ArchiveList(
                             archiveKindDisplayName(archive.format)
                         )
                     } else {
-                        stringResource(Res.string.preview_extraction_supported_yet_download)
+                        // vc241: local rows work now — the old footer told
+                        // the user to download an archive already on the
+                        // device.
+                        stringResource(
+                            Res.string.preview_archive_local_hint,
+                            archiveKindDisplayName(archive.format)
+                        )
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -3966,6 +4113,41 @@ private val ARCHIVE_SORT_FIELDS = listOf(
     FileSortField.TYPE
 )
 
+/**
+ * vc241: the archive row's generic slot icon, extracted so the local
+ * thumbnail's placeholder is the identical icon the row always showed.
+ */
+@Composable
+internal fun ArchiveRowGenericIcon(row: ArchiveRowState, thumbnailSize: ThumbnailSize) {
+    val node = row.node
+    if (node.isDirectory) {
+        Icon(
+            imageVector = if (row.expanded) {
+                Icons.Outlined.FolderOpen
+            } else {
+                Icons.Outlined.Folder
+            },
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.size(20.dp)
+        )
+    } else {
+        // No thumbnail for this entry: the placeholder names the type
+        // (jpg, pdf, mp4, ...) under the category icon, like every
+        // other no-thumbnail placeholder in the app. vc189 Note 18:
+        // icon and label sizes come from the shared TypeLabelSizing
+        // rule keyed on this row's slot size.
+        FileTypePlaceholder(
+            name = node.name,
+            mimeType = MimeTypes.fromFileName(node.name),
+            category = FileCategory.fromMimeType(MimeTypes.fromFileName(node.name)),
+            iconSize = typePlaceholderIconSizeDp(thumbnailSize.slotDp.toFloat()).dp,
+            labelSize = (typeLabelFontSizeSp(thumbnailSize.slotDp.toFloat()) ?: 12f).sp,
+            showLabel = typeLabelFontSizeSp(thumbnailSize.slotDp.toFloat()) != null
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ArchiveRow(
@@ -3981,14 +4163,13 @@ private fun ArchiveRow(
     selected: Boolean = false,
     onFileClick: () -> Unit = {},
     onDownloadClick: () -> Unit = {},
-    onToggleSelection: () -> Unit = {}
+    onToggleSelection: () -> Unit = {},
+    // vc241: local-archive thumbnail content for the slot below (null =
+    // generic icon / remote store, exactly as before). Thumbnail slot only;
+    // no name/size/trailing-area change (number-pills slice stays clear).
+    localThumbnail: (@Composable () -> Unit)? = null
 ) {
     val node = row.node
-    val icon = if (node.isDirectory) {
-        if (row.expanded) Icons.Outlined.FolderOpen else Icons.Outlined.Folder
-    } else {
-        iconFor(FileCategory.fromMimeType(MimeTypes.fromFileName(node.name)))
-    }
     val chevronRotation by animateFloatAsState(
         targetValue = if (row.expanded) 180f else 0f,
         animationSpec = tween(CHEVRON_ROTATE_MS),
@@ -4079,31 +4260,7 @@ private fun ArchiveRow(
             }
         }
         val genericIcon: @Composable () -> Unit = {
-            if (node.isDirectory) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(20.dp)
-                )
-            } else {
-                // No thumbnail for this entry: the placeholder names the type
-                // (jpg, pdf, mp4, ...) under the category icon, like every
-                // other no-thumbnail placeholder in the app. vc189 Note 18:
-                // icon and label sizes come from the shared TypeLabelSizing
-                // rule keyed on this row's slot size, so the label scales
-                // with the Small/Medium/Big thumbnail switcher like every
-                // other layout (was a fixed 8 sp — the too-small tag in the
-                // field report).
-                FileTypePlaceholder(
-                    name = node.name,
-                    mimeType = MimeTypes.fromFileName(node.name),
-                    category = FileCategory.fromMimeType(MimeTypes.fromFileName(node.name)),
-                    iconSize = typePlaceholderIconSizeDp(thumbnailSize.slotDp.toFloat()).dp,
-                    labelSize = (typeLabelFontSizeSp(thumbnailSize.slotDp.toFloat()) ?: 12f).sp,
-                    showLabel = typeLabelFontSizeSp(thumbnailSize.slotDp.toFloat()) != null
-                )
-            }
+            ArchiveRowGenericIcon(row, thumbnailSize)
         }
         Box(
             contentAlignment = Alignment.Center,
@@ -4137,6 +4294,10 @@ private fun ArchiveRow(
                     cacheKey = thumbnailKey,
                     placeholder = genericIcon
                 )
+            } else if (localThumbnail != null) {
+                // vc241: bounded local image thumbnail (placeholder inside
+                // is the same generic icon until extraction lands).
+                localThumbnail()
             } else {
                 genericIcon()
             }
@@ -4280,6 +4441,57 @@ internal fun openFileWith(
         context.startActivity(Intent.createChooser(intent, chooserTitle))
     }.onFailure {
         onFailureMessage(failureMessage)
+    }
+}
+
+/**
+ * vc241: share the open archive entry. Media/PDF previews already hold a
+ * verified extracted temp file — share that file (FileProvider, cache-path)
+ * under the entry's real name and mime. Text/document previews share their
+ * text. A video placeholder has no bytes yet: honest message, never a dead
+ * tap. Any platform failure speaks on the snackbar.
+ */
+internal fun shareArchiveEntryPreview(
+    context: Context,
+    preview: ArchiveEntryPreview,
+    chooserTitle: String,
+    onFailureMessage: (String) -> Unit
+) {
+    runCatching {
+        val intent = when (preview) {
+            is ArchiveEntryPreview.Image -> shareEntryFileIntent(context, preview.name, preview.path)
+            is ArchiveEntryPreview.Audio -> shareEntryFileIntent(context, preview.name, preview.path)
+            is ArchiveEntryPreview.Pdf -> shareEntryFileIntent(context, preview.name, preview.path)
+            is ArchiveEntryPreview.Video -> shareEntryFileIntent(context, preview.name, preview.path)
+            is ArchiveEntryPreview.Text -> Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, preview.text)
+                putExtra(Intent.EXTRA_TITLE, preview.name)
+            }
+            is ArchiveEntryPreview.VideoPlaceholder -> {
+                onFailureMessage("Play or download this video first, then share it.")
+                return
+            }
+        }
+        context.startActivity(Intent.createChooser(intent, chooserTitle))
+    }.onFailure {
+        onFailureMessage("Could not share ${preview.name}")
+    }
+}
+
+private fun shareEntryFileIntent(context: Context, name: String, path: String): Intent {
+    val uri = FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        File(path)
+    )
+    return Intent(Intent.ACTION_SEND).apply {
+        type = MimeTypes.resolve(name, MimeTypes.fromFileName(name))
+            .takeUnless { it == MimeTypes.GENERIC } ?: "*/*"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_TITLE, name)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        clipData = ClipData.newUri(context.contentResolver, name, uri)
     }
 }
 

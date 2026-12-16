@@ -216,7 +216,7 @@ class PreviewViewModel(
     /** Archive format label ("ZIP", "CBZ", "7Z", …) per file id, as last resolved. */
     private val archiveFormats = mutableMapOf<String, String>()
 
-    /** A local 7z/TAR copy a [LocalArchiveService] extraction can read, per file id. */
+    /** A local archive copy a [LocalArchiveService] extraction can read, per file id. */
     private data class LocalArchiveSource(val path: String, val format: LocalArchiveFormat)
 
     private val localArchives = mutableMapOf<String, LocalArchiveSource>()
@@ -908,15 +908,19 @@ class PreviewViewModel(
                         archiveFormats[file.id] = content.format
                     }
                     if (content is PreviewContent.Archive && content.remote) {
+                        // A listing that turned remote (upload landed, local
+                        // copy freed) must not keep extracting from a stale
+                        // local path remembered by an earlier local listing.
+                        localArchives.remove(file.id)
                         _uiState.update {
                             it.copy(archiveListings = it.archiveListings + (file.id to content.entries))
                         }
                     }
-                    // A local 7z/TAR listing is tappable too (vc181 B10): its
-                    // entries extract from the local copy via LocalArchiveService,
-                    // so the listing is stored and the local source remembered.
-                    // Local ZIP/CBZ listings are NOT stored here — they keep the
-                    // existing local-only behaviour unless re-marked remote.
+                    // A local listing is tappable (vc181 B10 for 7z/TAR;
+                    // vc241 for ZIP/CBZ, whose rows were dead before): its
+                    // entries extract from the local copy via
+                    // LocalArchiveService, so the listing is stored and the
+                    // local source remembered for every local format.
                     if (content is PreviewContent.Archive && !content.remote) {
                         val format = LocalArchiveFormat.fromArchiveLabel(content.format)
                         val localPath = file.localPath
@@ -1400,7 +1404,10 @@ class PreviewViewModel(
                             entryName = step.entryName,
                             onProgress = { done ->
                                 archiveDownloadReporter.progress(recordId, done)
-                            }
+                            },
+                            // vc241: a Transfers stop / cancel actually
+                            // stops the local extraction within one chunk.
+                            shouldAbort = { coroutineContext[Job]?.isActive != true }
                         )
                     } else if (archiveFormats[file.id] == "7Z") {
                         // vc189 (Note 2): remote 7z downloads by listing index.
@@ -1526,6 +1533,17 @@ class PreviewViewModel(
             downloadArchiveEntry(file, entryIndex)
             return
         }
+        if (_uiState.value.archiveEntryBusyIndex != null &&
+            archiveEntryTapAction(entry) != ArchiveEntryTapAction.DOWNLOAD
+        ) {
+            // Never a silent dead tap while an extraction runs.
+            _messages.tryEmit(
+                UiText.Plain(
+                    "An extraction is running — this file opens when it finishes."
+                )
+            )
+            return
+        }
         when (archiveEntryTapAction(entry)) {
             ArchiveEntryTapAction.PREVIEW_IMAGE,
             ArchiveEntryTapAction.PLAY_AUDIO,
@@ -1533,7 +1551,17 @@ class PreviewViewModel(
             ArchiveEntryTapAction.PREVIEW_TEXT,
             ArchiveEntryTapAction.PREVIEW_PDF,
             ArchiveEntryTapAction.PREVIEW_DOCUMENT -> previewArchiveEntry(file, entryIndex)
-            ArchiveEntryTapAction.DOWNLOAD -> downloadArchiveEntry(file, entryIndex)
+            ArchiveEntryTapAction.DOWNLOAD -> {
+                // Unpreviewable kind: say so, and extract it — the tap is
+                // never dead and never a silent download.
+                _messages.tryEmit(
+                    UiText.Plain(
+                        "No preview for this file type — extracting " +
+                            "${archiveEntryDisplayName(entry)}…"
+                    )
+                )
+                downloadArchiveEntry(file, entryIndex)
+            }
         }
     }
 
@@ -1842,100 +1870,11 @@ class PreviewViewModel(
                     temp.delete()
                     return@withContext null
                 }
-                val built = when (action) {
-                    ArchiveEntryTapAction.PREVIEW_IMAGE ->
-                        ArchiveEntryPreview.Image(displayName, temp.absolutePath, entryIndex)
-                    ArchiveEntryTapAction.PLAY_AUDIO ->
-                        ArchiveEntryPreview.Audio(displayName, temp.absolutePath, entryIndex)
-                    ArchiveEntryTapAction.PREVIEW_PDF ->
-                        ArchiveEntryPreview.Pdf(displayName, temp.absolutePath, entryIndex)
-                    ArchiveEntryTapAction.PREVIEW_DOCUMENT -> {
-                        val extraction = try {
-                            extractDocumentText(temp)
-                        } finally {
-                            temp.delete()
-                        }
-                        when (extraction) {
-                            is DocumentExtraction.Text -> ArchiveEntryPreview.Text(
-                                displayName,
-                                extraction.text,
-                                entryIndex,
-                                truncated = extraction.truncated
-                            )
-                            DocumentExtraction.DrmProtected -> throw DocumentPreviewException(
-                                "\"$displayName\" is DRM-protected and cannot be opened here."
-                            )
-                            DocumentExtraction.Failed -> throw DocumentPreviewException(
-                                "Could not read \"$displayName\"."
-                            )
-                        }
-                    }
-                    ArchiveEntryTapAction.PLAY_VIDEO ->
-                        ArchiveEntryPreview.Video(displayName, temp.absolutePath, entryIndex)
-                    ArchiveEntryTapAction.PREVIEW_TEXT -> {
-                        val entryMime =
-                            com.drdisagree.teledrive.core.files.MimeTypes.fromFileName(entry.name)
-                        // vc203: bounded read, mirroring
-                        // PreviewContentResolver.readTextBytes — the
-                        // pre-fix temp.readBytes() loaded the WHOLE
-                        // entry into the heap (plus a second full copy
-                        // as a String), so a large text entry inside a
-                        // 7z could OutOfMemoryError on this line, an
-                        // Error no catch on this path contained (the
-                        // vc202 entry-open force-close class). The cap
-                        // matches the resolver's TEXT_LIMIT (32 MiB,
-                        // vc210); past it the viewer shows the truncated
-                        // notice, like every other text preview.
-                        // vc214 (item 3): an HTML entry is read at the
-                        // STANDALONE HTML route's budget instead (see
-                        // HtmlArchiveLoadPolicy in TextPreviews.kt):
-                        // the generic 32 MiB cap handed the WebView
-                        // Pranto's whole 17.5 MB in-archive
-                        // bookmarks.html, which his WebView build
-                        // renders as a silent blank page, while the
-                        // standalone route's 10 MiB HTML budget renders
-                        // the same file class fine. Non-HTML entries
-                        // keep the 32 MiB budget byte-for-byte.
-                        val isHtmlEntry =
-                            com.drdisagree.teledrive.core.files.MimeTypes.isHtml(entryMime)
-                        val readLimit =
-                            com.drdisagree.teledrive.core.files.archiveTextReadLimitBytes(isHtmlEntry)
-                        val truncated = temp.length() > readLimit
-                        val rawText = temp.inputStream().use { stream ->
-                            val buffer = ByteArray(readLimit)
-                            var read = 0
-                            while (read < readLimit) {
-                                val count = stream.read(
-                                    buffer, read, readLimit - read
-                                )
-                                if (count <= 0) break
-                                read += count
-                            }
-                            buffer.copyOf(read).toString(Charsets.UTF_8)
-                        }
-                        val text = com.drdisagree.teledrive.core.files.formatPreviewText(
-                            rawText,
-                            entryMime
-                        )
-                        temp.delete()
-                        ArchiveEntryPreview.Text(
-                            displayName,
-                            text,
-                            entryIndex,
-                            isMarkdown = com.drdisagree.teledrive.core.files.MimeTypes
-                                .isMarkdown(entryMime),
-                            isHtml = com.drdisagree.teledrive.core.files.MimeTypes
-                                .isHtml(entryMime),
-                            truncated = truncated
-                        )
-                    }
-                    ArchiveEntryTapAction.DOWNLOAD -> error("unreachable")
-                }
+                // vc241: one shared kind dispatch for this route and the
+                // local-archive browser (ArchiveEntryPreviewBuilder.kt).
+                val built = buildArchiveEntryPreview(action, entry, entryIndex, temp)
                 if (!isCurrentLoad()) {
-                    if (built is ArchiveEntryPreview.Image) java.io.File(built.path).delete()
-                    if (built is ArchiveEntryPreview.Audio) java.io.File(built.path).delete()
-                    if (built is ArchiveEntryPreview.Pdf) java.io.File(built.path).delete()
-                    if (built is ArchiveEntryPreview.Video) java.io.File(built.path).delete()
+                    deleteArchiveEntryPreviewTemp(built)
                     return@withContext null
                 }
                 built
@@ -1947,10 +1886,7 @@ class PreviewViewModel(
                 // nothing and deletes its own temp, exactly as before.
                 if (preview == null) return@launch
                 if (!isCurrentLoad()) {
-                    if (preview is ArchiveEntryPreview.Image) java.io.File(preview.path).delete()
-                    if (preview is ArchiveEntryPreview.Audio) java.io.File(preview.path).delete()
-                    if (preview is ArchiveEntryPreview.Pdf) java.io.File(preview.path).delete()
-                    if (preview is ArchiveEntryPreview.Video) java.io.File(preview.path).delete()
+                    deleteArchiveEntryPreviewTemp(preview)
                     return@launch
                 }
                 _uiState.update {
@@ -2262,6 +2198,49 @@ class PreviewViewModel(
         )
     }
 
+    /**
+     * vc241: Extract all — every entry of the stored listing, structure
+     * recreated under Downloads, through the same queued batch path (honest
+     * done/total progress, per-entry failure isolation, Transfers records,
+     * cancel) as Download selected. Works for remote and local listings
+     * alike; an empty archive says so instead of queueing nothing silently.
+     */
+    fun extractAllArchiveEntries(file: DriveFile) {
+        val listing = _uiState.value.archiveListings[file.id]
+        if (listing == null) {
+            _messages.tryEmit(UiText.Resource(Res.string.preview_archive_local_only))
+            return
+        }
+        val plan = planArchiveExtractAll(listing)
+        if (plan.isEmpty()) {
+            _messages.tryEmit(UiText.Plain("This archive is empty — nothing to extract."))
+            return
+        }
+        enqueueArchiveDownload(
+            request = ArchiveDownloadRequest.Batch(
+                file, listing, plan,
+                enqueuedGeneration = archiveQueueControl.currentGeneration()
+            ),
+            startedMessage = UiText.Resource(
+                Res.string.preview_archive_downloading_selected, plan.size
+            )
+        )
+    }
+
+    /**
+     * vc241: Cancel beside the batch progress — the same bulk cancel
+     * Transfers' Cancel all writes: queued archive downloads drop and a
+     * running batch stops between entries (the entry in flight finishes or
+     * is stopped from its Transfers row). Future taps enqueue under the new
+     * generation and run normally.
+     */
+    fun cancelArchiveDownloads() {
+        archiveQueueControl.cancelAll()
+        _messages.tryEmit(
+            UiText.Plain("Cancelling extraction — the current file will finish, the rest will not start.")
+        )
+    }
+
     /** Runs one queued Download-selected batch; see [downloadArchiveSelection]. */
     private suspend fun runArchiveBatchDownload(
         request: ArchiveDownloadRequest.Batch,
@@ -2342,6 +2321,9 @@ class PreviewViewModel(
                                     subFolderPath = step.subFolderPath.ifBlank { null },
                                     onProgress = { done ->
                                         archiveDownloadReporter.progress(recordId, done)
+                                    },
+                                    shouldAbort = {
+                                        coroutineContext[Job]?.isActive != true
                                     }
                                 )
                             } else if (archiveFormats[file.id] == "7Z") {
