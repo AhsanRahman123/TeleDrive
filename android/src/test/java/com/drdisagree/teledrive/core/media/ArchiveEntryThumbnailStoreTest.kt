@@ -1285,23 +1285,27 @@ class ArchiveEntryThumbnailStoreTest {
         val cacheDir = Files.createTempDirectory("archive-thumbs-batchlife").toFile()
         try {
             val image = "fake jpg bytes".toByteArray()
-            val zip = storedZip(
-                listOf("a.jpg" to image, "b.jpg" to image, "c.jpg" to image)
-            )
+            // vc241: 12 targets, past the vc240 pipeline launch width (8):
+            // with only 3 targets every one is already transferring when
+            // cancel lands and (by design) finishes into the cache, so
+            // "later target never starts" was a timing coin flip. The
+            // last targets here are still pending at cancel, always.
+            val names = (0..11).map { "abcdefghijkl"[it] + ".jpg" }
+            val zip = storedZip(names.map { it to image })
             val telegram = SlowTelegram(zip, delayMs = 400)
             val store = ArchiveEntryThumbnailStore.forCacheDir(cacheDir, service(telegram.client))
             fun key(index: Int) = ArchiveEntryThumbnailPolicy.cacheKey(
                 "file-1", index, image.size.toLong(), image.size.toLong(), 0
             )
-            val refs = (0..2).map {
-                ArchiveThumbnailEntryRef(it, "abc"[it] + ".jpg", image.size.toLong(), image.size.toLong(), 0)
+            val refs = (0..11).map {
+                ArchiveThumbnailEntryRef(it, names[it], image.size.toLong(), image.size.toLong(), 0)
             }
 
             // Viewer exit simulation: the batch starts, then every row
             // releases (the viewer is gone) — the store-scoped run must
             // still settle its targets instead of dying with the viewer.
             val queued = store.generateBatch(driveFile(), refs, ArchiveBatchMode.AUTO)
-            assertEquals(3, queued)
+            assertEquals(12, queued)
             refs.forEach { store.release(key(it.entryIndex)) }
 
             // Cancel mid-run: the loop stops, later targets never start.
@@ -1311,7 +1315,7 @@ class ArchiveEntryThumbnailStoreTest {
             Thread.sleep(1_500)
             assertEquals(
                 "cancelled batch started a later target",
-                ArchiveThumbState.Placeholder, store.state(key(2)).value
+                ArchiveThumbState.Placeholder, store.state(key(11)).value
             )
         } finally {
             cacheDir.deleteRecursively()

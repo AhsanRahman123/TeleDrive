@@ -128,7 +128,10 @@ class TextSelectionRouteTest {
         assertTrue("expected >= 6 previewTextContentPadding mentions, found $mentions", mentions >= 6)
         assertTrue(previewScreen.contains("TextArrowInsetPolicy"))
         // The archive LIST (a non-text route) keeps the plain padding.
-        assertTrue(previewScreen.contains("contentPadding = previewContentPadding()"))
+        // vc241: it arrives via the listContentPadding parameter whose
+        // default is the plain padding (local browser passes its own).
+        assertTrue(previewScreen.contains("listContentPadding: PaddingValues = previewContentPadding()"))
+        assertTrue(previewScreen.contains("contentPadding = listContentPadding"))
     }
 
     // ---- vc218: the text inset is the policy total alone, no space.lg on top ----
