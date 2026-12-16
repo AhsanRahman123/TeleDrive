@@ -55,11 +55,13 @@ class HtmlNoArrowInsetRouteTest {
             "the vc218 item-E inset markers must be gone from PreviewScreen",
             0, previewScreen.split("vc218 (item E)").size - 1
         )
-        // The standalone route is back to its exact vc217 one-line call.
+        // vc240: the standalone route goes through HtmlHostWithLoading,
+        // whose HtmlPreview call still passes no modifier (vc217 width);
+        // only the onPageFinished loading seam was added.
         assertTrue(
-            "standalone HTML route must call HtmlPreview with no modifier (vc217 shape)",
+            "standalone HTML host must call HtmlPreview with no modifier",
             previewScreen.contains(
-                "HtmlPreview(html = content.text, truncated = content.truncated, textScale = textScale)"
+                "HtmlPreview(\n            html = html,\n            truncated = truncated,\n            textScale = textScale,\n            onPageFinished = { pageFinished = true }\n        )"
             )
         )
         // The archive direct route keeps its vc217/vc212 shape: the
