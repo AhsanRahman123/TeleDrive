@@ -11,6 +11,7 @@ import com.drdisagree.teledrive.data.local.dao.FileDao
 import com.drdisagree.teledrive.data.local.dao.FolderDao
 import com.drdisagree.teledrive.data.local.dao.ThumbnailJobDao
 import com.drdisagree.teledrive.data.local.dao.ThumbnailPolicyDao
+import com.drdisagree.teledrive.data.local.dao.TransferDao
 import com.drdisagree.teledrive.data.local.entity.ThumbnailJobEntity
 import com.drdisagree.teledrive.data.local.entity.ThumbnailPolicyEntity
 import com.drdisagree.teledrive.domain.model.ThumbnailPolicy
@@ -48,8 +49,17 @@ class CacheRepositoryImpl(
     private val folderDao: FolderDao,
     private val thumbnailPolicyDao: ThumbnailPolicyDao,
     private val thumbnailJobDao: ThumbnailJobDao,
-    private val thumbnailStore: ThumbnailStore
+    private val thumbnailStore: ThumbnailStore,
+    private val transferDao: TransferDao
 ) : CacheRepository {
+
+    /**
+     * vc240 item 9: staging/parts/assembly and TDLib's downloads are
+     * the WORKING files of queued/running/paused transfers. Clearing
+     * cache under them destroyed in-flight work with no warning.
+     */
+    private suspend fun hasUnfinishedTransfers(): Boolean =
+        transferDao.unfinishedTransferCount() > 0
 
     private val stats = MutableStateFlow(CacheStats(0, 0, 0, 0, 0))
 
@@ -155,9 +165,13 @@ class CacheRepositoryImpl(
 
     override suspend fun clearTemp() {
         clearType(CacheEntryType.TEMP)
-        stagingDir().deleteRecursively()
-        partsDir().deleteRecursively()
-        assemblyDir().deleteRecursively()
+        if (hasUnfinishedTransfers()) {
+            SafeLog.w(TAG, "Clear temp: transfers unfinished; working dirs preserved")
+        } else {
+            stagingDir().deleteRecursively()
+            partsDir().deleteRecursively()
+            assemblyDir().deleteRecursively()
+        }
         refreshStats()
     }
 
@@ -167,8 +181,12 @@ class CacheRepositoryImpl(
         clearType(CacheEntryType.PREVIEW)
         clearType(CacheEntryType.STREAM)
         clearTemp()
-        runCatching { telegramClient.clearDownloadedFiles() }
-            .onFailure { SafeLog.w(TAG, "Clearing Telegram's downloads failed", it) }
+        if (hasUnfinishedTransfers()) {
+            SafeLog.w(TAG, "Clear cache: transfers unfinished; Telegram downloads preserved")
+        } else {
+            runCatching { telegramClient.clearDownloadedFiles() }
+                .onFailure { SafeLog.w(TAG, "Clearing Telegram's downloads failed", it) }
+        }
         refreshStats()
     }
 

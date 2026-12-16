@@ -62,6 +62,14 @@ class TransferQueueDrainer(
     fun isPauseHeld(): Boolean = pauseHold
 
     /**
+     * vc240 item 12: the hold is also persisted — after process death
+     * the in-memory latch is gone but Pause all must still mean paused
+     * until Resume all. Effective hold = latch OR persisted flag.
+     */
+    private suspend fun effectivePauseHold(): Boolean =
+        pauseHold || settingsRepository.preferences.first().transfersPauseHeld
+
+    /**
      * Serializes drains (vc184 A2): a replacement drain must not observe the
      * previous drain's teardown window — executing entries already removed,
      * claimed rows not yet requeued by the cancellation recovery — or it
@@ -76,7 +84,7 @@ class TransferQueueDrainer(
         isStopped: () -> Boolean,
         onTerminalFailure: suspend (TransferEntity) -> Unit
     ): TransferDrainResult {
-        if (pauseHold) return TransferDrainResult.COMPLETED
+        if (effectivePauseHold()) return TransferDrainResult.COMPLETED
         val result = drainMutex.withLock { drainLocked(isStopped, onTerminalFailure) }
         if (result == TransferDrainResult.COMPLETED) {
             // vc188 Note 6 §3: the queue draining to idle is a state change —
@@ -98,7 +106,7 @@ class TransferQueueDrainer(
         isStopped: () -> Boolean,
         onTerminalFailure: suspend (TransferEntity) -> Unit
     ): TransferDrainResult {
-        if (pauseHold) return TransferDrainResult.COMPLETED
+        if (effectivePauseHold()) return TransferDrainResult.COMPLETED
         var interrupted = false
         var backupsHeld = false
         var scopeCompleted = false
@@ -112,8 +120,8 @@ class TransferQueueDrainer(
                             interrupted = true
                             return@launch
                         }
-                        if (pauseHold) return@launch
                         val prefs = settingsRepository.preferences.first()
+                        if (pauseHold || prefs.transfersPauseHeld) return@launch
                         if (slot >= concurrencyOf(prefs)) {
                             if (!awaitSlot(slot)) return@launch
                             continue
@@ -177,8 +185,8 @@ class TransferQueueDrainer(
     }
 
     suspend fun hasRunnableWork(): Boolean {
-        if (pauseHold) return false
         val prefs = settingsRepository.preferences.first()
+        if (pauseHold || prefs.transfersPauseHeld) return false
         val hold = currentHold(prefs)
         if (nextClaimable(includeBackups = hold == null) != null) return true
         if (hold != null && transferDao.hasQueued(TransferType.BACKUP)) scheduleResume()
@@ -288,6 +296,15 @@ class TransferQueueDrainer(
                 }
 
                 is TransferOutcome.Failed -> {
+                    // vc240 item 11: a flood-wait is the server saying
+                    // "wait", not a failure of this transfer — it must
+                    // not consume retry attempts, and a single Pause
+                    // during the wait must take effect at once.
+                    val floodWaitSeconds = outcome.retryAfterSeconds
+                    if (floodWaitSeconds != null) {
+                        if (!awaitFloodWait(transferId, floodWaitSeconds)) return
+                        continue
+                    }
                     attempt++
                     if (attempt > maxRetries) {
                         withContext(NonCancellable) {
@@ -305,12 +322,31 @@ class TransferQueueDrainer(
                         refreshSession(current.backupSessionId)
                         return
                     }
-                    val backoffSeconds = outcome.retryAfterSeconds
-                        ?: (BASE_BACKOFF_SECONDS shl (attempt - 1)).coerceAtMost(MAX_BACKOFF_SECONDS)
-                    delay((backoffSeconds * 1000L).milliseconds)
+                    val backoffSeconds =
+                        (BASE_BACKOFF_SECONDS shl (attempt - 1)).coerceAtMost(MAX_BACKOFF_SECONDS)
+                    if (!awaitFloodWait(transferId, backoffSeconds)) return
                 }
             }
         }
+    }
+
+    /**
+     * vc240 item 11: waits [seconds] in short slices, watching the row:
+     * returns false the moment the row leaves RUNNING (single Pause /
+     * Cancel / Pause all), so the wait never ignores the user. The
+     * slot stays held for the server-given wait — releasing and
+     * re-claiming would hammer Telegram inside its flood window.
+     */
+    private suspend fun awaitFloodWait(transferId: String, seconds: Int): Boolean {
+        var remainingMs = seconds.coerceAtLeast(0) * 1000L
+        while (remainingMs > 0) {
+            val slice = minOf(remainingMs, CONTROL_POLL_MS)
+            delay(slice.milliseconds)
+            remainingMs -= slice
+            if (transferDao.byId(transferId)?.state != TransferState.RUNNING) return false
+            if (pauseHold) return false
+        }
+        return transferDao.byId(transferId)?.state == TransferState.RUNNING
     }
 
     private suspend fun refreshSession(sessionId: String?) {
@@ -330,5 +366,6 @@ class TransferQueueDrainer(
         const val IDLE_POLL_MS = 1_000L
         const val BASE_BACKOFF_SECONDS = 2
         const val MAX_BACKOFF_SECONDS = 300
+        const val CONTROL_POLL_MS = 250L
     }
 }
