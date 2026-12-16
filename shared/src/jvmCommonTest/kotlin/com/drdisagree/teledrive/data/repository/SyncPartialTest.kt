@@ -1,8 +1,8 @@
 package com.drdisagree.teledrive.data.repository
 
-import kotlin.test.Test
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
+import org.junit.Test
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 
 /**
  * vc240 item 7: prune eligibility. Only a complete full scan may prune;

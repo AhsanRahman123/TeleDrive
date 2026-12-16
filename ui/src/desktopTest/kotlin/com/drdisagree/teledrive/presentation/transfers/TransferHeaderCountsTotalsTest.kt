@@ -1,8 +1,8 @@
 package com.drdisagree.teledrive.presentation.transfers
 
 import com.drdisagree.teledrive.domain.model.TransferTotals
-import kotlin.test.Test
-import kotlin.test.assertEquals
+import org.junit.Test
+import org.junit.Assert.assertEquals
 
 /**
  * vc240 item 13: header counts come from the SQL aggregate, so a queue

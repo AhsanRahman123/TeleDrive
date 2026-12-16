@@ -7,12 +7,11 @@ import com.drdisagree.teledrive.presentation.gallery.galleryTabScrollTarget
 import com.drdisagree.teledrive.presentation.preview.readBoundedBytes
 import java.io.ByteArrayInputStream
 import java.io.IOException
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
+import org.junit.Test
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 
 /** vc240 items 15-17 + parked DOCX/EPUB bound: pure-logic checks. */
 class Vc240SmallClusterTest {
@@ -54,6 +53,11 @@ class Vc240SmallClusterTest {
         val small = ByteArrayInputStream(ByteArray(10) { 1 })
         assertEquals(10, small.readBoundedBytes(maxBytes = 16).size)
         val big = ByteArrayInputStream(ByteArray(100) { 1 })
-        assertFailsWith<IOException> { big.readBoundedBytes(maxBytes = 16) }
+        try {
+            big.readBoundedBytes(maxBytes = 16)
+            org.junit.Assert.fail("expected IOException")
+        } catch (expected: IOException) {
+            // bounded read refused the oversize entry
+        }
     }
 }
