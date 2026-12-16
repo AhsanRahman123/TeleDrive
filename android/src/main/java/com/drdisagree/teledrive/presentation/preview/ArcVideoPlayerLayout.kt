@@ -461,8 +461,10 @@ fun ArcVideoControls(
                     .height(ArcVideoExact.whisperTopHeightDp.dp)
                     .background(
                         Brush.verticalGradient(
-                            Color.Black.copy(alpha = ArcVideoExact.whisperTopAlpha),
-                            Color.Black.copy(alpha = 0f)
+                            listOf(
+                                Color.Black.copy(alpha = ArcVideoExact.whisperTopAlpha),
+                                Color.Black.copy(alpha = 0f)
+                            )
                         )
                     )
             )
@@ -473,8 +475,10 @@ fun ArcVideoControls(
                     .height(ArcVideoExact.whisperBottomHeightDp.dp)
                     .background(
                         Brush.verticalGradient(
-                            Color.Black.copy(alpha = 0f),
-                            Color.Black.copy(alpha = ArcVideoExact.whisperBottomAlpha)
+                            listOf(
+                                Color.Black.copy(alpha = 0f),
+                                Color.Black.copy(alpha = ArcVideoExact.whisperBottomAlpha)
+                            )
                         )
                     )
             )
