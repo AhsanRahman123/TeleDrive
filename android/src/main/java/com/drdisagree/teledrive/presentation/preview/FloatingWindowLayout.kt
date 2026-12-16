@@ -11,6 +11,17 @@ package com.drdisagree.teledrive.presentation.preview
  * The composable in MainActivity only applies these numbers; the
  * session size/spot lives on [BackgroundPlaybackController] so it
  * survives park/expand/Back and resets on close / app restart.
+ *
+ * vc241 min-size fix: the old 40% floor gave a 144x81dp window on a
+ * 360dp-wide phone (16:9) — smaller than its own controls (40dp
+ * corners top AND bottom, 52dp centre, Previous beside Back-5), so
+ * at pinch-minimum the buttons overlapped and stole each other's
+ * taps. The floor is now derived from the control geometry
+ * ([minWidthDpForControls]): the smallest window in which no two
+ * controls overlap, for the actual aspect. The 40% preference and
+ * the 60% height cap still apply whenever they are larger; the
+ * controls floor wins over the height cap only when the cap would
+ * shrink the window into overlap (tall video, short screen).
  */
 object FloatingWindowLayout {
 
@@ -19,6 +30,15 @@ object FloatingWindowLayout {
     const val MAX_HEIGHT_FRACTION = 0.60f
     const val DEFAULT_WIDTH_DP = 252f
     const val MARGIN_DP = 8f
+
+    /** Corner buttons (expand/close/Back-5/Forward-5/Previous). */
+    const val CORNER_BUTTON_DP = 40f
+
+    /** Centre play/pause button. */
+    const val CENTRE_BUTTON_DP = 52f
+
+    /** Previous sits this far from the start edge, beside Back-5. */
+    const val PREVIOUS_OFFSET_DP = 40f
 
     /** Bottom clearance: nav inset + 84dp (mini-player bottom line). */
     const val BOTTOM_CLEARANCE_DP = 84f
@@ -46,10 +66,40 @@ object FloatingWindowLayout {
     }
 
     /**
+     * vc241: smallest window width (dp) whose controls never
+     * overlap at [aspect]. Two shapes can satisfy the layout:
+     * wide — centre clears the bottom row sideways (Previous ends
+     * at 80dp, centre half-width 26dp, so width >= 212dp) and the
+     * top/bottom corner rows clear each other (height >= 84dp);
+     * tall — centre clears both rows vertically (height >= 132dp)
+     * and clears the corner columns sideways (width >= 132dp).
+     * The cheaper shape for the aspect wins. 16:9 -> 212dp,
+     * 9:16 -> 132dp, 2.6:1 -> 218dp (height-bound).
+     */
+    fun minWidthDpForControls(aspect: Float): Float {
+        val safeAspect = if (aspect > 0f) aspect else 16f / 9f
+        val centreHalf = CENTRE_BUTTON_DP / 2f
+        val bottomRowEnd = PREVIOUS_OFFSET_DP + CORNER_BUTTON_DP
+        val wideWidth = maxOf(
+            2f * (bottomRowEnd + centreHalf),
+            (2f * CORNER_BUTTON_DP + MARGIN_DP / 2f) * safeAspect
+        )
+        val tallWidth = maxOf(
+            2f * (CORNER_BUTTON_DP + centreHalf),
+            (2f * CORNER_BUTTON_DP + CENTRE_BUTTON_DP) * safeAspect
+        )
+        return minOf(wideWidth, tallWidth)
+    }
+
+    /**
      * Width fraction clamped to 40-92% of screen width, then limited
      * so the height stays near/below 60% of screen height. The
-     * height cap wins over the minimum width on short screens or
-     * tall videos — a window covering the frame helps nobody.
+     * height cap wins over the 40% preference on short screens or
+     * tall videos — a window covering the frame helps nobody — but
+     * vc241: never below [minWidthDpForControls], where the window's
+     * own buttons would overlap. A remembered fraction under the
+     * new floor displays at the floor (the raw value is kept, so
+     * rotating to a wider screen restores the chosen size).
      */
     fun clampWidthFraction(
         fraction: Float,
@@ -60,8 +110,16 @@ object FloatingWindowLayout {
         if (screenWidthDp <= 0f || screenHeightDp <= 0f) return fraction
         val heightCapFraction =
             (MAX_HEIGHT_FRACTION * screenHeightDp * aspect) / screenWidthDp
-        val maxFraction = minOf(MAX_WIDTH_FRACTION, heightCapFraction)
-        val minFraction = minOf(MIN_WIDTH_FRACTION, maxFraction)
+        val controlsMinFraction =
+            minWidthDpForControls(aspect) / screenWidthDp
+        val maxFraction = maxOf(
+            minOf(MAX_WIDTH_FRACTION, heightCapFraction),
+            controlsMinFraction
+        )
+        val minFraction = minOf(
+            maxOf(MIN_WIDTH_FRACTION, controlsMinFraction),
+            maxFraction
+        )
         return fraction.coerceIn(minFraction, maxFraction)
     }
 
@@ -104,19 +162,28 @@ object FloatingWindowLayout {
         windowWidthDp: Float,
         windowHeightDp: Float,
         statusInsetDp: Float,
-        navInsetDp: Float
+        navInsetDp: Float,
+        navLeftInsetDp: Float = 0f,
+        navRightInsetDp: Float = 0f
     ): Position = clampPosition(
-        x = screenWidthDp - 12f - windowWidthDp,
+        x = screenWidthDp - navRightInsetDp - 12f - windowWidthDp,
         y = screenHeightDp - (navInsetDp + BOTTOM_CLEARANCE_DP) - windowHeightDp,
         screenWidthDp = screenWidthDp,
         screenHeightDp = screenHeightDp,
         windowWidthDp = windowWidthDp,
         windowHeightDp = windowHeightDp,
         statusInsetDp = statusInsetDp,
-        navInsetDp = navInsetDp
+        navInsetDp = navInsetDp,
+        navLeftInsetDp = navLeftInsetDp,
+        navRightInsetDp = navRightInsetDp
     )
 
-    /** Fully on-screen: 8dp margins, below status, above nav clearance. */
+    /**
+     * Fully on-screen: 8dp margins, below status, above nav
+     * clearance. vc241: the side nav insets count too — in
+     * landscape the gesture strip sits on a side edge, and a window
+     * dragged to that edge put its corner buttons under the strip.
+     */
     fun clampPosition(
         x: Float,
         y: Float,
@@ -125,15 +192,18 @@ object FloatingWindowLayout {
         windowWidthDp: Float,
         windowHeightDp: Float,
         statusInsetDp: Float,
-        navInsetDp: Float
+        navInsetDp: Float,
+        navLeftInsetDp: Float = 0f,
+        navRightInsetDp: Float = 0f
     ): Position {
-        val maxX = (screenWidthDp - MARGIN_DP - windowWidthDp)
-            .coerceAtLeast(MARGIN_DP)
+        val minX = navLeftInsetDp + MARGIN_DP
+        val maxX = (screenWidthDp - navRightInsetDp - MARGIN_DP - windowWidthDp)
+            .coerceAtLeast(minX)
         val minY = statusInsetDp + MARGIN_DP
         val maxY = (screenHeightDp - (navInsetDp + BOTTOM_CLEARANCE_DP) -
             windowHeightDp).coerceAtLeast(minY)
         return Position(
-            x = x.coerceIn(MARGIN_DP, maxX),
+            x = x.coerceIn(minX, maxX),
             y = y.coerceIn(minY, maxY)
         )
     }
@@ -157,7 +227,9 @@ object FloatingWindowLayout {
         screenHeightDp: Float,
         aspect: Float,
         statusInsetDp: Float,
-        navInsetDp: Float
+        navInsetDp: Float,
+        navLeftInsetDp: Float = 0f,
+        navRightInsetDp: Float = 0f
     ): PinchResult {
         val oldWidth = currentFraction * screenWidthDp
         val oldHeight = heightFor(oldWidth, aspect)
@@ -176,7 +248,9 @@ object FloatingWindowLayout {
             windowWidthDp = newWidth,
             windowHeightDp = heightFor(newWidth, aspect),
             statusInsetDp = statusInsetDp,
-            navInsetDp = navInsetDp
+            navInsetDp = navInsetDp,
+            navLeftInsetDp = navLeftInsetDp,
+            navRightInsetDp = navRightInsetDp
         )
         return PinchResult(newFraction, clamped.x, clamped.y)
     }

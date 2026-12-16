@@ -3,6 +3,13 @@ package com.drdisagree.teledrive.presentation.preview
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 /**
  * vc200 Item 8: background playback — the pure decisions and the
@@ -77,8 +84,27 @@ object BackgroundPlaybackPolicy {
  * carried as an opaque handle plus the operations the mini-player and
  * the reclaim path need, so the state decisions are host-testable with a
  * fake handle (the production handle is the page's ExoPlayer).
+ *
+ * vc241: the controller also owns parked enforcement of the sleep
+ * deadline and the AB loop. Before this, both lived only in player-UI
+ * LaunchedEffects (PlayerControls / AltAudioPlayer / ArcVideo), so
+ * parking the player (mini bar, floating window, background) disposed
+ * the effects and the timer/loop silently died — and the session
+ * holding the deadline died with the preview screen. The parked
+ * playback now carries its [PlayerSession]; while parked, the guard
+ * below enforces exactly the in-player rules (wall-clock deadline,
+ * pause once + clear deadline/preset; AB seek to A at B). Reclaim
+ * stops the guard and the reopened player restores the state into its
+ * fresh session, so enforcement hands back with no double-fire and
+ * the countdown/points stay visible and cancellable.
+ *
+ * [scope]/[nowMillis] are test seams; production runs the guard on
+ * the main dispatcher (ExoPlayer is main-thread only).
  */
-class BackgroundPlaybackController {
+class BackgroundPlaybackController(
+    private val scope: CoroutineScope? = null,
+    private val nowMillis: () -> Long = { System.currentTimeMillis() }
+) {
 
     class ParkedPlayback(
         val fileId: String,
@@ -102,8 +128,78 @@ class BackgroundPlaybackController {
         /** vc240: live playback-error code name, or null. */
         val playbackError: () -> String? = { null },
         /** vc240: retry a failed parked track (re-prepare + play). */
-        val retry: () -> Unit = {}
+        val retry: () -> Unit = {},
+        /**
+         * vc241: the session the sleep deadline / AB points were
+         * armed in. The guard reads it live while parked (so clearing
+         * the points/deadline stops enforcement) and reclaim restores
+         * it into the reopened player's fresh session. Null in fakes
+         * that never arm a timer — no guard runs for them.
+         */
+        val session: PlayerSession? = null,
+        /** vc241: live position for the parked AB watcher. */
+        val currentPositionMs: () -> Long = { -1L },
+        /** vc241: seek for the parked AB watcher (back to A). */
+        val seekToMs: (Long) -> Unit = {}
     )
+
+    private val guardScope: CoroutineScope by lazy {
+        scope ?: CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    }
+    private var guardJob: Job? = null
+
+    private fun stopGuard() {
+        guardJob?.cancel()
+        guardJob = null
+    }
+
+    /**
+     * vc241 parked guard: while [playback] stays parked, fire the
+     * sleep deadline and the AB loop with the in-player rules. One
+     * job, main thread, so it can never race the (disposed) UI
+     * effects; clearing the deadline before pausing makes a second
+     * fire impossible even if a tick repeats. Ends on reclaim,
+     * close, replacement, or when nothing is armed any more.
+     */
+    private fun startGuard(playback: ParkedPlayback) {
+        stopGuard()
+        val session = playback.session ?: return
+        if (session.sleepTimerDeadlineMillis <= 0L &&
+            !abRepeatActive(session.abRepeatA, session.abRepeatB)
+        ) {
+            return
+        }
+        guardJob = guardScope.launch {
+            while (isActive && parked === playback) {
+                val now = nowMillis()
+                if (sleepTimerDue(session.sleepTimerDeadlineMillis, now)) {
+                    session.sleepTimerDeadlineMillis = 0L
+                    session.sleepTimerPresetMinutes = 0
+                    playback.pause()
+                }
+                val abTarget = abRepeatSeekTarget(
+                    session.abRepeatA,
+                    session.abRepeatB,
+                    playback.currentPositionMs()
+                )
+                if (abTarget != null) playback.seekToMs(abTarget)
+
+                val deadline = session.sleepTimerDeadlineMillis
+                val abArmed = abRepeatActive(session.abRepeatA, session.abRepeatB)
+                if (deadline <= 0L && !abArmed) break
+                // AB polls at the Arc watcher's 250 ms; a lone sleep
+                // deadline wakes at the deadline itself (capped at
+                // 1 s so an external cancel is noticed promptly).
+                val waitMs = if (abArmed) {
+                    PARKED_AB_POLL_MS
+                } else {
+                    sleepTimerRemainingMillis(deadline, nowMillis())
+                        .coerceIn(1L, PARKED_SLEEP_POLL_CAP_MS)
+                }
+                delay(waitMs)
+            }
+        }
+    }
 
     /** The parked playback, if any. Compose state: the mini-player in
      * MainActivity recomposes when this changes. */
@@ -156,9 +252,11 @@ class BackgroundPlaybackController {
 
     /** Adopts [playback]; a previously parked playback is released first. */
     fun park(playback: ParkedPlayback) {
+        stopGuard()
         val old = parked
         if (old != null && old !== playback) old.release()
         parked = playback
+        startGuard(playback)
     }
 
     /**
@@ -169,6 +267,10 @@ class BackgroundPlaybackController {
     fun reclaim(fileId: String): ParkedPlayback? {
         val current = parked ?: return null
         if (current.fileId != fileId) return null
+        // vc241: the full player owns enforcement again from here
+        // (its session is restored from the parked one); the guard
+        // stopping first is what prevents a double-fire.
+        stopGuard()
         parked = null
         return current
     }
@@ -176,6 +278,7 @@ class BackgroundPlaybackController {
     /** Stops and releases the parked playback (mini-player close, or the
      * master toggle turned OFF — OFF means no background audio at all). */
     fun stopParked() {
+        stopGuard()
         parked?.release()
         parked = null
         // vc238: closing the floating window / mini bar ends the
@@ -191,4 +294,10 @@ class BackgroundPlaybackController {
             hasParkedPlayback = parked != null,
             fullPlayerOnScreen = fullPlayerFileId != null
         )
+
+    private companion object {
+        /** Same poll as the Arc in-player AB watcher. */
+        const val PARKED_AB_POLL_MS = 250L
+        const val PARKED_SLEEP_POLL_CAP_MS = 1_000L
+    }
 }

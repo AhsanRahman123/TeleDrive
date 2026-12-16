@@ -50,6 +50,24 @@ class PlayerSession {
         videoScale = VideoScalePreset.BEST_FIT
     }
 
+    /**
+     * vc241: a parked playback carries the session it was armed in;
+     * reopening the full player creates a fresh session, so the
+     * timer/AB state is copied across on reclaim. Without this the
+     * countdown and AB points would vanish from the reopened UI —
+     * impossible to see or cancel — and the in-player effects would
+     * never resume enforcing them. The parked values are the truth
+     * for that file, so they overwrite unconditionally.
+     */
+    fun restoreParkedTimerStateFrom(parked: PlayerSession) {
+        sleepTimerDeadlineMillis = parked.sleepTimerDeadlineMillis
+        sleepTimerPresetMinutes = parked.sleepTimerPresetMinutes
+        abRepeatA = parked.abRepeatA
+        abRepeatB = parked.abRepeatB
+        endOfVideoTimer = parked.endOfVideoTimer
+        arcStateFileId = parked.arcStateFileId
+    }
+
     // vc238 item 12: the shuffle play history — queue indices in the
     // order they were left by a shuffle Next / auto-advance. Previous
     // pops it, so it returns to the file actually played before, not

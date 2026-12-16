@@ -535,9 +535,11 @@ internal fun MiniPlayerBar(
  * parked VIDEO (Arc or stock) floats as a window over the app when
  * the Floating window switch and Background Play are both ON and
  * the user backs out of the player. Pinch resizes (40-92% of
- * screen width, height capped near 60%), drag moves it (clamped
- * fully on-screen, below the status bar, bottom above the nav
- * clearance), double-tap toggles default<->large with animation.
+ * screen width, height capped near 60%; vc241: never below the
+ * width its own controls need, so buttons cannot overlap at
+ * pinch-minimum), drag moves it (clamped fully on-screen, below
+ * the status bar, clear of the side gesture strip, bottom above
+ * the nav clearance), double-tap toggles default<->large.
  * Aspect comes from the actual video size (16:9 until known).
  * Size/spot live on the controller, so they survive
  * park -> expand -> Back and reset on close / app restart. Corner
@@ -585,8 +587,15 @@ internal fun FloatingVideoPlayer(
         val screenHeightDp = maxHeight.value
         val statusInsetDp = WindowInsets.statusBars
             .asPaddingValues().calculateTopPadding().value
-        val navInsetDp = WindowInsets.navigationBars
-            .asPaddingValues().calculateBottomPadding().value
+        val navInsets = WindowInsets.navigationBars.asPaddingValues()
+        val navInsetDp = navInsets.calculateBottomPadding().value
+        // vc241: landscape gesture strip sits on a side edge; the
+        // window (and its corner buttons) must stay clear of it.
+        // Physical left/right: the window offset is physical, so
+        // start/end (which swap in RTL) would guard the wrong edge.
+        val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
+        val navLeftInsetDp = navInsets.calculateLeftPadding(layoutDirection).value
+        val navRightInsetDp = navInsets.calculateRightPadding(layoutDirection).value
 
         val targetFraction = controller.floatingWidthFraction
             ?.let {
@@ -642,7 +651,9 @@ internal fun FloatingVideoPlayer(
                 windowWidthDp = windowWidthDp,
                 windowHeightDp = windowHeightDp,
                 statusInsetDp = statusInsetDp,
-                navInsetDp = navInsetDp
+                navInsetDp = navInsetDp,
+                navLeftInsetDp = navLeftInsetDp,
+                navRightInsetDp = navRightInsetDp
             )
         } else {
             FloatingWindowLayout.defaultPosition(
@@ -651,7 +662,9 @@ internal fun FloatingVideoPlayer(
                 windowWidthDp = windowWidthDp,
                 windowHeightDp = windowHeightDp,
                 statusInsetDp = statusInsetDp,
-                navInsetDp = navInsetDp
+                navInsetDp = navInsetDp,
+                navLeftInsetDp = navLeftInsetDp,
+                navRightInsetDp = navRightInsetDp
             )
         }
         // While a double-tap animation runs, keep the window centre
@@ -665,7 +678,9 @@ internal fun FloatingVideoPlayer(
                 windowWidthDp = windowWidthDp,
                 windowHeightDp = windowHeightDp,
                 statusInsetDp = statusInsetDp,
-                navInsetDp = navInsetDp
+                navInsetDp = navInsetDp,
+                navLeftInsetDp = navLeftInsetDp,
+                navRightInsetDp = navRightInsetDp
             )
         } ?: settledPosition
         // Gesture detectors are keyed on the parked playback, not on
@@ -703,7 +718,9 @@ internal fun FloatingVideoPlayer(
                     windowWidthDp = targetWidth,
                     windowHeightDp = targetHeight,
                     statusInsetDp = statusInsetDp,
-                    navInsetDp = navInsetDp
+                    navInsetDp = navInsetDp,
+                    navLeftInsetDp = navLeftInsetDp,
+                    navRightInsetDp = navRightInsetDp
                 )
             controller.floatingXDp = targetPosition.x
             controller.floatingYDp = targetPosition.y
@@ -799,7 +816,9 @@ internal fun FloatingVideoPlayer(
                                 screenHeightDp = screenHeightDp,
                                 aspect = aspect,
                                 statusInsetDp = statusInsetDp,
-                                navInsetDp = navInsetDp
+                                navInsetDp = navInsetDp,
+                                navLeftInsetDp = navLeftInsetDp,
+                                navRightInsetDp = navRightInsetDp
                             )
                             controller.floatingWidthFraction = result.widthFraction
                             controller.floatingXDp = result.x
@@ -818,7 +837,7 @@ internal fun FloatingVideoPlayer(
                 onClick = { onOpen(parked.fileId) },
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .size(40.dp)
+                    .size(FloatingWindowLayout.CORNER_BUTTON_DP.dp)
                     .testTag("arc-floating-expand")
             ) {
                 Icon(
@@ -831,7 +850,7 @@ internal fun FloatingVideoPlayer(
                 onClick = { controller.stopParked() },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .size(40.dp)
+                    .size(FloatingWindowLayout.CORNER_BUTTON_DP.dp)
                     .testTag("arc-floating-close")
             ) {
                 Icon(
@@ -848,7 +867,7 @@ internal fun FloatingVideoPlayer(
                 },
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .size(40.dp)
+                    .size(FloatingWindowLayout.CORNER_BUTTON_DP.dp)
                     .testTag("arc-floating-back5")
             ) {
                 Icon(
@@ -866,8 +885,8 @@ internal fun FloatingVideoPlayer(
                 },
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(start = 40.dp)
-                    .size(40.dp)
+                    .padding(start = FloatingWindowLayout.PREVIOUS_OFFSET_DP.dp)
+                    .size(FloatingWindowLayout.CORNER_BUTTON_DP.dp)
                     .testTag("arc-floating-prev")
             ) {
                 Icon(
@@ -880,7 +899,7 @@ internal fun FloatingVideoPlayer(
                 onClick = { player.seekTo(player.currentPosition + 5_000L) },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .size(40.dp)
+                    .size(FloatingWindowLayout.CORNER_BUTTON_DP.dp)
                     .testTag("arc-floating-fwd5")
             ) {
                 Icon(
@@ -927,7 +946,7 @@ internal fun FloatingVideoPlayer(
                 },
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(52.dp)
+                    .size(FloatingWindowLayout.CENTRE_BUTTON_DP.dp)
                     .testTag("arc-floating-play")
             ) {
                 Icon(

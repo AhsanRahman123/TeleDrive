@@ -395,15 +395,18 @@ fun ArcVideoControls(
 
     // AB repeat watcher: independent of chrome visibility, because the
     // chrome auto-hides while watching and the loop must still fire.
+    // vc241: while parked the controller guard enforces the same
+    // abRepeatSeekTarget rule; this watcher owns the full player.
     LaunchedEffect(player, abRepeatA, abRepeatB) {
         val a = abRepeatA
         val b = abRepeatB
-        if (a >= 0L && b > a) {
+        if (abRepeatActive(a, b)) {
             while (true) {
-                if (player.currentPosition >= b) {
-                    pendingSeek = a
-                    position = a
-                    player.seekTo(a)
+                val target = abRepeatSeekTarget(a, b, player.currentPosition)
+                if (target != null) {
+                    pendingSeek = target
+                    position = target
+                    player.seekTo(target)
                 }
                 delay(ARC_PROGRESS_INTERVAL_MS.milliseconds)
             }
