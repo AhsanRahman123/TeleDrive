@@ -39,6 +39,7 @@ import com.drdisagree.teledrive.resources.album_not_in_folder
 import com.drdisagree.teledrive.resources.item_count
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
+import com.drdisagree.teledrive.presentation.components.NumberPillOverlay
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -78,7 +79,7 @@ fun AlbumCard(
             contentAlignment = Alignment.Center
         ) {
             AlbumCover(album = album, albumName = albumName)
-            com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+            NumberPillOverlay(
                 number = number,
                 kindLabel = "Album",
                 tileDp = minOf(maxWidth, maxHeight).value,
@@ -158,7 +159,7 @@ fun AlbumListItem(
             contentAlignment = Alignment.Center
         ) {
             AlbumCover(album = album, albumName = albumName)
-            com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+            NumberPillOverlay(
                 number = number,
                 kindLabel = "Album",
                 tileDp = 76f,

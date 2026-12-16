@@ -188,6 +188,7 @@ import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
+import com.drdisagree.teledrive.presentation.components.NumberPillOverlay
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -426,7 +427,7 @@ fun HomeScreen(
                                             contentDescription = null,
                                             tint = MaterialTheme.colorScheme.primary
                                         )
-                                        com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                                        NumberPillOverlay(
                                             number = folderIndex + 1,
                                             kindLabel = "Folder",
                                             tileDp = 44f,

@@ -144,6 +144,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.drdisagree.teledrive.presentation.components.NumberPillOverlay
 
 private data class UploadStorageRoot(
     val name: String,
@@ -917,7 +918,7 @@ private fun UploadPickerListItem(
                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
             )
-            com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+            NumberPillOverlay(
                 number = number,
                 kindLabel = if (entry.isDirectory) "Folder" else "File",
                 tileDp = 54f,
@@ -989,7 +990,7 @@ private fun UploadPickerGridItem(
                 contentAlignment = Alignment.Center
             ) {
                 UploadPickerPreview(entry = entry, modifier = Modifier.fillMaxSize())
-                com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                NumberPillOverlay(
                     number = number,
                     kindLabel = if (entry.isDirectory) "Folder" else "File",
                     tileDp = 96f,

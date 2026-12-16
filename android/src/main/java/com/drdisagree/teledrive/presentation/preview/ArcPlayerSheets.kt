@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import com.drdisagree.teledrive.presentation.components.NumberPillOverlay
 
 /**
  * vc235 Arc Player themes — shared Arc bottom sheets (timer, speed, queue,
@@ -699,7 +700,7 @@ internal fun ArcQueueSheet(
                         )
                         // vc241: number pill bottom-left on the icon box;
                         // current marker (GraphicEq/accent) kept.
-                        com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                        NumberPillOverlay(
                             number = index + 1,
                             kindLabel = null,
                             tileDp = 56f,

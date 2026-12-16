@@ -93,6 +93,7 @@ import com.drdisagree.teledrive.presentation.components.rememberCollectionComman
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import com.drdisagree.teledrive.presentation.components.NumberPillOverlay
 
 private fun formatThumbnailQueueEta(totalSeconds: Long): String {
     val hours = totalSeconds / 3_600L
@@ -1410,7 +1411,7 @@ private fun ThumbnailFolderRow(
                     TooltipIconButton(tooltip = "Open folder", onClick = onOpen) {
                         Icon(Icons.Filled.Folder, contentDescription = "Open folder", tint = MaterialTheme.colorScheme.primary)
                     }
-                    com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                    NumberPillOverlay(
                         number = number, kindLabel = "Folder", tileDp = 44f,
                         realThumbnail = true, placeholderNumberOnly = false
                     )
@@ -1484,7 +1485,7 @@ private fun ThumbnailFolderRow(
             TooltipIconButton(tooltip = "Open folder", onClick = onOpen) {
                 Icon(Icons.Filled.Folder, contentDescription = "Open folder", tint = MaterialTheme.colorScheme.primary)
             }
-            com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+            NumberPillOverlay(
                 number = number, kindLabel = "Folder", tileDp = 44f,
                 realThumbnail = true, placeholderNumberOnly = false
             )
@@ -1582,7 +1583,7 @@ private fun ThumbnailFileRow(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                    NumberPillOverlay(
                         number = number,
                         kindLabel = if (file.category == "VIDEO") "Video" else "Photo",
                         tileDp = 58f,
@@ -1678,7 +1679,7 @@ private fun ThumbnailFileRow(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+            NumberPillOverlay(
                 number = number,
                 kindLabel = if (file.category == "VIDEO") "Video" else "Photo",
                 tileDp = 58f,

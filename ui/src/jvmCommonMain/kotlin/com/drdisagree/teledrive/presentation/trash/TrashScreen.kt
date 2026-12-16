@@ -117,6 +117,7 @@ import com.drdisagree.teledrive.resources.trash_restores_with_folder
 import com.drdisagree.teledrive.resources.trash_trashed_at
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
+import com.drdisagree.teledrive.presentation.components.NumberPillOverlay
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -469,7 +470,7 @@ fun TrashScreen(
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary
                             )
-                            com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                            NumberPillOverlay(
                                 number = index + 1,
                                 kindLabel = "Folder",
                                 tileDp = 44f,

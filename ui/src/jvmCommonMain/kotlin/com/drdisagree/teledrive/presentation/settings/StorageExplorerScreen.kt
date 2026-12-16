@@ -68,6 +68,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import java.io.File
+import com.drdisagree.teledrive.presentation.components.NumberPillOverlay
 
 private enum class StorageExplorerFilter(val label: String) {
     ALL("All"),
@@ -721,7 +722,7 @@ private fun StorageRootRow(
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(26.dp)
                 )
-                com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                NumberPillOverlay(
                     number = number,
                     kindLabel = if (root.isDirectory) "Folder" else "File",
                     tileDp = 44f,
@@ -784,7 +785,7 @@ private fun StorageEntryRow(
                     tint = if (entry.canDelete) MaterialTheme.colorScheme.primary
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                NumberPillOverlay(
                     number = number,
                     kindLabel = if (entry.isDirectory) "Folder" else "File",
                     tileDp = 44f,

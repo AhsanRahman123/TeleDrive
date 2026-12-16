@@ -199,6 +199,7 @@ import me.saket.telephoto.zoomable.zoomable
 import java.awt.Desktop
 import java.io.File
 import com.drdisagree.teledrive.desktop.resources.Res as DesktopRes
+import com.drdisagree.teledrive.presentation.components.NumberPillOverlay
 
 /**
  * Media never plays in the window; anything the shared resolver cannot render inline opens in the
@@ -1599,7 +1600,7 @@ private fun PreviewPane(
                                 modifier = Modifier.size(20.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                            NumberPillOverlay(
                                 number = index + 1,
                                 kindLabel = if (entry.isDirectory) "Folder" else
                                     com.drdisagree.teledrive.core.files.FileKind.of(
