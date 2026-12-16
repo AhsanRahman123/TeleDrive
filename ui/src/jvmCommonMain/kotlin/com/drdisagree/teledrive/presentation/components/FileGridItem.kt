@@ -71,6 +71,11 @@ fun FileGridItem(
             FileThumbnail(
                 file = file,
                 number = number,
+                // Corner map inputs: this tile's BackupStateBadge owns
+                // BottomEnd and the selection checkbox owns TopEnd, so
+                // duration/downloaded/pill/offline yield or move.
+                backupBadgePresent = file.backupState != BackupState.BACKED_UP,
+                selectionPresent = showSelectionCheckbox && (selectionMode || selected),
                 contentDescription = if (compact) file.name else null,
                 modifier = Modifier
                     .fillMaxWidth()

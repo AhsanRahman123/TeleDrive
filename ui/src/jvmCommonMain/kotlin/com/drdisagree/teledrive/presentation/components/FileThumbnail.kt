@@ -43,6 +43,14 @@ fun FileThumbnail(
     contentScale: ContentScale = ContentScale.Crop,
     contentDescription: String? = file.name,
     showDownloadedBadge: Boolean = true,
+    /** Grid tiles only: the host draws BackupStateBadge at BottomEnd,
+     * so the corner map gives it that corner (duration/downloaded yield). */
+    backupBadgePresent: Boolean = false,
+    /** Grid tiles only: selection checkbox owns TopEnd on this tile. */
+    selectionPresent: Boolean = false,
+    /** Album covers: the cover file's duration is not album info and
+     * the album pill owns BottomStart, so no standalone duration chip. */
+    showDurationBadge: Boolean = true,
     /** vc241: 1-based visible-listing number. Null ONLY for single-file/
      * viewer surfaces (explicit `number = null` + comment at call site). */
     number: Int? = null
@@ -84,7 +92,24 @@ fun FileThumbnail(
         // 38.dp compact list thumbnail.
         val downloadedBadgeSize = (badgeSize * DOWNLOADED_BADGE_RATIO)
             .coerceAtLeast(DOWNLOADED_BADGE_MIN_SIZE)
-        val showDuration = shortestSide >= DURATION_MIN_SIDE
+        // vc241 fixer: ONE corner map decides every overlay corner for
+        // this tile state (pill / downloaded / backup / duration /
+        // offline / selection) — see tileCornerMap. No overlay picks
+        // its own corner any more.
+        val cornerMap = tileCornerMap(
+            number = number,
+            kindLabel = com.drdisagree.teledrive.core.files.FileKind.of(file).label,
+            durationMs = file.durationMs,
+            tileDp = shortestSide.value,
+            tileWidthDp = maxWidth.value,
+            loaded = loaded,
+            showPills = showPills,
+            hasLocalCopy = showDownloadedBadge && file.hasLocalCopy,
+            backupBadgePresent = backupBadgePresent,
+            isOffline = file.isAvailableOffline,
+            selectionPresent = selectionPresent,
+            isVideo = showDurationBadge && file.category == FileCategory.VIDEO
+        )
 
         // vc240: the type placeholder stands UNDER the thumbnail
         // while it loads (and stays on failure) — never a blank tile
@@ -131,7 +156,7 @@ fun FileThumbnail(
                     tint = Color.White
                 )
             }
-            file.durationMs?.takeIf { it > 0 && showDuration && !(showPills && number != null && shortestSide >= 96.dp) }?.let { duration ->
+            file.durationMs?.takeIf { cornerMap.showStandaloneDuration }?.let { duration ->
                 Text(
                     text = Formatters.duration(duration),
                     style = MaterialTheme.typography.labelSmall,
@@ -149,17 +174,22 @@ fun FileThumbnail(
         // (a recorded localPath) ONLY — never isAvailableOffline (that is the
         // pin-intent flag, rendered separately on the name line), never a disk
         // or TdLib check. It lives in this outermost box so it renders over
-        // BOTH the AsyncImage branch and the FileTypePlaceholder branch, at
-        // BottomStart — the one corner no other overlay uses (centre = play
-        // scrim, BottomEnd = duration / BackupStateBadge, TopEnd = selection
-        // checkbox). Pure overlay: no size, padding or layout of the
-        // thumbnail or any row changes when it appears.
-        if (showDownloadedBadge && file.hasLocalCopy) {
+        // BOTH the AsyncImage branch and the FileTypePlaceholder branch.
+        // vc241 fixer: its corner comes from the corner map (BottomEnd
+        // beside a real-thumb pill, BottomStart beside a placeholder
+        // pill / no pill, TopEnd on tiny slots with long numbers,
+        // suppressed when BackupStateBadge owns BottomEnd and the pill
+        // owns BottomStart). Pure overlay: no size, padding or layout
+        // of the thumbnail or any row changes when it appears.
+        if (cornerMap.downloadedCorner != BadgeCorner.NONE) {
             Box(
                 modifier = Modifier
                     .align(
-                        if (showPills && number != null && loaded) Alignment.BottomEnd
-                        else Alignment.BottomStart
+                        when (cornerMap.downloadedCorner) {
+                            BadgeCorner.BOTTOM_END -> Alignment.BottomEnd
+                            BadgeCorner.TOP_END -> Alignment.TopEnd
+                            else -> Alignment.BottomStart
+                        }
                     )
                     .padding(4.dp)
                     .size(downloadedBadgeSize)
@@ -188,14 +218,16 @@ fun FileThumbnail(
                 durationMs = file.durationMs,
                 tileDp = shortestSide.value,
                 tileWidthDp = maxWidth.value,
-                realThumbnail = loaded
+                realThumbnail = loaded,
+                reservedEndDp = cornerMap.pillReservedEndDp,
+                pillAtBottomStart = cornerMap.pillCorner == PillCorner.BOTTOM_START
             )
-            if (showPills && loaded && file.isAvailableOffline) {
-                OfflinePill(
-                    tileDp = shortestSide.value,
+            cornerMap.offlineSpec?.let { offlineSpec ->
+                ThumbnailPill(
+                    spec = offlineSpec,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(if (shortestSide >= 96.dp) 6.dp else 4.dp)
+                        .padding(offlineSpec.insetDp.dp)
                 )
             }
         }
@@ -206,7 +238,6 @@ private val SCRIM = Color.Black.copy(alpha = 0.45f)
 private const val BADGE_RATIO = 0.34f
 private const val DOWNLOADED_BADGE_RATIO = 0.6f
 private val DOWNLOADED_BADGE_MIN_SIZE = 14.dp
-private val DURATION_MIN_SIDE = 72.dp
 
 /** vc222: the semantics label of the downloaded-presence badge (tests find it by this). */
 const val DOWNLOADED_CONTENT_DESCRIPTION = "Downloaded"

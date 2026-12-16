@@ -238,10 +238,18 @@ internal fun LocalArchiveBrowser(
         )
         lateinit var job: Job
         job = scope.launch {
+            // vc241 fixer: saved/started live outside the try so the
+            // cancellation path can report honestly. Cancel bumps the
+            // generation AND cancels this job, and the reader's abort
+            // probe throws CancellationException — the old catch gated
+            // its message on generation equality, which cancel had
+            // just broken, so no saved count was ever reported.
+            var saved = 0
+            var started = false
             try {
                 previous?.join()
                 if (generation != downloadGeneration) return@launch
-                var saved = 0
+                started = true
                 if (plan.size > 1) batchProgress = ArchiveBatchProgress(0, plan.size)
                 for ((stepIndex, step) in plan.withIndex()) {
                     if (generation != downloadGeneration) break
@@ -277,7 +285,7 @@ internal fun LocalArchiveBrowser(
                 }
                 when {
                     generation != downloadGeneration ->
-                        showSnackbarMessage("Extraction cancelled. $saved of ${plan.size} saved.")
+                        showSnackbarMessage(localExtractionCancelledMessage(saved, plan.size))
                     saved == 0 ->
                         showSnackbarMessage("None of the selected files could be saved.")
                     plan.size == 1 ->
@@ -287,8 +295,11 @@ internal fun LocalArchiveBrowser(
                     else -> showSnackbarMessage("Saved $saved files to Downloads")
                 }
             } catch (failure: CancellationException) {
-                if (generation == downloadGeneration) {
-                    showSnackbarMessage("Extraction cancelled.")
+                // Only the plan that actually started reports its count;
+                // a queued plan dropped by the same cancel stays silent
+                // instead of overwriting with "0 of N".
+                if (started) {
+                    showSnackbarMessage(localExtractionCancelledMessage(saved, plan.size))
                 }
                 throw failure
             } finally {
@@ -559,3 +570,7 @@ internal fun LocalArchiveBrowser(
         ArchiveEntryInfoSheet(info = info, onDismiss = { infoTarget = null })
     }
 }
+
+/** Honest cancel report: what actually landed, of what was asked. */
+internal fun localExtractionCancelledMessage(saved: Int, total: Int): String =
+    "Extraction cancelled. $saved of $total saved."

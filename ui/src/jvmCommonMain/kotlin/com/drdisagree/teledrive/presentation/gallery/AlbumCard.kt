@@ -219,6 +219,7 @@ private fun AlbumCover(album: MediaAlbum, albumName: String) {
             // vc222: an album card is not a file — never badge it with its
             // cover file's downloaded state.
             showDownloadedBadge = false,
+            showDurationBadge = false,
             // The album's own listing pill is drawn by the card; the
             // cover file itself is not a listing item here.
             number = null

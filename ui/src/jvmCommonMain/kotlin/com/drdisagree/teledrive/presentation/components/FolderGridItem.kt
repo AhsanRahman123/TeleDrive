@@ -29,6 +29,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.domain.model.DriveFolder
+import com.drdisagree.teledrive.domain.model.FolderDownloadState
 import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_content_description_available_offline
@@ -90,20 +91,39 @@ fun FolderGridItem(
                         .padding(2.dp)
                 )
             }
-            // vc241 corner map: number pill bottom-left, selection
-            // top-right, downloaded badge bottom-right when pill present.
+            // vc241 corner map: number pill bottom-left (reserving the
+            // badge footprint), selection top-right, downloaded badge
+            // bottom-right when pill present — or top-right on a tiny
+            // tile with a long number when selection is not shown.
+            val selectionShown = showSelectionCheckbox && (selectionMode || selected)
+            val (badgeAtTopEnd, pillReserved) = folderBadgePlacement(
+                number = number,
+                tileDp = minOf(maxWidth, maxHeight).value,
+                tileWidthDp = maxWidth.value,
+                badgeFootprintDp = 28f,
+                badgePresent = folder.downloadState != FolderDownloadState.NONE,
+                showPills = showPills,
+                topEndFree = !selectionShown
+            )
             NumberPillOverlay(
                 number = number,
                 kindLabel = "Folder",
                 tileDp = minOf(maxWidth, maxHeight).value,
                 tileWidthDp = maxWidth.value,
                 realThumbnail = true,
-                placeholderNumberOnly = false
+                placeholderNumberOnly = false,
+                reservedEndDp = pillReserved
             )
             FolderDownloadBadge(
                 state = folder.downloadState,
                 modifier = Modifier
-                    .align(if (showPills) Alignment.BottomEnd else Alignment.BottomStart)
+                    .align(
+                        when {
+                            badgeAtTopEnd -> Alignment.TopEnd
+                            showPills -> Alignment.BottomEnd
+                            else -> Alignment.BottomStart
+                        }
+                    )
                     .padding(6.dp),
                 size = 22.dp
             )

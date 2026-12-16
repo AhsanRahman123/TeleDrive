@@ -24,6 +24,7 @@ import com.drdisagree.teledrive.presentation.preview.ArchiveEntry
 import com.drdisagree.teledrive.presentation.preview.buildArchiveTree
 import com.drdisagree.teledrive.presentation.preview.flattenArchive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -88,6 +89,206 @@ class NumberTaggingSpecTest {
             "123456",
             thumbnailPillSpec(123456, "Document", null, tileDp = 38f, realThumbnail = true).text
         )
+    }
+
+
+    @Test fun numberOnlyOverflowTierFiveAndSixDigitsSmallSlots() {
+        // vc241 fixer blocker 2: bare 5/6-digit numbers in 38/40/45dp
+        // slots shrink padding/font instead of clipping.
+        for (tile in listOf(38f, 40f, 45f)) {
+            for (number in listOf(12345, 123456)) {
+                val spec = thumbnailPillSpec(
+                    number, "Video", 42_000, tileDp = tile, realThumbnail = true
+                )
+                assertEquals(number.toString(), spec.text)
+                assertTrue(
+                    "tile=$tile number=$number width=${spec.estimatedWidthDp} inset=${spec.insetDp}",
+                    spec.estimatedWidthDp + spec.insetDp * 2 <= tile + 0.01f
+                )
+            }
+        }
+        // Beside a reserved opposite badge the number still fits whole.
+        val reserved = thumbnailPillSpec(
+            12345, "Video", null, tileDp = 78f, realThumbnail = true,
+            reservedEndDp = BACKUP_BADGE_FOOTPRINT_DP + 2f - pillInsetDp(78f)
+        )
+        assertEquals("12345", reserved.text)
+        assertTrue(
+            reserved.estimatedWidthDp + reserved.insetDp * 2 +
+                (BACKUP_BADGE_FOOTPRINT_DP + 2f - pillInsetDp(78f)) <= 78.01f
+        )
+    }
+
+    @Test fun cornerMap78VideoDownloadedSuppressesDuration() {
+        // vc241 fixer blocker 1, the checker's exact case: ~78dp video
+        // tile, downloaded badge BottomEnd must not cover duration.
+        val map = tileCornerMap(
+            number = 4, kindLabel = "Video", durationMs = 42_000,
+            tileDp = 78f, loaded = true, showPills = true,
+            hasLocalCopy = true, isVideo = true
+        )
+        assertEquals(BadgeCorner.BOTTOM_END, map.downloadedCorner)
+        assertFalse(map.showStandaloneDuration)
+        assertEquals(PillCorner.BOTTOM_START, map.pillCorner)
+        // Backup badge owns BottomEnd over both.
+        val backup = tileCornerMap(
+            number = 4, kindLabel = "Video", durationMs = 42_000,
+            tileDp = 78f, loaded = true, showPills = true,
+            hasLocalCopy = true, backupBadgePresent = true, isVideo = true
+        )
+        assertEquals(BadgeCorner.NONE, backup.downloadedCorner)
+        assertFalse(backup.showStandaloneDuration)
+        // No badge: duration shows at 78, and at >=96 the pill carries
+        // it when it fits so the standalone chip stays off.
+        assertTrue(
+            tileCornerMap(
+                4, "Video", 42_000, tileDp = 78f, loaded = true,
+                showPills = true, hasLocalCopy = false, isVideo = true
+            ).showStandaloneDuration
+        )
+        assertFalse(
+            tileCornerMap(
+                4, "Video", 42_000, tileDp = 120f, loaded = true,
+                showPills = true, hasLocalCopy = false, isVideo = true
+            ).showStandaloneDuration
+        )
+        // Placeholder at >=96: pill is number-only, duration returns.
+        assertTrue(
+            tileCornerMap(
+                4, "Video", 42_000, tileDp = 120f, loaded = false,
+                showPills = true, hasLocalCopy = false, isVideo = true
+            ).showStandaloneDuration
+        )
+        // Pills off + backup: duration still yields to backup.
+        assertFalse(
+            tileCornerMap(
+                4, "Video", 42_000, tileDp = 78f, loaded = true,
+                showPills = false, hasLocalCopy = true,
+                backupBadgePresent = true, isVideo = true
+            ).showStandaloneDuration
+        )
+    }
+
+    @Test fun cornerMapGeometryNoOverlapAnyState() {
+        data class Rect(val name: String, val x: Float, val y: Float, val w: Float, val h: Float) {
+            fun overlaps(o: Rect) =
+                x < o.x + o.w - 0.01f && o.x < x + w - 0.01f &&
+                    y < o.y + o.h - 0.01f && o.y < y + h - 0.01f
+        }
+        for (tile in listOf(38f, 45f, 56f, 72f, 78f, 95f, 96f, 120f)) {
+            for (loaded in listOf(true, false)) {
+                for (backup in listOf(true, false)) {
+                    for (local in listOf(true, false)) {
+                        for (offline in listOf(true, false)) {
+                            for (selection in listOf(true, false)) {
+                                if (selection && tile < 72f) continue
+                                for (number in listOf(4, 12345, 123456)) {
+                                    val map = tileCornerMap(
+                                        number = number, kindLabel = "Video",
+                                        durationMs = 3_723_000, tileDp = tile,
+                                        loaded = loaded, showPills = true,
+                                        hasLocalCopy = local,
+                                        backupBadgePresent = backup,
+                                        isOffline = offline,
+                                        selectionPresent = selection,
+                                        isVideo = true
+                                    )
+                                    val rects = mutableListOf<Rect>()
+                                    if (map.pillCorner != PillCorner.NONE) {
+                                        val spec = thumbnailPillSpec(
+                                            number, "Video", 3_723_000,
+                                            tileDp = tile, realThumbnail = loaded,
+                                            placeholderNumberOnly = !loaded,
+                                            reservedEndDp = map.pillReservedEndDp
+                                        )
+                                        val h = spec.fontSizeSp + spec.verticalPaddingDp * 2
+                                        rects += Rect(
+                                            "pill", spec.insetDp,
+                                            if (map.pillCorner == PillCorner.BOTTOM_START) {
+                                                tile - spec.insetDp - h
+                                            } else {
+                                                spec.insetDp
+                                            },
+                                            spec.estimatedWidthDp, h
+                                        )
+                                    }
+                                    when (map.downloadedCorner) {
+                                        BadgeCorner.BOTTOM_END -> rects += Rect(
+                                            "downloaded",
+                                            tile - 4f - downloadedBadgeSizeDp(tile),
+                                            tile - 4f - downloadedBadgeSizeDp(tile),
+                                            downloadedBadgeSizeDp(tile),
+                                            downloadedBadgeSizeDp(tile)
+                                        )
+                                        BadgeCorner.BOTTOM_START -> rects += Rect(
+                                            "downloaded", 4f,
+                                            tile - 4f - downloadedBadgeSizeDp(tile),
+                                            downloadedBadgeSizeDp(tile),
+                                            downloadedBadgeSizeDp(tile)
+                                        )
+                                        BadgeCorner.TOP_END -> rects += Rect(
+                                            "downloaded",
+                                            tile - 4f - downloadedBadgeSizeDp(tile), 4f,
+                                            downloadedBadgeSizeDp(tile),
+                                            downloadedBadgeSizeDp(tile)
+                                        )
+                                        BadgeCorner.NONE -> Unit
+                                    }
+                                    if (backup) rects += Rect(
+                                        "backup", tile - 6f - 18f, tile - 6f - 18f, 18f, 18f
+                                    )
+                                    if (map.showStandaloneDuration) rects += Rect(
+                                        "duration",
+                                        tile - durationChipFootprintDp(3_723_000),
+                                        tile - 22f,
+                                        durationChipFootprintDp(3_723_000) - 4f, 18f
+                                    )
+                                    map.offlineSpec?.let { spec ->
+                                        rects += Rect(
+                                            "offline", spec.insetDp, spec.insetDp,
+                                            spec.estimatedWidthDp,
+                                            spec.fontSizeSp + spec.verticalPaddingDp * 2
+                                        )
+                                    }
+                                    if (selection) rects += Rect(
+                                        "selection", tile - 2f - 48f, 2f, 48f, 48f
+                                    )
+                                    for (i in rects.indices) {
+                                        for (j in i + 1 until rects.size) {
+                                            assertFalse(
+                                                "tile=$tile loaded=$loaded backup=$backup " +
+                                                    "local=$local offline=$offline " +
+                                                    "selection=$selection number=$number: " +
+                                                    "${rects[i]} overlaps ${rects[j]}",
+                                                rects[i].overlaps(rects[j])
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun folderBadgeMovesTopEndOnTinySlotLongNumber() {
+        val (atTop, reserved) = folderBadgePlacement(
+            number = 12345, tileDp = 38f, tileWidthDp = 38f,
+            badgeFootprintDp = 16f, badgePresent = true,
+            showPills = true, topEndFree = true
+        )
+        assertTrue(atTop)
+        assertEquals(0f, reserved, 0.001f)
+        // Normal number: badge stays BottomEnd, pill reserves it.
+        val (atTop2, reserved2) = folderBadgePlacement(
+            number = 4, tileDp = 120f, tileWidthDp = 120f,
+            badgeFootprintDp = 28f, badgePresent = true,
+            showPills = true, topEndFree = false
+        )
+        assertFalse(atTop2)
+        assertTrue(reserved2 > 0f)
     }
 
     @Test fun visibleSequences() {

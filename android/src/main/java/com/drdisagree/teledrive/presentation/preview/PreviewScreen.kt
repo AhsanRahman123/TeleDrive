@@ -3826,7 +3826,7 @@ internal fun ArchiveList(
                         !row.node.isDirectory &&
                         localArchiveThumbEligible(row.node.name, row.node.sizeBytes)
                     ) {
-                        {
+                        { onLoadedChange ->
                             LocalArchiveEntryThumbnail(
                                 source = localThumbnailSource,
                                 entryIndex = entryIndex,
@@ -3834,7 +3834,8 @@ internal fun ArchiveList(
                                 sizeBytes = row.node.sizeBytes,
                                 compressedBytes = row.node.compressedBytes,
                                 modifiedAtMillis = row.node.modifiedAtMillis,
-                                placeholder = { ArchiveRowGenericIcon(row, thumbnailSize) }
+                                placeholder = { ArchiveRowGenericIcon(row, thumbnailSize) },
+                                onLoadedChange = onLoadedChange
                             )
                         }
                     } else {
@@ -4175,7 +4176,9 @@ private fun ArchiveRow(
     // vc241: local-archive thumbnail content for the slot below (null =
     // generic icon / remote store, exactly as before). Thumbnail slot only;
     // no name/size/trailing-area change (number-pills slice stays clear).
-    localThumbnail: (@Composable () -> Unit)? = null
+    // The slot receives the row's loaded reporter so a local thumbnail
+    // reports exactly like the remote store path (onLoadedChange).
+    localThumbnail: (@Composable (onLoadedChange: (Boolean) -> Unit) -> Unit)? = null
 ) {
     val node = row.node
     val chevronRotation by animateFloatAsState(
@@ -4270,7 +4273,9 @@ private fun ArchiveRow(
         val genericIcon: @Composable () -> Unit = {
             ArchiveRowGenericIcon(row, thumbnailSize)
         }
-        var realThumbnail by remember(thumbnailKey) { mutableStateOf(false) }
+        var realThumbnail by remember(thumbnailKey, node.path, entryIndex) {
+            mutableStateOf(false)
+        }
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -4306,8 +4311,9 @@ private fun ArchiveRow(
                 )
             } else if (localThumbnail != null) {
                 // vc241: bounded local image thumbnail (placeholder inside
-                // is the same generic icon until extraction lands).
-                localThumbnail()
+                // is the same generic icon until extraction lands). Its
+                // loaded report drives realThumbnail, same as remote.
+                localThumbnail { loaded -> realThumbnail = loaded }
             } else {
                 genericIcon()
             }

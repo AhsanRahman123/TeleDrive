@@ -67,7 +67,12 @@ internal fun LocalArchiveEntryThumbnail(
     sizeBytes: Long,
     compressedBytes: Long,
     modifiedAtMillis: Long,
-    placeholder: @Composable () -> Unit
+    placeholder: @Composable () -> Unit,
+    // vc241 fixer: loaded reporting at parity with the remote
+    // ArchiveEntryThumbnail — the row's number pill must move from
+    // top-left number-only to bottom-left "N Kind" once the real
+    // local thumbnail is showing, and back on failure.
+    onLoadedChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val cacheFile = remember(
@@ -140,6 +145,9 @@ internal fun LocalArchiveEntryThumbnail(
             failed = true
         }
     }
+    LaunchedEffect(ready, failed) {
+        onLoadedChange(localArchiveThumbLoaded(ready, failed))
+    }
     if (ready && !failed) {
         AsyncImage(
             model = remember(cacheFile) {
@@ -167,3 +175,7 @@ private fun pruneLocalThumbCache(dir: File?) {
         .take(files.size - LOCAL_ARCHIVE_THUMB_MAX_FILES)
         .forEach { it.delete() }
 }
+
+/** Pure loaded rule, host-testable: real thumb showing = ready and not failed. */
+internal fun localArchiveThumbLoaded(ready: Boolean, failed: Boolean): Boolean =
+    ready && !failed

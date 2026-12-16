@@ -2261,6 +2261,7 @@ class PreviewViewModel(
             throw failure
         }
         _uiState.update { it.copy(archiveBatchProgress = ArchiveBatchProgress(0, plan.size)) }
+        var cancelled = false
         try {
             for ((stepIndex, step) in plan.withIndex()) {
                 // Bulk gate (vc188 Note 4), consulted between steps, never
@@ -2273,7 +2274,10 @@ class PreviewViewModel(
                 // touches neither the latch nor the generation, so the
                 // batch continues past it exactly as before (see the step
                 // catch below).
-                if (!archiveQueueControl.awaitProceed(request.enqueuedGeneration)) break
+                if (!archiveQueueControl.awaitProceed(request.enqueuedGeneration)) {
+                    cancelled = true
+                    break
+                }
                 markArchiveBusy(owner, step.entryIndex)
                 val stepEntry = listing[step.entryIndex]
                 // MF-2: the record start inside the per-step try, like the
@@ -2419,6 +2423,12 @@ class PreviewViewModel(
             _uiState.update { it.copy(archiveBatchProgress = null) }
         }
         when {
+            // vc241 fixer (same class as the local browser): a cancelled
+            // batch reports cancelled + saved of total, never a plain
+            // success/none-saved message that hides the cancel.
+            cancelled -> _messages.tryEmit(
+                UiText.Plain("Extraction cancelled. $saved of ${plan.size} saved.")
+            )
             saved == 0 -> _messages.tryEmit(
                 UiText.Resource(Res.string.preview_archive_none_saved)
             )
