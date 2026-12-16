@@ -104,6 +104,8 @@ fun LargeTextPreview(
     onOpenUrl: (String) -> Unit,
     renderLinks: Boolean = true,
     headerInsetPx: Float = 0f,
+    // vc239 slice B: navigation inset for the selection pill clamp.
+    bottomInsetPx: Float = 0f,
     modifier: Modifier = Modifier
 ) {
     var chunks by remember(text) { mutableStateOf<List<String>?>(null) }
@@ -335,7 +337,8 @@ fun LargeTextPreview(
         }
         DocSelectionOverlay(
             controller = selection,
-            headerInsetPx = headerInsetPx
+            headerInsetPx = headerInsetPx,
+            bottomInsetPx = bottomInsetPx
         )
     }
 }

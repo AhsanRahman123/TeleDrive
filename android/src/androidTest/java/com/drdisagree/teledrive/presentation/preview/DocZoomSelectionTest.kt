@@ -23,6 +23,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -450,6 +452,99 @@ class DocZoomSelectionTest {
         )
         // Copy clears.
         assertTrue(!toolbarVisible("Copy"))
+    }
+
+    @Test
+    fun smallTxt_buttonZoomRoundTrip_noStick_onePill_selectAllInside() {
+        // vc239 slice B: one-word TXT at Pranto's 70% base. Button
+        // zoom in x3 / out x3 returns to the exact fit offset (no
+        // top snap), exactly one zoom pill exists at every step,
+        // and the Select-all Copy pill is single and fully inside
+        // the window.
+        clearClipboard()
+        composeRule.setContent {
+            ProvideAppTextToolbar {
+                MaterialTheme {
+                    val state = rememberDocZoomState(key = "small", baseScale = 0.7f)
+                    zoomState = state
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        DocZoomSurface(
+                            state = state,
+                            contentPadding = PaddingValues(16.dp)
+                        ) {
+                            Column {
+                                SelectableSeparator("") {
+                                    LinkedText(
+                                        text = "hello",
+                                        style = MaterialTheme.typography.bodySmall
+                                            .copy(fontFamily = FontFamily.Monospace)
+                                            .copy(color = MaterialTheme.colorScheme.onSurface),
+                                        linkColor = Color(0xFFD81B60),
+                                        onOpenUrl = {}
+                                    )
+                                }
+                            }
+                        }
+                        DocZoomButtons(
+                            state = state,
+                            modifier = Modifier.align(Alignment.BottomEnd)
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        val state = zoomState!!
+        assertEquals(1f, state.scale, 0.001f)
+        assertEquals(Offset.Zero, state.offset)
+        repeat(3) {
+            composeRule.onNodeWithContentDescription("Zoom in").performClick()
+            Thread.sleep(450)
+            composeRule.waitForIdle()
+            assertEquals(
+                1,
+                composeRule.onAllNodesWithContentDescription("Zoom in")
+                    .fetchSemanticsNodes().size
+            )
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) { state.scale > 1.7f }
+        repeat(3) {
+            composeRule.onNodeWithContentDescription("Zoom out").performClick()
+            Thread.sleep(450)
+            composeRule.waitForIdle()
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            abs(state.scale - 1f) < 0.002f &&
+                abs(state.offset.x) < 2f && abs(state.offset.y) < 2f
+        }
+        assertEquals(1f, state.scale, 0.01f)
+        assertTrue(
+            "round trip offset ${state.offset}",
+            abs(state.offset.x) < 2f && abs(state.offset.y) < 2f
+        )
+        // Long-press the word itself (left edge of its node), then
+        // Select all: one Copy pill, fully inside the window.
+        composeRule.onNodeWithText("hello").performTouchInput {
+            longClick(Offset(40f, center.y))
+        }
+        Thread.sleep(500)
+        composeRule.waitForIdle()
+        assertTrue("own pill must appear", toolbarVisible("Copy"))
+        assertTrue(clickToolbarItem("Select all"))
+        val copyNodes = composeRule.onAllNodesWithText("Copy")
+            .fetchSemanticsNodes()
+        assertEquals(1, copyNodes.size)
+        val copyBounds = copyNodes.first().boundsInWindow
+        val rootBounds = composeRule.onRoot().fetchSemanticsNode().boundsInWindow
+        assertTrue(
+            "Copy pill $copyBounds inside $rootBounds",
+            copyBounds.left >= rootBounds.left &&
+                copyBounds.top >= rootBounds.top &&
+                copyBounds.right <= rootBounds.right &&
+                copyBounds.bottom <= rootBounds.bottom
+        )
+        assertTrue(clickToolbarItem("Copy"))
+        assertEquals("hello", clipboardText())
     }
 
     private companion object {

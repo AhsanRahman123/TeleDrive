@@ -1,10 +1,12 @@
 package com.drdisagree.teledrive.presentation.preview
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntSize
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import kotlin.math.abs
 import org.junit.Test
 
 /**
@@ -241,6 +243,134 @@ class DocZoomTest {
             Offset(viewport.width - content.width * 2.5f, 0f),
             panned.offset
         )
+    }
+
+    // ---- vc239 slice B: small-document zoom must not stick ----
+
+    @Test
+    fun `clamp is continuous across fit for a short document`() {
+        // PLANTED FAILURE: restoring the scale==1 top special case
+        // (y=0 only at exactly fit, centred either side) makes the
+        // 0.999/1.001 offsets jump ~half the viewport from the fit
+        // offset and turns this red. The clamp must move <1px per
+        // 0.001 of scale across fit, on both axes.
+        val short = IntSize(1000, 600)
+        val below = docClampOffset(Offset.Zero, 0.999f, short, viewport)
+        val atFit = docClampOffset(Offset.Zero, 1f, short, viewport)
+        val above = docClampOffset(Offset.Zero, 1.001f, short, viewport)
+        assertTrue("y below->fit ${below.y} -> ${atFit.y}", abs(below.y - atFit.y) < 1f)
+        assertTrue("y fit->above ${atFit.y} -> ${above.y}", abs(above.y - atFit.y) < 1f)
+        assertTrue("x below->fit ${below.x} -> ${atFit.x}", abs(below.x - atFit.x) < 1f)
+        assertTrue("x fit->above ${atFit.x} -> ${above.x}", abs(above.x - atFit.x) < 1f)
+        assertEquals(0f, atFit.y, 0.01f)
+    }
+
+    @Test
+    fun `short document zoom round trip returns the anchor at every base`() {
+        // Bases 0.7 (Pranto's phone), 1 and 2: fit is transform 1 at
+        // every base. Zooming in three rungs and back out must land
+        // on the exact starting offset (<2px), with the word back
+        // where it started — no top snap, no drift. The transform
+        // leg runs at every base; the BUTTON leg runs at 0.7 and 1,
+        // whose totals are ladder rungs (2.0 is not a rung — button
+        // steps from it land on 1.953, the ladder's own rule).
+        val short = IntSize(1000, 600)
+        val ink = Rect(136f, 200f, 240f, 240f)
+        val wordCentre = Offset(188f, 220f)
+        for (base in listOf(0.7f, 1f, 2f)) {
+            var scale = 1f
+            var offset = Offset.Zero
+            val startScreen = docContentToScreen(wordCentre, scale, offset)
+            for (target in listOf(1.25f, 1.5625f, 1.953125f, 1.5625f, 1.25f, 1f)) {
+                val step = docZoomTo(
+                    scale, offset, target, Offset(500f, 1000f), base,
+                    short, viewport, ink
+                )
+                scale = step.scale
+                offset = step.offset
+            }
+            assertEquals("base $base scale", 1f, scale, 0.001f)
+            assertTrue(
+                "base $base offset $offset",
+                abs(offset.x) < 2f && abs(offset.y) < 2f
+            )
+            val endScreen = docContentToScreen(wordCentre, scale, offset)
+            assertTrue(
+                "base $base anchor $startScreen -> $endScreen",
+                (endScreen - startScreen).getDistance() < 2f
+            )
+        }
+        for (base in listOf(0.7f, 1f)) {
+            val state = DocZoomState(initialBaseScale = base)
+            state.viewportSize = viewport
+            state.contentSize = short
+            state.inkBounds = ink
+            repeat(3) { state.zoomIn() }
+            assertTrue("base $base button zoomed", state.scale > 1.7f)
+            repeat(3) { state.zoomOut() }
+            assertEquals("base $base button scale", 1f, state.scale, 0.001f)
+            assertTrue(
+                "base $base button offset ${state.offset}",
+                abs(state.offset.x) < 2f && abs(state.offset.y) < 2f
+            )
+        }
+    }
+
+    @Test
+    fun `short line ink is never walked off the left edge`() {
+        // One short line in a full-width layout: centre-focal button
+        // zoom solved offset.x=-750 at 2.5x, walking the word off
+        // screen. With the ink bounds known, the clamp keeps the
+        // whole ink inside the viewport whenever it fits.
+        val short = IntSize(1000, 600)
+        val ink = Rect(136f, 200f, 240f, 240f)
+        val step = docZoomTo(
+            scale = 1f, offset = Offset.Zero, targetScale = 2.5f,
+            focal = Offset(500f, 1000f), baseScale = 1f,
+            contentSize = short, viewportSize = viewport, inkBounds = ink
+        )
+        val inkLeft = ink.left * step.scale + step.offset.x
+        val inkRight = ink.right * step.scale + step.offset.x
+        assertTrue("ink left $inkLeft", inkLeft >= 0f)
+        assertTrue("ink right $inkRight", inkRight <= viewport.width.toFloat())
+    }
+
+    @Test
+    fun `reset to fit lands a short document exactly at the top`() {
+        val state = DocZoomState(initialBaseScale = 0.7f)
+        state.viewportSize = viewport
+        state.contentSize = IntSize(1000, 600)
+        state.scale = 2f
+        state.offset = Offset(-300f, 400f)
+        state.resetToFit()
+        assertEquals(1f, state.scale, 0f)
+        assertEquals(Offset.Zero, state.offset)
+    }
+
+    @Test
+    fun `one chrome owner page across every pager frame`() {
+        // Mid-transition currentPage flips at the halfway point
+        // while settledPage stays on the outgoing page: the title,
+        // counter and zoom pill must keep exactly one owner (the
+        // settled page) at every frame, and every neighbour page is
+        // blank chrome-wise (no second pill, no spinner page).
+        for (current in listOf(1, 2, 3)) {
+            assertEquals(2, viewerChromeOwnerPage(settledPage = 2, pageCount = 5))
+            val owners = (0 until 5).count {
+                viewerPageShowsChrome(it, settledPage = 2, pageCount = 5)
+            }
+            assertEquals("current=$current owners", 1, owners)
+            assertTrue(viewerPageShowsChrome(2, settledPage = 2, pageCount = 5))
+            assertFalse(
+                "neighbour current=$current blank",
+                viewerPageShowsChrome(current, settledPage = 2, pageCount = 5) &&
+                    current != 2
+            )
+        }
+        // Owner is always a real page, even if settled reports past
+        // the end while the list shrinks.
+        assertEquals(4, viewerChromeOwnerPage(settledPage = 9, pageCount = 5))
+        assertEquals(0, viewerChromeOwnerPage(settledPage = -1, pageCount = 5))
     }
 
     @Test
