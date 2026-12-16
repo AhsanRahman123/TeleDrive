@@ -29,6 +29,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
@@ -239,7 +240,9 @@ class ImageFilmstripTest {
         composeRule.waitForIdle()
         Thread.sleep(500)
         composeRule.waitForIdle()
-        composeRule.onNodeWithContentDescription("img1").assertIsSelected()
+        // The selected thumb may hand-scroll out of the tray (by
+        // design); the pager page is what must not have turned.
+        composeRule.onNodeWithText("settled=1").assertIsDisplayed()
 
         // Tap a visible thumb jumps the pager to it.
         composeRule.onNodeWithTag(filmstripThumbTag("img4")).performClick()
