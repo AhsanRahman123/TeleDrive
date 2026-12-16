@@ -61,6 +61,7 @@ object PreferenceKeys {
     val ACTIVE_PROXY_ID = stringPreferencesKey("active_proxy_id")
     val TEXT_PREVIEW_SCALE = floatPreferencesKey("text_preview_scale")
     val PREVIEW_BACKGROUND_MODE = stringPreferencesKey("preview_background_mode")
+    val IMAGE_FILMSTRIP_ENABLED = booleanPreferencesKey("image_filmstrip_enabled")
     val PLAYER_THEME = stringPreferencesKey("player_theme")
     val PLAYER_STYLE = stringPreferencesKey("player_style")
     val VIDEO_PLAYER_STYLE = stringPreferencesKey("video_player_style")

@@ -2,6 +2,7 @@ package com.drdisagree.teledrive.presentation.preview
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -83,7 +84,9 @@ fun ViewerSideArrows(
     hasNext: Boolean,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // vc242: landscape filmstrip lift; 0 keeps vc241 geometry exact.
+    verticalOffset: Dp = 0.dp
 ) {
     if (!sideArrowsVisible(visible)) return
     if (!hasPrevious && !hasNext) return
@@ -95,6 +98,7 @@ fun ViewerSideArrows(
             enabled = hasPrevious,
             modifier = Modifier
                 .align(Alignment.CenterStart)
+                .offset(y = -verticalOffset)
                 .padding(start = space.sm)
         )
         ViewerSideArrowButton(
@@ -104,6 +108,7 @@ fun ViewerSideArrows(
             enabled = hasNext,
             modifier = Modifier
                 .align(Alignment.CenterEnd)
+                .offset(y = -verticalOffset)
                 .padding(end = space.sm)
         )
     }

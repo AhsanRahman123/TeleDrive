@@ -50,9 +50,41 @@ data class CacheManagerSummary(
     val appDataBytes: Long = 0L,
     /** totalBytes + appItselfBytes + appDataBytes: the figure App info reports. */
     val totalOnPhoneBytes: Long = 0L,
+    /** vc242: breakdown of appDataBytes; rows sum to it exactly. */
+    val appDataBreakdown: List<AppDataBreakdownRow> = emptyList(),
     /** The in-zip part of thumbnailBytes/thumbnailEntries, included in both. */
     val archiveThumbnailBytes: Long = 0L,
     val archiveThumbnailEntries: Int = 0
+)
+
+/** vc242: what one slice of "App & account data" actually is. */
+enum class AppDataKind {
+    TELEGRAM_DATABASE,
+    DRIVE_INDEX,
+    LOCAL_COPIES,
+    IMPORTS_NOTES,
+    OTHER_CACHE,
+    CODE_CACHE,
+    EXTERNAL_APP_FILES,
+    SETTINGS_KEYS,
+    OTHER
+}
+
+/**
+ * vc242: one breakdown row. Rows are bucketed in the same remainder walk
+ * that measures appDataBytes, so Σ rows == appDataBytes exactly.
+ */
+data class AppDataBreakdownRow(
+    val kind: AppDataKind,
+    val bytes: Long,
+    val entries: Int
+)
+
+/** Result of compacting the Pranto Drive index (checkpoint + VACUUM). */
+data class IndexCompactionResult(
+    val freedBytes: Long = 0L,
+    /** Plain reason when compaction did not run (e.g. transfers active). */
+    val skippedReason: String? = null
 )
 
 data class CacheRemovalResult(

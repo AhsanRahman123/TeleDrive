@@ -65,6 +65,8 @@ import com.drdisagree.teledrive.resources.settings_player_style_expressive
 import com.drdisagree.teledrive.resources.settings_player_style_immersive
 import com.drdisagree.teledrive.resources.settings_player_style_stock
 import com.drdisagree.teledrive.resources.settings_player_pill
+import com.drdisagree.teledrive.resources.settings_image_filmstrip
+import com.drdisagree.teledrive.resources.settings_image_filmstrip_subtitle
 import com.drdisagree.teledrive.resources.settings_player_icon_color
 import com.drdisagree.teledrive.resources.settings_player_icon_color_black
 import com.drdisagree.teledrive.resources.settings_player_icon_color_theme
@@ -853,7 +855,8 @@ private fun StorageSection(
                 Text(
                     "The most the app's cache may take: copies kept so files reopen fast — previews, " +
                         "streamed parts and Telegram's downloaded copies. Past this, the oldest go first. " +
-                        "Files in your Downloads folder and thumbnails are not counted here.",
+                        "Old copies also expire on their own, and thumbnails have their own limit. " +
+                        "Files in your Downloads folder are not counted here.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = space.lg, vertical = 4.dp)
@@ -1655,6 +1658,18 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                     PreviewBackgroundMode.BLACK -> stringResource(Res.string.settings_preview_background_black)
                 },
                 onClick = { showPreviewBackgroundDialog = true }
+            )
+        }
+        add(visible = isAndroid) {
+            // vc242: Android image-viewer filmstrip only — PC strip has
+            // no toggle (parity), so no dead row there.
+            SettingsSwitchRow(
+                title = stringResource(Res.string.settings_image_filmstrip),
+                subtitle = stringResource(Res.string.settings_image_filmstrip_subtitle),
+                checked = prefs.imageFilmstripEnabled,
+                onChange = { value ->
+                    viewModel.update { it.copy(imageFilmstripEnabled = value) }
+                }
             )
         }
         add(visible = isAndroid) {

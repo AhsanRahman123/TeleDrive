@@ -1,6 +1,8 @@
 package com.drdisagree.teledrive.data.repository
 
 import com.drdisagree.teledrive.core.files.allocatedBytes
+import com.drdisagree.teledrive.domain.repository.AppDataBreakdownRow
+import com.drdisagree.teledrive.domain.repository.AppDataKind
 import com.drdisagree.teledrive.core.files.fileIdentityKey
 import java.io.File
 
@@ -38,7 +40,13 @@ data class StorageRemainder(
     /** Files counted in [appDataBytes]; the app-itself files are not included in this count. */
     val appDataEntries: Int = 0,
     /** Folder (directory) entries counted in [appDataBytes] (vc202, note 5). */
-    val appDataDirectories: Int = 0
+    val appDataDirectories: Int = 0,
+    /**
+     * vc242: [appDataBytes] bucketed by what it is, in the same walk.
+     * Σ row bytes == [appDataBytes] and Σ row entries == [appDataEntries]
+     * by construction (directory-entry bytes land in their folder's row).
+     */
+    val breakdown: List<AppDataBreakdownRow> = emptyList()
 ) {
     val totalBytes: Long get() = appItselfBytes + appDataBytes
 }
@@ -53,6 +61,59 @@ data class StorageReconciliation(
 
 fun reconcileStorage(snapshot: CacheSnapshot, remainder: StorageRemainder): StorageReconciliation =
     StorageReconciliation(cacheBytes = snapshot.totalBytes, remainder = remainder)
+
+/** Roots the breakdown classifier needs to name what a remainder file is. */
+data class AppDataRoots(
+    val dataDir: File,
+    val filesDir: File,
+    val cacheDir: File,
+    val codeCacheDir: File?,
+    val externalCacheDirs: List<File>,
+    val externalFilesDirs: List<File>,
+    val externalMediaDirs: List<File>
+)
+
+private fun File.canonicalOrAbsolute(): String =
+    runCatching { canonicalPath }.getOrElse { absolutePath }
+
+private fun isUnder(path: String, root: File?): Boolean {
+    if (root == null) return false
+    val rootPath = root.canonicalOrAbsolute()
+    return path == rootPath || path.startsWith(rootPath + File.separator)
+}
+
+/**
+ * vc242: name one remainder file. Order matters: the Telegram database
+ * and the Drive index are protected account data, local copies/imports
+ * are managed user copies, forgotten cache piles and code cache are the
+ * clearable rows, settings/keys are protected, anything else is Other —
+ * never silently lumped into a guess-label again.
+ */
+fun appDataKindFor(file: File, roots: AppDataRoots): AppDataKind {
+    val path = file.canonicalOrAbsolute()
+    val files = roots.filesDir
+    return when {
+        // Everything TDLib keeps except its files pile (snapshot-measured
+        // and already excluded): db, binlog, session state. Never deleted.
+        isUnder(path, File(files, "tdlib")) -> AppDataKind.TELEGRAM_DATABASE
+        isUnder(path, File(roots.dataDir, "databases")) -> AppDataKind.DRIVE_INDEX
+        isUnder(path, File(files, "local-copies")) -> AppDataKind.LOCAL_COPIES
+        isUnder(path, File(files, "imports")) ||
+            isUnder(path, File(files, "notes")) -> AppDataKind.IMPORTS_NOTES
+        isUnder(path, roots.codeCacheDir) ||
+            isUnder(path, File(roots.dataDir, "code_cache")) -> AppDataKind.CODE_CACHE
+        isUnder(path, roots.cacheDir) ||
+            roots.externalCacheDirs.any { isUnder(path, it) } -> AppDataKind.OTHER_CACHE
+        roots.externalFilesDirs.any { isUnder(path, it) } ||
+            roots.externalMediaDirs.any { isUnder(path, it) } ->
+            AppDataKind.EXTERNAL_APP_FILES
+        isUnder(path, File(roots.dataDir, "shared_prefs")) ||
+            isUnder(path, File(files, "datastore")) ||
+            isUnder(path, File(files, "keys")) ||
+            isUnder(path, File(files, "duplicate-manager")) -> AppDataKind.SETTINGS_KEYS
+        else -> AppDataKind.OTHER
+    }
+}
 
 /**
  * Measures the remainder.
@@ -91,7 +152,8 @@ fun measureStorageRemainder(
     appCodeFiles: List<File>,
     alreadyMeasuredPaths: Set<String>,
     measure: (File) -> Long = ::allocatedBytes,
-    directoryMeasure: (File) -> Long = { 0L }
+    directoryMeasure: (File) -> Long = { 0L },
+    classify: (File) -> AppDataKind = { AppDataKind.OTHER }
 ): StorageRemainder {
     fun canonical(file: File): String =
         runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
@@ -114,6 +176,13 @@ fun measureStorageRemainder(
     var appDataBytes = 0L
     var appDataEntries = 0
     var appDataDirectories = 0
+    val breakdownBytes = mutableMapOf<AppDataKind, Long>()
+    val breakdownEntries = mutableMapOf<AppDataKind, Int>()
+    fun bucket(file: File, bytes: Long, isEntry: Boolean) {
+        val kind = classify(file)
+        breakdownBytes[kind] = (breakdownBytes[kind] ?: 0L) + bytes
+        if (isEntry) breakdownEntries[kind] = (breakdownEntries[kind] ?: 0) + 1
+    }
     val seenDirectories = mutableSetOf<String>()
     fun countDirectory(dir: File) {
         if (!seenDirectories.add(canonical(dir))) return
@@ -121,19 +190,20 @@ fun measureStorageRemainder(
         if (bytes > 0L) {
             appDataBytes += bytes
             appDataDirectories++
+            bucket(dir, bytes, isEntry = false)
         }
     }
     for (root in remainderRoots) {
         if (!root.exists()) continue
         if (root.isFile) {
-            countOnce(root)?.let { appDataBytes += it; appDataEntries++ }
+            countOnce(root)?.let { appDataBytes += it; appDataEntries++; bucket(root, it, isEntry = true) }
             continue
         }
         root.walkTopDown()
             .forEach { node ->
                 when {
                     node.isDirectory -> countDirectory(node)
-                    node.isFile -> countOnce(node)?.let { appDataBytes += it; appDataEntries++ }
+                    node.isFile -> countOnce(node)?.let { appDataBytes += it; appDataEntries++; bucket(node, it, isEntry = true) }
                 }
             }
     }
@@ -148,6 +218,16 @@ fun measureStorageRemainder(
         appItselfBytes = appItselfBytes,
         appDataBytes = appDataBytes,
         appDataEntries = appDataEntries,
-        appDataDirectories = appDataDirectories
+        appDataDirectories = appDataDirectories,
+        breakdown = AppDataKind.entries
+            .map { kind ->
+                AppDataBreakdownRow(
+                    kind = kind,
+                    bytes = breakdownBytes[kind] ?: 0L,
+                    entries = breakdownEntries[kind] ?: 0
+                )
+            }
+            .filter { it.bytes > 0L || it.entries > 0 }
+            .sortedByDescending { it.bytes }
     )
 }

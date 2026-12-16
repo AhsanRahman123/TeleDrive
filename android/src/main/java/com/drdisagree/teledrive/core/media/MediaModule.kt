@@ -3,6 +3,8 @@ package com.drdisagree.teledrive.core.media
 import androidx.media3.common.util.UnstableApi
 import com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController
 import coil3.ImageLoader
+import coil3.disk.DiskCache
+import java.io.File
 import coil3.key.Keyer
 import coil3.request.Options
 import coil3.request.crossfade
@@ -31,6 +33,15 @@ val mediaModule = module {
                 add(Keyer<ThumbnailModel> { data, _: Options -> thumbnailCacheKey(data.fileId) })
             }
             .crossfade(true)
+            // vc242: Coil's disk cache is bounded explicitly (32 MB)
+            // instead of its percent-of-disk default — no unbounded
+            // cache anywhere; it lives in the Other cache breakdown row.
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(androidContext().cacheDir, "image_cache"))
+                    .maxSizeBytes(32L * 1024 * 1024)
+                    .build()
+            }
             .build()
     }
     singleOf(::AndroidThumbnailStore) bind ThumbnailStore::class

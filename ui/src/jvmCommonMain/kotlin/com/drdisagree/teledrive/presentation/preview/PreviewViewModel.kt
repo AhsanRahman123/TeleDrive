@@ -795,6 +795,18 @@ class PreviewViewModel(
             PreviewBackgroundMode.THEME
         )
 
+    /** vc242: bottom thumbnail filmstrip in the image viewer (default on). */
+    val imageFilmstripEnabled: StateFlow<Boolean> = settingsRepository.preferences
+        .map { it.imageFilmstripEnabled }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    /** The viewer overflow toggle writes the SAME preference Settings writes. */
+    fun setImageFilmstripEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(imageFilmstripEnabled = enabled) }
+        }
+    }
+
     val playerTheme: StateFlow<PlayerTheme> = settingsRepository.preferences
         .map { it.playerTheme }
         .stateIn(

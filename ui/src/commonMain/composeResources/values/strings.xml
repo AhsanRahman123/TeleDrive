@@ -1201,6 +1201,11 @@
     <string name="settings_preview_background">Image and video background</string>
     <string name="settings_preview_background_theme">Match app theme (default)</string>
     <string name="settings_preview_background_black">Black</string>
+    <string name="settings_image_filmstrip">Image thumbnail strip</string>
+    <string name="settings_image_filmstrip_subtitle">Show the row of image thumbnails at the bottom of the image viewer</string>
+    <string name="preview_filmstrip">Image thumbnails</string>
+    <string name="preview_filmstrip_show">Show thumbnail strip</string>
+    <string name="preview_filmstrip_hide">Hide thumbnail strip</string>
     <string name="settings_player_style">Audio player theme</string>
     <string name="settings_player_style_stock">Pranto Drive (default)</string>
     <string name="settings_player_style_classic">Classic</string>

@@ -162,6 +162,51 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+
+      # vc242: arm64-only APK is the primary file for Pranto's phone
+      # (itel S23); the universal APK above stays the fallback. Same
+      # signer, same versionCode — install-over works either way.
+      - name: Assemble arm64 optimized release APK
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/teledrive-preview-keystore.p12
+          KEYSTORE_PASSWORD: ${{ secrets.TELEDRIVE_PREVIEW_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.TELEDRIVE_PREVIEW_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.TELEDRIVE_PREVIEW_KEY_PASSWORD }}
+          ANDROID_PREVIEW_BUILD_NUMBER: ${{ github.run_number }}
+        run: ./gradlew :android:assembleRelease -PwithFfmpegDecoder -PsplitAbis=true
+
+      - name: Verify arm64 package, signer and native libraries
+        shell: bash
+        env:
+          KEYSTORE_FILE: ${{ runner.temp }}/teledrive-preview-keystore.p12
+          KEYSTORE_PASSWORD: ${{ secrets.TELEDRIVE_PREVIEW_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.TELEDRIVE_PREVIEW_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          apk="$(find android/build/outputs/apk/release -name '*-arm64-v8a-release.apk' -print -quit)"
+          test -n "$apk"
+          aapt="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          badging="$("$aapt" dump badging "$apk")"
+          package="$(printf '%s' "$badging" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          test "$package" = "com.drdisagree.teledrive.preview2"
+          printf '%s' "$badging" | grep -q "native-code: 'arm64-v8a'"
+          if printf '%s' "$badging" | grep -q "x86"; then echo "arm64 APK carries x86 libs"; exit 1; fi
+          unzip -l "$apk" | grep -q "lib/arm64-v8a/"
+          keytool_cert="$(keytool -exportcert -keystore "$KEYSTORE_FILE" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" | sha256sum | awk '{print tolower($1)}')"
+          apksigner="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          apk_cert="$("$apksigner" verify --print-certs "$apk" 2>&1 | awk -F': ' '/certificate SHA-256 digest/ {print $NF; exit}' | tr -d ':' | tr '[:upper:]' '[:lower:]')"
+          test -n "$apk_cert"
+          test "$apk_cert" = "$keytool_cert"
+          echo "Verified arm64 APK: $apk package $package signer $apk_cert" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload arm64 release preview APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: TeleDrive-Android-Preview-2-Arm64
+          path: android/build/outputs/apk/release/*-arm64-v8a-release.apk
+          if-no-files-found: error
+          retention-days: 14
+
       # vc211: the release mapping is the only way to retrace R8-obfuscated
       # field crash stacks (vc210's green run uploaded no mapping, which left
       # its LayoutNode stacks unreadable). Always upload it.
@@ -309,12 +354,13 @@ jobs:
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfPagerSwipeLockTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/pdf-pager-swipe-lock" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/pdf-pager-swipe-lock/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*PdfPagerSwipeLockTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/pdf-pager-swipe-lock/" || true; echo "pdf-pager-swipe-lock $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.PdfSelectionGlueTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/pdf-selection-glue" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/pdf-selection-glue/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*PdfSelectionGlueTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/pdf-selection-glue/" || true; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/pdf-selection-glue/glue-screenshots" && adb pull /sdcard/Pictures/vc225-evidence "$GITHUB_WORKSPACE/smoke-evidence/pdf-selection-glue/glue-screenshots" || true; ls -la "$GITHUB_WORKSPACE/smoke-evidence/pdf-selection-glue/glue-screenshots" || true; echo "pdf-selection-glue $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.ImageZoomSliderTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/image-zoom-slider" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/image-zoom-slider/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*ImageZoomSliderTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/image-zoom-slider/" || true; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/image-zoom-slider/slider-screenshots" && adb pull /sdcard/Pictures/vc225-evidence "$GITHUB_WORKSPACE/smoke-evidence/image-zoom-slider/slider-screenshots" || true; ls -la "$GITHUB_WORKSPACE/smoke-evidence/image-zoom-slider/slider-screenshots" || true; echo "image-zoom-slider $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
+            ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.ImageFilmstripTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/image-filmstrip" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/image-filmstrip/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*ImageFilmstripTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/image-filmstrip/" || true; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/image-filmstrip/filmstrip-screenshots" && adb pull /sdcard/Pictures/vc242-evidence "$GITHUB_WORKSPACE/smoke-evidence/image-filmstrip/filmstrip-screenshots" || true; ls -la "$GITHUB_WORKSPACE/smoke-evidence/image-filmstrip/filmstrip-screenshots" || true; echo "image-filmstrip $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.components.SwipeDismissSnackbarTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/swipe-dismiss-snackbar" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/swipe-dismiss-snackbar/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*SwipeDismissSnackbarTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/swipe-dismiss-snackbar/" || true; echo "swipe-dismiss-snackbar $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.gallery.GalleryHeaderManualTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/gallery-header-manual" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/gallery-header-manual/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*GalleryHeaderManualTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/gallery-header-manual/" || true; echo "gallery-header-manual $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.ArcMoreClickEffectTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/arc-more-click-effect" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/arc-more-click-effect/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*ArcMoreClickEffectTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/arc-more-click-effect/" || true; echo "arc-more-click-effect $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.preview.ArcSheetLandscapeTransportTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/arc-sheet-landscape-transport" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/arc-sheet-landscape-transport/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*ArcSheetLandscapeTransportTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/arc-sheet-landscape-transport/" || true; echo "arc-sheet-landscape-transport $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
             ./gradlew :android:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.drdisagree.teledrive.presentation.MiniFloatingStackTest; ec=$?; mkdir -p "$GITHUB_WORKSPACE/smoke-evidence/mini-floating-stack" && cp "android/build/outputs/androidTest-results/connected/debug/TEST-test(AVD) - 12.xml" "$GITHUB_WORKSPACE/smoke-evidence/mini-floating-stack/results.xml" || true; cp android/build/outputs/androidTest-results/connected/debug/"test(AVD) - 12"/logcat-*MiniFloatingStackTest*.txt "$GITHUB_WORKSPACE/smoke-evidence/mini-floating-stack/" || true; echo "mini-floating-stack $ec" >> "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"; true
-            test "$(wc -l < "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt")" -eq 33 && awk '$2 != 0 {bad=1} END {exit bad}' "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"
+            test "$(wc -l < "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt")" -eq 34 && awk '$2 != 0 {bad=1} END {exit bad}' "$GITHUB_WORKSPACE/smoke-evidence/class-results.txt"
       - name: Upload smoke evidence
         if: always()
         uses: actions/upload-artifact@v7

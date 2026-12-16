@@ -31,6 +31,10 @@ import com.drdisagree.teledrive.domain.repository.CacheEntryUsage
 import com.drdisagree.teledrive.domain.repository.CacheFolderUsage
 import com.drdisagree.teledrive.domain.repository.CacheManagerSummary
 import com.drdisagree.teledrive.domain.repository.CacheRemovalResult
+import com.drdisagree.teledrive.domain.repository.AppDataKind
+import com.drdisagree.teledrive.domain.repository.IndexCompactionResult
+import com.drdisagree.teledrive.data.local.database.TeleDriveDatabase
+import androidx.room.useWriterConnection
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -50,7 +54,8 @@ class CacheRepositoryImpl(
     private val thumbnailPolicyDao: ThumbnailPolicyDao,
     private val thumbnailJobDao: ThumbnailJobDao,
     private val thumbnailStore: ThumbnailStore,
-    private val transferDao: TransferDao
+    private val transferDao: TransferDao,
+    private val database: TeleDriveDatabase
 ) : CacheRepository {
 
     /**
@@ -200,12 +205,20 @@ class CacheRepositoryImpl(
         // limit) untouched. The plan now says, in one place, when indexed
         // eviction is not enough — and then TDLib's own storage control
         // bounds its pile at the same limit.
+        // vc242 minimal footprint: TTL + per-pile caps first (background
+        // maintenance; recently-used entries are never evicted), then the
+        // user's whole-cache limit below.
+        runCacheMaintenance()
         val snapshot = measuredSnapshot()
         val indexedEntries = withContext(Dispatchers.IO) {
             // All indexed entries, least recently used first: the plan
             // walks them in this order and stops at the limit.
+            val now = System.currentTimeMillis()
             cacheDao.allEntries()
                 .sortedBy { it.lastAccessAt }
+                // vc242: never evict a copy used in the last hour — a
+                // live stream/preview session keeps its file.
+                .filterNot { isRecentlyUsed(it.lastAccessAt, now) }
                 .map { CacheLimitEntry(path = it.path, sizeBytes = it.sizeBytes) }
         }
         val plan = planCacheLimitEviction(
@@ -223,11 +236,103 @@ class CacheRepositoryImpl(
                 cacheDao.deletePaths(batch)
             }
         }
-        if (plan.needsTelegramLimit) {
-            runCatching { telegramClient.enforceStorageLimit(plan.telegramLimitBytes) }
-                .onFailure { SafeLog.w(TAG, "Enforcing the cache limit on Telegram's storage failed", it) }
+        if (plan.needsTelegramLimit || snapshot.untrackedTdlibBytes > maxBytes) {
+            // TDLib storage optimisation bound: size only, the proven
+            // OptimizeStorage semantics; no TTL/count option is guessed.
+            if (!hasUnfinishedTransfers()) {
+                runCatching { telegramClient.enforceStorageLimit(maxBytes) }
+                    .onFailure { SafeLog.w(TAG, "Enforcing the cache limit on Telegram's storage failed", it) }
+            }
         }
         refreshStats()
+    }
+
+    /**
+     * vc242 background maintenance, run by the daily worker through
+     * [enforceLimit]: every cache pile gets a TTL and/or a cap (see
+     * CacheMaintenance.kt for the table). Transfer working dirs
+     * (staging/parts/assembly) and upload thumbnails are preserved
+     * while transfers are unfinished; recently-used entries survive.
+     */
+    private suspend fun runCacheMaintenance() {
+        val now = System.currentTimeMillis()
+        val transfersActive = hasUnfinishedTransfers()
+        runCatching {
+            val indexed = cacheDao.allEntries()
+            val expired = indexed.filter { entry ->
+                val ttl = if (entry.type == CacheEntryType.TEMP) {
+                    TEMP_TTL_MS
+                } else {
+                    PREVIEW_STREAM_TTL_MS
+                }
+                entry.lastAccessAt < now - ttl
+            }
+            if (expired.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    expired.forEach { File(it.path).delete() }
+                }
+                expired.map { it.path }.chunked(JOB_BATCH_SIZE).forEach { batch ->
+                    cacheDao.deletePaths(batch)
+                }
+            }
+            val thumbs = thumbnailDao.allThumbnails().sortedBy { it.lastAccessAt }
+            val thumbVictims = planCapEviction(
+                entriesLruFirst = thumbs.map {
+                    MaintenanceEntry(it.path, it.sizeBytes, it.lastAccessAt)
+                },
+                totalBytes = thumbs.sumOf { it.sizeBytes },
+                capBytes = THUMBNAIL_CACHE_CAP_BYTES,
+                protectedPaths = thumbs
+                    .filter { isRecentlyUsed(it.lastAccessAt, now) }
+                    .map { it.path }
+                    .toSet()
+            ).toSet()
+            if (thumbVictims.isNotEmpty()) {
+                val victims = thumbs.filter { it.path in thumbVictims }
+                withContext(Dispatchers.IO) {
+                    victims.forEach { File(it.path).delete() }
+                }
+                victims.forEach { victim ->
+                    thumbnailDao.delete(victim.fileId)
+                    thumbnailMemoryCache.remove(victim.fileId)
+                }
+            }
+            withContext(Dispatchers.IO) {
+                val archiveThumbs = dirFilesLruFirst(archiveThumbnailDir())
+                planCapEviction(
+                    entriesLruFirst = archiveThumbs,
+                    totalBytes = archiveThumbs.sumOf { it.sizeBytes },
+                    capBytes = ARCHIVE_THUMBNAIL_CACHE_CAP_BYTES,
+                    protectedPaths = archiveThumbs
+                        .filter { isRecentlyUsed(it.lastAccessAt, now) }
+                        .map { it.path }
+                        .toSet()
+                ).forEach { File(it).delete() }
+                val otherFiles = otherCacheDirs()
+                    .filterNot { transfersActive && it.name == "upload-thumbs" }
+                    .flatMap { dirFilesLruFirst(it) }
+                    .sortedBy { it.lastAccessAt }
+                val otherVictims = (
+                    planTtlExpiry(otherFiles, now, OTHER_CACHE_TTL_MS) +
+                        planCapEviction(
+                            entriesLruFirst = otherFiles,
+                            totalBytes = otherFiles.sumOf { it.sizeBytes },
+                            capBytes = OTHER_CACHE_CAP_BYTES,
+                            protectedPaths = otherFiles
+                                .filter { isRecentlyUsed(it.lastAccessAt, now) }
+                                .map { it.path }
+                                .toSet()
+                        )
+                    ).toSet()
+                otherVictims.forEach { File(it).delete() }
+                val codeDir = storagePaths.codeCacheDir
+                    ?: File(storagePaths.dataDir, "code_cache")
+                val codeBytes = dirFilesLruFirst(codeDir).sumOf { it.sizeBytes }
+                if (codeBytes > CODE_CACHE_CLEAR_THRESHOLD_BYTES) {
+                    deleteChildren(codeDir)
+                }
+            }
+        }.onFailure { SafeLog.w(TAG, "Cache maintenance failed", it) }
     }
 
     override suspend fun cacheManagerSummary(): CacheManagerSummary {
@@ -259,7 +364,25 @@ class CacheRepositoryImpl(
                 // App-info accounting includes the blocks a folder itself
                 // occupies, and the old file-only walks missed every
                 // folder inside and around the TDLib tree.
-                directoryMeasure = ::allocatedBytes
+                directoryMeasure = ::allocatedBytes,
+                // vc242: bucket the same walk into the breakdown rows
+                // (Telegram database, Drive index, local copies, other
+                // cache, code cache, ...) so the rows sum exactly to
+                // App & account data.
+                classify = { file ->
+                    appDataKindFor(
+                        file,
+                        AppDataRoots(
+                            dataDir = storagePaths.dataDir,
+                            filesDir = storagePaths.filesDir,
+                            cacheDir = storagePaths.cacheDir,
+                            codeCacheDir = storagePaths.codeCacheDir,
+                            externalCacheDirs = storagePaths.externalCacheDirs,
+                            externalFilesDirs = storagePaths.externalFilesDirs,
+                            externalMediaDirs = storagePaths.externalMediaDirs
+                        )
+                    )
+                }
             )
         }
         val reconciliation = reconcileStorage(snapshot, remainder)
@@ -279,6 +402,7 @@ class CacheRepositoryImpl(
             staleIndexRows = snapshot.staleIndexRows,
             appItselfBytes = remainder.appItselfBytes,
             appDataBytes = remainder.appDataBytes,
+            appDataBreakdown = remainder.breakdown,
             totalOnPhoneBytes = reconciliation.totalOnPhoneBytes,
             archiveThumbnailBytes = snapshot.archiveThumbnailBytes,
             archiveThumbnailEntries = snapshot.archiveThumbnailEntries
@@ -453,6 +577,14 @@ class CacheRepositoryImpl(
     }
 
     override suspend fun clearUntrackedCache() {
+        // vc242: staging/parts/assembly and Telegram's downloads are the
+        // working files of unfinished transfers (vc240 protection) —
+        // this clear path was missing the guard the others carry.
+        if (hasUnfinishedTransfers()) {
+            SafeLog.w(TAG, "Clear downloaded cache: transfers unfinished; preserved")
+            refreshStats()
+            return
+        }
         withContext(Dispatchers.IO) {
             stagingDir().deleteRecursively()
             partsDir().deleteRecursively()
@@ -461,6 +593,134 @@ class CacheRepositoryImpl(
         runCatching { telegramClient.clearDownloadedFiles() }
             .onFailure { SafeLog.w(TAG, "Clearing Telegram's untracked downloads failed", it) }
         refreshStats()
+    }
+
+
+    /**
+     * vc242: clear one clearable breakdown row. Only OTHER_CACHE (the
+     * forgotten piles: upload/local-archive thumbs, settings-backup
+     * staging, Coil image cache, external cache, any other cache subdir
+     * that is not a measured pile or a transfer working dir) and
+     * CODE_CACHE (Android recreates it) can be cleared. The Telegram
+     * database, Drive index, local copies, settings and keys are
+     * protected: asking to clear them is a no-op, never a deletion.
+     * Upload thumbnails stay while transfers are unfinished (vc240).
+     */
+    override suspend fun clearAppDataCache(kind: AppDataKind): CacheRemovalResult {
+        val transfersActive = hasUnfinishedTransfers()
+        val result = withContext(Dispatchers.IO) {
+            when (kind) {
+                AppDataKind.OTHER_CACHE -> {
+                    var removedEntries = 0
+                    var removedBytes = 0L
+                    for (dir in otherCacheDirs()) {
+                        if (transfersActive && dir.name == "upload-thumbs") continue
+                        val (entries, bytes) = deleteChildren(dir)
+                        removedEntries += entries
+                        removedBytes += bytes
+                    }
+                    CacheRemovalResult(removedEntries, removedBytes)
+                }
+                AppDataKind.CODE_CACHE -> {
+                    val dir = storagePaths.codeCacheDir
+                        ?: File(storagePaths.dataDir, "code_cache")
+                    val (entries, bytes) = deleteChildren(dir)
+                    CacheRemovalResult(entries, bytes)
+                }
+                else -> CacheRemovalResult()
+            }
+        }
+        refreshStats()
+        return result
+    }
+
+    /**
+     * vc242: reclaim free pages in the Pranto Drive index. Checkpoint
+     * folds the WAL back, VACUUM rebuilds the file without its free
+     * pages, checkpoint again truncates the new WAL. Content is
+     * untouched. Skipped while transfers are unfinished so the brief
+     * write lock never stalls a transfer's bookkeeping.
+     */
+    override suspend fun compactDriveIndex(): IndexCompactionResult {
+        if (hasUnfinishedTransfers()) {
+            return IndexCompactionResult(
+                skippedReason = "Transfers are still running — compact when they finish."
+            )
+        }
+        val dbDir = File(storagePaths.dataDir, "databases")
+        fun indexBytes(): Long = listOf(
+            File(dbDir, "teledrive.db"),
+            File(dbDir, "teledrive.db-wal"),
+            File(dbDir, "teledrive.db-shm")
+        ).sumOf { if (it.isFile) it.length() else 0L }
+        val before = withContext(Dispatchers.IO) { indexBytes() }
+        val outcome = runCatching {
+            database.useWriterConnection { connection ->
+                connection.executeSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+                connection.executeSQL("VACUUM")
+                connection.executeSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+            }
+        }
+        if (outcome.isFailure) {
+            SafeLog.w(TAG, "Drive index compaction failed", outcome.exceptionOrNull())
+            return IndexCompactionResult(
+                skippedReason = "Compaction could not run just now — nothing was changed."
+            )
+        }
+        val after = withContext(Dispatchers.IO) { indexBytes() }
+        refreshStats()
+        return IndexCompactionResult(freedBytes = (before - after).coerceAtLeast(0L))
+    }
+
+    /** Cache subdirs that are not measured piles or transfer working dirs. */
+    private fun otherCacheDirs(): List<File> {
+        val protectedNames = setOf(
+            "previews", "thumbnails", ArchiveEntryThumbnailPolicy.CACHE_DIR_NAME,
+            "staging", "parts", "assembly"
+        )
+        val internal = storagePaths.cacheDir.listFiles()
+            ?.filter { it.isDirectory && it.name !in protectedNames }
+            .orEmpty()
+        // Named forgotten piles are included even before they exist on
+        // disk as directories (deleteChildren tolerates absence).
+        val named = listOf("upload-thumbs", "local-archive-thumbs", "settings-backup", "image_cache")
+            .map { File(storagePaths.cacheDir, it) }
+        return (internal + named + storagePaths.externalCacheDirs)
+            .distinctBy { runCatching { it.canonicalPath }.getOrElse { _ -> it.absolutePath } }
+    }
+
+    /** Deletes a directory's children; returns (files removed, bytes freed). */
+    private fun deleteChildren(dir: File): Pair<Int, Long> {
+        if (!dir.isDirectory) return 0 to 0L
+        var entries = 0
+        var bytes = 0L
+        dir.walkBottomUp().forEach { node ->
+            if (node == dir) return@forEach
+            val wasFile = node.isFile
+            val size = if (wasFile) allocatedBytes(node) else 0L
+            if (node.delete()) {
+                if (wasFile) {
+                    entries++
+                    bytes += size
+                }
+            }
+        }
+        return entries to bytes
+    }
+
+    private fun dirFilesLruFirst(dir: File): List<MaintenanceEntry> {
+        if (!dir.isDirectory) return emptyList()
+        return dir.walkTopDown()
+            .filter { it.isFile }
+            .map {
+                MaintenanceEntry(
+                    path = it.absolutePath,
+                    sizeBytes = allocatedBytes(it),
+                    lastAccessAt = it.lastModified()
+                )
+            }
+            .sortedBy { it.lastAccessAt }
+            .toList()
     }
 
     override suspend fun thumbnailManagerSummary(): ThumbnailManagerSummary {

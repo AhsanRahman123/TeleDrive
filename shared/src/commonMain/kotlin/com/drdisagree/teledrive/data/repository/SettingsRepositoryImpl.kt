@@ -152,6 +152,8 @@ class SettingsRepositoryImpl(
                 this[PreferenceKeys.PREVIEW_BACKGROUND_MODE],
                 defaults.previewBackgroundMode
             ),
+            imageFilmstripEnabled = this[PreferenceKeys.IMAGE_FILMSTRIP_ENABLED]
+                ?: defaults.imageFilmstripEnabled,
             // vc189 note4 matrix migration: the pre-matrix TRANSPARENT
             // theme value is superseded by mode x pill — a stored
             // TRANSPARENT resolves to DARK + pill ON, exactly the dark
@@ -325,6 +327,7 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.ACTIVE_PROXY_ID] = prefs.activeProxyId
         this[PreferenceKeys.TEXT_PREVIEW_SCALE] = prefs.textPreviewScale
         this[PreferenceKeys.PREVIEW_BACKGROUND_MODE] = prefs.previewBackgroundMode.name
+        this[PreferenceKeys.IMAGE_FILMSTRIP_ENABLED] = prefs.imageFilmstripEnabled
         this[PreferenceKeys.PLAYER_THEME] = prefs.playerTheme.name
         this[PreferenceKeys.PLAYER_STYLE] = prefs.playerStyle
         this[PreferenceKeys.VIDEO_PLAYER_STYLE] = prefs.videoPlayerStyle

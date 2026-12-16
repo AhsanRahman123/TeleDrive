@@ -120,9 +120,11 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -155,6 +157,7 @@ import com.drdisagree.teledrive.presentation.common.CollectSnackbarMessages
 import com.drdisagree.teledrive.presentation.common.SelectableSeparator
 import com.drdisagree.teledrive.presentation.common.LocalShowSnackbarMessage
 import com.drdisagree.teledrive.presentation.components.SwipeDismissSnackbarHost
+import com.drdisagree.teledrive.presentation.components.LocalReducedMotion
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.common.LinkedText
 import com.drdisagree.teledrive.presentation.common.MarkdownText
@@ -220,6 +223,8 @@ import com.drdisagree.teledrive.resources.files_search
 import com.drdisagree.teledrive.resources.files_sort
 import com.drdisagree.teledrive.resources.picker_selected_count
 import com.drdisagree.teledrive.resources.preview_archive_download_selected
+import com.drdisagree.teledrive.resources.preview_filmstrip_hide
+import com.drdisagree.teledrive.resources.preview_filmstrip_show
 import com.drdisagree.teledrive.resources.preview_archive_downloads_queued
 import com.drdisagree.teledrive.resources.preview_archive_entry_saving
 import com.drdisagree.teledrive.resources.files_copy_to
@@ -310,6 +315,7 @@ fun PreviewScreen(
     val archiveThumbnailSize by viewModel.archiveThumbnailSize.collectAsStateWithLifecycle()
     val archiveSort by viewModel.archiveSort.collectAsStateWithLifecycle()
     val previewBackgroundMode by viewModel.previewBackgroundMode.collectAsStateWithLifecycle()
+    val imageFilmstripEnabled by viewModel.imageFilmstripEnabled.collectAsStateWithLifecycle()
     val playerTheme by viewModel.playerTheme.collectAsStateWithLifecycle()
     val playerStyle by viewModel.playerStyle.collectAsStateWithLifecycle()
     val videoPlayerStyle by viewModel.videoPlayerStyle.collectAsStateWithLifecycle()
@@ -497,6 +503,88 @@ fun PreviewScreen(
     val view = LocalView.current
     val activity = LocalActivity.current
     val configuration = LocalConfiguration.current
+
+    // vc242 filmstrip: scope = images of this viewer sequence only,
+    // selection = settled (chrome-owner) page, visibility rides the
+    // same chromeShown state as top bar/arrows/slider/bar (instant,
+    // tap-toggle together, PiP hides it). No strip in the archive
+    // overlay (PC parity, held-back) or for a single image, and then
+    // the inset is 0 so controls sit at the exact vc241 position.
+    val filmstripEntries = remember(state.files) { filmstripEntries(state.files) }
+    val filmstripIndexByPagerPage = remember(filmstripEntries, state.files.size) {
+        IntArray(state.files.size) { -1 }.also { map ->
+            filmstripEntries.forEachIndexed { stripIndex, entry ->
+                if (entry.pagerIndex in map.indices) map[entry.pagerIndex] = stripIndex
+            }
+        }
+    }
+    val selectedStripIndex = filmstripIndexByPagerPage.getOrElse(chromeOwnerPage) { -1 }
+    val settledIsImage = MimeTypes.isImage(currentFile.mimeType)
+    val filmstripShown = filmstripVisible(
+        settingEnabled = imageFilmstripEnabled,
+        chromeShown = chromeShown,
+        settledIsImage = settledIsImage,
+        entryCount = filmstripEntries.size,
+        archivePreviewOpen = state.archivePreview != null
+    )
+    // Landscape / short height gets 44dp thumbs (chrome budget).
+    val filmstripLandscape = if (configuration.screenHeightDp > 0) {
+        configuration.screenHeightDp < 500
+    } else {
+        configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    }
+    val filmstripThumbSize = filmstripThumbDp(filmstripLandscape).dp
+    val bottomChromeInset = filmstripBottomInsetDp(filmstripShown, filmstripLandscape).dp
+    val filmstripDensity = LocalDensity.current
+    val filmstripListState = rememberLazyListState(
+        // Open already at the selected thumb, centred by the auto-centre
+        // driver without a slide from the start (deviation D2).
+        initialFirstVisibleItemIndex = selectedStripIndex.coerceAtLeast(0),
+        initialFirstVisibleItemScrollOffset = with(filmstripDensity) {
+            filmstripCenterOffsetPx(
+                viewportPx = (configuration.screenWidthDp - 32).coerceAtLeast(0).dp.roundToPx(),
+                itemPx = filmstripThumbSize.roundToPx()
+            )
+        }
+    )
+    val filmstripReducedMotion = LocalReducedMotion.current
+    var filmstripJumpJob by remember { mutableStateOf<Job?>(null) }
+    val onFilmstripSelect: (FilmstripEntry) -> Unit = remember(
+        pagerState, previewScope, filmstripReducedMotion
+    ) {
+        { entry ->
+            when (filmstripJumpMode(pagerState.currentPage, entry.pagerIndex)) {
+                // Tap current: true no-op — no chrome toggle, no
+                // zoom/rotate/flip reset.
+                FilmstripJump.NONE -> Unit
+                FilmstripJump.ANIMATE -> {
+                    filmstripJumpJob?.cancel()
+                    filmstripJumpJob = previewScope.launch {
+                        if (filmstripReducedMotion) {
+                            pagerState.scrollToPage(entry.pagerIndex)
+                        } else {
+                            pagerState.animateScrollToPage(entry.pagerIndex)
+                        }
+                    }
+                }
+                // Far jump lands in one frame, never flies through
+                // dozens of pages resolving neighbours.
+                FilmstripJump.INSTANT -> {
+                    filmstripJumpJob?.cancel()
+                    filmstripJumpJob = previewScope.launch {
+                        pagerState.scrollToPage(entry.pagerIndex)
+                    }
+                }
+            }
+        }
+    }
+    FilmstripAutoCenter(
+        listState = filmstripListState,
+        selectedIndex = selectedStripIndex,
+        selectedFileId = filmstripEntries.getOrNull(selectedStripIndex)?.file?.id,
+        visible = filmstripShown,
+        thumbSize = filmstripThumbSize
+    )
 
     LaunchedEffect(chromeShown, activity, configuration.orientation) {
         val window = activity?.window ?: return@LaunchedEffect
@@ -691,6 +779,7 @@ fun PreviewScreen(
                         }
                     },
                     chromeVisible = chromeVisible,
+                    bottomChromeInset = bottomChromeInset,
                     allowBackgroundPlayback = backgroundPlayback,
                     onBackgroundPlaybackChange = viewModel::setBackgroundPlayback,
                     allowPictureInPicture = pictureInPicture,
@@ -759,8 +848,29 @@ fun PreviewScreen(
                 hasPrevious = viewerHasPreviousFile(pagerState.currentPage),
                 hasNext = viewerHasNextFile(pagerState.currentPage, state.files.size),
                 onPrevious = { stepViewerPage(-1) },
-                onNext = { stepViewerPage(1) }
+                onNext = { stepViewerPage(1) },
+                verticalOffset = filmstripArrowOffsetDp(
+                    isLandscape = filmstripLandscape,
+                    stripVisible = filmstripShown,
+                    trayHeightDp = filmstripTrayHeightDp(filmstripLandscape)
+                ).dp
             )
+
+            // vc242 filmstrip tray: bottommost chrome row, overlay
+            // sibling above the pager (touches starting on the tray are
+            // the strip's — drag scrolls it only, never turns the page
+            // or pans a zoomed picture). Instant show/hide with the
+            // rest of the bottom chrome; scroll place retained.
+            if (filmstripShown) {
+                ImageFilmstrip(
+                    entries = filmstripEntries,
+                    selectedIndex = selectedStripIndex,
+                    listState = filmstripListState,
+                    isLandscape = filmstripLandscape,
+                    onSelect = onFilmstripSelect,
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
+            }
 
             // vc218 ITEM A (D19): on alternate-style AUDIO pages the alt
             // player renders its own header, so the stock file-preview
@@ -784,6 +894,26 @@ fun PreviewScreen(
                     onToggleFavorite = {
                         viewModel.setFavorite(currentFile, !currentFile.isFavorite)
                     },
+                    // vc242: show/hide the thumbnail strip without
+                    // leaving the picture (image pages only; label
+                    // names the tap's direction, two-way).
+                    if (filmstripEnabled != null && onToggleFilmstrip != null) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (filmstripEnabled) {
+                                        stringResource(Res.string.preview_filmstrip_hide)
+                                    } else {
+                                        stringResource(Res.string.preview_filmstrip_show)
+                                    }
+                                )
+                            },
+                            onClick = {
+                                showOverflow = false
+                                onToggleFilmstrip()
+                            }
+                        )
+                    }
                     // vc191 S2 (Note 7): "Open containing folder" — the
                     // same action (same string, same Route.Files(folderId,
                     // fileId) navigation) the Search selection menu already
@@ -812,7 +942,15 @@ fun PreviewScreen(
                         viewModel.setArchived(currentFile, !currentFile.isArchived)
                     },
                     onRename = { renameTarget = currentFile },
-                    onDelete = { deleteTarget = currentFile }
+                    onDelete = { deleteTarget = currentFile },
+                    // vc242: two-way filmstrip toggle on image pages
+                    // only, writing the same preference as Settings.
+                    filmstripEnabled = if (settledIsImage) imageFilmstripEnabled else null,
+                    onToggleFilmstrip = if (settledIsImage) {
+                        { viewModel.setImageFilmstripEnabled(!imageFilmstripEnabled) }
+                    } else {
+                        null
+                    }
                 )
             }
             // vc240: first entry open — extraction runs before any
@@ -1065,7 +1203,9 @@ internal fun PreviewPagerTopBar(
     onToggleHidden: () -> Unit,
     onToggleArchived: () -> Unit,
     onRename: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    filmstripEnabled: Boolean? = null,
+    onToggleFilmstrip: (() -> Unit)? = null
 ) {
     var showOverflow by remember { mutableStateOf(false) }
     // vc224 item 5: Copy link plumbing — the link exists only when the
@@ -1384,6 +1524,7 @@ private fun PreviewPage(
     onSelectQueueItem: (Int) -> Unit,
     onPlaybackFinished: () -> Unit,
     chromeVisible: Boolean,
+    bottomChromeInset: Dp = 0.dp,
     allowBackgroundPlayback: Boolean,
     onBackgroundPlaybackChange: (Boolean) -> Unit = {},
     allowPictureInPicture: Boolean = true,
@@ -1527,7 +1668,8 @@ private fun PreviewPage(
             onMoveToTrash = onMoveToTrash,
             onShowInfo = onShowInfo,
             isFavorite = file.isFavorite,
-            onToggleFavorite = onToggleFavorite
+            onToggleFavorite = onToggleFavorite,
+            bottomChromeInset = bottomChromeInset
         )
 
         is PreviewContent.LocalMedia,

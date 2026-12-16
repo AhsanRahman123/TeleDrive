@@ -13,7 +13,8 @@ data class UserPreferences(
     val backupIntervalHours: Int = 24,
     val backupMaxFileSizeMb: Int = 0,
 
-    val maxCacheSizeMb: Int = 1024,
+    /** vc242 minimal footprint: 256 MB default (was 1 GB); slider can raise it. */
+    val maxCacheSizeMb: Int = 256,
     val trashAutoClearDays: Int = 30,
 
     val appLockEnabled: Boolean = false,
@@ -52,6 +53,8 @@ data class UserPreferences(
     val browsingState: String = "",
     val textPreviewScale: Float = 1f,
     val previewBackgroundMode: PreviewBackgroundMode = PreviewBackgroundMode.THEME,
+    /** vc242: bottom thumbnail filmstrip in the Android image viewer. Default on; PC strip has no toggle. */
+    val imageFilmstripEnabled: Boolean = true,
     val playerTheme: PlayerTheme = PlayerTheme.DARK,
     /** vc216: selectable audio-player UI. "" = the stock Pranto Drive player
      * (default, untouched); other values name an alternate Limusic-style

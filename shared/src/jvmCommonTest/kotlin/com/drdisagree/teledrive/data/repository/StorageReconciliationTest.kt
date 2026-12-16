@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.data.repository
 
+import com.drdisagree.teledrive.domain.repository.AppDataKind
 import com.drdisagree.teledrive.domain.repository.CacheManagerSummary
 import com.drdisagree.teledrive.domain.repository.ThumbnailManagerSummary
 import com.drdisagree.teledrive.testing.assumeStatMeasureAvailable
@@ -275,5 +276,70 @@ class StorageReconciliationTest {
 
         assertEquals(4L * 1024, remainder.appDataBytes)
         assertEquals(1, remainder.appDataEntries)
+    }
+
+    @Test
+    fun `vc242 breakdown rows sum exactly to app data with every bucket planted`() {
+        // One planted file in every breakdown bucket, plus cache-pile
+        // files the snapshot measures (excluded from the remainder).
+        write(previews, "preview.bin", 100)
+        write(tdlibDb, "db.sqlite", 500)
+        write(tdlibDb, "db.sqlite-wal", 50)
+        write(databases, "teledrive.db", 700)
+        write(databases, "teledrive.db-wal", 70)
+        write(File(dataDir, "files/local-copies").apply { mkdirs() }, "copy.bin", 300)
+        write(File(dataDir, "files/imports").apply { mkdirs() }, "import.bin", 30)
+        write(File(dataDir, "files/notes").apply { mkdirs() }, "note.md", 3)
+        write(File(dataDir, "cache/upload-thumbs").apply { mkdirs() }, "u.jpg", 11)
+        write(File(dataDir, "cache/local-archive-thumbs").apply { mkdirs() }, "a.jpg", 12)
+        write(File(dataDir, "cache/settings-backup").apply { mkdirs() }, "b.json", 13)
+        write(File(dataDir, "cache/image_cache").apply { mkdirs() }, "coil.bin", 14)
+        write(File(dataDir, "code_cache").apply { mkdirs() }, "compiled.bin", 200)
+        write(externalFiles, "ext.bin", 110)
+        write(externalMedia, "media.bin", 70)
+        write(sharedPrefs, "prefs.xml", 20)
+        write(File(dataDir, "files/datastore").apply { mkdirs() }, "settings.preferences_pb", 2)
+        write(File(dataDir, "files/keys").apply { mkdirs() }, "wrapped.key", 4)
+        write(File(dataDir, "files/mystery").apply { mkdirs() }, "unknown.bin", 9)
+
+        val snap = snapshot()
+        val remainder = measureStorageRemainder(
+            remainderRoots = listOf(dataDir, externalFiles, externalMedia),
+            appCodeFiles = emptyList(),
+            alreadyMeasuredPaths = snap.files.map { it.path }.toSet(),
+            classify = { file ->
+                appDataKindFor(
+                    file,
+                    AppDataRoots(
+                        dataDir = dataDir,
+                        filesDir = File(dataDir, "files"),
+                        cacheDir = File(dataDir, "cache"),
+                        codeCacheDir = File(dataDir, "code_cache"),
+                        externalCacheDirs = emptyList(),
+                        externalFilesDirs = listOf(externalFiles),
+                        externalMediaDirs = listOf(externalMedia)
+                    )
+                )
+            }
+        )
+
+        val byKind = remainder.breakdown.associate { it.kind to it.bytes }
+        assertEquals(550L, byKind[AppDataKind.TELEGRAM_DATABASE])
+        assertEquals(770L, byKind[AppDataKind.DRIVE_INDEX])
+        assertEquals(300L, byKind[AppDataKind.LOCAL_COPIES])
+        assertEquals(33L, byKind[AppDataKind.IMPORTS_NOTES])
+        assertEquals(50L, byKind[AppDataKind.OTHER_CACHE])
+        assertEquals(200L, byKind[AppDataKind.CODE_CACHE])
+        assertEquals(180L, byKind[AppDataKind.EXTERNAL_APP_FILES])
+        assertEquals(26L, byKind[AppDataKind.SETTINGS_KEYS])
+        assertEquals(9L, byKind[AppDataKind.OTHER])
+        // The headline promise: rows sum EXACTLY to App & account data,
+        // and the preview pile file is in no row.
+        assertEquals(remainder.appDataBytes, remainder.breakdown.sumOf { it.bytes })
+        assertEquals(550L + 770 + 300 + 33 + 50 + 200 + 180 + 26 + 9, remainder.appDataBytes)
+        assertEquals(
+            remainder.appDataEntries,
+            remainder.breakdown.sumOf { it.entries }
+        )
     }
 }

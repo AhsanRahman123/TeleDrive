@@ -69,6 +69,7 @@ import com.drdisagree.teledrive.domain.repository.CacheEntryUsage
 import com.drdisagree.teledrive.domain.repository.CacheFolderUsage
 import com.drdisagree.teledrive.domain.repository.CacheManagerSummary
 import com.drdisagree.teledrive.domain.repository.CacheRepository
+import com.drdisagree.teledrive.domain.repository.AppDataKind
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.common.CollectSnackbarMessages
 import com.drdisagree.teledrive.presentation.common.AppBackHandler
@@ -226,6 +227,10 @@ fun CacheManagerScreen(
     var selectedPiles by remember { mutableStateOf(emptySet<String>()) }
     var confirmClearPile by remember { mutableStateOf<String?>(null) }
     var confirmClearSelectedPiles by remember { mutableStateOf(false) }
+    // vc242: App & account data breakdown expand + row actions.
+    var showAppDataBreakdown by remember { mutableStateOf(false) }
+    var confirmClearAppData by remember { mutableStateOf<AppDataKind?>(null) }
+    var confirmCompactIndex by remember { mutableStateOf(false) }
     // Note 6 status line data — the same permanent counter Settings shows.
     val strandedCopies by settingsViewModel.strandedUploadCopies.collectAsStateWithLifecycle()
 
@@ -624,11 +629,74 @@ fun CacheManagerScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "App & account data: ${Formatters.bytes(summary.appDataBytes)} — Telegram and account databases, " +
-                            "settings and keys. Not cache, not cleared here.",
+                        "App & account data: ${Formatters.bytes(summary.appDataBytes)} — everything else the app " +
+                            "keeps on this phone. The breakdown below names every part of it; the rows add up " +
+                            "to that number exactly.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    TextButton(onClick = { showAppDataBreakdown = !showAppDataBreakdown }) {
+                        Text(if (showAppDataBreakdown) "Hide breakdown" else "Show breakdown")
+                    }
+                    if (showAppDataBreakdown) {
+                        summary.appDataBreakdown.forEach { row ->
+                            val (rowName, rowDescription) = appDataRowText(row.kind)
+                            HorizontalDivider()
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = space.sm),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(rowName, style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        rowDescription,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        "${row.entries} files",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    Formatters.bytes(row.bytes),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1
+                                )
+                                when (row.kind) {
+                                    AppDataKind.OTHER_CACHE, AppDataKind.CODE_CACHE -> {
+                                        Spacer(Modifier.width(space.sm))
+                                        TextButton(
+                                            enabled = row.bytes > 0L && !busy,
+                                            onClick = { confirmClearAppData = row.kind }
+                                        ) { Text("Clear") }
+                                    }
+                                    AppDataKind.DRIVE_INDEX -> {
+                                        Spacer(Modifier.width(space.sm))
+                                        TextButton(
+                                            enabled = !busy,
+                                            onClick = { confirmCompactIndex = true }
+                                        ) { Text("Compact") }
+                                    }
+                                    AppDataKind.LOCAL_COPIES -> {
+                                        Spacer(Modifier.width(space.sm))
+                                        TextButton(onClick = { selectedTool = "LOCAL_COPIES" }) {
+                                            Text("Open")
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+                        if (summary.appDataBreakdown.isEmpty()) {
+                            Text(
+                                "Nothing measured yet — pull Refresh after the page loads.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1122,6 +1190,86 @@ fun CacheManagerScreen(
         )
     }
 
+    confirmClearAppData?.let { kind ->
+        val (rowName, _) = appDataRowText(kind)
+        AlertDialog(
+            onDismissRequest = { confirmClearAppData = null },
+            title = { Text("Clear $rowName?") },
+            text = {
+                Text(
+                    if (kind == AppDataKind.CODE_CACHE) {
+                        "This clears compiled code Android kept to start the app faster. " +
+                            "Android makes it again as needed. Nothing of yours is deleted."
+                    } else {
+                        "This clears small working caches (upload and archive thumbnails, " +
+                            "backup staging, image cache). They are made again when needed. " +
+                            "Upload thumbnails stay while a transfer is running. " +
+                            "Nothing of yours is deleted."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        confirmClearAppData = null
+                        scope.launch {
+                            busy = true
+                            try {
+                                val result = repository.clearAppDataCache(kind)
+                                summary = repository.cacheManagerSummary()
+                                message = "Cleared $rowName · freed ${Formatters.bytes(result.removedBytes)}"
+                                refreshKey++
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    }
+                ) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearAppData = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (confirmCompactIndex) {
+        AlertDialog(
+            onDismissRequest = { confirmCompactIndex = false },
+            title = { Text("Compact Pranto Drive index?") },
+            text = {
+                Text(
+                    "This gives back the empty space inside the app's index file. " +
+                        "Your files, folders and history stay exactly as they are. " +
+                        "It runs only while no transfer is running."
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        confirmCompactIndex = false
+                        scope.launch {
+                            busy = true
+                            try {
+                                val result = repository.compactDriveIndex()
+                                summary = repository.cacheManagerSummary()
+                                message = result.skippedReason
+                                    ?: "Index compacted · freed ${Formatters.bytes(result.freedBytes)}"
+                                refreshKey++
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    }
+                ) { Text("Compact") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmCompactIndex = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     confirmClearPile?.let { pileKey ->
         val pile = piles.firstOrNull { it.key == pileKey }
         AlertDialog(
@@ -1178,6 +1326,33 @@ fun CacheManagerScreen(
             }
         )
     }
+}
+
+/**
+ * vc242 breakdown row wording: every row says plainly whether it can be
+ * cleared and why not when it cannot. The Telegram database row is the
+ * honest sentence from the audit — no shrink is promised that the
+ * bundled TDLib has not proven.
+ */
+internal fun appDataRowText(kind: AppDataKind): Pair<String, String> = when (kind) {
+    AppDataKind.TELEGRAM_DATABASE -> "Telegram database" to
+        "Telegram's message database — grows with your drives, cannot be cleared without signing out."
+    AppDataKind.DRIVE_INDEX -> "Pranto Drive index" to
+        "The app's own list of your files and folders. Compact gives back its empty space."
+    AppDataKind.LOCAL_COPIES -> "Local copies" to
+        "Copies of files kept on this phone. Open Copies to check or remove them."
+    AppDataKind.IMPORTS_NOTES -> "Imports and notes" to
+        "Staged imports and your notes. Not cache."
+    AppDataKind.OTHER_CACHE -> "Other cache" to
+        "Small working caches: upload and archive thumbnails, backup staging, image cache. Safe to clear."
+    AppDataKind.CODE_CACHE -> "Code cache" to
+        "Compiled code Android keeps to start the app faster. Android makes it again. Safe to clear."
+    AppDataKind.EXTERNAL_APP_FILES -> "External app files" to
+        "Files the app keeps in Android/data and Android/media. Not cleared here."
+    AppDataKind.SETTINGS_KEYS -> "Settings and keys" to
+        "Your settings and wrapped keys. Never cleared here."
+    AppDataKind.OTHER -> "Other" to
+        "Everything else under the app's data. Not cleared here."
 }
 
 @Composable

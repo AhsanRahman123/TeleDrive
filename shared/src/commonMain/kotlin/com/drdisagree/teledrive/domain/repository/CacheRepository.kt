@@ -52,6 +52,20 @@ interface CacheRepository {
 
     suspend fun clearUntrackedCache() = Unit
 
+    /**
+     * vc242: clear one clearable breakdown row (OTHER_CACHE or
+     * CODE_CACHE only; every other kind is protected and a no-op).
+     * Upload thumbnails are preserved while transfers are unfinished.
+     */
+    suspend fun clearAppDataCache(kind: AppDataKind): CacheRemovalResult = CacheRemovalResult()
+
+    /**
+     * vc242: reclaim free pages in the Pranto Drive index
+     * (wal_checkpoint + VACUUM). Index content stays intact; skipped
+     * while transfers are unfinished.
+     */
+    suspend fun compactDriveIndex(): IndexCompactionResult = IndexCompactionResult()
+
     suspend fun thumbnailManagerSummary(): ThumbnailManagerSummary =
         ThumbnailManagerSummary()
 

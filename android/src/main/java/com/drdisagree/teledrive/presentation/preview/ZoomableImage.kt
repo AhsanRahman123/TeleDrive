@@ -52,7 +52,8 @@ import androidx.compose.material.icons.filled.Flip
     import androidx.compose.ui.semantics.progressBarRangeInfo
     import androidx.compose.ui.semantics.semantics
     import androidx.compose.ui.semantics.setProgress
-    import androidx.compose.ui.unit.dp
+    import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
     import coil3.request.ImageRequest
     import com.drdisagree.teledrive.presentation.components.EmptyState
     import com.drdisagree.teledrive.presentation.components.FileLoading
@@ -146,7 +147,10 @@ import com.drdisagree.teledrive.resources.preview_remove_favorites
         onMoveToTrash: (() -> Unit)? = null,
         onShowInfo: (() -> Unit)? = null,
         isFavorite: Boolean = false,
-        onToggleFavorite: (() -> Unit)? = null
+        onToggleFavorite: (() -> Unit)? = null,
+        // vc242: when the host shows the bottom filmstrip, the whole
+        // slider+toolbar unit lifts by tray+gap; 0 = exact vc241 place.
+        bottomChromeInset: Dp = 0.dp
     ) {
         var undecodable by remember(model) { mutableStateOf(false) }
         // vc240: decode state for the FIRST picture of this model.
@@ -320,9 +324,9 @@ import com.drdisagree.teledrive.resources.preview_remove_favorites
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = ImageChromeSideMargin)
+                    .padding(bottom = ImageChromeBottomMargin + bottomChromeInset),
+                verticalArrangement = Arrangement.spacedBy(ImageChromeGap)
             ) {
                 ZoomSlider(
                     fraction = sliderFraction,
@@ -333,6 +337,7 @@ import com.drdisagree.teledrive.resources.preview_remove_favorites
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(ImageToolbarHeight)
                         .clip(CircleShape)
                         .background(
                             MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
@@ -474,7 +479,7 @@ private fun ZoomSlider(
 
     Box(
         modifier = modifier
-            .height(40.dp)
+            .height(ImageZoomSliderHeight)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f))
             .testTag(ZOOM_SLIDER_TAG)
