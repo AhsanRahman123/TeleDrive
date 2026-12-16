@@ -2021,6 +2021,7 @@ private fun FilesContent(
             if (state.viewMode == ViewMode.GRID) {
                 FolderGridItem(
                     folder = folder,
+                    number = index + 1,
                     selected = folderSelected,
                     selectionMode = selectionMode,
                     prominentSelectionCheckbox = true,
@@ -2043,6 +2044,7 @@ private fun FilesContent(
             } else {
                 FolderRow(
                     folder = folder,
+                    number = index + 1,
                     selected = folderSelected,
                     selectionMode = selectionMode,
                     prominentSelectionCheckbox = true,
@@ -2076,7 +2078,7 @@ private fun FilesContent(
             if (state.viewMode == ViewMode.GRID) {
                 FileGridItem(
                     file = file,
-                    number = index + 1,
+                    number = state.folders.size + index + 1,
                     location = if (state.kindFilter != null && state.includeSubfolders) {
                         state.folderPaths[file.folderId]
                     } else {
@@ -2120,7 +2122,7 @@ private fun FilesContent(
             } else if (state.viewMode == ViewMode.LIST) {
                 FileListItem(
                     file = file,
-                    number = index + 1,
+                    number = state.folders.size + index + 1,
                     location = if (state.kindFilter != null && state.includeSubfolders) {
                         state.folderPaths[file.folderId]
                     } else {
@@ -2167,7 +2169,7 @@ private fun FilesContent(
             } else {
                 FileDetailsItem(
                     file = file,
-                    number = index + 1,
+                    number = state.folders.size + index + 1,
                     locationPath = if (state.kindFilter != null &&
                         state.includeSubfolders
                     ) {

@@ -43,7 +43,7 @@ fun FileDetailsItem(
     onToggleSelection: () -> Unit,
     modifier: Modifier = Modifier,
     prominentSelectionCheckbox: Boolean = false,
-    number: Int? = null,
+    number: Int,
     locationPath: String? = null
 ) {
     val compact = LocalCompactLayout.current

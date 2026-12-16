@@ -242,6 +242,7 @@ fun ChannelsScreen(
             itemsIndexed(channels, key = { _, it -> it.chatId }) { index, channel ->
                 ChannelRow(
                     channel = channel,
+                    number = index + 1,
                     onOpen = { viewModel.switchTo(channel.chatId) },
                     onRename = { renameTarget = channel },
                     onDelete = { deleteTarget = channel },
@@ -275,6 +276,7 @@ fun ChannelsScreen(
 @Composable
 private fun ChannelRow(
     channel: DriveChannel,
+    number: Int,
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
@@ -304,7 +306,7 @@ private fun ChannelRow(
             .semantics { selected = channel.isActive }
             .padding(horizontal = 16.dp, vertical = 14.dp)
     ) {
-        ChannelAvatar(channel = channel)
+        ChannelAvatar(channel = channel, number = number)
         Column(
             modifier = Modifier
                 .weight(1f)

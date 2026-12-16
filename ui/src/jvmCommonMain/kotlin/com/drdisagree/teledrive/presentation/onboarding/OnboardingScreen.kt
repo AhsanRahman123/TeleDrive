@@ -410,7 +410,7 @@ private fun ChannelSelectStep(
             else -> stringResource(Res.string.onboarding_single_drive_desc)
         }
     ) {
-        channels.forEach { channel ->
+        channels.forEachIndexed { channelIndex, channel ->
             val selected = channel.chatId == selectedChatId
             val single = channels.size == 1
             Row(
@@ -435,9 +435,13 @@ private fun ChannelSelectStep(
                     .padding(horizontal = 16.dp, vertical = 14.dp)
             ) {
                 if (single) {
-                    ChannelAvatar(channel = channel, size = 40.dp)
+                    ChannelAvatar(channel = channel, size = 40.dp, number = channelIndex + 1)
                 } else {
                     RadioButton(selected = selected, onClick = null)
+                    com.drdisagree.teledrive.presentation.components.NumberPill(
+                        number = channelIndex + 1,
+                        kindLabel = "Channel"
+                    )
                 }
                 Column(modifier = Modifier.padding(start = 12.dp)) {
                     Text(

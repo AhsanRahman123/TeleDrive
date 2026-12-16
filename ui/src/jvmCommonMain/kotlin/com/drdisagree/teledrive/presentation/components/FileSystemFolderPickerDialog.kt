@@ -256,11 +256,23 @@ fun FileSystemFolderPickerDialog(
                                                 .padding(vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Folder,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary
-                                            )
+                                            Box(
+                                                modifier = Modifier.size(44.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Folder,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                                NumberPillOverlay(
+                                                    number = index + 1,
+                                                    kindLabel = "Folder",
+                                                    tileDp = 44f,
+                                                    realThumbnail = true,
+                                                    placeholderNumberOnly = false
+                                                )
+                                            }
                                             Spacer(Modifier.width(12.dp))
                                             Text(
                                                 text = item.name,

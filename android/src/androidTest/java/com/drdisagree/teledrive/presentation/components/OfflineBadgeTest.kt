@@ -108,6 +108,7 @@ class OfflineBadgeTest {
             MaterialTheme {
                 FileListItem(
                     file = fixture(localPath = LOCAL_PATH),
+                    number = 1,
                     selected = false,
                     selectionMode = false,
                     onClick = {},
@@ -125,6 +126,7 @@ class OfflineBadgeTest {
             MaterialTheme {
                 FileListItem(
                     file = fixture(localPath = null),
+                    number = 1,
                     selected = false,
                     selectionMode = false,
                     onClick = {},
@@ -144,6 +146,7 @@ class OfflineBadgeTest {
             MaterialTheme {
                 FileGridItem(
                     file = fixture(localPath = LOCAL_PATH),
+                    number = 1,
                     selected = false,
                     onClick = {},
                     onLongClick = {}
@@ -160,6 +163,7 @@ class OfflineBadgeTest {
             MaterialTheme {
                 FileGridItem(
                     file = fixture(localPath = null),
+                    number = 1,
                     selected = false,
                     onClick = {},
                     onLongClick = {}
@@ -176,6 +180,7 @@ class OfflineBadgeTest {
             MaterialTheme {
                 FileGridItem(
                     file = fixture(localPath = LOCAL_PATH),
+                    number = 1,
                     selected = false,
                     onClick = {},
                     onLongClick = {},
@@ -193,6 +198,7 @@ class OfflineBadgeTest {
             MaterialTheme {
                 FileGridItem(
                     file = fixture(localPath = null),
+                    number = 1,
                     selected = false,
                     onClick = {},
                     onLongClick = {},
@@ -210,6 +216,7 @@ class OfflineBadgeTest {
             MaterialTheme {
                 FileDetailsItem(
                     file = fixture(localPath = LOCAL_PATH),
+                    number = 1,
                     selected = false,
                     selectionMode = false,
                     onClick = {},
@@ -228,6 +235,7 @@ class OfflineBadgeTest {
             MaterialTheme {
                 FileDetailsItem(
                     file = fixture(localPath = null),
+                    number = 1,
                     selected = false,
                     selectionMode = false,
                     onClick = {},
@@ -249,6 +257,7 @@ class OfflineBadgeTest {
             MaterialTheme {
                 FileListItem(
                     file = file,
+                    number = 1,
                     selected = false,
                     selectionMode = false,
                     onClick = {},

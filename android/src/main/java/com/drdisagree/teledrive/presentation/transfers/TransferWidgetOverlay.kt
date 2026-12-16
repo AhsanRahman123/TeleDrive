@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -1108,9 +1109,10 @@ private fun TransferBubblePanel(
                     modifier = Modifier.heightIn(max = PANEL_LIST_MAX_HEIGHT_DP.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    items(listed, key = { it.id }) { task ->
+                    itemsIndexed(listed, key = { _, it -> it.id }) { index, task ->
                         BubbleTransferRow(
                             task = task,
+                            number = index + 1,
                             nowMillis = nowMillis,
                             onPause = actions.onPause,
                             onResume = actions.onResume,
@@ -1268,6 +1270,7 @@ private fun BubbleDirectionRow(
 @Composable
 private fun BubbleTransferRow(
     task: TransferTask,
+    number: Int,
     nowMillis: Long,
     onPause: (String) -> Unit,
     onResume: (String) -> Unit,
@@ -1283,6 +1286,8 @@ private fun BubbleTransferRow(
             modifier = Modifier.size(16.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Spacer(Modifier.width(space.sm))
+        com.drdisagree.teledrive.presentation.components.NumberPill(number = number)
         Spacer(Modifier.width(space.sm))
         Column(Modifier.weight(1f)) {
             Text(

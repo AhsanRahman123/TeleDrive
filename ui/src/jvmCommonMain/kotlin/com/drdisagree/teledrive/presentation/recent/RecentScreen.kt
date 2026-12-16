@@ -492,12 +492,11 @@ fun RecentScreen(
                                 shown,
                                 key = { _, item -> item.file.id }
                             ) { index, item ->
-                                // index is the live number in this listing;
-                                // the item 15 pill reads it from here when
-                                // it lands in FileListItem.
+                                // vc241: index is the live visible number.
                                 Column(modifier = Modifier.animateItem()) {
                                     FileListItem(
                                         file = item.file,
+                                        number = index + 1,
                                         selected = item.file.id in selection,
                                         selectionMode = selectionMode,
                                         onClick = {

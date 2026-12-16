@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,8 +47,11 @@ fun FolderGridItem(
     showSelectionCheckbox: Boolean = true,
     onToggleSelection: (() -> Unit)? = null,
     prominentSelectionCheckbox: Boolean = false,
-    selectionMode: Boolean = false
+    selectionMode: Boolean = false,
+    /** vc241: 1-based position in the visible mixed folder+file listing. */
+    number: Int
 ) {
+    val showPills = LocalShowThumbnailPills.current
     Column(
         modifier = modifier
             .clip(MaterialTheme.shapes.large)
@@ -62,7 +66,7 @@ fun FolderGridItem(
                 onLongClick = onLongClick
             )
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
@@ -86,12 +90,20 @@ fun FolderGridItem(
                         .padding(2.dp)
                 )
             }
-            // vc224: subtree downloaded-presence badge, bottom-left overlay
-            // (selection checkbox owns TopEnd; nothing else uses BottomStart).
+            // vc241 corner map: number pill bottom-left, selection
+            // top-right, downloaded badge bottom-right when pill present.
+            NumberPillOverlay(
+                number = number,
+                kindLabel = "Folder",
+                tileDp = minOf(maxWidth, maxHeight).value,
+                tileWidthDp = maxWidth.value,
+                realThumbnail = true,
+                placeholderNumberOnly = false
+            )
             FolderDownloadBadge(
                 state = folder.downloadState,
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
+                    .align(if (showPills) Alignment.BottomEnd else Alignment.BottomStart)
                     .padding(6.dp),
                 size = 22.dp
             )

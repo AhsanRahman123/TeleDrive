@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -146,8 +147,8 @@ fun StorageByKindScreen(
                         modifier = Modifier.padding(bottom = space.md)
                     )
                 }
-                items(list, key = { it.chatId?.toString() ?: "local" }) { usage ->
-                    ChannelStorageCard(usage)
+                itemsIndexed(list, key = { _, it -> it.chatId?.toString() ?: "local" }) { index, usage ->
+                    ChannelStorageCard(usage, number = index + 1)
                     Spacer(Modifier.height(space.md))
                 }
             }
@@ -156,7 +157,7 @@ fun StorageByKindScreen(
 }
 
 @Composable
-private fun ChannelStorageCard(usage: ChannelStorageUsage) {
+private fun ChannelStorageCard(usage: ChannelStorageUsage, number: Int) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -173,6 +174,10 @@ private fun ChannelStorageCard(usage: ChannelStorageUsage) {
                     usage.chatId ?: 0L
                 )
             }
+            com.drdisagree.teledrive.presentation.components.NumberPill(
+                number = number,
+                kindLabel = "Channel"
+            )
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleLarge,
@@ -220,7 +225,7 @@ private fun ChannelStorageCard(usage: ChannelStorageUsage) {
                 )
             }
             Spacer(Modifier.height(12.dp))
-            usage.kinds.forEach { kind ->
+            usage.kinds.forEachIndexed { kindIndex, kind ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -232,6 +237,10 @@ private fun ChannelStorageCard(usage: ChannelStorageUsage) {
                             .size(12.dp)
                             .clip(CircleShape)
                             .background(kind.category.chartColor())
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    com.drdisagree.teledrive.presentation.components.NumberPill(
+                        number = kindIndex + 1
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {

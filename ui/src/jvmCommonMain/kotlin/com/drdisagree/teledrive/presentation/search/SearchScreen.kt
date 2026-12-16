@@ -458,6 +458,7 @@ fun SearchScreen(
                         itemsIndexed(state.folders, key = { _, it -> "folder_${it.id}" }) { index, folder ->
                             FolderRow(
                                 folder = folder,
+                                number = index + 1,
                                 onClick = { onOpenFolder(folder.id, null) },
                                 showSelectionCheckbox = false,
                                 modifier = Modifier
@@ -477,7 +478,7 @@ fun SearchScreen(
                     itemsIndexed(state.results, key = { _, it -> it.id }) { index, file ->
                         FileListItem(
                             file = file,
-                            number = index + 1,
+                            number = state.folders.size + index + 1,
                             selected = file.id in state.selection,
                             selectionMode = selectionMode,
                             onClick = {

@@ -408,7 +408,7 @@ fun HomeScreen(
                         SectionHeader(stringResource(Res.string.home_section_favorites))
                         Spacer(Modifier.height(8.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            state.favoriteFolders.take(5).forEach { folder ->
+                            state.favoriteFolders.take(5).forEachIndexed { folderIndex, folder ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -417,11 +417,23 @@ fun HomeScreen(
                                         .padding(vertical = 8.dp, horizontal = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        Icons.Filled.Folder,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
+                                    Box(
+                                        modifier = Modifier.size(44.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Folder,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                                            number = folderIndex + 1,
+                                            kindLabel = "Folder",
+                                            tileDp = 44f,
+                                            realThumbnail = true,
+                                            placeholderNumberOnly = false
+                                        )
+                                    }
                                     Spacer(Modifier.width(12.dp))
                                     Text(
                                         folder.name,
@@ -473,6 +485,7 @@ fun HomeScreen(
                                 ) {
                                     FileThumbnail(
                                         file = file,
+                                        number = index + 1,
                                         contentDescription = null,
                                         modifier = Modifier
                                             .size(100.dp)

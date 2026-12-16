@@ -469,6 +469,13 @@ fun TrashScreen(
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary
                             )
+                            com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                                number = index + 1,
+                                kindLabel = "Folder",
+                                tileDp = 44f,
+                                realThumbnail = true,
+                                placeholderNumberOnly = false
+                            )
                         }
                     }
                     Spacer(Modifier.width(14.dp))

@@ -51,7 +51,7 @@ fun FileListItem(
     onToggleSelection: (() -> Unit)? = null,
     showSelectionCheckbox: Boolean = true,
     prominentSelectionCheckbox: Boolean = false,
-    number: Int? = null,
+    number: Int,
     locationPath: String? = null
 ) {
     val compact = LocalCompactLayout.current

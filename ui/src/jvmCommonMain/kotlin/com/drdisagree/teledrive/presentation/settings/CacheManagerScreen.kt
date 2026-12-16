@@ -844,7 +844,7 @@ fun CacheManagerScreen(
                         modifier = Modifier.fillMaxSize().then(folderDragSelect),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        itemsIndexed(folders, key = { _, folder -> folder.id }) { _, folder ->
+                        itemsIndexed(folders, key = { _, folder -> folder.id }) { index, folder ->
                             Card {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().clickable {
@@ -861,6 +861,7 @@ fun CacheManagerScreen(
                                                 else selectedFolderIds - folder.id
                                         }
                                     )
+                                    com.drdisagree.teledrive.presentation.components.NumberPill(number = index + 1, kindLabel = "Folder")
                                     Icon(Icons.Filled.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                     Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f)) {
@@ -968,9 +969,10 @@ fun CacheManagerScreen(
                             .then(cacheEntryDragSelect),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        itemsIndexed(entries, key = { _, entry -> entry.path }) { _, entry ->
+                        itemsIndexed(entries, key = { _, entry -> entry.path }) { index, entry ->
                             CacheEntryRow(
                                 entry = entry,
+                                number = folders.size + index + 1,
                                 selected = entry.path in selectedPaths,
                                 onSelected = { checked ->
                                     selectedPaths = if (checked) selectedPaths + entry.path
@@ -1181,6 +1183,7 @@ fun CacheManagerScreen(
 @Composable
 private fun CacheEntryRow(
     entry: CacheEntryUsage,
+    number: Int,
     selected: Boolean,
     onSelected: (Boolean) -> Unit
 ) {
@@ -1197,6 +1200,7 @@ private fun CacheEntryRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Checkbox(checked = selected, onCheckedChange = null)
+            com.drdisagree.teledrive.presentation.components.NumberPill(number = number, kindLabel = "File")
             Column(Modifier.weight(1f)) {
                 Text(entry.name, style = MaterialTheme.typography.bodyLarge)
                 Text(

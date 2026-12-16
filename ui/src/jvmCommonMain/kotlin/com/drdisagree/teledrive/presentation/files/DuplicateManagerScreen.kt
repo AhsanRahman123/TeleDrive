@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -696,7 +697,7 @@ fun DuplicateManagerScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(sortedQueue, key = { it.file.id }) { item ->
+                        itemsIndexed(sortedQueue, key = { _, it -> it.file.id }) { index, item ->
                             Surface(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(10.dp),
@@ -716,6 +717,7 @@ fun DuplicateManagerScreen(
                                             }
                                         )
                                     }
+                                    com.drdisagree.teledrive.presentation.components.NumberPill(number = index + 1, kindLabel = "File")
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(item.file.name, maxLines = 1)
                                         Text(
@@ -972,13 +974,14 @@ fun DuplicateManagerScreen(
                         bottom = LocalBottomBarInset.current + space.lg
                     )
                 ) {
-                    items(filteredGroups, key = { it.contentHash }) { group ->
+                    itemsIndexed(filteredGroups, key = { _, it -> it.contentHash }) { groupIndex, group ->
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerLow
                         ) {
                             Column(modifier = Modifier.padding(space.md)) {
+                                com.drdisagree.teledrive.presentation.components.NumberPill(number = groupIndex + 1, kindLabel = "Group")
                                 Text(
                                     group.files.size.toString() + " identical files · " +
                                         Formatters.bytes(group.wastedBytes) + " extra space",
@@ -989,7 +992,7 @@ fun DuplicateManagerScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                orderedFiles(group).forEach { file ->
+                                orderedFiles(group).forEachIndexed { fileIndex, file ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1009,6 +1012,7 @@ fun DuplicateManagerScreen(
                                                 } else selectedIds - file.id
                                             }
                                         )
+                                        com.drdisagree.teledrive.presentation.components.NumberPill(number = fileIndex + 1, kindLabel = "File")
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(file.name, maxLines = 1)
                                             Text(

@@ -1622,9 +1622,14 @@ fun PlayerControls(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            // vc241: number pill + ▶ current marker kept.
+                            com.drdisagree.teledrive.presentation.components.NumberPill(
+                                number = index + 1
+                            )
+                            Spacer(Modifier.width(8.dp))
                             Text(
                                 text = if (index == currentQueueIndex) "▶  $name" else name,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.weight(1f),
                                 maxLines = 1,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 color = if (index == currentQueueIndex) MaterialTheme.colorScheme.primary

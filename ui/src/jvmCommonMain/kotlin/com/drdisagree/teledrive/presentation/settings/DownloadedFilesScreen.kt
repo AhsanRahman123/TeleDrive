@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -179,7 +180,7 @@ fun DownloadedFilesScreen(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(inventory.entries, key = { it.path }) { entry ->
+                    itemsIndexed(inventory.entries, key = { _, it -> it.path }) { index, entry ->
                         Card(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier.fillMaxWidth()
@@ -202,6 +203,7 @@ fun DownloadedFilesScreen(
                                     checked = entry.path in selectedPaths,
                                     onCheckedChange = null
                                 )
+                                com.drdisagree.teledrive.presentation.components.NumberPill(number = index + 1, kindLabel = "File")
                                 Column(Modifier.weight(1f)) {
                                     Text(
                                         entry.name,

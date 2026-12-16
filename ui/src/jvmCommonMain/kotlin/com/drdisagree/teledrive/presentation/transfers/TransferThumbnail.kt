@@ -22,6 +22,8 @@ import com.drdisagree.teledrive.core.media.ThumbnailModel
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.presentation.components.FileTypePlaceholder
+import com.drdisagree.teledrive.presentation.components.NumberPillOverlay
+import com.drdisagree.teledrive.core.files.FileKind
 import com.drdisagree.teledrive.presentation.components.typeLabelFontSizeSp
 import com.drdisagree.teledrive.presentation.components.typePlaceholderIconSizeDp
 
@@ -29,13 +31,16 @@ import com.drdisagree.teledrive.presentation.components.typePlaceholderIconSizeD
 @Composable
 fun TransferThumbnail(
     transfer: TransferTask,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** vc241: 1-based position in the visible sectioned transfers listing. */
+    number: Int
 ) {
     val mimeType = remember(transfer.displayName) { MimeTypes.fromFileName(transfer.displayName) }
     val category = remember(mimeType) { FileCategory.fromMimeType(mimeType) }
     val canHaveThumbnail = transfer.fileId != null &&
             (category == FileCategory.IMAGE || category == FileCategory.VIDEO || MimeTypes.isApk(mimeType, transfer.displayName))
     var failed by remember(transfer.fileId) { mutableStateOf(false) }
+    var loaded by remember(transfer.fileId) { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -51,7 +56,8 @@ fun TransferThumbnail(
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
-                onError = { failed = true }
+                onError = { failed = true },
+                onSuccess = { loaded = true }
             )
         } else {
             // vc189 Note 18: same shared TypeLabelSizing rule as every other
@@ -65,5 +71,11 @@ fun TransferThumbnail(
                 showLabel = typeLabelFontSizeSp(44f) != null
             )
         }
+        NumberPillOverlay(
+            number = number,
+            kindLabel = FileKind.of(transfer.displayName, mimeType, category).label,
+            tileDp = 44f,
+            realThumbnail = loaded
+        )
     }
 }

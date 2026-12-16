@@ -124,7 +124,9 @@ fun DriveAvatarSwitcher(
             ChannelAvatar(
                 channel = channel,
                 size = size,
-                contentDescription = contentDescription
+                contentDescription = contentDescription,
+                // Single current-drive avatar, not a listing: no number.
+                number = null
             )
         }
     }

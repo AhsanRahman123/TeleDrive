@@ -44,6 +44,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -1577,23 +1578,42 @@ private fun PreviewPane(
                     modifier = Modifier.fillMaxSize().padding(end = 10.dp),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)
                 ) {
-                items(current.entries) { entry ->
+                itemsIndexed(current.entries) { index, entry ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = if (entry.isDirectory) {
-                                Icons.Filled.Folder
-                            } else {
-                                Icons.AutoMirrored.Filled.InsertDriveFile
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Box(
+                            modifier = Modifier.size(44.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (entry.isDirectory) {
+                                    Icons.Filled.Folder
+                                } else {
+                                    Icons.AutoMirrored.Filled.InsertDriveFile
+                                },
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            com.drdisagree.teledrive.presentation.components.NumberPillOverlay(
+                                number = index + 1,
+                                kindLabel = if (entry.isDirectory) "Folder" else
+                                    com.drdisagree.teledrive.core.files.FileKind.of(
+                                        entry.name,
+                                        com.drdisagree.teledrive.core.files.MimeTypes.fromFileName(entry.name),
+                                        com.drdisagree.teledrive.domain.model.FileCategory.fromMimeType(
+                                            com.drdisagree.teledrive.core.files.MimeTypes.fromFileName(entry.name)
+                                        )
+                                    ).label,
+                                tileDp = 44f,
+                                realThumbnail = true,
+                                placeholderNumberOnly = false
+                            )
+                        }
                         Text(
                             text = entry.name,
                             style = MaterialTheme.typography.bodyMedium,

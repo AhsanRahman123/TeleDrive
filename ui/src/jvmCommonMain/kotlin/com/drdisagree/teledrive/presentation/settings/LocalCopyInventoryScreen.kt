@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -297,7 +298,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                     ),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(rows, key = { it.file.id }) { row ->
+                itemsIndexed(rows, key = { _, it -> it.file.id }) { index, row ->
                     var tdlibPath by remember(row.file.id) { mutableStateOf<String?>(null) }
                     var tdlibCanBeDeleted by remember(row.file.id) { mutableStateOf<Boolean?>(null) }
                     var tdlibInspecting by remember(row.file.id) { mutableStateOf(false) }
@@ -341,6 +342,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                             )
                             FileThumbnail(
                                 file = row.file,
+                                number = index + 1,
                                 contentDescription = null,
                                 modifier = Modifier.size(48.dp)
                             )
