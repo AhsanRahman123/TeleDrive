@@ -299,16 +299,17 @@ fun downloadedBadgeSizeDp(tileDp: Float): Float =
     maxOf(14f, minOf(tileDp * 0.34f, 44f) * 0.6f)
 
 /** BackupStateBadge footprint on a grid tile: 18dp icon + 6dp padding,
- * shrinking to 14dp + 4dp under 56dp so its top corner cannot reach a
- * top-left placeholder pill on a ~38dp tile. */
+ * shrinking to 14dp + 4dp under 80dp so its top corner cannot reach a
+ * top-left placeholder pill (~38dp tile) or the 48dp selection
+ * checkbox's bottom edge (72-79dp tiles). */
 const val BACKUP_BADGE_FOOTPRINT_DP = 24f
 
 fun backupBadgeFootprintDp(tileDp: Float): Float =
-    if (tileDp < 56f) 18f else BACKUP_BADGE_FOOTPRINT_DP
+    if (tileDp < 80f) 18f else BACKUP_BADGE_FOOTPRINT_DP
 
-fun backupBadgeSizeDp(tileDp: Float): Float = if (tileDp < 56f) 14f else 18f
+fun backupBadgeSizeDp(tileDp: Float): Float = if (tileDp < 80f) 14f else 18f
 
-fun backupBadgePaddingDp(tileDp: Float): Float = if (tileDp < 56f) 4f else 6f
+fun backupBadgePaddingDp(tileDp: Float): Float = if (tileDp < 80f) 4f else 6f
 
 /** Selection checkbox footprint on a grid tile: 48dp box + 2dp padding. */
 const val SELECTION_FOOTPRINT_DP = 50f

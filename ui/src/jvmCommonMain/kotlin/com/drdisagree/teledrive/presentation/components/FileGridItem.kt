@@ -94,7 +94,7 @@ fun FileGridItem(
             }
             if (file.backupState != BackupState.BACKED_UP) {
                 // Size/padding follow the corner map's footprint rule
-                // (shrinks under 56dp tiles, see backupBadgeFootprintDp).
+                // (shrinks under 80dp tiles, see backupBadgeFootprintDp).
                 BackupStateBadge(
                     file = file,
                     sizeDp = backupBadgeSizeDp(maxWidth.value),
