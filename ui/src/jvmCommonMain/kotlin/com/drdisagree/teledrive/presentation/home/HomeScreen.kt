@@ -1064,6 +1064,20 @@ private fun BackupCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                         )
+                        if (session.skippedFiles > 0) {
+                            // vc241: scan + enqueue skips, said on the card
+                            // itself — a partial backup never looks complete.
+                            Text(
+                                text = if (session.skippedFiles == 1) {
+                                    "1 file skipped"
+                                } else {
+                                    "${session.skippedFiles} files skipped"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    .copy(alpha = 0.8f)
+                            )
+                        }
                     }
                 }
             }

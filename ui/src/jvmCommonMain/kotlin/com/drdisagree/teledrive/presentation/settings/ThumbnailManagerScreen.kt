@@ -40,6 +40,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import com.drdisagree.teledrive.presentation.components.TooltipIconButton
+import com.drdisagree.teledrive.presentation.common.batchSummaryMessage
+import com.drdisagree.teledrive.presentation.common.batchSkipReasonText
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
 import com.drdisagree.teledrive.presentation.common.AppBackHandler
 import androidx.compose.material3.MaterialTheme
@@ -186,58 +188,85 @@ fun ThumbnailManagerScreen(
     fun pasteFromClipboard() {
         val items = fileClipboard.peek() ?: return
         scope.launch {
-            var succeeded = true
-            var failureMessage: String? = null
+            // vc241: same honest batch summary as Files/Gallery/Collections —
+            // what landed, what was skipped and why. The old text claimed
+            // every clipboard item moved/copied even on a partial paste.
+            var landed = 0
+            var total = 0
+            val skipped = mutableListOf<String>()
             if (items.isCut) {
+                total = items.fileIds.size + items.folderIds.size
                 if (items.fileIds.isNotEmpty()) {
                     when (val result = fileRepository.moveFiles(items.fileIds, folderId)) {
-                        is AppResult.Success -> Unit
-                        is AppResult.Failure -> {
-                            succeeded = false
-                            failureMessage = result.error.toUiText().load()
+                        is AppResult.Success -> {
+                            val existing = fileRepository.getFiles(items.fileIds).size
+                            landed += existing
+                            repeat(items.fileIds.size - existing) {
+                                skipped += "file no longer exists"
+                            }
                         }
+                        is AppResult.Failure ->
+                            repeat(items.fileIds.size) {
+                                skipped += batchSkipReasonText(result.error)
+                            }
                     }
                 }
                 items.folderIds.forEach { id ->
                     when (val result = fileRepository.moveFolder(id, folderId)) {
-                        is AppResult.Success -> Unit
-                        is AppResult.Failure -> {
-                            succeeded = false
-                            failureMessage = result.error.toUiText().load()
-                        }
+                        is AppResult.Success ->
+                            if (fileRepository.getFolder(id) != null) landed++
+                            else skipped += "folder no longer exists"
+                        is AppResult.Failure -> skipped += batchSkipReasonText(result.error)
                     }
                 }
             } else {
+                total = items.fileIds.size
                 if (items.fileIds.isNotEmpty()) {
                     when (val result = fileRepository.copyFiles(items.fileIds, folderId)) {
-                        is AppResult.Success -> Unit
-                        is AppResult.Failure -> {
-                            succeeded = false
-                            failureMessage = result.error.toUiText().load()
+                        is AppResult.Success -> {
+                            landed += result.value
+                            repeat(items.fileIds.size - result.value) {
+                                skipped += "could not be copied"
+                            }
                         }
+                        is AppResult.Failure ->
+                            repeat(items.fileIds.size) {
+                                skipped += batchSkipReasonText(result.error)
+                            }
                     }
                 }
                 items.folderIds.forEach { id ->
                     when (val result = fileRepository.copyFolder(id, folderId)) {
-                        is AppResult.Success -> Unit
+                        is AppResult.Success -> {
+                            landed += result.value.copiedItems
+                            total += result.value.totalItems
+                            repeat(result.value.totalItems - result.value.copiedItems) {
+                                skipped += "could not be copied"
+                            }
+                        }
                         is AppResult.Failure -> {
-                            succeeded = false
-                            failureMessage = result.error.toUiText().load()
+                            total += 1
+                            skipped += batchSkipReasonText(result.error)
                         }
                     }
                 }
             }
-            if (succeeded) {
-                if (items.isCut) fileClipboard.clearIfMatches(items)
-                generationMessage = if (items.isCut) {
-                    "Moved ${items.fileIds.size + items.folderIds.size} item(s) into this folder."
+            if (items.isCut && skipped.isEmpty()) fileClipboard.clearIfMatches(items)
+            generationMessage = batchSummaryMessage(
+                addedText = if (items.isCut) {
+                    "Moved $landed of $total item(s) into this folder."
                 } else {
-                    "Pasted ${items.fileIds.size + items.folderIds.size} copied item(s) into this folder."
-                }
-                refreshKey++
-            } else {
-                generationMessage = failureMessage ?: "Paste did not complete. The clipboard was retained."
-            }
+                    "Pasted $landed of $total copied item(s) into this folder."
+                },
+                nothingText = if (items.isCut) {
+                    "Nothing was moved. The clipboard was retained."
+                } else {
+                    "Nothing was copied."
+                },
+                added = landed,
+                skippedReasons = skipped
+            )
+            if (landed > 0) refreshKey++
         }
     }
 

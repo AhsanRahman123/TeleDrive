@@ -3,15 +3,21 @@ package com.drdisagree.teledrive.presentation.transfers
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.drdisagree.teledrive.domain.model.TransferSection
+import com.drdisagree.teledrive.domain.model.TransferSort
 import com.drdisagree.teledrive.domain.model.TransferTask
+import com.drdisagree.teledrive.domain.model.TransferTypeFilter
 import com.drdisagree.teledrive.domain.repository.TransferRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
@@ -58,47 +64,140 @@ class TransfersViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "PRIORITY")
 
     fun setSortOrder(value: String) = launch {
+        resetLimits()
         settingsRepository.update { it.copy(transfersSortOrder = value) }
     }
 
-    private val rows = combine(
-        transferRepository.observeSection(TransferSection.ACTIVE, SECTION_LIMIT),
-        transferRepository.observeSection(TransferSection.PAUSED, SECTION_LIMIT),
-        transferRepository.observeSection(TransferSection.FAILED, SECTION_LIMIT),
-        transferRepository.observeSection(TransferSection.COMPLETED, SECTION_LIMIT)
-    ) { active, paused, failed, completed ->
-        val seen = mutableSetOf<String>()
-        listOf(
-            active.sortedWith(TRANSFER_ORDER).filterUnseen(seen),
-            paused.sortedWith(TRANSFER_ORDER).filterUnseen(seen),
-            failed.sortedWith(TRANSFER_ORDER).filterUnseen(seen),
-            completed.sortedWith(FINISHED_ORDER).filterUnseen(seen)
-        )
+    // vc241: search/filter live here, not in the screen, because they are
+    // part of the SQL page query over the whole table. The old screen-side
+    // filter only ever saw the first 200 rows of each section, so anything
+    // past the cap was unreachable and search missed it silently.
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery
+
+    private val _typeFilter = MutableStateFlow(TransferTypeFilter.ALL)
+    val typeFilter: StateFlow<TransferTypeFilter> = _typeFilter
+
+    fun setSearchQuery(value: String) {
+        if (_searchQuery.value == value) return
+        _searchQuery.value = value
+        resetLimits()
     }
 
-    private fun List<TransferTask>.filterUnseen(seen: MutableSet<String>): List<TransferTask> =
-        filter { seen.add(it.id) }
+    fun setTypeFilter(value: TransferTypeFilter) {
+        if (_typeFilter.value == value) return
+        _typeFilter.value = value
+        resetLimits()
+    }
 
-    private val totals = combine(
-        transferRepository.observeSectionCount(TransferSection.ACTIVE),
-        transferRepository.observeSectionCount(TransferSection.PAUSED),
-        transferRepository.observeSectionCount(TransferSection.FAILED),
-        transferRepository.observeSectionCount(TransferSection.COMPLETED)
-    ) { counts -> counts.toList() }
+    /**
+     * Per-section window size. Paging grows the LIMIT window instead of
+     * OFFSET pages: the window is always a prefix of one total SQL order,
+     * so live progress/state writes between page loads can reorder rows
+     * but can never duplicate or skip one inside an emission, and already
+     * loaded rows (and their selection) stay loaded.
+     */
+    private val _limits = MutableStateFlow(
+        TransferSection.entries.associateWith { PAGE_SIZE }
+    )
+
+    fun loadMore(section: TransferSection) {
+        _limits.value = _limits.value.toMutableMap().apply {
+            this[section] = (this[section] ?: PAGE_SIZE) + PAGE_SIZE
+        }
+    }
+
+    private fun resetLimits() {
+        _limits.value = TransferSection.entries.associateWith { PAGE_SIZE }
+    }
+
+    private data class SectionsData(
+        val sections: List<List<TransferTask>> = List(4) { emptyList() },
+        val matchedTotals: List<Int> = List(4) { 0 },
+        val limits: List<Int> = List(4) { PAGE_SIZE },
+        val error: String? = null
+    )
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val sectionsData = combine(
+        _searchQuery, _typeFilter, sortOrder, _limits
+    ) { search, filter, sort, limits ->
+        Query(search, filter, TransferSort.fromStorage(sort), limits)
+    }.flatMapLatest { query ->
+        val sections = TransferSection.entries
+        combine(
+            sections.map { section ->
+                transferRepository.observeSectionPage(
+                    section = section,
+                    search = query.search,
+                    filter = query.filter,
+                    sort = query.sort,
+                    limit = query.limits[section] ?: PAGE_SIZE
+                )
+            } + sections.map { section ->
+                transferRepository.observeSectionMatchCount(
+                    section = section,
+                    search = query.search,
+                    filter = query.filter
+                )
+            }
+        ) { values ->
+            @Suppress("UNCHECKED_CAST")
+            val pages = values.take(4) as List<List<TransferTask>>
+            val counts = values.drop(4).map { it as Int }
+            val seen = mutableSetOf<String>()
+            SectionsData(
+                sections = pages.map { page -> page.filter { seen.add(it.id) } },
+                matchedTotals = counts,
+                limits = sections.map { query.limits[it] ?: PAGE_SIZE }
+            )
+        }.catch { error ->
+            // Honest error state instead of a frozen or empty-looking list.
+            // Caught per query, inside flatMapLatest: a catch outside would
+            // complete the whole flow, so clearing the search after one
+            // failure could never load again.
+            emit(SectionsData(error = error.message ?: "Transfers could not be loaded."))
+        }
+    }
+
+    private data class Query(
+        val search: String,
+        val filter: TransferTypeFilter,
+        val sort: TransferSort,
+        val limits: Map<TransferSection, Int>
+    )
 
     val uiState: StateFlow<TransfersUiState> = combine(
-        rows, totals, transferRepository.observeUnfinishedTotals()
-    ) { sections, counts, unfinishedTotals ->
+        sectionsData, transferRepository.observeUnfinishedTotals(), _limits
+    ) { data, unfinishedTotals, requestedLimits ->
+        fun hasMore(index: Int) =
+            data.sections[index].size < data.matchedTotals[index]
+        // A bigger window was asked for than the one that produced the
+        // loaded rows: that page is genuinely still loading. (Comparing
+        // against the loaded size alone could never be true — a full page
+        // is exactly limit-sized.)
+        fun loadingMore(index: Int) = hasMore(index) &&
+            (requestedLimits[TransferSection.entries[index]] ?: PAGE_SIZE) >
+            data.limits[index]
         TransfersUiState(
-            active = sections[0],
-            paused = sections[1],
-            failed = sections[2],
-            completed = sections[3],
-            activeTotal = counts[0],
-            pausedTotal = counts[1],
-            failedTotal = counts[2],
-            completedTotal = counts[3],
+            active = data.sections[0],
+            paused = data.sections[1],
+            failed = data.sections[2],
+            completed = data.sections[3],
+            activeTotal = data.matchedTotals[0],
+            pausedTotal = data.matchedTotals[1],
+            failedTotal = data.matchedTotals[2],
+            completedTotal = data.matchedTotals[3],
+            activeHasMore = hasMore(0),
+            pausedHasMore = hasMore(1),
+            failedHasMore = hasMore(2),
+            completedHasMore = hasMore(3),
+            activeLoadingMore = loadingMore(0),
+            pausedLoadingMore = loadingMore(1),
+            failedLoadingMore = loadingMore(2),
+            completedLoadingMore = loadingMore(3),
             loading = false,
+            error = data.error,
             unfinishedTotals = unfinishedTotals
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TransfersUiState())
@@ -190,20 +289,11 @@ class TransfersViewModel(
 
     private companion object {
         /**
-         * Capped: reading tens of thousands of rows into one cursor overflows it while workers
-         * write progress to the table.
+         * One page of a section. The window only grows as the user scrolls
+         * (or taps Load more), so a backup queue of tens of thousands never
+         * lands in one cursor unless the user actually scrolls through it.
          */
-        const val SECTION_LIMIT = 200
-
-        /**
-         * One order for every section, so bulk actions move rows between sections without
-         * reshuffling them.
-         */
-        val TRANSFER_ORDER: Comparator<TransferTask> =
-            compareByDescending<TransferTask> { it.progress }.thenBy { it.createdAt }
-
-        val FINISHED_ORDER: Comparator<TransferTask> =
-            compareByDescending<TransferTask> { it.completedAt ?: it.updatedAt }
+        const val PAGE_SIZE = 200
     }
 }
 
@@ -230,3 +320,15 @@ internal fun retryAllFailedMessage(requeued: Int, skippedArchiveDownloads: Int):
     }
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" ")
 }
+
+/**
+ * vc241 (vc240 item 1 class): selection may only ever name loaded, visible
+ * rows. Paging grows the visible set, so selection survives it; a new
+ * search/filter or a row leaving the table prunes anything invisible
+ * before a bulk action can act on it.
+ */
+internal fun pruneTransferSelection(
+    selected: Set<String>,
+    visibleIds: Set<String>
+): Set<String> = if (selected.all { it in visibleIds }) selected
+else selected.intersect(visibleIds)

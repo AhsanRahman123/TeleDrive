@@ -26,7 +26,8 @@ class MakeAvailableOfflineUseCaseTest {
     fun `making files available offline queues only those without a local copy`() = runBlocking {
         val queued = makeAvailableOffline(listOf("remote", "local", "staged"), available = true)
 
-        assertEquals(1, queued)
+        assertEquals(1, queued.added)
+        assertEquals(0, queued.skipped)
         assertEquals(listOf("remote"), transfers.downloads)
         assertEquals(listOf("remote", "local", "staged"), files.offlineFiles)
     }
@@ -35,7 +36,7 @@ class MakeAvailableOfflineUseCaseTest {
     fun `making a folder available offline fetches what is missing inside it`() = runBlocking {
         val queued = makeAvailableOffline(emptyList(), listOf("folder"), available = true)
 
-        assertEquals(1, queued)
+        assertEquals(1, queued.added)
         assertEquals(listOf("nested"), transfers.downloads)
         assertEquals(listOf("folder"), files.offlineFolders)
     }
@@ -51,7 +52,7 @@ class MakeAvailableOfflineUseCaseTest {
     fun `removing from offline never downloads`() = runBlocking {
         val queued = makeAvailableOffline(listOf("remote"), listOf("folder"), available = false)
 
-        assertEquals(0, queued)
+        assertEquals(0, queued.added)
         assertTrue(transfers.downloads.isEmpty())
         assertEquals(listOf("remote"), files.onlineOnlyFiles)
     }

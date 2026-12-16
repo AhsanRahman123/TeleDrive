@@ -1,10 +1,13 @@
 package com.drdisagree.teledrive.domain.repository
 
 import com.drdisagree.teledrive.core.common.AppResult
+import com.drdisagree.teledrive.domain.model.BatchEnqueueOutcome
 import com.drdisagree.teledrive.domain.model.FailedRetryOutcome
+import com.drdisagree.teledrive.domain.model.TransferSort
 import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.domain.model.TransferSection
 import com.drdisagree.teledrive.domain.model.TransferTotals
+import com.drdisagree.teledrive.domain.model.TransferTypeFilter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 
@@ -14,6 +17,27 @@ interface TransferRepository {
     fun observeSection(section: TransferSection, limit: Int): Flow<List<TransferTask>>
 
     fun observeSectionCount(section: TransferSection): Flow<Int>
+
+    /**
+     * vc241: a growing-limit page of one section with search/filter/sort
+     * applied over the whole table (see TransferDao.observeSectionPage).
+     * The default keeps lightweight test repositories compiling; production
+     * overrides it with the SQL query.
+     */
+    fun observeSectionPage(
+        section: TransferSection,
+        search: String,
+        filter: TransferTypeFilter,
+        sort: TransferSort,
+        limit: Int
+    ): Flow<List<TransferTask>> = observeSection(section, limit)
+
+    /** vc241: rows in [section] matching [search]/[filter], counted in SQL. */
+    fun observeSectionMatchCount(
+        section: TransferSection,
+        search: String,
+        filter: TransferTypeFilter
+    ): Flow<Int> = observeSectionCount(section)
 
     fun observeActiveCount(): Flow<Int>
 
@@ -39,13 +63,13 @@ interface TransferRepository {
     /** Returns false when [generation] was invalidated by Cancel all. */
     suspend fun enqueueUploadForGeneration(fileId: String, generation: Long): AppResult<Boolean>
 
-    suspend fun enqueuePendingUploads(): AppResult<Int>
+    suspend fun enqueuePendingUploads(): AppResult<BatchEnqueueOutcome>
 
     /**
      * Checks are answered once per run and rows written in batches, so a large scan avoids a round
      * trip per file.
      */
-    suspend fun enqueueBackupBatch(fileIds: List<String>, sessionId: String): AppResult<Int>
+    suspend fun enqueueBackupBatch(fileIds: List<String>, sessionId: String): AppResult<BatchEnqueueOutcome>
 
     suspend fun enqueueDownload(fileId: String, priority: Int = 0): AppResult<String>
 

@@ -18,8 +18,12 @@ import com.drdisagree.teledrive.data.local.dao.TransferDao
 import com.drdisagree.teledrive.data.local.entity.TransferEntity
 import com.drdisagree.teledrive.data.mapper.toDomain
 import com.drdisagree.teledrive.domain.model.BackupState
+import com.drdisagree.teledrive.domain.model.BatchEnqueueOutcome
+import com.drdisagree.teledrive.domain.model.BatchSkipReason
 import com.drdisagree.teledrive.domain.model.FailedRetryOutcome
 import com.drdisagree.teledrive.domain.model.TransferSection
+import com.drdisagree.teledrive.domain.model.TransferSort
+import com.drdisagree.teledrive.domain.model.TransferTypeFilter
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.domain.model.TransferType
@@ -123,6 +127,60 @@ class TransferRepositoryImpl(
         }
     }
 
+    override fun observeSectionPage(
+        section: TransferSection,
+        search: String,
+        filter: TransferTypeFilter,
+        sort: TransferSort,
+        limit: Int
+    ): Flow<List<TransferTask>> = transferDao.observeSectionPage(
+        states = sectionStates(section),
+        search = search.trim(),
+        typeGroup = filter.typeGroup(),
+        sort = sort.sortKey(),
+        limit = limit
+    ).map { list ->
+        val tasks = list.map { it.toDomain() }
+        if (section == TransferSection.COMPLETED) tasks.withFileLocalPaths() else tasks
+    }.distinctUntilChanged()
+
+    override fun observeSectionMatchCount(
+        section: TransferSection,
+        search: String,
+        filter: TransferTypeFilter
+    ): Flow<Int> = transferDao.observeSectionMatchCount(
+        states = sectionStates(section),
+        search = search.trim(),
+        typeGroup = filter.typeGroup()
+    ).distinctUntilChanged()
+
+    private fun sectionStates(section: TransferSection): List<String> = when (section) {
+        TransferSection.ACTIVE -> listOf(
+            TransferState.QUEUED.name, TransferState.RUNNING.name
+        )
+        TransferSection.PAUSED -> listOf(TransferState.PAUSED.name)
+        TransferSection.FAILED -> listOf(TransferState.FAILED.name)
+        TransferSection.COMPLETED -> listOf(TransferState.COMPLETED.name)
+    }
+
+    private fun TransferTypeFilter.typeGroup(): Int = when (this) {
+        TransferTypeFilter.ALL -> 0
+        TransferTypeFilter.DOWNLOADS -> 1
+        TransferTypeFilter.UPLOADS -> 2
+        TransferTypeFilter.FAILED -> 3
+        TransferTypeFilter.COMPLETED -> 4
+    }
+
+    private fun TransferSort.sortKey(): Int = when (this) {
+        TransferSort.PRIORITY -> 0
+        TransferSort.LARGEST -> 1
+        TransferSort.SMALLEST -> 2
+        TransferSort.NEWEST -> 3
+        TransferSort.OLDEST -> 4
+        TransferSort.NAME -> 5
+        TransferSort.STATUS -> 6
+    }
+
     override fun observeSectionCount(section: TransferSection): Flow<Int> =
         (when (section) {
             TransferSection.ACTIVE -> transferDao.observeActiveCount()
@@ -148,7 +206,10 @@ class TransferRepositoryImpl(
                     downloadingCompletedCount = it.downloadingCompletedCount,
                     runningUploadingCount = it.runningUploadingCount,
                     runningDownloadingCount = it.runningDownloadingCount,
-                    queuedCount = it.queuedCount
+                    queuedCount = it.queuedCount,
+                    pausedCount = it.pausedCount,
+                    failedCount = it.failedCount,
+                    completedCount = it.completedCount
                 )
             }
             .distinctUntilChanged()
@@ -170,7 +231,7 @@ class TransferRepositoryImpl(
      * Orphans whose bytes exist are queued again; ones with nothing on disk or in Telegram are
      * dropped.
      */
-    override suspend fun enqueuePendingUploads(): AppResult<Int> {
+    override suspend fun enqueuePendingUploads(): AppResult<BatchEnqueueOutcome> {
         val chatId = settingsRepository.preferences.first().storageChatId
         val pending = fileDao.localOnlyFileIds(chatId)
         val orphaned = fileDao.queuedWithoutTransferFileIds(chatId)
@@ -277,25 +338,35 @@ class TransferRepositoryImpl(
     override suspend fun enqueueBackupBatch(
         fileIds: List<String>,
         sessionId: String
-    ): AppResult<Int> = AppResult.Success(
+    ): AppResult<BatchEnqueueOutcome> = AppResult.Success(
         enqueueBatch(fileIds, TransferType.BACKUP, sessionId)
     )
 
+    /**
+     * vc241: returns the full outcome — added, already queued, and skipped
+     * grouped by reason — so callers can SHOW a partial batch instead of
+     * the vc240 count-and-log-only behaviour.
+     */
     private suspend fun enqueueBatch(
         fileIds: List<String>,
         type: TransferType,
         sessionId: String?
-    ): Int {
-        if (fileIds.isEmpty()) return 0
+    ): BatchEnqueueOutcome {
+        val ids = fileIds.distinct()
+        if (ids.isEmpty()) return BatchEnqueueOutcome()
 
         val limits = currentLimits()
         val prefs = settingsRepository.preferences.first()
         val availableBytes = storageInspector.availableBytes()
         var queued = 0
         var waiting = 0
-        var skipped = 0
+        val skippedByReason = mutableMapOf<BatchSkipReason, Int>()
+        val rejectedErrors = mutableListOf<AppError>()
+        fun skip(reason: BatchSkipReason) {
+            skippedByReason[reason] = (skippedByReason[reason] ?: 0) + 1
+        }
 
-        for (chunk in fileIds.chunked(SQL_BATCH)) enqueueLock.withLock {
+        for (chunk in ids.chunked(SQL_BATCH)) enqueueLock.withLock {
             val alreadyQueued = transferDao.unfinishedFileIds(chunk).toSet()
             waiting += alreadyQueued.size
             if (sessionId != null && alreadyQueued.isNotEmpty()) {
@@ -304,18 +375,15 @@ class TransferRepositoryImpl(
             val now = System.currentTimeMillis()
             val transfers = mutableListOf<TransferEntity>()
             for (fileId in chunk) {
-                // vc240 parked: batch skips are counted and logged with
-                // their reason, never silent (UI surfacing needs an API
-                // change and stays parked).
                 if (fileId in alreadyQueued) continue
                 val entity = fileDao.byId(fileId)
                 if (entity == null) {
-                    skipped++
+                    skip(BatchSkipReason.MISSING)
                     SafeLog.w(TAG, "enqueueBatch: skipped $fileId (no such file)")
                     continue
                 }
                 if (entity.localPath == null) {
-                    skipped++
+                    skip(BatchSkipReason.NO_LOCAL_COPY)
                     SafeLog.w(TAG, "enqueueBatch: skipped '${entity.name}' (no local copy)")
                     continue
                 }
@@ -332,7 +400,8 @@ class TransferRepositoryImpl(
                     splitsIfTooLarge = true
                 )
                 if (rejected != null) {
-                    skipped++
+                    skip(BatchSkipReason.REJECTED)
+                    if (rejected !in rejectedErrors) rejectedErrors += rejected
                     SafeLog.w(TAG, "enqueueBatch: skipped '${entity.name}' (rejected: $rejected)")
                     continue
                 }
@@ -362,11 +431,21 @@ class TransferRepositoryImpl(
                 queued += transfers.size
             }
         }
-        if (skipped > 0) {
-            SafeLog.w(TAG, "enqueueBatch: $queued queued, $waiting already queued, $skipped skipped")
+        val outcome = BatchEnqueueOutcome(
+            added = queued,
+            alreadyQueued = waiting,
+            skippedByReason = skippedByReason,
+            rejected = rejectedErrors
+        )
+        if (outcome.skipped > 0) {
+            SafeLog.w(
+                TAG,
+                "enqueueBatch: $queued queued, $waiting already queued, " +
+                    "${outcome.skipped} skipped $skippedByReason"
+            )
         }
         if (queued > 0 || waiting > 0) kickWorker()
-        return queued
+        return outcome
     }
 
     private suspend fun enqueue(

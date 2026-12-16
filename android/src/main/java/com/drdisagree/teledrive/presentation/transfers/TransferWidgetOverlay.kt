@@ -179,7 +179,15 @@ fun TransferWidgetOverlay(
             onCancel = viewModel::cancel,
             onPauseAll = viewModel::pauseAll,
             onResumeAll = viewModel::resumeAll,
-            onCancelAll = viewModel::cancelAll
+            onCancelAll = viewModel::cancelAll,
+            onLoadMore = {
+                viewModel.loadMore(
+                    com.drdisagree.teledrive.domain.model.TransferSection.ACTIVE
+                )
+                viewModel.loadMore(
+                    com.drdisagree.teledrive.domain.model.TransferSection.PAUSED
+                )
+            }
         )
     }
     when (style) {
@@ -214,7 +222,9 @@ private data class TransferWidgetActions(
     val onCancel: (String) -> Unit,
     val onPauseAll: () -> Unit,
     val onResumeAll: () -> Unit,
-    val onCancelAll: () -> Unit
+    val onCancelAll: () -> Unit,
+    /** vc241: grow the panel's paging window past the first 200 rows. */
+    val onLoadMore: () -> Unit = {}
 )
 
 /** Height of the floating bottom navigation area the shells must clear. */
@@ -1117,16 +1127,25 @@ private fun TransferBubblePanel(
                             onCancel = actions.onCancel
                         )
                     }
-                }
-                val extra = (state.activeTotal - state.active.size) +
-                    (state.pausedTotal - state.paused.size)
-                if (extra > 0) {
-                    Text(
-                        text = stringResource(Res.string.bubble_more, extra),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = space.xs)
-                    )
+                    val extra = (state.activeTotal - state.active.size) +
+                        (state.pausedTotal - state.paused.size)
+                    if (extra > 0) {
+                        item(key = "panel-load-more") {
+                            // vc241: scrolling to the panel's end loads the
+                            // next page; the button is the same action
+                            // explicitly. Rows past 200 are reachable here
+                            // too, not only on the Transfers screen.
+                            LaunchedEffect(listed.size) { actions.onLoadMore() }
+                            TextButton(onClick = actions.onLoadMore) {
+                                Text(
+                                    text = stringResource(
+                                        Res.string.bubble_more, extra
+                                    ) + " — load more",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
                 }
             }
             // vc187: the way OUT of the panel to the full Transfers screen — an

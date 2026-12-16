@@ -37,7 +37,14 @@ import com.drdisagree.teledrive.domain.repository.TransferRepository
 import com.drdisagree.teledrive.domain.repository.TrashRepository
 import com.drdisagree.teledrive.domain.usecase.MakeAvailableOfflineUseCase
 import com.drdisagree.teledrive.presentation.common.ListPosition
+import com.drdisagree.teledrive.presentation.common.batchSummaryUiText
+import com.drdisagree.teledrive.presentation.common.batchEnqueueUiText
+import com.drdisagree.teledrive.presentation.common.batchSkipReasonText
+import com.drdisagree.teledrive.presentation.common.batchEnqueueSummaryOrNull
+import com.drdisagree.teledrive.presentation.common.batchSummaryMessage
+import com.drdisagree.teledrive.presentation.common.groupedSkipText
 import com.drdisagree.teledrive.presentation.common.UiText
+import com.drdisagree.teledrive.presentation.common.load
 import com.drdisagree.teledrive.presentation.common.toUiText
 import com.drdisagree.teledrive.presentation.components.GridZoomLevel
 import com.drdisagree.teledrive.presentation.components.SelectionCapabilities
@@ -54,8 +61,6 @@ import com.drdisagree.teledrive.resources.info_sync_removed
 import com.drdisagree.teledrive.resources.info_sync_replace_failed
 import com.drdisagree.teledrive.resources.info_sync_replaced
 import com.drdisagree.teledrive.resources.info_sync_retry_started
-import com.drdisagree.teledrive.resources.files_copied_all
-import com.drdisagree.teledrive.resources.files_copied_partial
 import com.drdisagree.teledrive.resources.files_cut_count
 import com.drdisagree.teledrive.resources.files_import_copied
 import com.drdisagree.teledrive.resources.files_import_duplicates
@@ -69,15 +74,11 @@ import com.drdisagree.teledrive.resources.files_import_uploading_failed
 import com.drdisagree.teledrive.resources.files_import_uploading_restored
 import com.drdisagree.teledrive.resources.files_import_upload_cancelled
 import com.drdisagree.teledrive.resources.files_moving_to_trash
-import com.drdisagree.teledrive.resources.files_queued_for_download
-import com.drdisagree.teledrive.resources.files_queued_for_upload
-import com.drdisagree.teledrive.resources.files_queued_partial
 import com.drdisagree.teledrive.resources.files_kept_offline_copies
 import com.drdisagree.teledrive.resources.files_removed_local_copies
 import com.drdisagree.teledrive.resources.files_root_name
 import com.drdisagree.teledrive.resources.files_share_needs_local
 import com.drdisagree.teledrive.resources.files_sync_result
-import com.drdisagree.teledrive.resources.message_moved_count
 import com.drdisagree.teledrive.resources.message_moved_to_trash_count
 import com.drdisagree.teledrive.resources.message_nothing_to_download
 import com.drdisagree.teledrive.resources.note_not_editable
@@ -871,16 +872,24 @@ class FilesViewModel(
         val ids = selection.value.toList()
         clearSelection()
         viewModelScope.launch {
-            var failures = 0
+            var queued = 0
+            val skipped = mutableListOf<String>()
             ids.forEach { id ->
-                if (transferRepository.enqueueUpload(id) is AppResult.Failure) failures++
-            }
-            _messages.tryEmit(
-                if (failures == 0) {
-                    UiText.Resource(Res.string.files_queued_for_upload, ids.size)
-                } else {
-                    UiText.Resource(Res.string.files_queued_partial, ids.size - failures, failures)
+                when (val result = transferRepository.enqueueUpload(id)) {
+                    is AppResult.Success -> queued++
+                    is AppResult.Failure -> skipped += batchSkipReasonText(result.error)
                 }
+            }
+            // vc241: a partial batch says what was skipped and why, grouped.
+            _messages.tryEmit(
+                batchEnqueueUiText(
+                    batchSummaryMessage(
+                        addedText = "$queued queued for upload.",
+                        nothingText = "Nothing was queued for upload.",
+                        added = queued,
+                        skippedReasons = skipped
+                    )
+                )
             )
         }
     }
@@ -897,16 +906,23 @@ class FilesViewModel(
                 _messages.tryEmit(UiText.Resource(Res.string.message_nothing_to_download))
                 return@launch
             }
-            var failures = 0
+            var queued = 0
+            val skipped = mutableListOf<String>()
             ids.forEach { id ->
-                if (transferRepository.enqueueDownload(id) is AppResult.Failure) failures++
+                when (val result = transferRepository.enqueueDownload(id)) {
+                    is AppResult.Success -> queued++
+                    is AppResult.Failure -> skipped += batchSkipReasonText(result.error)
+                }
             }
             _messages.tryEmit(
-                if (failures == 0) {
-                    UiText.Resource(Res.string.files_queued_for_download, ids.size)
-                } else {
-                    UiText.Resource(Res.string.files_queued_partial, ids.size - failures, failures)
-                }
+                batchEnqueueUiText(
+                    batchSummaryMessage(
+                        addedText = "$queued queued for download.",
+                        nothingText = "Nothing was queued for download.",
+                        added = queued,
+                        skippedReasons = skipped
+                    )
+                )
             )
         }
     }
@@ -916,10 +932,12 @@ class FilesViewModel(
         val folderIds = folderSelection.value.toList()
         clearSelection()
         viewModelScope.launch {
-            val queued = makeAvailableOffline(ids, folderIds, available)
-            if (queued > 0) {
-                _messages.tryEmit(UiText.Resource(Res.string.files_queued_for_download, queued))
-            }
+            val outcome = makeAvailableOffline(ids, folderIds, available)
+            batchEnqueueSummaryOrNull(
+                        outcome,
+                        addedText = { "$it queued for download." },
+                        nothingText = "Nothing was queued for download."
+                    )?.let { _messages.tryEmit(batchEnqueueUiText(it)) }
         }
     }
 
@@ -1036,30 +1054,43 @@ class FilesViewModel(
         onSuccess: (() -> Unit)? = null
     ) {
         viewModelScope.launch {
-            var failures = 0
+            // vc241: one summary — moved count is what actually exists and
+            // moved, skips are grouped with reasons. onSuccess (clipboard
+            // clear) still requires a fully clean move.
+            var moved = 0
+            val skipped = mutableListOf<String>()
             if (ids.isNotEmpty()) {
-                val result = fileRepository.moveFiles(ids, targetFolderId)
-                if (result is AppResult.Failure) {
-                    _messages.tryEmit(result.error.toUiText())
-                    return@launch
+                when (val result = fileRepository.moveFiles(ids, targetFolderId)) {
+                    is AppResult.Success -> {
+                        val existing = fileRepository.getFiles(ids).size
+                        moved += existing
+                        repeat(ids.size - existing) { skipped += "file no longer exists" }
+                    }
+                    is AppResult.Failure -> {
+                        _messages.tryEmit(result.error.toUiText())
+                        return@launch
+                    }
                 }
             }
             folderIds.forEach { id ->
-                val result = fileRepository.moveFolder(id, targetFolderId)
-                if (result is AppResult.Failure) {
-                    failures++
-                    _messages.tryEmit(result.error.toUiText())
+                when (val result = fileRepository.moveFolder(id, targetFolderId)) {
+                    is AppResult.Success ->
+                        if (fileRepository.getFolder(id) != null) moved++
+                        else skipped += "folder no longer exists"
+                    is AppResult.Failure -> skipped += batchSkipReasonText(result.error)
                 }
             }
-            if (failures == 0) {
-                _messages.tryEmit(
-                    UiText.Resource(
-                        Res.string.message_moved_count,
-                        ids.size + folderIds.size
+            _messages.tryEmit(
+                batchSummaryUiText(
+                    batchSummaryMessage(
+                        addedText = "Moved $moved item(s).",
+                        nothingText = "Nothing was moved.",
+                        added = moved,
+                        skippedReasons = skipped
                     )
                 )
-                onSuccess?.invoke()
-            }
+            )
+            if (skipped.isEmpty()) onSuccess?.invoke()
         }
     }
 
@@ -1077,11 +1108,18 @@ class FilesViewModel(
             try {
                 var copiedItems = 0
                 var totalItems = ids.size
+                val skipped = mutableListOf<String>()
 
                 if (ids.isNotEmpty()) {
                     when (val result = fileRepository.copyFiles(ids, targetFolderId)) {
-                        is AppResult.Success -> copiedItems += result.value
-                        is AppResult.Failure -> _messages.tryEmit(result.error.toUiText())
+                        is AppResult.Success -> {
+                            copiedItems += result.value
+                            repeat(ids.size - result.value) {
+                                skipped += "could not be copied"
+                            }
+                        }
+                        is AppResult.Failure ->
+                            repeat(ids.size) { skipped += batchSkipReasonText(result.error) }
                     }
                 }
 
@@ -1090,21 +1128,27 @@ class FilesViewModel(
                         is AppResult.Success -> {
                             copiedItems += result.value.copiedItems
                             totalItems += result.value.totalItems
+                            repeat(result.value.totalItems - result.value.copiedItems) {
+                                skipped += "could not be copied"
+                            }
                         }
                         is AppResult.Failure -> {
                             totalItems += 1
-                            _messages.tryEmit(result.error.toUiText())
+                            skipped += batchSkipReasonText(result.error)
                         }
                     }
                 }
 
                 if (totalItems > 0) {
                     _messages.tryEmit(
-                        if (copiedItems == totalItems) {
-                            UiText.Resource(Res.string.files_copied_all, copiedItems)
-                        } else {
-                            UiText.Resource(Res.string.files_copied_partial, copiedItems, totalItems)
-                        }
+                        batchSummaryUiText(
+                            batchSummaryMessage(
+                                addedText = "Copied $copiedItems of $totalItems item(s).",
+                                nothingText = "Nothing was copied.",
+                                added = copiedItems,
+                                skippedReasons = skipped
+                            )
+                        )
                     )
                 }
             } finally {
@@ -1436,6 +1480,7 @@ class FilesViewModel(
         var duplicates = 0
         var copied = 0
         var failed = 0
+        val failedReasons = mutableListOf<String>()
         for (source in sources) {
             val destination = fileRepository.resolveImportFolder(
                 source.relativeFolder,
@@ -1444,18 +1489,26 @@ class FilesViewModel(
             val file = fileImporter.import(source.reference)
             if (file == null) {
                 failed++
+                failedReasons += "could not be read"
                 continue
             }
             val existing = fileRepository.findDuplicate(file.path)
             if (existing != null) {
                 if (existing.folderId == destination) {
                     duplicates++
-                } else if (fileRepository.copyFiles(listOf(existing.id), destination)
-                            is AppResult.Success
-                ) {
-                    copied++
                 } else {
-                    failed++
+                    when (val copyResult =
+                        fileRepository.copyFiles(listOf(existing.id), destination)) {
+                        is AppResult.Success ->
+                            if (copyResult.value > 0) copied++ else {
+                                failed++
+                                failedReasons += "could not be copied"
+                            }
+                        is AppResult.Failure -> {
+                            failed++
+                            failedReasons += batchSkipReasonText(copyResult.error)
+                        }
+                    }
                 }
                 fileImporter.discard(file)
                 continue
@@ -1479,7 +1532,10 @@ class FilesViewModel(
                                 is AppResult.Success -> {
                                     if (result.value) imported++ else uploadsCancelled = true
                                 }
-                                is AppResult.Failure -> failed++
+                                is AppResult.Failure -> {
+                                    failed++
+                                    failedReasons += batchSkipReasonText(result.error)
+                                }
                             }
                         }
                     }
@@ -1488,14 +1544,25 @@ class FilesViewModel(
                 is AppResult.Failure -> {
                     fileImporter.discard(file)
                     failed++
+                    failedReasons += batchSkipReasonText(result.error)
                 }
             }
         }
+        val summary = if (uploadsCancelled) {
+            UiText.Resource(Res.string.files_import_upload_cancelled, localImports)
+        } else {
+            importSummary(imported, restored, duplicates, copied, failed)
+        }
+        // vc241: one message — the summary plus the grouped skip reasons.
+        // (Two emits would replace each other on the snackbar host, so the
+        // first would never be read.)
         _messages.tryEmit(
-            if (uploadsCancelled) {
-                UiText.Resource(Res.string.files_import_upload_cancelled, localImports)
+            if (failedReasons.isEmpty()) {
+                summary
             } else {
-                importSummary(imported, restored, duplicates, copied, failed)
+                batchEnqueueUiText(
+                    summary.load() + " Skipped ${groupedSkipText(failedReasons)}."
+                )
             }
         )
     }

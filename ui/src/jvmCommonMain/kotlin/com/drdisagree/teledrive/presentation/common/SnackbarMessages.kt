@@ -78,11 +78,12 @@ fun CollectSnackbarMessages(
             val label = customLabel ?: if (transferAction) currentViewTransfersLabel.value else null
             hostState.currentSnackbarData?.dismiss()
             scope.launch {
+                val dismissible = (message as? UiText.Plain)?.dismissible == true
                 val result = hostState.showSnackbar(
                     message = message.load(),
                     actionLabel = label,
-                    withDismissAction = label != null,
-                    duration = snackbarDurationFor(hasAction = label != null)
+                    withDismissAction = label != null || dismissible,
+                    duration = snackbarDurationFor(hasAction = label != null || dismissible)
                 )
                 if (result == SnackbarResult.ActionPerformed) {
                     when {
@@ -96,6 +97,9 @@ fun CollectSnackbarMessages(
 }
 
 fun UiText.isTransferMessage(): Boolean {
+    // vc241: batch-enqueue summaries are plain text (grouped reasons have
+    // no resource form) but keep the View -> Transfers action.
+    if (this is UiText.Plain) return opensTransfers
     if (this !is UiText.Resource) return false
     return resource == Res.string.files_import_preparing ||
             resource == Res.string.files_import_uploading ||

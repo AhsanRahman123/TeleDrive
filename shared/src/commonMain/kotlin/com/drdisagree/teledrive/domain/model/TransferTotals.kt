@@ -29,7 +29,11 @@ data class TransferTotals(
     /** vc240 item 13: exact header counts, never the capped/filtered list. */
     val runningUploadingCount: Int = 0,
     val runningDownloadingCount: Int = 0,
-    val queuedCount: Int = 0
+    val queuedCount: Int = 0,
+    /** vc241: global section counts for top-bar/menu enablement, filter-proof. */
+    val pausedCount: Int = 0,
+    val failedCount: Int = 0,
+    val completedCount: Int = 0
 ) {
     val transferredBytes: Long get() = uploadingTransferredBytes + downloadingTransferredBytes
     val totalBytes: Long get() = uploadingTotalBytes + downloadingTotalBytes

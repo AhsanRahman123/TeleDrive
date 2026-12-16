@@ -24,11 +24,12 @@ import com.drdisagree.teledrive.domain.repository.SyncRepository
 import com.drdisagree.teledrive.domain.repository.TelegramAuthRepository
 import com.drdisagree.teledrive.domain.repository.TransferRepository
 import com.drdisagree.teledrive.presentation.common.UiText
+import com.drdisagree.teledrive.presentation.common.batchEnqueueUiText
+import com.drdisagree.teledrive.presentation.common.batchEnqueueSummaryMessage
 import com.drdisagree.teledrive.presentation.common.toUiText
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.home_backing_up_new_files
 import com.drdisagree.teledrive.resources.home_nothing_new_to_back_up
-import com.drdisagree.teledrive.resources.home_queued_files
 import com.drdisagree.teledrive.resources.home_switched_drive
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -220,13 +221,23 @@ class HomeViewModel(
         viewModelScope.launch {
             _scanning.value = true
             val message = when (val result = transferRepository.enqueuePendingUploads()) {
-                is AppResult.Success -> if (result.value == 0) {
-                    UiText.Resource(Res.string.home_nothing_new_to_back_up)
-                } else {
-                    UiText.PluralResource(
-                        Res.plurals.home_queued_files, result.value,
-                        result.value
-                    )
+                // vc241: skipped pending uploads are named with reasons,
+                // not silently left behind a plain queued count.
+                is AppResult.Success -> {
+                    val outcome = result.value
+                    if (outcome.added == 0 && outcome.skipped == 0 &&
+                        outcome.alreadyQueued == 0
+                    ) {
+                        UiText.Resource(Res.string.home_nothing_new_to_back_up)
+                    } else {
+                        batchEnqueueUiText(
+                            batchEnqueueSummaryMessage(
+                                outcome,
+                                addedText = { "$it queued for backup." },
+                                nothingText = "Nothing new was queued for backup."
+                            )
+                        )
+                    }
                 }
 
                 is AppResult.Failure -> result.error.toUiText()

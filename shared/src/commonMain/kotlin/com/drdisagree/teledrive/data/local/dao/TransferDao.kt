@@ -68,6 +68,73 @@ interface TransferDao {
     @Query("SELECT COUNT(*) FROM transfers WHERE state = :state")
     fun observeCountByState(state: TransferState): Flow<Int>
 
+    /**
+     * vc241: one page (a growing LIMIT window) of a Transfers section with
+     * search, type filter and sort applied in SQL over the whole table, so
+     * every row is reachable by scrolling and search has no false negatives
+     * past the old 200-row cap. The window is always a prefix of one total
+     * order (id breaks every tie), so growing it can neither duplicate nor
+     * skip a row within an emission, whatever progress writes land between
+     * page loads.
+     *
+     * [typeGroup]: 0 all, 1 downloads (DOWNLOAD/RESTORE/ARCHIVE_DOWNLOAD),
+     * 2 uploads (UPLOAD/BACKUP), 3 failed only, 4 completed only.
+     * [sort]: 0 priority, 1 largest, 2 smallest, 3 newest, 4 oldest,
+     * 5 name, 6 by progress. [search] is a plain substring (INSTR, so % and
+     * _ in a file name are literal); empty matches everything.
+     */
+    @Query(
+        """SELECT * FROM transfers
+           WHERE state IN (:states)
+             AND (:search = '' OR INSTR(LOWER(displayName), LOWER(:search)) > 0)
+             AND (
+               :typeGroup = 0
+               OR (:typeGroup = 1 AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD'))
+               OR (:typeGroup = 2 AND type IN ('UPLOAD', 'BACKUP'))
+               OR (:typeGroup = 3 AND state = 'FAILED')
+               OR (:typeGroup = 4 AND state = 'COMPLETED')
+             )
+           ORDER BY
+             CASE WHEN :sort = 0 THEN priority END DESC,
+             CASE WHEN :sort = 1 THEN sizeBytes END DESC,
+             CASE WHEN :sort = 2 THEN sizeBytes END ASC,
+             CASE WHEN :sort = 3 THEN createdAt END DESC,
+             CASE WHEN :sort = 4 THEN createdAt END ASC,
+             CASE WHEN :sort = 5 THEN displayName END COLLATE NOCASE ASC,
+             CASE WHEN :sort = 6 THEN
+               CASE WHEN sizeBytes > 0 THEN transferredBytes * 1.0 / sizeBytes ELSE 0 END
+             END DESC,
+             createdAt ASC,
+             id ASC
+           LIMIT :limit"""
+    )
+    fun observeSectionPage(
+        states: List<String>,
+        search: String,
+        typeGroup: Int,
+        sort: Int,
+        limit: Int
+    ): Flow<List<TransferEntity>>
+
+    /** vc241: SQL-true count of rows matching the same page query's filter. */
+    @Query(
+        """SELECT COUNT(*) FROM transfers
+           WHERE state IN (:states)
+             AND (:search = '' OR INSTR(LOWER(displayName), LOWER(:search)) > 0)
+             AND (
+               :typeGroup = 0
+               OR (:typeGroup = 1 AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD'))
+               OR (:typeGroup = 2 AND type IN ('UPLOAD', 'BACKUP'))
+               OR (:typeGroup = 3 AND state = 'FAILED')
+               OR (:typeGroup = 4 AND state = 'COMPLETED')
+             )"""
+    )
+    fun observeSectionMatchCount(
+        states: List<String>,
+        search: String,
+        typeGroup: Int
+    ): Flow<Int>
+
     @Query(
         """SELECT * FROM transfers
            WHERE fileId = :fileId AND state IN ('QUEUED', 'RUNNING')
@@ -328,8 +395,11 @@ interface TransferDao {
            COALESCE(SUM(CASE WHEN state = 'COMPLETED' AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN 1 ELSE 0 END), 0) AS downloadingCompletedCount,
            COALESCE(SUM(CASE WHEN state = 'RUNNING' AND type IN ('UPLOAD', 'BACKUP') THEN 1 ELSE 0 END), 0) AS runningUploadingCount,
            COALESCE(SUM(CASE WHEN state = 'RUNNING' AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN 1 ELSE 0 END), 0) AS runningDownloadingCount,
-           COALESCE(SUM(CASE WHEN state = 'QUEUED' THEN 1 ELSE 0 END), 0) AS queuedCount
-           FROM transfers WHERE state IN ('QUEUED', 'RUNNING', 'PAUSED', 'COMPLETED')"""
+           COALESCE(SUM(CASE WHEN state = 'QUEUED' THEN 1 ELSE 0 END), 0) AS queuedCount,
+           COALESCE(SUM(CASE WHEN state = 'PAUSED' THEN 1 ELSE 0 END), 0) AS pausedCount,
+           COALESCE(SUM(CASE WHEN state = 'FAILED' THEN 1 ELSE 0 END), 0) AS failedCount,
+           COALESCE(SUM(CASE WHEN state = 'COMPLETED' THEN 1 ELSE 0 END), 0) AS completedCount
+           FROM transfers WHERE state IN ('QUEUED', 'RUNNING', 'PAUSED', 'COMPLETED', 'FAILED')"""
     )
     fun observeUnfinishedTotals(): Flow<UnfinishedTransferTotals>
 
@@ -350,5 +420,8 @@ data class UnfinishedTransferTotals(
     val downloadingCompletedCount: Int = 0,
     val runningUploadingCount: Int = 0,
     val runningDownloadingCount: Int = 0,
-    val queuedCount: Int = 0
+    val queuedCount: Int = 0,
+    val pausedCount: Int = 0,
+    val failedCount: Int = 0,
+    val completedCount: Int = 0
 )
