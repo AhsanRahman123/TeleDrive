@@ -894,26 +894,6 @@ fun PreviewScreen(
                     onToggleFavorite = {
                         viewModel.setFavorite(currentFile, !currentFile.isFavorite)
                     },
-                    // vc242: show/hide the thumbnail strip without
-                    // leaving the picture (image pages only; label
-                    // names the tap's direction, two-way).
-                    if (filmstripEnabled != null && onToggleFilmstrip != null) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (filmstripEnabled) {
-                                        stringResource(Res.string.preview_filmstrip_hide)
-                                    } else {
-                                        stringResource(Res.string.preview_filmstrip_show)
-                                    }
-                                )
-                            },
-                            onClick = {
-                                showOverflow = false
-                                onToggleFilmstrip()
-                            }
-                        )
-                    }
                     // vc191 S2 (Note 7): "Open containing folder" — the
                     // same action (same string, same Route.Files(folderId,
                     // fileId) navigation) the Search selection menu already
@@ -1363,6 +1343,28 @@ internal fun PreviewPagerTopBar(
                             onToggleFavorite()
                         }
                     )
+                    // vc242: show/hide the thumbnail strip without
+                    // leaving the picture (image pages only; label
+                    // names the tap's direction, two-way).
+                    filmstripEnabled?.let { stripEnabled ->
+                        onToggleFilmstrip?.let { toggleStrip ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (stripEnabled) {
+                                            stringResource(Res.string.preview_filmstrip_hide)
+                                        } else {
+                                            stringResource(Res.string.preview_filmstrip_show)
+                                        }
+                                    )
+                                },
+                                onClick = {
+                                    showOverflow = false
+                                    toggleStrip()
+                                }
+                            )
+                        }
+                    }
                     // vc191 S2 (Note 7): "Open containing folder" — the
                     // caller supplies the action only when it applies
                     // (not offered for archived files).

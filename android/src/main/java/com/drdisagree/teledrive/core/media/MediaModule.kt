@@ -5,6 +5,7 @@ import com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackControlle
 import coil3.ImageLoader
 import coil3.disk.DiskCache
 import java.io.File
+import okio.Path.Companion.toPath
 import coil3.key.Keyer
 import coil3.request.Options
 import coil3.request.crossfade
@@ -38,7 +39,7 @@ val mediaModule = module {
             // cache anywhere; it lives in the Other cache breakdown row.
             .diskCache {
                 DiskCache.Builder()
-                    .directory(File(androidContext().cacheDir, "image_cache"))
+                    .directory(File(androidContext().cacheDir, "image_cache").absolutePath.toPath())
                     .maxSizeBytes(32L * 1024 * 1024)
                     .build()
             }
