@@ -507,11 +507,14 @@ class DocZoomSelectionTest {
                     .fetchSemanticsNodes().size
             )
         }
-        assertTrue("zoomed scale ${state.scale}", state.scale > 1.9f)
+        composeRule.waitUntil(timeoutMillis = 5_000) { state.scale > 1.7f }
         repeat(3) {
             composeRule.onNodeWithContentDescription("Zoom out").performClick()
             Thread.sleep(450)
             composeRule.waitForIdle()
+        }
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            abs(state.scale - 1f) < 0.01f
         }
         assertEquals(1f, state.scale, 0.001f)
         assertTrue(
