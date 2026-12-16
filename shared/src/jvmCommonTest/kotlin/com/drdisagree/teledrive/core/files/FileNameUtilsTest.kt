@@ -16,6 +16,29 @@ class FileNameUtilsTest {
     }
 
     @Test
+    fun `sanitize never yields a dot segment`() {
+        // vc240 item 6: ".." as a folder/file segment is path traversal.
+        assertEquals("unnamed", FileNameUtils.sanitize(".."))
+        assertEquals("unnamed", FileNameUtils.sanitize("."))
+        assertEquals("unnamed", FileNameUtils.sanitize("..."))
+        assertEquals(".hidden", FileNameUtils.sanitize(".hidden"))
+    }
+
+    @Test
+    fun `safe relative segments drop traversal`() {
+        assertEquals(
+            listOf("a", "b"),
+            FileNameUtils.safeRelativeSegments("../a/./b/../../")
+        )
+        assertEquals(
+            listOf("a", "b"),
+            FileNameUtils.safeRelativeSegments("..\\a\\b")
+        )
+        assertEquals(emptyList<String>(), FileNameUtils.safeRelativeSegments("../.."))
+        assertEquals(emptyList<String>(), FileNameUtils.safeRelativeSegments(null))
+    }
+
+    @Test
     fun `unique name appends counter before extension`() {
         val existing = setOf("photo.jpg", "photo (1).jpg")
         val result = FileNameUtils.uniqueName("photo.jpg") { it in existing }

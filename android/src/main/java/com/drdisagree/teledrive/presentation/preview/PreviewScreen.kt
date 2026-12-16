@@ -806,6 +806,7 @@ fun PreviewScreen(
             }
             state.archivePreview?.let { preview ->
                 ArchiveEntryPreviewOverlay(
+                    archiveFileId = state.archivePreviewFileId,
                     preview = preview,
                     pagerCount = state.archivePreviewEntries.size.coerceAtLeast(1),
                     pagerPosition = state.archivePreviewPosition.coerceAtLeast(0),
@@ -1902,6 +1903,8 @@ private fun PreviewPage(
 @Composable
 internal fun ArchiveEntryPreviewOverlay(
     preview: ArchiveEntryPreview,
+    // vc240 item 5: identity anchor for entry playback/resume.
+    archiveFileId: String? = null,
     pagerCount: Int,
     pagerPosition: Int,
     pagerResyncCount: Int,
@@ -2212,7 +2215,7 @@ internal fun ArchiveEntryPreviewOverlay(
                                     isAudio = true
                                 ),
                                 title = preview.name,
-                                fileId = "archive-entry-${preview.name}",
+                                fileId = archiveEntryPlaybackId(archiveFileId, preview.entryIndex, preview.name),
                                 dataSourceFactory = dataSourceFactory,
                                 isActivePage = true,
                                 onPreviousFile = stepToPreviousEntry,
@@ -2251,7 +2254,7 @@ internal fun ArchiveEntryPreviewOverlay(
                         MediaPlayer(
                             content = PreviewContent.LocalMedia(preview.path, isAudio = true),
                             title = preview.name,
-                            fileId = "archive-entry-${preview.name}",
+                            fileId = archiveEntryPlaybackId(archiveFileId, preview.entryIndex, preview.name),
                             dataSourceFactory = dataSourceFactory,
                             isActivePage = true,
                             onPreviousFile = stepToPreviousEntry,
@@ -2312,7 +2315,7 @@ internal fun ArchiveEntryPreviewOverlay(
                     is ArchiveEntryPreview.Video -> MediaPlayer(
                         content = PreviewContent.LocalMedia(preview.path, isAudio = false),
                         title = preview.name,
-                        fileId = "archive-entry-${preview.name}",
+                        fileId = archiveEntryPlaybackId(archiveFileId, preview.entryIndex, preview.name),
                         dataSourceFactory = dataSourceFactory,
                         isActivePage = true,
                         // Prev/next step through the archive's video queue

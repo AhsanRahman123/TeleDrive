@@ -28,6 +28,30 @@ import androidx.compose.runtime.setValue
  * and a player for the same file reclaims it when its full player is
  * opened again. No media service is built in this round (per spec).
  */
+/** vc240 item 4: what a parked Play press must do. */
+enum class ParkedPlayAction { PLAY, SEEK_ZERO_AND_PLAY }
+
+/**
+ * vc240 item 4: ExoPlayer.play() in STATE_ENDED does nothing — the
+ * mini/floating Play looked dead after a track ended. Ended means
+ * seek to zero first, then play (the full player's own rule).
+ */
+fun parkedPlayAction(ended: Boolean): ParkedPlayAction =
+    if (ended) ParkedPlayAction.SEEK_ZERO_AND_PLAY else ParkedPlayAction.PLAY
+
+/**
+ * vc240 item 5: an archive entry's playback/resume/reclaim identity.
+ * Bare entry name collided across archives and across duplicate names
+ * in one archive; archive id + listing index cannot. The name is
+ * deliberately not part of it, so a rename keeps the resume point.
+ */
+fun archiveEntryPlaybackId(archiveFileId: String?, entryIndex: Int, name: String): String =
+    "archive-entry-${archiveFileId ?: "local"}-$entryIndex"
+
+/** vc240 item 14: first visible queue row = the current track, clamped. */
+fun queueSheetInitialIndex(currentIndex: Int, itemCount: Int): Int =
+    if (itemCount <= 0) 0 else currentIndex.coerceIn(0, itemCount - 1)
+
 object BackgroundPlaybackPolicy {
 
     /**

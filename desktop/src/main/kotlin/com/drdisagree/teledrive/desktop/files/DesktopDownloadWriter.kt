@@ -50,11 +50,18 @@ class DesktopDownloadWriter(
         val base = configured?.let(::File)
             ?: File(System.getProperty("user.home"), "Downloads")
         val root = File(base, ROOT_DIR)
-        return folderPath
-            ?.split('/')
-            ?.filter { it.isNotBlank() }
-            ?.fold(root) { parent, segment -> File(parent, FileNameUtils.sanitize(segment)) }
-            ?: root
+        // vc240 item 6: dot segments dropped + canonical containment.
+        val resolved = FileNameUtils.safeRelativeSegments(folderPath)
+            .fold(root) { parent, segment -> File(parent, segment) }
+        val rootPath = root.canonicalFile.path
+        val resolvedPath = resolved.canonicalFile.path
+        return if (resolvedPath == rootPath ||
+            resolvedPath.startsWith(rootPath + File.separator)
+        ) {
+            resolved
+        } else {
+            root
+        }
     }
 
     private companion object {

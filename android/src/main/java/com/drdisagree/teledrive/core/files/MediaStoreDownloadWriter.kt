@@ -71,7 +71,7 @@ class MediaStoreDownloadWriter(
     ): String? {
         val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, FileNameUtils.sanitize(fileName))
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
             put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath(folderPath))
             put(MediaStore.MediaColumns.IS_PENDING, 1)
@@ -118,7 +118,10 @@ class MediaStoreDownloadWriter(
         if (!directory.exists() && !directory.mkdirs()) return null
 
         val existingNames = directory.list()?.toSet().orEmpty()
-        val target = File(directory, FileNameUtils.uniqueName(fileName) { it in existingNames })
+        val target = File(
+            directory,
+            FileNameUtils.uniqueName(FileNameUtils.sanitize(fileName)) { it in existingNames }
+        )
         return runCatching {
             target.outputStream().buffered().use(body)
             target.absolutePath
@@ -142,11 +145,19 @@ class MediaStoreDownloadWriter(
 
     private fun directoryFor(folderPath: String?): File {
         val root = File(downloadBaseDirectory(), FOLDER_NAME)
-        return folderPath
-            ?.split('/')
-            ?.filter { it.isNotBlank() }
-            ?.fold(root) { parent, segment -> File(parent, FileNameUtils.sanitize(segment)) }
-            ?: root
+        // vc240 item 6: dot segments dropped + canonical containment —
+        // a ".." folder segment can never escape the download root.
+        val resolved = FileNameUtils.safeRelativeSegments(folderPath)
+            .fold(root) { parent, segment -> File(parent, segment) }
+        val rootPath = root.canonicalFile.path
+        val resolvedPath = resolved.canonicalFile.path
+        return if (resolvedPath == rootPath ||
+            resolvedPath.startsWith(rootPath + File.separator)
+        ) {
+            resolved
+        } else {
+            root
+        }
     }
 
     /**
@@ -167,8 +178,8 @@ class MediaStoreDownloadWriter(
         val segments = buildList {
             if (baseRelative.isNotBlank()) add(baseRelative)
             add(FOLDER_NAME)
-            folderPath?.split('/')?.filter { it.isNotBlank() }
-                ?.mapTo(this) { FileNameUtils.sanitize(it) }
+            // vc240 item 6: no ".." segment reaches RELATIVE_PATH.
+            addAll(FileNameUtils.safeRelativeSegments(folderPath))
         }
         return segments.joinToString("/")
     }
