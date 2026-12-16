@@ -31,7 +31,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -488,6 +490,18 @@ class Vc218VerifyTest {
     /** Tap clickable nodes (bottom area first) until the lyrics list appears. */
     private fun openLyricsView(maxTaps: Int = 16) {
         if (lyricsLineExists()) return
+        // vc240: Classic's bottom row is Timer|Loop|Speed|Lyrics|Shuffle|
+        // Queue — the tap-scan below now opens the Speed sheet before it
+        // reaches Lyrics and the sheet swallows the later taps. Classic
+        // tags its lyrics button; tap it directly when present.
+        val tagged = composeRule.onAllNodes(
+            androidx.compose.ui.test.hasTestTag(ALT_LYRICS_BUTTON_TAG)
+        ).fetchSemanticsNodes()
+        if (tagged.isNotEmpty()) {
+            composeRule.onNodeWithTag(ALT_LYRICS_BUTTON_TAG).performClick()
+            composeRule.waitForIdle()
+            if (lyricsLineExists()) return
+        }
         val collection = composeRule.onAllNodes(hasClickAction())
         val size = collection.fetchSemanticsNodes().size
         val bounds = (0 until size).mapNotNull { i ->
