@@ -13,12 +13,15 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * vc238 item 13 — the preview fetch corridor.
@@ -45,10 +48,13 @@ import kotlinx.coroutines.withTimeoutOrNull
  *  - every stage is reported immediately (queued / fetching /
  *    retrying / copying / decrypting / reading) with true speed and
  *    elapsed where they exist — never a pinned total;
- *  - [PreviewFetchGate] single-flights per file and serialises
- *    across files: one foreground preview fetch at a time, paging
- *    neighbours queue instead of competing, and one bad file cannot
- *    wedge the next (its failure releases the gate).
+ *  - [PreviewFetchGate] single-flights per file and is latest-wins
+ *    across files (vc244): opening a new page cancels the abandoned
+ *    page's not-yet-completed fetch instead of queueing the current
+ *    page behind it. The superseded caller re-parks behind the
+ *    current fetch (never cancelling it), so swiping back finds the
+ *    fetch done or running, and it never emits Failed for being
+ *    superseded. One bad file cannot wedge the next.
  */
 
 enum class PreviewFetchStage {
@@ -75,6 +81,30 @@ const val PREVIEW_FETCH_FIRST_BYTE_WINDOW_MS: Long = 18_000L
 /** No-new-byte window once bytes are moving. */
 const val PREVIEW_FETCH_STALL_WINDOW_MS: Long = 60_000L
 
+/**
+ * vc244: how often the watchdog re-emits stage/bytes/elapsed while an
+ * attempt is silent, so a zero-byte wait shows a living elapsed
+ * counter instead of a frozen "0 B" for the whole corridor.
+ */
+const val PREVIEW_FETCH_TICK_MS: Long = 1_000L
+
+/**
+ * vc244: the foreground preview fetch asks TDLib at the top priority
+ * (32, the same as streaming/ranged reads and user transfers), not
+ * the downloadDocument default 16 it used to queue behind them at.
+ */
+const val PREVIEW_FOREGROUND_QUEUE_PRIORITY: Int = 32
+
+/**
+ * vc244: this fetch was superseded by a newer page opening
+ * (latest-wins). Deliberately NOT a [CancellationException]: the
+ * collector is usually still alive (WhileSubscribed grace / parked
+ * re-queue), and a CancellationException would terminate its
+ * sharing flow. Callers must not surface this as Failed.
+ */
+class PreviewFetchSupersededException :
+    Exception("Preview fetch superseded by a newer page")
+
 private sealed interface FetchAttempt {
     data class Completed(val localPath: String) : FetchAttempt
     data class Stalled(val highestBytes: Long) : FetchAttempt
@@ -93,6 +123,7 @@ suspend fun previewFetchWithWatchdog(
     totalBytes: Long,
     firstByteWindowMs: Long = PREVIEW_FETCH_FIRST_BYTE_WINDOW_MS,
     stallWindowMs: Long = PREVIEW_FETCH_STALL_WINDOW_MS,
+    tickMs: Long = PREVIEW_FETCH_TICK_MS,
     nowMs: () -> Long = System::currentTimeMillis,
     attempt: (managed: Boolean) -> Flow<TelegramDownloadEvent>,
     clearManaged: suspend () -> Unit,
@@ -123,7 +154,7 @@ suspend fun previewFetchWithWatchdog(
         )
     }
 
-    @OptIn(FlowPreview::class)
+    @OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     suspend fun runAttempt(managed: Boolean, retrying: Boolean): FetchAttempt =
         coroutineScope {
             // Zero until a byte proves otherwise: an attempt that
@@ -133,6 +164,12 @@ suspend fun previewFetchWithWatchdog(
             var highest = 0L
             var total = totalBytes
             var lastByteProgressAt = nowMs()
+            var lastEmitAt = nowMs()
+            val stage = if (retrying) {
+                PreviewFetchStage.RETRYING
+            } else {
+                PreviewFetchStage.FETCHING
+            }
             // The producer is supervised: a download flow that THROWS
             // must close the channel with that exception (caught
             // below as Threw, so the corridor falls back), not cancel
@@ -141,15 +178,8 @@ suspend fun previewFetchWithWatchdog(
             val producerScope = CoroutineScope(coroutineContext + producerJob)
             var events: ReceiveChannel<TelegramDownloadEvent>? = null
             try {
-                emit(
-                    if (retrying) {
-                        PreviewFetchStage.RETRYING
-                    } else {
-                        PreviewFetchStage.FETCHING
-                    },
-                    highestOverall,
-                    totalBytes
-                )
+                emit(stage, highestOverall, totalBytes)
+                lastEmitAt = nowMs()
                 val channel = attempt(managed).produceIn(producerScope)
                 events = channel
                 while (true) {
@@ -158,8 +188,28 @@ suspend fun previewFetchWithWatchdog(
                     if (remaining <= 0) {
                         return@coroutineScope FetchAttempt.Stalled(highest)
                     }
-                    val event = withTimeoutOrNull(remaining) { channel.receive() }
-                        ?: return@coroutineScope FetchAttempt.Stalled(highest)
+                    // vc244 ticker: wake at least every tickMs to
+                    // re-emit stage/bytes/elapsed, so silence still
+                    // shows a living counter. The watchdog window
+                    // itself is unchanged.
+                    val tickWait = tickMs - (nowMs() - lastEmitAt)
+                    val wait = minOf(remaining, tickWait.coerceAtLeast(1L))
+                    // select, not withTimeoutOrNull(receive): a
+                    // cancelled receive can swallow an event that
+                    // lands at the tick instant; a losing onReceive
+                    // clause never consumes.
+                    val event = select<TelegramDownloadEvent?> {
+                        channel.onReceive { it }
+                        onTimeout(wait) { null }
+                    }
+                    if (event == null) {
+                        if (nowMs() - lastByteProgressAt >= window) {
+                            return@coroutineScope FetchAttempt.Stalled(highest)
+                        }
+                        emit(stage, highestOverall, total)
+                        lastEmitAt = nowMs()
+                        continue
+                    }
                     when (event) {
                         is TelegramDownloadEvent.Completed ->
                             return@coroutineScope FetchAttempt.Completed(event.localPath)
@@ -176,15 +226,8 @@ suspend fun previewFetchWithWatchdog(
                                     // at the same size do not (vc197).
                                     lastByteProgressAt = nowMs()
                                 }
-                                emit(
-                                    if (retrying) {
-                                        PreviewFetchStage.RETRYING
-                                    } else {
-                                        PreviewFetchStage.FETCHING
-                                    },
-                                    highest,
-                                    total
-                                )
+                                emit(stage, highest, total)
+                                lastEmitAt = nowMs()
                             }
                         }
                     }
@@ -255,15 +298,27 @@ suspend fun previewFetchWithWatchdog(
 }
 
 /**
- * One foreground preview fetch at a time, single-flight per file.
+ * One foreground preview fetch at a time, single-flight per file,
+ * latest-wins across files (vc244).
  *
  * The first caller for a key runs [block]; concurrent callers for
  * the same key join it and receive the same progress and result.
- * Callers for other keys queue (QUEUED stage immediately) behind
- * the running fetch instead of competing with it. When the last
- * interested caller leaves, the fetch is cancelled so a page the
- * user swiped away from cannot wedge the next file; a failure
- * releases the gate the same way.
+ * A caller for a NEW key with [run]'s latestWins = true (the page
+ * the user just opened) cancels every other not-yet-completed
+ * entry: the abandoned page's fetch must never queue ahead of the
+ * current page (the vc243 field shot sat on "Waiting for the
+ * current file to finish…" behind a page already swiped away,
+ * kept alive by WhileSubscribed(5000)). Cancelled callers surface
+ * [PreviewFetchSupersededException], never a failure, and the
+ * resolver re-parks them with latestWins = false: queued behind
+ * the current fetch without cancelling it, so swiping back finds
+ * the fetch done or running. A parked entry is itself superseded
+ * by the next latest-wins page. When the last interested caller
+ * leaves, the fetch is cancelled; a failure releases the gate.
+ *
+ * Cancelling an entry does not pause its managed TDLib download:
+ * that download may be shared with a user transfer, so it keeps
+ * running in TDLib's queue (demotion is a separate, held step).
  */
 class PreviewFetchGate(private val scope: CoroutineScope) {
 
@@ -275,6 +330,9 @@ class PreviewFetchGate(private val scope: CoroutineScope) {
 
         @Volatile
         var started: Boolean = false
+
+        @Volatile
+        var superseded: Boolean = false
     }
 
     private val mapMutex = Mutex()
@@ -285,9 +343,11 @@ class PreviewFetchGate(private val scope: CoroutineScope) {
         key: String,
         totalBytes: Long = 0L,
         onProgress: suspend (PreviewFetchProgress) -> Unit,
+        latestWins: Boolean = true,
         block: suspend (emit: suspend (PreviewFetchProgress) -> Unit) -> T
     ): T {
         val entry: Entry<T>
+        val supersededEntries = mutableListOf<Entry<*>>()
         mapMutex.withLock {
             @Suppress("UNCHECKED_CAST")
             val existing = entries[key] as Entry<T>?
@@ -324,11 +384,33 @@ class PreviewFetchGate(private val scope: CoroutineScope) {
                 entries[key] = self
                 entry = self
             }
+            if (latestWins) {
+                // Latest-wins: every other not-yet-completed entry
+                // is abandoned work. It is removed now (a fresh
+                // caller for that key starts a new entry instead of
+                // joining a cancelled one) and cancelled after the
+                // lock drops, below. A same-key join also lands
+                // here: re-opening a parked page promotes it by
+                // superseding whatever is ahead of it.
+                val others = entries.entries
+                    .filter { (otherKey, other) ->
+                        otherKey != key && !other.deferred.isCompleted
+                    }
+                others.forEach { (otherKey, other) ->
+                    entries.remove(otherKey)
+                    other.superseded = true
+                    supersededEntries += other
+                }
+            }
             entry.refCount++
             // No-op for a joined entry (already started); starts a
             // fresh one now that it is registered and refcounted.
             entry.deferred.start()
         }
+        // Cancel outside the lock: the superseded callers' cleanup
+        // takes mapMutex, and the new entry waits on foregroundMutex
+        // only until the superseded fetch unwinds.
+        supersededEntries.forEach { it.deferred.cancel() }
         if (!entry.started) {
             onProgress(
                 PreviewFetchProgress(
@@ -351,6 +433,14 @@ class PreviewFetchGate(private val scope: CoroutineScope) {
                     forwarding.cancel()
                 }
             }
+        } catch (cancelled: CancellationException) {
+            // Our own collector leaving is real cancellation. The
+            // entry being superseded while this caller is still
+            // alive is not: surface it as superseded so the caller
+            // can re-park instead of emitting Failed.
+            currentCoroutineContext().ensureActive()
+            if (entry.superseded) throw PreviewFetchSupersededException()
+            throw cancelled
         } finally {
             var cancelFetch = false
             mapMutex.withLock {

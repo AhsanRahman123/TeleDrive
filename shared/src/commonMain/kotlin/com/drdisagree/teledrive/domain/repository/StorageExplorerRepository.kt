@@ -71,6 +71,16 @@ interface StorageExplorerRepository {
     /** Scans physical app-owned paths once; overlapping roots are excluded from the totals. */
     suspend fun scan(): StorageExplorerSnapshot
 
+    /**
+     * vc244: the last landed scan in this process, if any. The screen
+     * opens on these numbers (with a rescanning note) instead of
+     * rendering default zeros while the first scan runs.
+     */
+    fun lastSnapshot(): StorageExplorerSnapshot? = null
+
+    /** vc244: the last landed downloaded-files inventory in this process. */
+    fun lastDownloadedFiles(): DownloadedFilesInventory? = null
+
     /** The public download folder's files and their total (vc202, notes 7+8). */
     suspend fun downloadedFiles(): DownloadedFilesInventory
 

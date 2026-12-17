@@ -21,7 +21,10 @@ class CacheCleanupWorker(
         // the migrated limit, not the old stored 1 GB.
         settingsRepository.migrateCacheLimitOnce()
         val maxBytes = settingsRepository.preferences.first().maxCacheSizeMb.toLong() * 1024 * 1024
-        cacheRepository.enforceLimit(maxBytes)
+        // vc244: a retry run carries its attempt count so retries cap
+        // out instead of scheduling worker runs forever.
+        val retryAttempt = inputData.getInt(KEY_RETRY_ATTEMPT, 0)
+        cacheRepository.enforceLimit(maxBytes, retryAttempt)
         Result.success()
     } catch (e: CancellationException) {
         throw e
@@ -31,5 +34,9 @@ class CacheCleanupWorker(
 
     companion object {
         const val UNIQUE_NAME = "cache_cleanup"
+
+        /** vc244: unique name for one-time deferred-enforcement retries. */
+        const val RETRY_UNIQUE_NAME = "cache_limit_retry"
+        const val KEY_RETRY_ATTEMPT = "cache_limit_retry_attempt"
     }
 }

@@ -155,6 +155,26 @@ class FileLoadingTest {
     }
 
     @Test
+    fun `thumbnail loading indicator is honest loading versus failed`() {
+        // Loading: a copy exists, nothing landed yet, not failed.
+        assertTrue(
+            thumbnailShowsLoadingIndicator(loaded = false, failed = false, hasCopy = true)
+        )
+        // Failed keeps the placeholder with NO spinner: it is done
+        // trying, not still loading (vc244 slice B).
+        assertFalse(
+            thumbnailShowsLoadingIndicator(loaded = false, failed = true, hasCopy = true)
+        )
+        assertFalse(
+            thumbnailShowsLoadingIndicator(loaded = true, failed = false, hasCopy = true)
+        )
+        // No copy at all: no fetch is running, so no spinner.
+        assertFalse(
+            thumbnailShowsLoadingIndicator(loaded = false, failed = false, hasCopy = false)
+        )
+    }
+
+    @Test
     fun `paging append and search debounce tell loading`() {
         assertTrue(pagingAppendShowsLoading(appendLoading = true, itemCount = 50))
         assertFalse(pagingAppendShowsLoading(appendLoading = false, itemCount = 50))

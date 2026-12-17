@@ -1,7 +1,9 @@
 package com.drdisagree.teledrive.presentation.search
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.navigation.toRoute
 import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.presentation.common.UiText
 import com.drdisagree.teledrive.presentation.common.batchEnqueueUiText
@@ -24,6 +26,7 @@ import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.repository.TransferRepository
 import com.drdisagree.teledrive.domain.repository.TrashRepository
 import com.drdisagree.teledrive.domain.usecase.MakeAvailableOfflineUseCase
+import com.drdisagree.teledrive.presentation.navigation.Route
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.NonCancellable
@@ -50,6 +53,7 @@ import kotlin.time.Duration.Companion.milliseconds
 /** Queries only the local index; nothing remote happens while typing. */
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class SearchViewModel(
+    savedStateHandle: SavedStateHandle,
     private val fileRepository: FileRepository,
     private val trashRepository: TrashRepository,
     private val transferRepository: TransferRepository,
@@ -71,13 +75,35 @@ class SearchViewModel(
     private var rangeBase: Set<String>? = null
     val selectionModeEnabled: StateFlow<Boolean> = _selectionModeEnabled.asStateFlow()
 
+    /**
+     * vc244 fault 6: a Home category tile (Documents / Audio / Archives)
+     * opens this screen as a category section. The category is read from
+     * the route here — like CollectionViewModel/GalleryViewModel read
+     * theirs — and seeded into the filters at construction, so the very
+     * first frame is already the section (no screen effect applying it
+     * after the fact). An absent or unknown category is plain Search.
+     */
+    private val routeCategory: FileCategory? = runCatching {
+        savedStateHandle.toRoute<Route.Search>().category
+    }.getOrNull()?.let { name -> FileCategory.entries.firstOrNull { it.name == name } }
+
     private val query = MutableStateFlow("")
-    private val filters = MutableStateFlow(SearchFilters())
+    private val filters = MutableStateFlow(SearchFilters(category = routeCategory))
+
+    // A category section is searching from the first frame (its results
+    // arrive after the query debounce); plain Search starts idle.
+    private val searching = MutableStateFlow(routeCategory != null)
 
     init {
-        // vc235 item 20: the search text survives force stop, written
-        // continuously (debounced) as he types; clear stays two-way.
-        viewModelScope.launch {
+        // vc244 fault 6 (isolation): inside a category section the
+        // persisted plain-Search query is neither restored nor written
+        // back. Restoring it ANDed the stale text with the category and
+        // emptied the section ("No results" over files that exist);
+        // writing back would let section typing overwrite the plain
+        // Search memory. Plain Search keeps vc235 item 20 exactly: the
+        // search text survives force stop, written continuously
+        // (debounced) as he types; clear stays two-way.
+        if (routeCategory == null) viewModelScope.launch {
             val saved = BrowsingState.get(
                 settingsRepository.preferences.first().browsingState, "search.query"
             )
@@ -96,7 +122,6 @@ class SearchViewModel(
             }
         }
     }
-    private val searching = MutableStateFlow(false)
 
     /**
      * vc240: searching tells from the keystroke/filter tap, through

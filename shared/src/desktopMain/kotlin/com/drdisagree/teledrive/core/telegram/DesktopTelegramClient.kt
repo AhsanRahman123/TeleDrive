@@ -625,7 +625,7 @@ class DesktopTelegramClient(
     override suspend fun listBackupChannels(): List<BackupChannelInfo> {
         awaitAuthorized()
         val candidates = LinkedHashSet<Long>()
-        runCatching { send(TdApi.SearchChats("Backup", CHAT_SEARCH_LIMIT)) }
+        runCatching { send(TdApi.SearchChats("Backup", null, CHAT_SEARCH_LIMIT)) }
             .getOrNull()?.chatIds?.forEach { candidates.add(it) }
         for (chatList in listOf(TdApi.ChatListMain(), TdApi.ChatListArchive())) {
             loadEveryChat(chatList)
@@ -1379,8 +1379,11 @@ class DesktopTelegramClient(
                 if (file.local?.isDownloadingCompleted == true) {
                     send<TdApi.Ok>(TdApi.DeleteFile(fileId))
                 }
+                // vc244: the direct branch honours the caller's
+                // queuePriority (foreground preview passes 32;
+                // default callers still get 16 as before).
                 val started: TdApi.File =
-                    send(TdApi.DownloadFile(fileId, DOWNLOAD_PRIORITY, 0, 0, false))
+                    send(TdApi.DownloadFile(fileId, queuePriority.coerceIn(1, 32), 0, 0, false))
                 started.readyPath()?.let { path ->
                     trySend(TelegramDownloadEvent.Completed(path, started.size))
                     close()
@@ -1397,7 +1400,7 @@ class DesktopTelegramClient(
                         if (current.local?.isDownloadingActive != true) {
                             runCatching {
                                 send<TdApi.File>(
-                                    TdApi.DownloadFile(fileId, DOWNLOAD_PRIORITY, 0, 0, false)
+                                    TdApi.DownloadFile(fileId, queuePriority.coerceIn(1, 32), 0, 0, false)
                                 )
                             }
                         }
@@ -1842,7 +1845,6 @@ class DesktopTelegramClient(
         private const val COPY_TIMEOUT_MS = 30_000L
         private const val FORWARD_RESOLVE_TIMEOUT_MS = 10_000L
         private const val CLIENT_WAIT_STEP_MS = 10L
-        private const val DOWNLOAD_PRIORITY = 16
         const val DOWNLOAD_RESUME_INTERVAL_MS = 15_000L
         private const val THUMBNAIL_PRIORITY = 8
         private const val THUMBNAIL_EDGE = 320

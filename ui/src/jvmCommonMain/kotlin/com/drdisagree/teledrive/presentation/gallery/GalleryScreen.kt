@@ -170,7 +170,9 @@ import com.drdisagree.teledrive.resources.date_days_ago
 import com.drdisagree.teledrive.resources.date_today
 import com.drdisagree.teledrive.resources.date_yesterday
 import com.drdisagree.teledrive.resources.gallery_albums_appear_organise_media
+import com.drdisagree.teledrive.resources.gallery_favorite_media_hint
 import com.drdisagree.teledrive.resources.gallery_no_albums
+import com.drdisagree.teledrive.resources.gallery_no_favorite_media
 import com.drdisagree.teledrive.resources.gallery_no_media
 import com.drdisagree.teledrive.resources.gallery_no_photos
 import com.drdisagree.teledrive.resources.gallery_no_videos
@@ -1569,6 +1571,18 @@ fun GalleryScreen(
                     // active media-type filter chip. The Albums tab keeps its
                     // own AlbumGrid empty state and never reaches this branch.
                     media.itemCount == 0 -> {
+                        // vc244: under the Favorites filter the section
+                        // copy ("No photos — photos appear here after
+                        // import") misleads: media exists, none of it is
+                        // starred, and starring a FOLDER does not star
+                        // the media inside it. Name the filter instead.
+                        if (state.filters.favoritesOnly) {
+                            EmptyState(
+                                icon = Icons.Filled.StarOutline,
+                                title = stringResource(Res.string.gallery_no_favorite_media),
+                                description = stringResource(Res.string.gallery_favorite_media_hint)
+                            )
+                        } else {
                         val emptyMediaType = if (state.isAlbumView) {
                             state.filters.mediaType
                         } else {
@@ -1603,6 +1617,7 @@ fun GalleryScreen(
                                 title = stringResource(Res.string.gallery_no_media),
                                 description = stringResource(Res.string.gallery_photos_videos_appear_here)
                             )
+                        }
                         }
                     }
 

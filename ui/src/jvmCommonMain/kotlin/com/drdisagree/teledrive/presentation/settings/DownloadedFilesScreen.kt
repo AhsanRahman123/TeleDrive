@@ -66,15 +66,21 @@ fun DownloadedFilesScreen(
 ) {
     val repository = koinInject<StorageExplorerRepository>()
     val scope = rememberCoroutineScope()
-    var inventory by remember { mutableStateOf(DownloadedFilesInventory()) }
-    var loaded by remember { mutableStateOf(false) }
+    // vc244: null until the inventory lands (or the process cache has
+    // one) — the header measures instead of rendering 0 B as fact, and
+    // a refresh keeps the last numbers on screen.
+    var inventoryState by remember {
+        mutableStateOf<DownloadedFilesInventory?>(repository.lastDownloadedFiles())
+    }
+    val inventory = inventoryState ?: DownloadedFilesInventory()
+    var loaded by remember { mutableStateOf(inventoryState != null) }
     var selectedPaths by remember { mutableStateOf(emptySet<String>()) }
     var confirmDelete by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var refreshKey by remember { mutableStateOf(0) }
 
     LaunchedEffect(refreshKey) {
-        inventory = repository.downloadedFiles()
+        inventoryState = repository.downloadedFiles()
         loaded = true
     }
 
@@ -129,14 +135,22 @@ fun DownloadedFilesScreen(
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        "${Formatters.bytes(inventory.totalBytes)} in your Downloads folder",
+                        if (inventoryState == null) {
+                            "Measuring your Downloads folder…"
+                        } else {
+                            "${Formatters.bytes(inventory.totalBytes)} in your Downloads folder"
+                        },
                         style = MaterialTheme.typography.headlineSmall
                     )
                     Text(
-                        "${inventory.fileCount} files you downloaded with Pranto Drive. They sit in the " +
+                        if (inventoryState == null) {
+                            "Counting the files you downloaded with Pranto Drive…"
+                        } else {
+                            "${inventory.fileCount} files you downloaded with Pranto Drive. They sit in the " +
                             "Downloads folder on your phone, outside the app — Android does not count them " +
-                            "as part of the app, and they are not cache. Your copies on Telegram are never " +
-                            "deleted from here.",
+                                "as part of the app, and they are not cache. Your copies on Telegram are never " +
+                                "deleted from here."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -89,6 +89,7 @@ import com.drdisagree.teledrive.presentation.components.liftedTopAppBarColors
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollection
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
+import com.drdisagree.teledrive.presentation.platform.LocalPlatformCapabilities
 import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
 import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
@@ -152,6 +153,11 @@ fun TrashScreen(
     val lifted by rememberToolbarLift(gridState)
     val allSelected = state.rows.any { it.selectable } &&
             state.selection.size == state.rows.count { it.selectable }
+    // vc244 fault 7, mirroring Files/Gallery: on touch platforms the
+    // container drag-select owns the long-press, so a row's own
+    // long-click must not also toggle — the two actors raced and the
+    // toggle could invert the drag. On desktop the row toggles.
+    val touchRangeSelection = LocalPlatformCapabilities.current.supportsTouchSelectionActionBar
     val dragSelect = rememberDragSelect(
         gridState = gridState,
         onStart = viewModel::startRangeSelection,
@@ -428,7 +434,9 @@ fun TrashScreen(
                                 null
                             },
                             onLongClick = {
-                                if (row.selectable) viewModel.toggleSelection(item.id)
+                                if (!touchRangeSelection && row.selectable) {
+                                    viewModel.toggleSelection(item.id)
+                                }
                             }
                         )
                         .onDesktopContextClick {

@@ -7,6 +7,7 @@ import com.drdisagree.teledrive.core.files.StorageInspector
 import com.drdisagree.teledrive.core.files.allocatedBytes
 import com.drdisagree.teledrive.core.media.ThumbnailMemoryCache
 import com.drdisagree.teledrive.core.media.ThumbnailStore
+import com.drdisagree.teledrive.core.transfer.MaintenanceScheduler
 import com.drdisagree.teledrive.data.local.dao.FileDao
 import com.drdisagree.teledrive.data.local.dao.FolderDao
 import com.drdisagree.teledrive.data.local.dao.ThumbnailJobDao
@@ -58,7 +59,8 @@ class CacheRepositoryImpl(
     private val thumbnailJobDao: ThumbnailJobDao,
     private val thumbnailStore: ThumbnailStore,
     private val transferDao: TransferDao,
-    private val database: TeleDriveDatabase
+    private val database: TeleDriveDatabase,
+    private val maintenanceScheduler: MaintenanceScheduler
 ) : CacheRepository {
 
     /**
@@ -68,6 +70,9 @@ class CacheRepositoryImpl(
      */
     private suspend fun hasUnfinishedTransfers(): Boolean =
         transferDao.unfinishedTransferCount() > 0
+
+    private suspend fun unfinishedTransferCount(): Int =
+        transferDao.unfinishedTransferCount()
 
     private val stats = MutableStateFlow(CacheStats(0, 0, 0, 0, 0))
 
@@ -90,7 +95,10 @@ class CacheRepositoryImpl(
                         path = thumbnail.path,
                         bucket = CacheBucket.THUMBNAIL,
                         fileId = thumbnail.fileId,
-                        folderId = folderByFileId[thumbnail.fileId]
+                        folderId = folderByFileId[thumbnail.fileId],
+                        // vc244: orphaned = the drive index no longer
+                        // knows this file; measured sub-rows read this.
+                        fileKnown = thumbnail.fileId in folderByFileId
                     )
                 )
             }
@@ -104,7 +112,8 @@ class CacheRepositoryImpl(
                             CacheEntryType.TEMP -> CacheBucket.TEMP
                         },
                         fileId = entry.fileId,
-                        folderId = entry.fileId?.let { folderByFileId[it] }
+                        folderId = entry.fileId?.let { folderByFileId[it] },
+                        fileKnown = entry.fileId == null || entry.fileId in folderByFileId
                     )
                 )
             }
@@ -128,20 +137,53 @@ class CacheRepositoryImpl(
         }
     }
 
-    override suspend fun refreshStats() {
-        val snapshot = measuredSnapshot()
+    /**
+     * vc244: the ONE stats writer. Every measured snapshot publishes
+     * the full figures with its measuredAt/partial flags — the old
+     * thumbnail-only partial writers left the other piles stale while
+     * looking fresh, which is how "Currently" froze forever.
+     */
+    private fun publishStats(snapshot: CacheSnapshot) {
         stats.value = CacheStats(
             thumbnailBytes = snapshot.thumbnailBytes,
             previewBytes = snapshot.previewBytes,
             streamBytes = snapshot.streamBytes,
             tempBytes = snapshot.tempBytes + snapshot.untrackedWorkingBytes,
             tdlibBytes = snapshot.untrackedTdlibBytes,
-            measured = true
+            measured = true,
+            measuredAt = snapshot.measuredAt,
+            partial = snapshot.partial
         )
     }
 
+    override suspend fun refreshStats() {
+        val snapshot = measuredSnapshot()
+        publishStats(snapshot)
+        // vc244 per-root evidence: which root holds what, and whether
+        // any part could not be read (partial = figures are a floor).
+        SafeLog.d(
+            TAG,
+            "refreshStats at ${snapshot.measuredAt}: total=${snapshot.totalBytes} " +
+                "thumbnails=${snapshot.thumbnailBytes} preview=${snapshot.previewBytes} " +
+                "stream=${snapshot.streamBytes} temp=${snapshot.tempBytes} " +
+                "untracked=${snapshot.untrackedBytes} " +
+                "(tdlib=${snapshot.untrackedTdlibBytes}) partial=${snapshot.partial} " +
+                "roots=" + snapshot.rootStats.joinToString("; ") {
+                    "${it.rootPath}=${it.bytes}B/${it.entries}f" +
+                        if (it.skippedNodes > 0) "/${it.skippedNodes}skipped" else ""
+                }
+        )
+        if (snapshot.partial) {
+            SafeLog.w(TAG, "refreshStats partial: unreadable nodes skipped, figures are a floor")
+        }
+    }
+
+    /**
+     * vc244: was a thumbnail-only partial write; the snapshot walk is
+     * already paid for, so publish the full measured figures.
+     */
     private suspend fun refreshThumbnailStats() {
-        stats.value = stats.value.copy(thumbnailBytes = measuredSnapshot().thumbnailBytes)
+        publishStats(measuredSnapshot())
     }
 
     override suspend fun clearThumbnails() {
@@ -200,68 +242,50 @@ class CacheRepositoryImpl(
     }
 
     override suspend fun enforceLimit(maxBytes: Long) {
-        // vc202 (report 79, note 9): the limit must govern the WHOLE
-        // non-thumbnail cache — including the Downloaded & streamed
-        // (TDLib) pile, which is the pile that actually grows. The old
-        // loop compared the limit against a total that included that
-        // pile but could only evict DB-indexed entries; when they ran
-        // out it stopped and left the pile (22.6 GB against a 1.0 GB
-        // limit) untouched. The plan now says, in one place, when indexed
-        // eviction is not enough — and then TDLib's own storage control
-        // bounds its pile at the same limit.
-        // vc242 minimal footprint: TTL + per-pile caps first (background
-        // maintenance; recently-used entries are never evicted), then the
-        // user's whole-cache limit below.
-        runCacheMaintenance()
-        val snapshot = measuredSnapshot()
-        val indexedEntries = withContext(Dispatchers.IO) {
-            // All indexed entries, least recently used first: the plan
-            // walks them in this order and stops at the limit.
-            val now = System.currentTimeMillis()
-            cacheDao.allEntries()
-                .sortedBy { it.lastAccessAt }
-                // vc242: never evict a copy used in the last hour — a
-                // live stream/preview session keeps its file.
-                .filterNot { isRecentlyUsed(it.lastAccessAt, now) }
-                .map { CacheLimitEntry(path = it.path, sizeBytes = it.sizeBytes) }
-        }
-        val plan = planCacheLimitEviction(
-            totalBytes = snapshot.previewBytes + snapshot.streamBytes +
-                snapshot.tempBytes + snapshot.untrackedBytes,
-            maxBytes = maxBytes,
-            indexedEntries = indexedEntries,
-            untrackedBytes = snapshot.untrackedBytes,
-            untrackedTdlibBytes = snapshot.untrackedTdlibBytes
-        )
-        if (plan.victimPaths.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                plan.victimPaths.forEach { path -> File(path).delete() }
-            }
-            plan.victimPaths.chunked(JOB_BATCH_SIZE).forEach { batch ->
-                cacheDao.deletePaths(batch)
-            }
-        }
-        if (plan.needsTelegramLimit || snapshot.untrackedTdlibBytes > maxBytes) {
-            // TDLib storage optimisation bound: size only, the proven
-            // OptimizeStorage semantics; no TTL/count option is guessed.
-            // vc243: hand TDLib the plan's bound (pile minus the excess
-            // over the whole-cache limit), not the limit itself.
-            val telegramBound = if (plan.needsTelegramLimit) {
-                plan.telegramLimitBytes
-            } else {
-                maxBytes
-            }
-            if (!hasUnfinishedTransfers()) {
-                SafeLog.d(
-                    TAG,
-                    "Enforcing cache limit $maxBytes: Telegram downloads " +
-                        "${snapshot.untrackedTdlibBytes} -> bound $telegramBound"
-                )
-                runCatching { telegramClient.enforceStorageLimit(telegramBound) }
-                    .onFailure { SafeLog.w(TAG, "Enforcing the cache limit on Telegram's storage failed", it) }
-            }
-        }
-        refreshStats()
+        enforceLimit(maxBytes, retryAttempt = 0)
+    }
+
+    override suspend fun enforceLimit(maxBytes: Long, retryAttempt: Int) {
+        // vc202 (report 79, note 9): the limit governs the WHOLE
+        // non-thumbnail cache, Downloaded & streamed pile included,
+        // via TDLib's own storage control when indexed eviction is not
+        // enough. vc242: TTL + per-pile caps first (background
+        // maintenance; recently-used entries are never evicted).
+        // vc244: the run itself lives in CacheLimitEnforcer — guard
+        // blocks are logged with the unfinished count, a retry is
+        // scheduled when deferred/still-over, and before/after bytes
+        // are re-measured against the limit. No clean transfer-drain
+        // hook exists to hang this on, so the retry worker (existing
+        // WorkManager route) is the mechanism.
+        CacheLimitEnforcer(
+            maintenance = { runCacheMaintenance() },
+            snapshot = { measuredSnapshot() },
+            indexedEntries = {
+                withContext(Dispatchers.IO) {
+                    // All indexed entries, least recently used first:
+                    // the plan walks them in this order and stops at
+                    // the limit. vc242: never evict a copy used in the
+                    // last hour — a live session keeps its file.
+                    val now = System.currentTimeMillis()
+                    cacheDao.allEntries()
+                        .sortedBy { it.lastAccessAt }
+                        .filterNot { isRecentlyUsed(it.lastAccessAt, now) }
+                        .map { CacheLimitEntry(path = it.path, sizeBytes = it.sizeBytes) }
+                }
+            },
+            deleteIndexed = { victimPaths ->
+                withContext(Dispatchers.IO) {
+                    victimPaths.forEach { path -> File(path).delete() }
+                }
+                victimPaths.chunked(JOB_BATCH_SIZE).forEach { batch ->
+                    cacheDao.deletePaths(batch)
+                }
+            },
+            unfinishedTransfers = { unfinishedTransferCount() },
+            enforceTelegramLimit = { bound -> telegramClient.enforceStorageLimit(bound) },
+            scheduleRetry = { attempt -> maintenanceScheduler.scheduleCacheLimitRetry(attempt) },
+            publish = { snapshot -> publishStats(snapshot) }
+        ).enforce(maxBytes, retryAttempt)
     }
 
     /**
@@ -404,6 +428,9 @@ class CacheRepositoryImpl(
             )
         }
         val reconciliation = reconcileStorage(snapshot, remainder)
+        // vc244: a landed summary also refreshes the Settings figures
+        // in full, so "Currently" can never lag behind this page.
+        publishStats(snapshot)
         // vc243 timing evidence: summary must land in well under 2 s on
         // a 5,588-file tree; the log line proves it on his phone too.
         SafeLog.d(
@@ -431,7 +458,9 @@ class CacheRepositoryImpl(
             appDataBreakdown = remainder.breakdown,
             totalOnPhoneBytes = reconciliation.totalOnPhoneBytes,
             archiveThumbnailBytes = snapshot.archiveThumbnailBytes,
-            archiveThumbnailEntries = snapshot.archiveThumbnailEntries
+            archiveThumbnailEntries = snapshot.archiveThumbnailEntries,
+            measuredAt = snapshot.measuredAt,
+            partial = snapshot.partial
         )
     }
 
@@ -627,14 +656,7 @@ class CacheRepositoryImpl(
         runCatching { telegramClient.clearDownloadedFiles() }
             .onFailure { SafeLog.w(TAG, "Clearing Telegram's untracked downloads failed", it) }
         val after = measuredSnapshot()
-        stats.value = CacheStats(
-            thumbnailBytes = after.thumbnailBytes,
-            previewBytes = after.previewBytes,
-            streamBytes = after.streamBytes,
-            tempBytes = after.tempBytes + after.untrackedWorkingBytes,
-            tdlibBytes = after.untrackedTdlibBytes,
-            measured = true
-        )
+        publishStats(after)
         val freed = (before.untrackedBytes - after.untrackedBytes).coerceAtLeast(0L)
         SafeLog.d(
             TAG,
@@ -809,22 +831,27 @@ class CacheRepositoryImpl(
         // (ArchiveEntryThumbnailStore is file-only by design) and recorded
         // sizes are not measured sizes, so the two pages silently disagreed
         // (Cache tab 33.2 MB / 2033 vs this tab 25.7 MB / 1721 on his phone).
-        // Unfiled/orphaned stay DB library-row figures: they describe the
-        // library files this manager acts on.
+        // vc244: unfiled/orphaned are measured from the same snapshot's
+        // library files. The DB aggregates summed recorded sizes of
+        // rows whose files were already gone, so a sub-row could exceed
+        // the disk headline. Stale rows are counted and named instead
+        // of summed; they are not pruned here — a row can exist while
+        // its file is being generated, and deleting records from a
+        // summary read is not provably safe.
         val snapshot = measuredSnapshot()
-        stats.value = stats.value.copy(thumbnailBytes = snapshot.thumbnailBytes)
-        val unfiled = thumbnailDao.unfiledAggregate()
-        val orphaned = thumbnailDao.orphanedAggregate()
+        publishStats(snapshot)
         return ThumbnailManagerSummary(
             totalBytes = snapshot.thumbnailBytes,
             cachedFiles = snapshot.thumbnailEntries,
             archiveThumbnailBytes = snapshot.archiveThumbnailBytes,
             archiveCachedFiles = snapshot.archiveThumbnailEntries,
             pendingJobs = thumbnailJobDao.count(),
-            unfiledBytes = unfiled.totalBytes,
-            unfiledCachedFiles = unfiled.cachedFiles,
-            orphanedBytes = orphaned.totalBytes,
-            orphanedCachedFiles = orphaned.cachedFiles
+            unfiledBytes = snapshot.unfiledThumbnailBytes,
+            unfiledCachedFiles = snapshot.unfiledThumbnailEntries,
+            orphanedBytes = snapshot.orphanedThumbnailBytes,
+            orphanedCachedFiles = snapshot.orphanedThumbnailEntries,
+            staleThumbnailRows = snapshot.staleThumbnailFileIds.size,
+            measuredAt = snapshot.measuredAt
         )
     }
 

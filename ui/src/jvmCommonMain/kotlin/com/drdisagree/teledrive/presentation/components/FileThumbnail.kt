@@ -11,6 +11,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.HourglassEmpty
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,6 +27,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -140,6 +145,47 @@ fun FileThumbnail(
                 onError = { failed = true },
                 onSuccess = { loaded = true }
             )
+        }
+
+        // vc244: honest loading sign over the placeholder while the
+        // thumbnail fetch runs; a failed tile shows the placeholder
+        // alone. Pure overlay (centred, no size/layout change),
+        // anti-flash so cached thumbnails never blink a spinner,
+        // still sign under reduced motion.
+        val thumbnailLoading = thumbnailShowsLoadingIndicator(
+            loaded = loaded,
+            failed = failed,
+            hasCopy = file.hasLocalCopy || file.hasRemoteCopy
+        )
+        val showThumbnailLoading = rememberLoadingVisible(
+            loading = thumbnailLoading,
+            key = file.id to thumbnailRevision
+        )
+        if (showThumbnailLoading) {
+            val indicatorSize = (shortestSide * 0.34f).coerceIn(18.dp, 32.dp)
+            Box(
+                modifier = Modifier
+                    .size(indicatorSize * 1.5f)
+                    .background(color = SCRIM, shape = CircleShape)
+                    .semantics { this.contentDescription = "Loading thumbnail" }
+                    .testTag("thumbnail-loading"),
+                contentAlignment = Alignment.Center
+            ) {
+                if (LocalReducedMotion.current) {
+                    Icon(
+                        imageVector = Icons.Filled.HourglassEmpty,
+                        contentDescription = null,
+                        modifier = Modifier.size(indicatorSize * 0.8f),
+                        tint = Color.White
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(indicatorSize),
+                        color = Color.White,
+                        strokeWidth = 2.dp
+                    )
+                }
+            }
         }
 
         if (file.category == FileCategory.VIDEO) {

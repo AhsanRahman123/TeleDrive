@@ -21,6 +21,15 @@ interface CacheRepository {
 
     suspend fun enforceLimit(maxBytes: Long)
 
+    /**
+     * vc244: enforcement with a retry-attempt count (the retry worker
+     * passes it so deferred/still-over retries are capped). The plain
+     * [enforceLimit] is attempt 0.
+     */
+    suspend fun enforceLimit(maxBytes: Long, retryAttempt: Int) {
+        enforceLimit(maxBytes)
+    }
+
     suspend fun cacheManagerSummary(): CacheManagerSummary = CacheManagerSummary()
 
     suspend fun cacheFolders(

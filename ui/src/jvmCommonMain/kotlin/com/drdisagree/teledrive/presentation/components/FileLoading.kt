@@ -250,6 +250,18 @@ fun miniShowsLoading(buffering: Boolean, error: String?): Boolean = buffering ||
 /** Thumbnail slot: type placeholder until the real thumbnail lands. */
 fun thumbnailShowsPlaceholder(loaded: Boolean, failed: Boolean): Boolean = !loaded
 
+/**
+ * vc244: thumbnail slot loading sign. Shown only while a fetch is
+ * truly running (a copy exists, nothing landed, not failed) — a
+ * failed tile keeps its placeholder with no spinner, so loading and
+ * failed never look the same.
+ */
+fun thumbnailShowsLoadingIndicator(
+    loaded: Boolean,
+    failed: Boolean,
+    hasCopy: Boolean
+): Boolean = hasCopy && !loaded && !failed
+
 /** Paging append: the list says it is loading more at its end. */
 fun pagingAppendShowsLoading(appendLoading: Boolean, itemCount: Int): Boolean = appendLoading
 

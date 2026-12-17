@@ -78,9 +78,10 @@ data class ThumbnailManagerSummary(
     // system (library store + in-zip store), measured on disk by the same
     // snapshot as Free up space — so this page and the Cache tab always
     // agree. Before this they were DB-recorded library-only sums and the
-    // two pages silently disagreed. The unfiled/orphaned figures below
-    // stay library-row figures: they describe library files this manager
-    // acts on.
+    // two pages silently disagreed. vc244: unfiled/orphaned are also
+    // measured from that snapshot's files (library store only), so a
+    // sub-row can never exceed the headline — DB aggregates summed
+    // recorded sizes of rows whose files were already gone.
     val totalBytes: Long = 0L,
     val cachedFiles: Int = 0,
     /** The in-zip part of totalBytes/cachedFiles, included in both. */
@@ -90,7 +91,16 @@ data class ThumbnailManagerSummary(
     val unfiledBytes: Long = 0L,
     val unfiledCachedFiles: Int = 0,
     val orphanedBytes: Long = 0L,
-    val orphanedCachedFiles: Int = 0
+    val orphanedCachedFiles: Int = 0,
+    /**
+     * vc244: thumbnail index rows whose file is already gone. They take
+     * no space and are excluded from every figure above (the sub-rows
+     * are measured from snapshot files, never DB aggregates); the count
+     * is surfaced so the records are named, not silently summed.
+     */
+    val staleThumbnailRows: Int = 0,
+    /** vc244: when the headline was measured (epoch ms); 0 = never. */
+    val measuredAt: Long = 0L
 )
 
 data class ThumbnailFolderUsage(

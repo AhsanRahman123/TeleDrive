@@ -45,11 +45,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 import kotlinx.coroutines.runBlocking
 
@@ -69,13 +66,19 @@ class AndroidThumbnailStore(
     private val thumbnailJobDao: ThumbnailJobDao
 ) : ThumbnailStore {
 
-    private val generationSemaphore = Semaphore(3)
+    private val jobScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // vc244 slice B: priority lanes + per-file single-flight replace
+    // the shared FIFO Semaphore(3). Visible tiles (on-demand) jump
+    // queued background/upload work; remote fetches are deadline-
+    // bounded inside generate().
+    private val generationGate = ThumbnailGenerationGate(permits = 3, scope = jobScope)
 
     // vc235 item 18: kinds that cannot produce a thumbnail must not retry a
-    // ranged fetch on every tile bind. Failures rest for an hour in memory;
-    // an explicit generateNow (Thumbnail Manager) always retries.
-    private val recentFailures = ConcurrentHashMap<String, Long>()
-    private val jobScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // ranged fetch on every tile bind. Proven no-thumbnail failures rest
+    // for an hour in memory; an explicit generateNow (Thumbnail Manager)
+    // always retries. vc244: a remote-fetch TIMEOUT never rests.
+    private val failureRest = ThumbnailFailureRest()
     private val jobWakeups = Channel<Unit>(Channel.CONFLATED)
 
     // Global queue pause (C1): mirrors DesktopThumbnailStore. The durable truth is the
@@ -142,13 +145,12 @@ class AndroidThumbnailStore(
         val resolvedPolicy = thumbnailPolicyDao.effectivePolicy(fileId)
             ?.let { runCatching { ThumbnailPolicy.valueOf(it) }.getOrNull() }
         if (resolvedPolicy == ThumbnailPolicy.MANUAL_ONLY) return null
-        val failedAt = recentFailures[fileId]
-        if (failedAt != null &&
-            System.currentTimeMillis() - failedAt < FAILURE_REST_MS
-        ) {
+        if (failureRest.isResting(fileId, System.currentTimeMillis())) {
             return null
         }
-        return generationSemaphore.withPermit { generate(fileId) }
+        return generationGate.run(fileId, ThumbnailLane.ON_DEMAND) {
+            generate(fileId)
+        }.bytesOrNull()
     }
 
     override suspend fun generateNow(fileId: String): ByteArray? {
@@ -156,7 +158,9 @@ class AndroidThumbnailStore(
             return null
         }
         readCachedThumbnail(fileId)?.let { return it }
-        return generationSemaphore.withPermit { generate(fileId) }
+        return generationGate.run(fileId, ThumbnailLane.ON_DEMAND) {
+            generate(fileId)
+        }.bytesOrNull()
     }
 
     override suspend fun enqueueAfterUpload(fileId: String) {
@@ -269,7 +273,9 @@ class AndroidThumbnailStore(
             // publish outbox keeps its own F1 gate, untouched.)
             _activeJobs.update { it + job.fileId }
             val bytes = try {
-                generationSemaphore.withPermit { generate(job.fileId) }
+                generationGate.run(job.fileId, ThumbnailLane.BACKGROUND) {
+                    generate(job.fileId)
+                }.bytesOrNull()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -370,7 +376,12 @@ class AndroidThumbnailStore(
         // kill the upload. Cancellation still propagates.
         val bytes = readCachedThumbnail(fileId)
             ?: try {
-                generationSemaphore.withPermit { generate(fileId, cacheResult = false) }
+                // Upload decoration is background lane, and its
+                // no-cache generation single-flights separately from
+                // a caching generation for the same file.
+                generationGate.run("$fileId#upload", ThumbnailLane.BACKGROUND) {
+                    generate(fileId, cacheResult = false)
+                }.bytesOrNull()
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -393,17 +404,44 @@ class AndroidThumbnailStore(
     private suspend fun isNote(fileId: String): Boolean =
         fileDao.byId(fileId)?.let { MimeTypes.isText(it.mimeType) } == true
 
-    private suspend fun generate(fileId: String, cacheResult: Boolean = true): ByteArray? {
-        val entity = fileDao.byId(fileId) ?: return null
+    private suspend fun generate(
+        fileId: String,
+        cacheResult: Boolean = true
+    ): ThumbnailGenerateResult {
+        val entity = fileDao.byId(fileId) ?: return ThumbnailGenerateResult.NoThumbnail
+        var timedOut = false
+        // One remote budget for the whole generation: ranged reads,
+        // link preview and the icon/Telegram fallback share it, so
+        // a permit is never held for stacked remote waits.
+        val remoteDeadlineAtMs =
+            System.currentTimeMillis() + THUMBNAIL_REMOTE_DEADLINE_MS
         val bitmap = entity.localPath?.let { path ->
             val file = File(path)
             when {
                 !file.exists() -> null
-                MimeTypes.isText(entity.mimeType) ->
-                    linkThumbnail(file) ?: decodeTextPreview(file)
+                MimeTypes.isText(entity.mimeType) -> {
+                    when (val link = linkThumbnail(file, remoteDeadlineAtMs)) {
+                        is ThumbnailDeadlineResult.Found -> link.value
+                        ThumbnailDeadlineResult.Missing -> decodeTextPreview(file)
+                        ThumbnailDeadlineResult.TimedOut -> {
+                            // The link fetch timed out; the local
+                            // text preview is still an honest thumb.
+                            decodeTextPreview(file).also {
+                                if (it == null) timedOut = true
+                            }
+                        }
+                    }
+                }
                 else -> decodeThumbnail(file, entity.mimeType)
             }
-        } ?: remoteRangedBitmap(entity)
+        } ?: when (val ranged = remoteRangedBitmap(entity, remoteDeadlineAtMs)) {
+            is ThumbnailDeadlineResult.Found -> ranged.value
+            ThumbnailDeadlineResult.Missing -> null
+            ThumbnailDeadlineResult.TimedOut -> {
+                timedOut = true
+                null
+            }
+        }
 
         val jpegBytes = if (bitmap != null) {
             ByteArrayOutputStream().use { output ->
@@ -412,17 +450,45 @@ class AndroidThumbnailStore(
                 output.toByteArray()
             }
         } else {
-            val iconFileId = entity.iconFileId
-            if (iconFileId != null) {
-                fetchIconBytes(entity, iconFileId) ?: fetchRemoteThumbnail(entity)
-            } else {
-                fetchRemoteThumbnail(entity)
+            // One deadline for the whole remote fallback (icon, then
+            // Telegram's thumbnail), so a permit is never held for
+            // two stacked remote waits.
+            when (
+                val remote = withThumbnailRemoteDeadline(
+                    (remoteDeadlineAtMs - System.currentTimeMillis())
+                        .coerceAtLeast(1L)
+                ) {
+                    val iconFileId = entity.iconFileId
+                    if (iconFileId != null) {
+                        fetchIconBytes(entity, iconFileId)
+                            ?: fetchRemoteThumbnail(entity)
+                    } else {
+                        fetchRemoteThumbnail(entity)
+                    }
+                }
+            ) {
+                is ThumbnailDeadlineResult.Found -> remote.value
+                ThumbnailDeadlineResult.Missing -> null
+                ThumbnailDeadlineResult.TimedOut -> {
+                    timedOut = true
+                    null
+                }
             }
         } ?: run {
-            recentFailures[fileId] = System.currentTimeMillis()
-            return null
+            val result = if (timedOut) {
+                ThumbnailGenerateResult.TimedOut
+            } else {
+                ThumbnailGenerateResult.NoThumbnail
+            }
+            // Only a proven no-thumbnail rests for an hour.
+            failureRest.record(fileId, result, System.currentTimeMillis())
+            return result
         }
-        recentFailures.remove(fileId)
+        failureRest.record(
+            fileId,
+            ThumbnailGenerateResult.Bytes(jpegBytes),
+            System.currentTimeMillis()
+        )
 
         if (cacheResult) {
             val encrypt = settingsRepository.preferences.first().encryptThumbnails
@@ -432,7 +498,8 @@ class AndroidThumbnailStore(
 
             val dir = File(context.cacheDir, "thumbnails").apply { mkdirs() }
             val target = File(dir, "$fileId.thumb")
-            runCatching { target.writeBytes(stored) }.onFailure { return jpegBytes }
+            runCatching { target.writeBytes(stored) }
+                .onFailure { return ThumbnailGenerateResult.Bytes(jpegBytes) }
 
             val now = System.currentTimeMillis()
             thumbnailDao.upsert(
@@ -449,18 +516,27 @@ class AndroidThumbnailStore(
             )
             ThumbnailChangeNotifier.notifyChanged(fileId, stored.size.toLong(), now, encrypt)
         }
-        return jpegBytes
+        return ThumbnailGenerateResult.Bytes(jpegBytes)
     }
 
-    private suspend fun linkThumbnail(file: File): Bitmap? {
-        if (file.length() > LINK_NOTE_LIMIT) return null
-        if (!settingsRepository.preferences.first().linkPreviews) return null
-        val url = Urls.sole(file.readText()) ?: return null
-        val imagePath = telegramClient
-            .linkPreview(Urls.normalize(url), withImage = true)
-            ?.imagePath
-            ?: return null
-        return File(imagePath).takeIf { it.exists() }?.let(::decodeImageThumbnail)
+    private suspend fun linkThumbnail(
+        file: File,
+        deadlineAtMs: Long
+    ): ThumbnailDeadlineResult<Bitmap> {
+        if (file.length() > LINK_NOTE_LIMIT) return ThumbnailDeadlineResult.Missing
+        if (!settingsRepository.preferences.first().linkPreviews) {
+            return ThumbnailDeadlineResult.Missing
+        }
+        val url = Urls.sole(file.readText()) ?: return ThumbnailDeadlineResult.Missing
+        return withThumbnailRemoteDeadline(
+            (deadlineAtMs - System.currentTimeMillis()).coerceAtLeast(1L)
+        ) {
+            val imagePath = telegramClient
+                .linkPreview(Urls.normalize(url), withImage = true)
+                ?.imagePath
+            imagePath?.let { File(it).takeIf { f -> f.exists() } }
+                ?.let(::decodeImageThumbnail)
+        }
     }
 
     private fun decodeThumbnail(file: File, mimeType: String): Bitmap? = runCatching {
@@ -658,12 +734,21 @@ class AndroidThumbnailStore(
      * past the budget reads fail and the tile keeps its placeholder.
      * Encrypted and split files are skipped (their bytes are not plain).
      */
-    private fun remoteRangedBitmap(entity: FileEntity): Bitmap? {
-        val remoteFileId = entity.remoteFileId ?: return null
-        if (entity.isEncrypted || entity.partCount > 1) return null
+    private fun remoteRangedBitmap(
+        entity: FileEntity,
+        deadlineAtMs: Long
+    ): ThumbnailDeadlineResult<Bitmap> {
+        val remoteFileId = entity.remoteFileId
+            ?: return ThumbnailDeadlineResult.Missing
+        if (entity.isEncrypted || entity.partCount > 1) {
+            return ThumbnailDeadlineResult.Missing
+        }
         val isVideo = MimeTypes.isVideo(entity.mimeType)
         val isAudio = MimeTypes.isAudio(entity.mimeType)
-        if (!isVideo && !isAudio) return null
+        if (!isVideo && !isAudio) return ThumbnailDeadlineResult.Missing
+        // vc244: the retriever is blocking, so the deadline lives in
+        // the data source: reads fail fast once it passes instead of
+        // each waiting out the byte source's own coverage timeout.
         val source = TelegramMediaByteSource(
             telegramClient = telegramClient,
             remoteFileId = remoteFileId,
@@ -672,8 +757,10 @@ class AndroidThumbnailStore(
             primeFromStart = false
         )
         val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(RangedMediaDataSource(source, entity.sizeBytes))
+        val bitmap = try {
+            retriever.setDataSource(
+                RangedMediaDataSource(source, entity.sizeBytes, deadlineAtMs)
+            )
             if (isVideo) {
                 retriever.getFrameAtTime(
                     1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC
@@ -688,6 +775,12 @@ class AndroidThumbnailStore(
         } finally {
             runCatching { retriever.release() }
         }
+        return when {
+            bitmap != null -> ThumbnailDeadlineResult.Found(bitmap)
+            System.currentTimeMillis() >= deadlineAtMs ->
+                ThumbnailDeadlineResult.TimedOut
+            else -> ThumbnailDeadlineResult.Missing
+        }
     }
 
     /**
@@ -696,15 +789,22 @@ class AndroidThumbnailStore(
      */
     private class RangedMediaDataSource(
         private val source: TelegramMediaByteSource,
-        private val totalSize: Long
+        private val totalSize: Long,
+        private val deadlineAtMs: Long
     ) : MediaDataSource() {
         private var fetchedBytes = 0L
 
         override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
             if (position >= totalSize) return -1
             if (fetchedBytes + size > RANGED_THUMBNAIL_BUDGET_BYTES) return -1
+            val remainingMs = deadlineAtMs - System.currentTimeMillis()
+            if (remainingMs <= 0) return -1
             val bytes = runCatching {
-                runBlocking { source.read(position, size) }
+                runBlocking {
+                    kotlinx.coroutines.withTimeoutOrNull(remainingMs) {
+                        source.read(position, size)
+                    }
+                }
             }.getOrNull() ?: return -1
             if (bytes.isEmpty()) return -1
             fetchedBytes += bytes.size
@@ -758,7 +858,6 @@ class AndroidThumbnailStore(
         private const val JOB_INSERT_BATCH_SIZE = 250
         private const val LRU_TOUCH_INTERVAL_MS = 5 * 60 * 1_000L
         private const val TARGET_FILE = "FILE"
-        private const val FAILURE_REST_MS = 60L * 60L * 1000L
         private const val MAX_COVER_BYTES = 8L * 1024L * 1024L
         private const val TEXT_HEAD_BYTES = 8192
         private const val TEXT_PREVIEW_LINES = 12

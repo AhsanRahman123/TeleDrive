@@ -21,7 +21,13 @@ import com.drdisagree.teledrive.core.crypto.WrappedKeyRepository
 import com.drdisagree.teledrive.core.files.AppStoragePaths
 import com.drdisagree.teledrive.core.files.MimeTypes
 import com.drdisagree.teledrive.core.files.Urls
+import com.drdisagree.teledrive.core.media.THUMBNAIL_REMOTE_DEADLINE_MS
+import com.drdisagree.teledrive.core.media.ThumbnailDeadlineResult
+import com.drdisagree.teledrive.core.media.ThumbnailGenerateResult
+import com.drdisagree.teledrive.core.media.ThumbnailGenerationGate
+import com.drdisagree.teledrive.core.media.ThumbnailLane
 import com.drdisagree.teledrive.core.media.ThumbnailStore
+import com.drdisagree.teledrive.core.media.withThumbnailRemoteDeadline
 import com.drdisagree.teledrive.core.media.ThumbnailChangeNotifier
 import com.drdisagree.teledrive.data.local.dao.ThumbnailPolicyDao
 import com.drdisagree.teledrive.data.local.dao.ThumbnailJobDao
@@ -92,7 +98,15 @@ class DesktopThumbnailStore(
         },
         (Runtime.getRuntime().maxMemory() / MIN_HEAP_PER_WORKER_BYTES).toInt().coerceAtLeast(1)
     )
-    private val generationSemaphore = Semaphore(maxParallelGenerations)
+    // vc244 slice B: priority lanes + per-file single-flight replace
+    // the shared FIFO semaphore (permit count unchanged: desktop
+    // keeps its CPU/heap-derived parallelism, Android is 3).
+    // Visible tiles jump queued background/upload work, and remote
+    // fetches are deadline-bounded inside generate().
+    private val generationGate = ThumbnailGenerationGate(
+        permits = maxParallelGenerations,
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    )
     // Each video gets its own embedded VLC player. Two simultaneous decoders improve batches
     // without allowing a large batch to overwhelm CPU, disk or native VLC resources.
     private val videoThumbnailSemaphore = Semaphore(2)
@@ -192,7 +206,9 @@ class DesktopThumbnailStore(
         }
         readCachedThumbnail(fileId)?.let { return it }
         if (effectivePolicy(fileId) != ThumbnailPolicy.AUTOMATIC) return null
-        return generationSemaphore.withPermit { generate(fileId) }
+        return generationGate.run(fileId, ThumbnailLane.ON_DEMAND) {
+            generate(fileId)
+        }.bytesOrNull()
     }
 
     override suspend fun generateNow(fileId: String): ByteArray? {
@@ -200,7 +216,9 @@ class DesktopThumbnailStore(
             return null
         }
         readCachedThumbnail(fileId)?.let { return it }
-        return generationSemaphore.withPermit { generate(fileId) }
+        return generationGate.run(fileId, ThumbnailLane.ON_DEMAND) {
+            generate(fileId)
+        }.bytesOrNull()
     }
 
     /**
@@ -421,7 +439,9 @@ class DesktopThumbnailStore(
         // A non-null byte array alone is not proof that the cache was saved:
         // generate() can return usable bytes for a viewer even when disk writing fails.
         // Keep the durable queue row until both the metadata row and the file exist.
-        generationSemaphore.withPermit { generate(currentJob.fileId) }
+        generationGate.run(currentJob.fileId, ThumbnailLane.BACKGROUND) {
+            generate(currentJob.fileId)
+        }
         currentCoroutineContext().ensureActive()
         val saved = thumbnailDao.byFileId(currentJob.fileId)?.let { cached ->
             val target = File(cached.path)
@@ -499,7 +519,9 @@ class DesktopThumbnailStore(
     override suspend fun uploadThumbnailFile(fileId: String): File? {
         if (!settingsRepository.preferences.first().linkPreviews && isNote(fileId)) return null
         val bytes = readCachedThumbnail(fileId)
-            ?: generationSemaphore.withPermit { generate(fileId, cacheResult = false) }
+            ?: generationGate.run("$fileId#upload", ThumbnailLane.BACKGROUND) {
+                generate(fileId, cacheResult = false)
+            }.bytesOrNull()
             ?: return null
         val dir = File(storagePaths.cacheDir, "upload-thumbs").apply { mkdirs() }
         val target = File(dir, "$fileId.jpg")
@@ -512,13 +534,30 @@ class DesktopThumbnailStore(
     private suspend fun isNote(fileId: String): Boolean =
         fileDao.byId(fileId)?.let { MimeTypes.isText(it.mimeType) } == true
 
-    private suspend fun generate(fileId: String, cacheResult: Boolean = true): ByteArray? {
-        val entity = fileDao.byId(fileId) ?: return null
+    private suspend fun generate(
+        fileId: String,
+        cacheResult: Boolean = true
+    ): ThumbnailGenerateResult {
+        val entity = fileDao.byId(fileId) ?: return ThumbnailGenerateResult.NoThumbnail
+        var timedOut = false
+        // One remote budget for the whole generation (link preview
+        // and icon/Telegram fallback share it).
+        val remoteDeadlineAtMs =
+            System.currentTimeMillis() + THUMBNAIL_REMOTE_DEADLINE_MS
         val local = entity.localPath?.let { path ->
             val file = File(path)
             when {
                 !file.exists() -> null
-                MimeTypes.isText(entity.mimeType) -> linkThumbnail(file)
+                MimeTypes.isText(entity.mimeType) -> {
+                    when (val link = linkThumbnail(file, remoteDeadlineAtMs)) {
+                        is ThumbnailDeadlineResult.Found -> link.value
+                        ThumbnailDeadlineResult.Missing -> null
+                        ThumbnailDeadlineResult.TimedOut -> {
+                            timedOut = true
+                            null
+                        }
+                    }
+                }
                 MimeTypes.isImage(entity.mimeType) -> decodeImageThumbnail(file)
                 MimeTypes.isVideo(entity.mimeType) -> decodeVideoThumbnail(file)
                 MimeTypes.isApk(entity.mimeType, file.name) -> decodeApkIcon(file)
@@ -529,13 +568,36 @@ class DesktopThumbnailStore(
         val jpegBytes = if (local != null) {
             toJpeg(local)
         } else {
-            val iconFileId = entity.iconFileId
-            if (iconFileId != null) {
-                fetchIconBytes(entity, iconFileId) ?: fetchRemoteThumbnail(entity)
-            } else {
-                fetchRemoteThumbnail(entity)
+            // One deadline for the whole remote fallback (icon, then
+            // Telegram's thumbnail), so a permit is never held for
+            // two stacked remote waits. A timeout is distinguished
+            // from a proven no-thumbnail for the caller/job retry.
+            when (
+                val remote = withThumbnailRemoteDeadline(
+                    (remoteDeadlineAtMs - System.currentTimeMillis())
+                        .coerceAtLeast(1L)
+                ) {
+                    val iconFileId = entity.iconFileId
+                    if (iconFileId != null) {
+                        fetchIconBytes(entity, iconFileId)
+                            ?: fetchRemoteThumbnail(entity)
+                    } else {
+                        fetchRemoteThumbnail(entity)
+                    }
+                }
+            ) {
+                is ThumbnailDeadlineResult.Found -> remote.value
+                ThumbnailDeadlineResult.Missing -> null
+                ThumbnailDeadlineResult.TimedOut -> {
+                    timedOut = true
+                    null
+                }
             }
-        } ?: return null
+        } ?: return if (timedOut) {
+            ThumbnailGenerateResult.TimedOut
+        } else {
+            ThumbnailGenerateResult.NoThumbnail
+        }
 
         currentCoroutineContext().ensureActive()
         if (cacheResult) {
@@ -546,7 +608,8 @@ class DesktopThumbnailStore(
 
             val dir = File(storagePaths.cacheDir, "thumbnails").apply { mkdirs() }
             val target = File(dir, "$fileId.thumb")
-            runCatching { target.writeBytes(stored) }.onFailure { return jpegBytes }
+            runCatching { target.writeBytes(stored) }
+                .onFailure { return ThumbnailGenerateResult.Bytes(jpegBytes) }
 
             val now = System.currentTimeMillis()
             thumbnailDao.upsert(
@@ -563,18 +626,27 @@ class DesktopThumbnailStore(
             )
             ThumbnailChangeNotifier.notifyChanged(fileId, stored.size.toLong(), now, encrypt)
         }
-        return jpegBytes
+        return ThumbnailGenerateResult.Bytes(jpegBytes)
     }
 
-    private suspend fun linkThumbnail(file: File): BufferedImage? {
-        if (file.length() > LINK_NOTE_LIMIT) return null
-        if (!settingsRepository.preferences.first().linkPreviews) return null
-        val url = Urls.sole(file.readText()) ?: return null
-        val imagePath = telegramClient
-            .linkPreview(Urls.normalize(url), withImage = true)
-            ?.imagePath
-            ?: return null
-        return File(imagePath).takeIf { it.exists() }?.let(::decodeImageThumbnail)
+    private suspend fun linkThumbnail(
+        file: File,
+        deadlineAtMs: Long
+    ): ThumbnailDeadlineResult<BufferedImage> {
+        if (file.length() > LINK_NOTE_LIMIT) return ThumbnailDeadlineResult.Missing
+        if (!settingsRepository.preferences.first().linkPreviews) {
+            return ThumbnailDeadlineResult.Missing
+        }
+        val url = Urls.sole(file.readText()) ?: return ThumbnailDeadlineResult.Missing
+        return withThumbnailRemoteDeadline(
+            (deadlineAtMs - System.currentTimeMillis()).coerceAtLeast(1L)
+        ) {
+            val imagePath = telegramClient
+                .linkPreview(Urls.normalize(url), withImage = true)
+                ?.imagePath
+            imagePath?.let { File(it).takeIf { f -> f.exists() } }
+                ?.let(::decodeImageThumbnail)
+        }
     }
 
     /**

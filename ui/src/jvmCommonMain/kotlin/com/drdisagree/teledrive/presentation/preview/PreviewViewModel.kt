@@ -189,6 +189,19 @@ class PreviewViewModel(
         savedStateHandle[KEY_VIEWER_SETTLED_PAGE] = page
         savedStateHandle[KEY_VIEWER_SETTLED_FILE_ID] = fileId
         recordRecentOpen(fileId)
+        // vc244 latest-wins promotion: a page whose fetch was
+        // superseded and re-parked behind another page shows QUEUED.
+        // Settling back on it re-resolves, and the fresh latest-wins
+        // gate call supersedes whatever is ahead of it (joining the
+        // parked entry if it is still alive) — the current page
+        // never waits behind an abandoned one. Normal fetching/
+        // content settles do not re-resolve.
+        val content = contentCache[fileId]?.value
+        if (content is PreviewContent.DownloadProgress &&
+            content.stage == PreviewFetchStage.QUEUED
+        ) {
+            retryPreview(fileId)
+        }
     }
 
     /** vc235 item 23: the last file this viewer recorded, so settling on

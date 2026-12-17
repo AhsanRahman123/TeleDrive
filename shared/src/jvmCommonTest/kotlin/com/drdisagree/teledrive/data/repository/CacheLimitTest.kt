@@ -3,6 +3,9 @@ package com.drdisagree.teledrive.data.repository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 
 /**
@@ -73,5 +76,48 @@ class CacheLimitTest {
         )
         assertTrue(plan.victimPaths.isEmpty())
         assertTrue(plan.needsTelegramLimit)
+    }
+
+    // vc244: enforcement deferred by transfers must schedule a retry
+    // with a fake Telegram client proving the guard held, and a
+    // still-over re-measure must schedule one too.
+    @Test
+    fun `vc244 deferred and still over enforcement schedule capped retries`() = runBlocking {
+        val root = Files.createTempDirectory("vc244-enforce").toFile()
+        try {
+            val tdlib = File(root, "tdlib/files").apply { mkdirs() }
+            File(tdlib, "pile.bin").writeBytes(ByteArray(5_000) { 1 })
+            val snap = buildCacheSnapshot(
+                previewDir = File(root, "previews"),
+                thumbnailDir = File(root, "thumbnails"),
+                workingDirs = emptyList(),
+                tdlibFilesDir = tdlib,
+                indexed = emptyList()
+            )
+            val telegramCalls = mutableListOf<Long>()
+            val retries = mutableListOf<Int>()
+            fun enforcer(unfinished: Int) = CacheLimitEnforcer(
+                maintenance = {},
+                snapshot = { snap },
+                indexedEntries = { emptyList() },
+                deleteIndexed = {},
+                unfinishedTransfers = { unfinished },
+                enforceTelegramLimit = { telegramCalls += it },
+                scheduleRetry = { retries += it },
+                publish = {}
+            )
+            val deferred = enforcer(unfinished = 2).enforce(1_000, retryAttempt = 0)
+            assertTrue(deferred.deferredByTransfers)
+            assertTrue(telegramCalls.isEmpty())
+            assertEquals(listOf(1), retries)
+
+            retries.clear()
+            val stillOver = enforcer(unfinished = 0).enforce(1_000, retryAttempt = 0)
+            assertEquals(listOf(1_000L), telegramCalls)
+            assertTrue(stillOver.stillOverLimit)
+            assertEquals(listOf(1), retries)
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }

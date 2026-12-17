@@ -72,6 +72,7 @@ import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.components.rememberKeyboardCollection
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.platform.LocalFileSharer
+import com.drdisagree.teledrive.presentation.platform.LocalPlatformCapabilities
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
 import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
@@ -344,6 +345,11 @@ fun CollectionScreen(
             )
             return@Scaffold
         }
+        // vc244 fault 7, mirroring Files/Gallery: on touch platforms
+        // the container drag-select owns the long-press, so a row's own
+        // long-click must not also toggle — the two actors raced and
+        // the toggle could invert the drag. On desktop rows toggle.
+        val touchRangeSelection = LocalPlatformCapabilities.current.supportsTouchSelectionActionBar
         val dragSelect = rememberDragSelect(
             listState = listState,
             onStart = viewModel::startRangeSelection,
@@ -440,7 +446,7 @@ fun CollectionScreen(
                         if (selectionMode) viewModel.toggleFolderSelection(folder.id)
                         else onOpenFolder(folder.id)
                     },
-                    onLongClick = { viewModel.toggleFolderSelection(folder.id) },
+                    onLongClick = { if (!touchRangeSelection) viewModel.toggleFolderSelection(folder.id) },
                     onToggleSelection = { viewModel.toggleFolderSelection(folder.id) },
                     modifier = Modifier
                         .keyboardCollectionItem(keyboard, index)
@@ -465,7 +471,7 @@ fun CollectionScreen(
                         if (selectionMode) viewModel.toggleSelection(file.id)
                         else onOpenFile(file.id, viewModel.previewSequence)
                     },
-                    onLongClick = { viewModel.toggleSelection(file.id) },
+                    onLongClick = { if (!touchRangeSelection) viewModel.toggleSelection(file.id) },
                     onToggleSelection = { viewModel.toggleSelection(file.id) },
                     showFavorite = viewModel.type != CollectionType.FAVORITES,
                     showAvailableOffline = !offline,

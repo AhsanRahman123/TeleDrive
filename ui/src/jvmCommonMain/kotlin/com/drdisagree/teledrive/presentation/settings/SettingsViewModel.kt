@@ -283,8 +283,25 @@ class SettingsViewModel(
      * vc188 Note 6 §3: permanent "Copies left after upload" counter — always
      * present (including at 0), so its absence can never masquerade as success.
      */
-    val strandedUploadCopies: StateFlow<StrandedCopies> = uploadCopyCleanup.observeStrandedCopies()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StrandedCopies())
+    /**
+     * vc244: null until the first count lands — the row says it is
+     * counting instead of rendering a default 0 as fact.
+     */
+    val strandedUploadCopies: StateFlow<StrandedCopies?> =
+        uploadCopyCleanup.observeStrandedCopies()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    /**
+     * vc244: re-measure storage every time the Storage section is
+     * entered. The old once-per-ViewModel measure froze "Currently"
+     * for the whole session. Last numbers stay on screen while the
+     * fresh measure runs (stats only ever publish landed snapshots).
+     */
+    fun refreshCacheStats() {
+        viewModelScope.launch {
+            runCatching { cacheRepository.refreshStats() }
+        }
+    }
 
     private val _deleteConsentRequests = MutableSharedFlow<DeleteConsentRequest>(extraBufferCapacity = 1)
     val deleteConsentRequests = _deleteConsentRequests.asSharedFlow()
@@ -343,9 +360,10 @@ class SettingsViewModel(
      * now — not only at the next daily cleanup — so the number they just
      * set is true from the moment they leave this screen.
      */
-    fun enforceCacheLimitNow(maxBytes: Long) {
+    fun enforceCacheLimitNow(maxBytes: Long, onCompleted: () -> Unit = {}) {
         viewModelScope.launch {
             cacheRepository.enforceLimit(maxBytes)
+            onCompleted()
         }
     }
 

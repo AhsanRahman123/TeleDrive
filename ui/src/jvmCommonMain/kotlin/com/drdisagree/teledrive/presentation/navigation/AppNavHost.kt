@@ -15,7 +15,6 @@ import androidx.navigation.toRoute
 import org.koin.compose.viewmodel.koinViewModel
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.album_not_in_folder
-import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.presentation.channels.ChannelsScreen
 import com.drdisagree.teledrive.presentation.common.LocalOpenTransfers
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
@@ -250,13 +249,12 @@ fun AppNavHost(
                 onBack = { navController.popBackStackOnce() }
             )
         }
-        composable<Route.Search> { entry ->
+        composable<Route.Search> {
             UnderBottomBar {
-            val searchRoute = entry.toRoute<Route.Search>()
+            // vc244 fault 6: SearchViewModel reads the category from
+            // this route itself (SavedStateHandle), isolated from the
+            // persisted plain query; nothing is passed through here.
             SearchScreen(
-                initialCategory = searchRoute.category?.let { name ->
-                    FileCategory.entries.firstOrNull { it.name == name }
-                },
                 onBack = { navController.popBackStackOnce() },
                 onOpenFile = { id, sequence ->
                     navController.navigateOnce(sequence.routeFor(id))

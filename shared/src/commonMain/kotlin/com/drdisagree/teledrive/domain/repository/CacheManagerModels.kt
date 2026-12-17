@@ -54,7 +54,11 @@ data class CacheManagerSummary(
     val appDataBreakdown: List<AppDataBreakdownRow> = emptyList(),
     /** The in-zip part of thumbnailBytes/thumbnailEntries, included in both. */
     val archiveThumbnailBytes: Long = 0L,
-    val archiveThumbnailEntries: Int = 0
+    val archiveThumbnailEntries: Int = 0,
+    /** vc244: when this summary was measured (epoch ms); 0 = never. */
+    val measuredAt: Long = 0L,
+    /** vc244: part of a measured root was unreadable; figures are a floor. */
+    val partial: Boolean = false
 )
 
 /** vc242: what one slice of "App & account data" actually is. */

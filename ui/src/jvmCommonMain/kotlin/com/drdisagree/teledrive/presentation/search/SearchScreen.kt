@@ -90,6 +90,7 @@ import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
 import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
 import com.drdisagree.teledrive.presentation.platform.LocalFileSharer
+import com.drdisagree.teledrive.presentation.platform.LocalPlatformCapabilities
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.app_backed_up
@@ -127,14 +128,12 @@ fun SearchScreen(
     onBack: () -> Unit,
     onOpenFile: (String, PreviewSequence) -> Unit,
     onOpenFolder: (String, String?) -> Unit,
-    initialCategory: FileCategory? = null,
     viewModel: SearchViewModel = koinViewModel()
 ) {
-    // vc189 Note 12: opened from a Home category tile, Search starts with that
-    // category's filter chip already applied (the same filter the chips set).
-    LaunchedEffect(initialCategory) {
-        if (initialCategory != null) viewModel.setCategory(initialCategory)
-    }
+    // vc244 fault 6: opened from a Home category tile, the category
+    // comes from the route inside SearchViewModel (seeded at
+    // construction, isolated from the persisted plain query) — the
+    // screen no longer applies it with an effect after first frame.
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val selectionModeEnabled by viewModel.selectionModeEnabled.collectAsStateWithLifecycle()
     val selectionMode = state.selectionMode || selectionModeEnabled
@@ -186,6 +185,11 @@ fun SearchScreen(
         0
     }
     val fileIdAt: (Int) -> String? = { index -> state.results.getOrNull(index - fileStart)?.id }
+    // vc244 fault 7, mirroring Files/Gallery: on touch platforms the
+    // container drag-select owns the long-press, so a file row's own
+    // long-click must not also toggle — the two actors raced and the
+    // toggle could invert the drag. On desktop the row toggles.
+    val touchRangeSelection = LocalPlatformCapabilities.current.supportsTouchSelectionActionBar
     val dragSelect = rememberDragSelect(
         listState = listState,
         onStart = viewModel::startRangeSelection,
@@ -498,7 +502,7 @@ fun SearchScreen(
                                     )
                                 }
                             },
-                            onLongClick = { viewModel.toggleSelection(file.id) },
+                            onLongClick = { if (!touchRangeSelection) viewModel.toggleSelection(file.id) },
                             onToggleSelection = { viewModel.toggleSelection(file.id) },
                             modifier = Modifier
                                 .keyboardCollectionItem(

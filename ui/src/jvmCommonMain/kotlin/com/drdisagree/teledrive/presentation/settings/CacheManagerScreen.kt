@@ -157,6 +157,29 @@ fun cacheSummaryDisplay(
 }
 
 /**
+ * vc244: the same measuring rule for every storage header (Storage
+ * Explorer, Thumbnail manager, Downloaded files, stranded copies):
+ * no landed value yet = MEASURING, never default zeros as fact; a
+ * landed value stays through rescans and errors.
+ */
+fun storageHeaderDisplay(
+    hasValue: Boolean,
+    loading: Boolean,
+    hasError: Boolean
+): CacheSummaryDisplay = cacheSummaryDisplay(hasValue, loading, hasError)
+
+/**
+ * vc244: how far the counted cache sits over the user's slider limit.
+ * Thumbnails have their own limit and are not counted here, so they
+ * are excluded from both sides. 0 = within the limit.
+ */
+fun cacheOverLimitBytes(
+    totalCacheBytes: Long,
+    thumbnailBytes: Long,
+    limitBytes: Long
+): Long = ((totalCacheBytes - thumbnailBytes) - limitBytes).coerceAtLeast(0L)
+
+/**
  * vc243: Check backups must be reachable independent of the storage
  * summary — it lives outside the summary-gated section and works while
  * the summary is measuring or after it failed. Only an in-flight
@@ -273,6 +296,7 @@ fun CacheManagerScreen(
     var checkingBackups by remember { mutableStateOf(false) }
     // Note 6 status line data — the same permanent counter Settings shows.
     val strandedCopies by settingsViewModel.strandedUploadCopies.collectAsStateWithLifecycle()
+    val settingsState by settingsViewModel.uiState.collectAsStateWithLifecycle()
 
     // vc243: null until the first measured summary lands — the page
     // shows "Measuring storage…" instead of a zero summary as fact,
@@ -775,11 +799,23 @@ fun CacheManagerScreen(
                         style = MaterialTheme.typography.headlineSmall
                     )
                     Text(
-                        "${Formatters.bytes(summary.totalBytes)} of it is cache — the piles below add up to that number · " +
-                            "${summary.entryCount} tracked entries. The rest is the app itself and its account data, " +
+                        "${Formatters.bytes(summary.totalBytes)} of it is cache — the piles below add up to that number, " +
+                            "across ${summary.previewEntries + summary.streamEntries + summary.tempEntries + summary.thumbnailEntries + summary.untrackedEntries} files " +
+                            "(${summary.entryCount} of them tracked in the index" +
+                            (if (summary.staleIndexRows > 0) {
+                                "; ${summary.staleIndexRows} old index records point at files already gone and take no space"
+                            } else {
+                                ""
+                            }) +
+                            "). The rest is the app itself and its account data, " +
                             "shown below. Android Settings → Apps → Pranto Drive → Storage & cache counts the " +
                             "same things and may show a little more: it also counts a few system files for the " +
-                            "app (like its compiled code) that the app itself cannot see.",
+                            "app (like its compiled code) that the app itself cannot see." +
+                            (if (summary.partial) {
+                                " Part of the storage could not be read just now, so these numbers are a floor, not the whole count."
+                            } else {
+                                ""
+                            }),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -864,6 +900,62 @@ fun CacheManagerScreen(
                     }
                 }
             }
+                }
+            }
+
+            // vc244: honest over-limit state. When the counted cache
+            // (thumbnails excluded — own limit) sits over the slider
+            // limit, say so with the numbers and offer the clear action
+            // here, instead of implying the limit already holds.
+            summary?.let { landed ->
+                val limitBytes =
+                    settingsState.preferences.maxCacheSizeMb.toLong() * 1024 * 1024
+                val overBytes = cacheOverLimitBytes(
+                    landed.totalBytes, landed.thumbnailBytes, limitBytes
+                )
+                if (overBytes > 0L) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                "Cache is over your limit",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                "Counted cache is " +
+                                    Formatters.bytes(landed.totalBytes - landed.thumbnailBytes) +
+                                    ", which is " + Formatters.bytes(overBytes) +
+                                    " over your " + Formatters.bytes(limitBytes) +
+                                    " limit. Thumbnails (" +
+                                    Formatters.bytes(landed.thumbnailBytes) +
+                                    ") have their own limit and are not counted here. " +
+                                    "Bringing it down removes the oldest copies first; " +
+                                    "while transfers are running, Telegram's downloaded " +
+                                    "copies are kept and the cleanup retries on its own.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    enabled = !busy,
+                                    onClick = {
+                                        busy = true
+                                        settingsViewModel.enforceCacheLimitNow(limitBytes) {
+                                            busy = false
+                                            refreshKey++
+                                        }
+                                    }
+                                ) { Text("Bring cache to limit") }
+                                OutlinedButton(
+                                    enabled = !busy,
+                                    onClick = { confirmUntracked = true }
+                                ) { Text("Clear downloaded") }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1016,21 +1108,25 @@ fun CacheManagerScreen(
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        "Copies left after upload: ${strandedCopies.count}",
+                        strandedCopies?.let { "Copies left after upload: ${it.count}" }
+                            ?: "Copies left after upload: counting…",
                         style = MaterialTheme.typography.titleSmall
                     )
                     Text(
-                        if (strandedCopies.count > 0) {
-                            "${Formatters.bytes(strandedCopies.measuredBytes)} left over. Copies are deleted " +
-                                "automatically after each upload — this should be 0. Originals are never touched."
-                        } else {
-                            "Copies are deleted automatically after each upload — nothing is left over. " +
-                                "Originals are never touched."
+                        when {
+                            strandedCopies == null ->
+                                "Counting copies left after upload…"
+                            strandedCopies!!.count > 0 ->
+                                "${Formatters.bytes(strandedCopies!!.measuredBytes)} left over. Copies are deleted " +
+                                    "automatically after each upload — this should be 0. Originals are never touched."
+                            else ->
+                                "Copies are deleted automatically after each upload — nothing is left over. " +
+                                    "Originals are never touched."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (strandedCopies.count > 0) {
+                    if ((strandedCopies?.count ?: 0) > 0) {
                         OutlinedButton(onClick = { selectedTool = "LOCAL_COPIES" }) {
                             Text("Review and clear app copies only")
                         }

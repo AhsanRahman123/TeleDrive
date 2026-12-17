@@ -94,7 +94,12 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
     val fileSharer = LocalFileSharer.current
     val scope = rememberCoroutineScope()
 
-    var snapshot by remember { mutableStateOf(StorageExplorerSnapshot()) }
+    // vc244: null until a scan lands (or the process cache has one) —
+    // the header measures instead of rendering default zeros as fact.
+    var snapshotState by remember {
+        mutableStateOf<StorageExplorerSnapshot?>(repository.lastSnapshot())
+    }
+    val snapshot = snapshotState ?: StorageExplorerSnapshot()
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
@@ -140,7 +145,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
             message = ""
             try {
                 val result = repository.scan()
-                snapshot = result
+                snapshotState = result
                 val root = currentRootId?.let { id -> result.roots.firstOrNull { it.id == id } }
                 if (currentRootId != null && root == null) {
                     currentRootId = null
@@ -256,7 +261,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                 }
                 selectedPaths = emptySet()
                 loading = true
-                snapshot = repository.scan()
+                snapshotState = repository.scan()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -275,25 +280,48 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text("Physical storage found", style = MaterialTheme.typography.labelLarge)
-                Text(
-                    Formatters.bytes(snapshot.totalBytes),
-                    style = MaterialTheme.typography.headlineMedium
-                )
-                Text(
-                    snapshot.fileCount.toString() + " files · " +
-                        snapshot.directoryCount + " folders across " + snapshot.roots.size + " locations",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    if (snapshot.scannedAt > 0L) {
-                        "Scanned " + Formatters.dateTime(snapshot.scannedAt)
-                    } else {
-                        "Scan to inspect files stored by Pranto Drive on this device."
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (snapshotState == null) {
+                    // vc244: measuring state, never 0 B as fact.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Measuring storage…",
+                            style = MaterialTheme.typography.headlineMedium
+                        )
+                    }
+                    Text(
+                        "Counting every file Pranto Drive keeps on this device. " +
+                            "The numbers appear when the scan finishes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        Formatters.bytes(snapshot.totalBytes),
+                        style = MaterialTheme.typography.headlineMedium
+                    )
+                    Text(
+                        snapshot.fileCount.toString() + " files · " +
+                            snapshot.directoryCount + " folders across " + snapshot.roots.size + " locations",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        when {
+                            loading ->
+                                "Showing the last scan (" +
+                                    Formatters.dateTime(snapshot.scannedAt) +
+                                    ") — rescanning now…"
+                            snapshot.scannedAt > 0L ->
+                                "Scanned " + Formatters.dateTime(snapshot.scannedAt)
+                            else ->
+                                "Scan to inspect files stored by Pranto Drive on this device."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Text(
                     "Overlapping locations are counted once; sizes are the space files " +
                         "really take on this device. Folder sizes include their contents.",
@@ -682,7 +710,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                                     "Telegram cache could not be cleared. Check the connection and try again."
                                 }
                                 loading = true
-                                snapshot = repository.scan()
+                                snapshotState = repository.scan()
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {

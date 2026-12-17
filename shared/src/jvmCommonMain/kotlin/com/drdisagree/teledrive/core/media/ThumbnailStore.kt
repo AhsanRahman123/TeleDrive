@@ -1,7 +1,9 @@
 package com.drdisagree.teledrive.core.media
 
 import java.io.File
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.flowOf
 
 interface ThumbnailStore {
@@ -53,4 +55,180 @@ interface ThumbnailStore {
         fileIds.forEach { enqueueManual(it) }
     }
 
+}
+
+/**
+ * vc244 slice B — gallery thumbnail generation lanes.
+ *
+ * Before this, both stores shared one FIFO semaphore between the
+ * tile the user is looking at and background/upload jobs, had no
+ * per-file single-flight (the same file could generate twice), and
+ * a remote fetch could hold a permit for 45-90 s. Now generation
+ * runs through [ThumbnailGenerationGate]: a [PriorityPermitGate]
+ * with an on-demand lane (visible tile / explicit generate) ahead
+ * of the background lane (queued jobs, upload decoration), one
+ * in-flight generation per key (a visible join boosts the queued
+ * ticket), and remote fetches bounded by
+ * [THUMBNAIL_REMOTE_DEADLINE_MS] with timeout distinguished from
+ * "there is no thumbnail" so a timeout never earns the one-hour
+ * failure rest ([ThumbnailFailureRest]).
+ */
+enum class ThumbnailLane(val priority: Int) {
+    BACKGROUND(0),
+    ON_DEMAND(1)
+}
+
+/** Hard bound on one remote thumbnail fetch (vc244: ~15 s, was 45-90 s). */
+const val THUMBNAIL_REMOTE_DEADLINE_MS: Long = 15_000L
+
+/** Outcome of one generation, distinguishing timeout from no-thumbnail. */
+sealed interface ThumbnailGenerateResult {
+    class Bytes(val bytes: ByteArray) : ThumbnailGenerateResult
+    data object NoThumbnail : ThumbnailGenerateResult
+    data object TimedOut : ThumbnailGenerateResult
+
+    /** The bytes, or null for both non-success outcomes. */
+    fun bytesOrNull(): ByteArray? = (this as? Bytes)?.bytes
+}
+
+/** Outcome of one deadline-bounded remote fetch. */
+sealed interface ThumbnailDeadlineResult<out T> {
+    data class Found<T>(val value: T) : ThumbnailDeadlineResult<T>
+    data object Missing : ThumbnailDeadlineResult<Nothing>
+    data object TimedOut : ThumbnailDeadlineResult<Nothing>
+}
+
+/**
+ * Runs [block] (a remote thumbnail fetch) under [deadlineMs].
+ * A null return inside the deadline is [ThumbnailDeadlineResult.Missing]
+ * (proven no thumbnail); exceeding it is
+ * [ThumbnailDeadlineResult.TimedOut] — never conflated, because only
+ * the former may rest. Cancellation of the caller still propagates.
+ */
+suspend fun <T> withThumbnailRemoteDeadline(
+    deadlineMs: Long = THUMBNAIL_REMOTE_DEADLINE_MS,
+    block: suspend () -> T?
+): ThumbnailDeadlineResult<T> {
+    val holder = arrayOfNulls<Any?>(1)
+    val completed = kotlinx.coroutines.withTimeoutOrNull(deadlineMs) {
+        holder[0] = block()
+        true
+    }
+    if (completed == null) return ThumbnailDeadlineResult.TimedOut
+    @Suppress("UNCHECKED_CAST")
+    val value = holder[0] as T?
+    return if (value == null) {
+        ThumbnailDeadlineResult.Missing
+    } else {
+        ThumbnailDeadlineResult.Found(value)
+    }
+}
+
+/**
+ * The one-hour rest for proven no-thumbnail files (Android store).
+ * A timeout records nothing: it is not proof there is no thumbnail,
+ * and resting it hid tiles for an hour after one slow fetch.
+ */
+class ThumbnailFailureRest(
+    private val restMs: Long = 60L * 60L * 1000L
+) {
+    private val failedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    fun record(fileId: String, result: ThumbnailGenerateResult, nowMs: Long) {
+        when (result) {
+            is ThumbnailGenerateResult.Bytes -> failedAt.remove(fileId)
+            ThumbnailGenerateResult.NoThumbnail -> failedAt[fileId] = nowMs
+            ThumbnailGenerateResult.TimedOut -> Unit
+        }
+    }
+
+    fun isResting(fileId: String, nowMs: Long): Boolean {
+        val at = failedAt[fileId] ?: return false
+        return nowMs - at < restMs
+    }
+
+    fun clear(fileId: String) {
+        failedAt.remove(fileId)
+    }
+}
+
+/**
+ * Priority-lane permits + per-key single-flight for thumbnail
+ * generation. [permits] bounds concurrent generations (Android 3;
+ * desktop keeps its CPU/heap-derived count). Callers for a key
+ * already in flight join it; an on-demand join boosts its queued
+ * ticket ahead of background work. When the last caller for a key
+ * leaves, the generation is cancelled, so pause-all and tile
+ * scroll-away still stop work nobody wants.
+ */
+class ThumbnailGenerationGate(
+    permits: Int,
+    private val scope: kotlinx.coroutines.CoroutineScope
+) {
+    private val permitsGate =
+        com.drdisagree.teledrive.core.archive.PriorityPermitGate(permits)
+
+    private class Entry<T>(
+        val deferred: kotlinx.coroutines.Deferred<T>,
+        val ticket: com.drdisagree.teledrive.core.archive.PriorityPermitGate.Ticket
+    ) {
+        var refCount: Int = 0
+    }
+
+    private val mapMutex = kotlinx.coroutines.sync.Mutex()
+    private val entries = mutableMapOf<String, Entry<*>>()
+
+    suspend fun <T> run(
+        key: String,
+        lane: ThumbnailLane,
+        block: suspend () -> T
+    ): T {
+        val entry: Entry<T>
+        mapMutex.withLock {
+            @Suppress("UNCHECKED_CAST")
+            val existing = entries[key] as Entry<T>?
+            if (existing != null && !existing.deferred.isCompleted) {
+                entry = existing
+                // A visible tile joining queued background work
+                // boosts it; a background join never demotes.
+                existing.ticket.boost(lane.priority)
+            } else {
+                val ticket = permitsGate.acquireTicket(lane.priority)
+                val supervisor = kotlinx.coroutines.SupervisorJob(
+                    scope.coroutineContext[kotlinx.coroutines.Job]
+                )
+                val supervised = kotlinx.coroutines.CoroutineScope(
+                    scope.coroutineContext + supervisor
+                )
+                val deferred = supervised.async(
+                    start = kotlinx.coroutines.CoroutineStart.LAZY
+                ) {
+                    try {
+                        ticket.await()
+                        block()
+                    } finally {
+                        ticket.release()
+                    }
+                }
+                deferred.invokeOnCompletion { supervisor.complete() }
+                entry = Entry(deferred, ticket)
+                entries[key] = entry
+            }
+            entry.refCount++
+            entry.deferred.start()
+        }
+        return try {
+            entry.deferred.await()
+        } finally {
+            var cancelGeneration = false
+            mapMutex.withLock {
+                entry.refCount--
+                if (entry.refCount <= 0) {
+                    if (entries[key] === entry) entries.remove(key)
+                    cancelGeneration = !entry.deferred.isCompleted
+                }
+            }
+            if (cancelGeneration) entry.deferred.cancel()
+        }
+    }
 }

@@ -121,7 +121,11 @@ fun ThumbnailManagerScreen(
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
 
-    var summary by remember { mutableStateOf(ThumbnailManagerSummary()) }
+    // vc244: null until the first measured summary lands — the headline
+    // measures instead of rendering default zeros as fact, and refreshes
+    // keep the last landed numbers.
+    var summaryState by remember { mutableStateOf<ThumbnailManagerSummary?>(null) }
+    val summary = summaryState ?: ThumbnailManagerSummary()
     var queueEstimate by remember { mutableStateOf("Estimating completion rate…") }
     var folderPath by remember { mutableStateOf(emptyList<ThumbnailFolderUsage>()) }
     var folders by remember { mutableStateOf(emptyList<ThumbnailFolderUsage>()) }
@@ -353,7 +357,7 @@ fun ThumbnailManagerScreen(
         folderId, refreshKey, pageOffset, cacheFilter, policyFilter, effectivePolicyFilter, sortOrder, folderSortOrder, searchQuery
     ) {
         loading = true
-        summary = cacheRepository.thumbnailManagerSummary()
+        summaryState = cacheRepository.thumbnailManagerSummary()
         folders = cacheRepository.thumbnailFolders(folderId, folderSortOrder.name)
         val page = cacheRepository.thumbnailFiles(
             folderId = folderId,
@@ -412,8 +416,9 @@ fun ThumbnailManagerScreen(
             previousCount = liveQueueCount
             previousFailedCount = failedCount
             previousSampleAt = sampleAt
-            if (summary.pendingJobs != liveQueueCount) {
-                summary = summary.copy(pendingJobs = liveQueueCount)
+            val currentSummary = summaryState
+            if (currentSummary != null && currentSummary.pendingJobs != liveQueueCount) {
+                summaryState = currentSummary.copy(pendingJobs = liveQueueCount)
             }
             queueEstimate = when {
                 paused -> "ETA unavailable while paused"
@@ -436,13 +441,15 @@ fun ThumbnailManagerScreen(
     LaunchedEffect(folderId, folderSortOrder) {
         while (true) {
             val latest = cacheRepository.thumbnailManagerSummary()
-            val cacheChanged = latest.totalBytes != summary.totalBytes ||
-                latest.cachedFiles != summary.cachedFiles ||
-                latest.unfiledBytes != summary.unfiledBytes ||
-                latest.unfiledCachedFiles != summary.unfiledCachedFiles ||
-                latest.orphanedBytes != summary.orphanedBytes ||
-                latest.orphanedCachedFiles != summary.orphanedCachedFiles
-            summary = latest
+            val previousSummary = summaryState
+            val cacheChanged = previousSummary == null ||
+                latest.totalBytes != previousSummary.totalBytes ||
+                latest.cachedFiles != previousSummary.cachedFiles ||
+                latest.unfiledBytes != previousSummary.unfiledBytes ||
+                latest.unfiledCachedFiles != previousSummary.unfiledCachedFiles ||
+                latest.orphanedBytes != previousSummary.orphanedBytes ||
+                latest.orphanedCachedFiles != previousSummary.orphanedCachedFiles
+            summaryState = latest
             if (cacheChanged) {
                 folders = cacheRepository.thumbnailFolders(folderId, folderSortOrder.name)
             }
@@ -472,11 +479,13 @@ fun ThumbnailManagerScreen(
                 } else {
                     change.sizeBytes
                 }
-                summary = summary.copy(
-                    totalBytes = (summary.totalBytes + delta).coerceAtLeast(0L),
-                    cachedFiles = if (wasCached) summary.cachedFiles
-                    else summary.cachedFiles + 1
-                )
+                summaryState = summaryState?.let { current ->
+                    current.copy(
+                        totalBytes = (current.totalBytes + delta).coerceAtLeast(0L),
+                        cachedFiles = if (wasCached) current.cachedFiles
+                        else current.cachedFiles + 1
+                    )
+                }
                 files = files.map { file ->
                     if (file.fileId == change.fileId) {
                         file.copy(
@@ -814,21 +823,30 @@ fun ThumbnailManagerScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SummaryTile(
                     title = "Thumbnail cache",
-                    value = Formatters.bytes(summary.totalBytes),
+                    value = if (summaryState == null) {
+                        "Measuring…"
+                    } else {
+                        Formatters.bytes(summary.totalBytes)
+                    },
                     // vc191 Note 18: same whole-system total as Free up
                     // space's Thumbnail pile (library + in-zip stores,
                     // measured on disk) — the subtitle says in-zip files
                     // are included so the two pages read the same.
-                    subtitle = if (summary.archiveCachedFiles > 0) {
-                        "${summary.cachedFiles} cached files · incl. ${summary.archiveCachedFiles} inside zips"
-                    } else {
-                        "${summary.cachedFiles} cached files"
+                    subtitle = when {
+                        summaryState == null -> "Counting thumbnails on this device…"
+                        summary.archiveCachedFiles > 0 ->
+                            "${summary.cachedFiles} cached files · incl. ${summary.archiveCachedFiles} inside zips"
+                        else -> "${summary.cachedFiles} cached files"
                     },
                     modifier = Modifier.weight(1f)
                 )
                 SummaryTile(
                     title = "Background queue",
-                    value = summary.pendingJobs.toString(),
+                    value = if (summaryState == null) {
+                        "…"
+                    } else {
+                        summary.pendingJobs.toString()
+                    },
                     subtitle = "queued + running",
                     modifier = Modifier.weight(1f)
                 )
@@ -947,7 +965,7 @@ fun ThumbnailManagerScreen(
                                         generationMessage = enqueueResultMessage(newlyQueued, alreadyQueued)
                                         selectedIds = emptySet()
                                         selectedFolderIds = emptySet()
-                                        summary = cacheRepository.thumbnailManagerSummary()
+                                        summaryState = cacheRepository.thumbnailManagerSummary()
                                     } finally {
                                         selectionBusy = false
                                     }
@@ -1011,6 +1029,17 @@ fun ThumbnailManagerScreen(
                 }
             }
 
+            if (summary.staleThumbnailRows > 0) {
+                // vc244: stale index records are named, never summed
+                // into the figures above.
+                Text(
+                    "${summary.staleThumbnailRows} old thumbnail records point at files " +
+                        "already gone — they take no space and are not counted above.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             if (folderId != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1054,7 +1083,7 @@ fun ThumbnailManagerScreen(
                                     result.newlyQueued,
                                     result.alreadyQueued
                                 )
-                                summary = cacheRepository.thumbnailManagerSummary()
+                                summaryState = cacheRepository.thumbnailManagerSummary()
                             }
                         }
                     ) { Text("Generate all missing") }
@@ -1071,7 +1100,11 @@ fun ThumbnailManagerScreen(
                         Column {
                             Text("Thumbnails not in any folder", style = MaterialTheme.typography.labelLarge)
                             Text(
-                                "${Formatters.bytes(summary.unfiledBytes)} · ${summary.unfiledCachedFiles} thumbnails",
+                                if (summaryState == null) {
+                                    "Measuring…"
+                                } else {
+                                    "${Formatters.bytes(summary.unfiledBytes)} · ${summary.unfiledCachedFiles} thumbnails"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1089,7 +1122,7 @@ fun ThumbnailManagerScreen(
                                             result.newlyQueued,
                                             result.alreadyQueued
                                         )
-                                        summary = cacheRepository.thumbnailManagerSummary()
+                                        summaryState = cacheRepository.thumbnailManagerSummary()
                                     }
                                 }
                             ) { Text("Make the missing ones", maxLines = 1, softWrap = false) }
@@ -1101,7 +1134,7 @@ fun ThumbnailManagerScreen(
                                             result.newlyQueued,
                                             result.alreadyQueued
                                         )
-                                        summary = cacheRepository.thumbnailManagerSummary()
+                                        summaryState = cacheRepository.thumbnailManagerSummary()
                                     }
                                 }
                             ) { Text("Generate all missing", maxLines = 1, softWrap = false) }
@@ -1119,7 +1152,11 @@ fun ThumbnailManagerScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Thumbnails not in any folder", style = MaterialTheme.typography.labelLarge)
                             Text(
-                                "${Formatters.bytes(summary.unfiledBytes)} · ${summary.unfiledCachedFiles} thumbnails",
+                                if (summaryState == null) {
+                                    "Measuring…"
+                                } else {
+                                    "${Formatters.bytes(summary.unfiledBytes)} · ${summary.unfiledCachedFiles} thumbnails"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1132,7 +1169,7 @@ fun ThumbnailManagerScreen(
                                         result.newlyQueued,
                                         result.alreadyQueued
                                     )
-                                    summary = cacheRepository.thumbnailManagerSummary()
+                                    summaryState = cacheRepository.thumbnailManagerSummary()
                                 }
                             }
                         ) { Text("Make the missing ones") }
@@ -1144,7 +1181,7 @@ fun ThumbnailManagerScreen(
                                         result.newlyQueued,
                                         result.alreadyQueued
                                     )
-                                    summary = cacheRepository.thumbnailManagerSummary()
+                                    summaryState = cacheRepository.thumbnailManagerSummary()
                                 }
                             }
                         ) { Text("Generate all missing") }
@@ -1223,7 +1260,7 @@ fun ThumbnailManagerScreen(
                                             result.newlyQueued,
                                             result.alreadyQueued
                                         )
-                                        summary = cacheRepository.thumbnailManagerSummary()
+                                        summaryState = cacheRepository.thumbnailManagerSummary()
                                     }
                                 },
                                 onRemove = { confirmClearFolderId = folder.id }
@@ -1308,7 +1345,7 @@ fun ThumbnailManagerScreen(
                                             result.newlyQueued,
                                             result.alreadyQueued
                                         )
-                                        summary = cacheRepository.thumbnailManagerSummary()
+                                        summaryState = cacheRepository.thumbnailManagerSummary()
                                     }
                                 },
                                 onRemove = {

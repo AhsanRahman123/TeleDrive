@@ -52,7 +52,20 @@ data class MeasuredCacheFile(
     val lastModified: Long,
     val bucket: CacheBucket,
     val fileId: String?,
-    val folderId: String?
+    val folderId: String?,
+    /** vc244: false when the index row's file no longer exists in the drive index. */
+    val fileKnown: Boolean = true,
+    /** vc244: true for in-zip thumbnails (part of the THUMBNAIL bucket). */
+    val archiveThumbnail: Boolean = false
+)
+
+/** vc244: one measured root's contribution, for the per-root measure log. */
+data class CacheRootStat(
+    val rootPath: String,
+    val bytes: Long,
+    val entries: Int,
+    /** Nodes under this root that could not be read and were skipped. */
+    val skippedNodes: Int
 )
 
 /** A DB index row: which bucket a path claims, and which file/folder it belongs to. */
@@ -60,7 +73,9 @@ data class IndexedCacheFile(
     val path: String,
     val bucket: CacheBucket,
     val fileId: String?,
-    val folderId: String?
+    val folderId: String?,
+    /** vc244: false when [fileId] has no row in the drive index (orphaned). */
+    val fileKnown: Boolean = true
 )
 
 /** Folder-tree node for deriving folder rows from the snapshot. */
@@ -84,8 +99,44 @@ class CacheSnapshot(
      * that in-zip thumbnails are included.
      */
     val archiveThumbnailBytes: Long = 0L,
-    val archiveThumbnailEntries: Int = 0
+    val archiveThumbnailEntries: Int = 0,
+    /** vc244: thumbnail index rows whose file is gone (0 bytes everywhere). */
+    val staleThumbnailFileIds: List<String> = emptyList(),
+    /** vc244: per-root measured bytes/entries/skips, roots in walk order. */
+    val rootStats: List<CacheRootStat> = emptyList(),
+    /** vc244: when this snapshot was taken (epoch ms). */
+    val measuredAt: Long = 0L
 ) {
+    /** vc244: true when any root had unreadable nodes; figures are a floor. */
+    val partial: Boolean get() = rootStats.any { it.skippedNodes > 0 }
+
+    /**
+     * vc244: library-thumbnail sub-rows measured from THIS snapshot's
+     * files — never DB aggregates. A stale row (file gone) contributes
+     * nothing, so unfiled + orphaned can never exceed the headline
+     * thumbnail total (the DB sums could, and did).
+     */
+    val unfiledThumbnailBytes: Long
+        get() = files.filter {
+            it.bucket == CacheBucket.THUMBNAIL && !it.archiveThumbnail &&
+                it.fileId != null && it.fileKnown && it.folderId == null
+        }.sumOf { it.sizeBytes }
+    val unfiledThumbnailEntries: Int
+        get() = files.count {
+            it.bucket == CacheBucket.THUMBNAIL && !it.archiveThumbnail &&
+                it.fileId != null && it.fileKnown && it.folderId == null
+        }
+    val orphanedThumbnailBytes: Long
+        get() = files.filter {
+            it.bucket == CacheBucket.THUMBNAIL && !it.archiveThumbnail &&
+                it.fileId != null && !it.fileKnown
+        }.sumOf { it.sizeBytes }
+    val orphanedThumbnailEntries: Int
+        get() = files.count {
+            it.bucket == CacheBucket.THUMBNAIL && !it.archiveThumbnail &&
+                it.fileId != null && !it.fileKnown
+        }
+
     val totalBytes: Long = files.sumOf { it.sizeBytes }
 
     fun bucketBytes(bucket: CacheBucket): Long =
@@ -251,6 +302,7 @@ fun buildCacheSnapshot(
 
     var archiveThumbBytes = 0L
     var archiveThumbEntries = 0
+    val rootStats = mutableListOf<CacheRootStat>()
     val measured = LinkedHashMap<String, MeasuredCacheFile>()
     // Every path found on disk (including hardlink duplicates of an already
     // counted inode) is "present", so its index row is not stale — it is
@@ -260,11 +312,19 @@ fun buildCacheSnapshot(
     val roots = listOf(previewDir, thumbnailDir) + workingDirs + tdlibFilesDir +
         listOfNotNull(archiveThumbnailDir)
     for (root in roots) {
-        if (!root.exists()) continue
+        if (!root.exists()) {
+            rootStats += CacheRootStat(canonical(root), 0L, 0, 0)
+            continue
+        }
         // vc243: one unreadable node is skipped, never fatal to the
         // whole snapshot (same continue-on-fail rule as the Explorer).
+        // vc244: skips are counted per root so a partial measure is
+        // flagged and logged instead of reading as exact.
+        var rootBytes = 0L
+        var rootEntries = 0
+        var rootSkipped = 0
         root.walkTopDown()
-            .onFail { _, _ -> }
+            .onFail { _, _ -> rootSkipped++ }
             .filter { it.isFile }
             .forEach { file ->
                 val path = canonical(file)
@@ -286,28 +346,41 @@ fun buildCacheSnapshot(
                     else -> CacheBucket.PREVIEW
                 }
                 val sizeBytes = measure(file)
-                if (bucket == CacheBucket.THUMBNAIL && archiveThumbnailRoot != null &&
-                    isUnder(path, archiveThumbnailRoot)
-                ) {
+                val isArchiveThumb = bucket == CacheBucket.THUMBNAIL &&
+                    archiveThumbnailRoot != null && isUnder(path, archiveThumbnailRoot)
+                if (isArchiveThumb) {
                     archiveThumbBytes += sizeBytes
                     archiveThumbEntries++
                 }
+                rootBytes += sizeBytes
+                rootEntries++
                 measured[path] = MeasuredCacheFile(
                     path = path,
                     sizeBytes = sizeBytes,
                     lastModified = file.lastModified(),
                     bucket = bucket,
                     fileId = indexEntry?.fileId,
-                    folderId = indexEntry?.folderId
+                    folderId = indexEntry?.folderId,
+                    fileKnown = indexEntry?.fileKnown ?: true,
+                    archiveThumbnail = isArchiveThumb
                 )
             }
+        rootStats += CacheRootStat(canonical(root), rootBytes, rootEntries, rootSkipped)
     }
 
     val stale = indexedByPath.keys.count { it !in presentPaths }
+    val staleThumbnailFileIds = indexedByPath.entries
+        .filter { (path, entry) ->
+            entry.bucket == CacheBucket.THUMBNAIL && path !in presentPaths
+        }
+        .mapNotNull { it.value.fileId }
     return CacheSnapshot(
         files = measured.values.toList(),
         staleIndexRows = stale,
         archiveThumbnailBytes = archiveThumbBytes,
-        archiveThumbnailEntries = archiveThumbEntries
+        archiveThumbnailEntries = archiveThumbEntries,
+        staleThumbnailFileIds = staleThumbnailFileIds,
+        rootStats = rootStats,
+        measuredAt = System.currentTimeMillis()
     )
 }

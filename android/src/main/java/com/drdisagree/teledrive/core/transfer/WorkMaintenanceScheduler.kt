@@ -6,6 +6,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.workDataOf
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
@@ -30,6 +31,26 @@ class WorkMaintenanceScheduler(
                     Constraints.Builder()
                         .setRequiredNetworkType(NetworkType.CONNECTED)
                         .build()
+                )
+                .build()
+        )
+    }
+
+    /**
+     * vc244: deferred/still-over cache-limit enforcement retries once
+     * via the existing CacheCleanupWorker. APPEND_OR_REPLACE so a retry
+     * scheduled from inside the worker itself chains after the current
+     * run instead of being discarded as a duplicate (KEEP) or
+     * cancelling the running enforcement (REPLACE).
+     */
+    override fun scheduleCacheLimitRetry(attempt: Int) {
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            CacheCleanupWorker.RETRY_UNIQUE_NAME,
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            OneTimeWorkRequestBuilder<CacheCleanupWorker>()
+                .setInitialDelay(CACHE_LIMIT_RETRY_DELAY_MINUTES, TimeUnit.MINUTES)
+                .setInputData(
+                    workDataOf(CacheCleanupWorker.KEY_RETRY_ATTEMPT to attempt)
                 )
                 .build()
         )
@@ -116,5 +137,6 @@ class WorkMaintenanceScheduler(
     private companion object {
         /** Fast path is the media trigger; this is the floor under it. */
         const val SWEEP_INTERVAL_MINUTES = 60L
+        const val CACHE_LIMIT_RETRY_DELAY_MINUTES = 15L
     }
 }

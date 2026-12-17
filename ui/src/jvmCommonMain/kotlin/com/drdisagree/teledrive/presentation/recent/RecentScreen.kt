@@ -69,6 +69,7 @@ import com.drdisagree.teledrive.presentation.components.liftedTopAppBarColors
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
+import com.drdisagree.teledrive.presentation.platform.LocalPlatformCapabilities
 import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
 import com.drdisagree.teledrive.resources.Res
@@ -221,6 +222,11 @@ fun RecentScreen(
     val selection by viewModel.selection.collectAsStateWithLifecycle()
     val selectionModeEnabled by viewModel.selectionModeEnabled.collectAsStateWithLifecycle()
     val selectionMode = selection.isNotEmpty() || selectionModeEnabled
+    // vc244 fault 7, mirroring Files/Gallery: on touch platforms the
+    // container drag-select owns the long-press, so a row's own
+    // long-click must not also toggle — the two actors raced and the
+    // toggle could invert the drag. On desktop the row toggles.
+    val touchRangeSelection = LocalPlatformCapabilities.current.supportsTouchSelectionActionBar
     var kindFilter by remember { mutableStateOf<FileCategory?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -511,9 +517,7 @@ fun RecentScreen(
                                                 )
                                             }
                                         },
-                                        onLongClick = {
-                                            viewModel.toggleSelection(item.file.id)
-                                        },
+                                        onLongClick = { if (!touchRangeSelection) viewModel.toggleSelection(item.file.id) },
                                         onToggleSelection = {
                                             viewModel.toggleSelection(item.file.id)
                                         }

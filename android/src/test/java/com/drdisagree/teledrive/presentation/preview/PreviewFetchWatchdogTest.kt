@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 /**
@@ -230,43 +231,119 @@ class PreviewFetchWatchdogTest {
         }
 
     @Test
-    fun `gate single-flights per file and serialises across files`() = runTest {
+    fun `gate single-flights per file and latest key wins across files`() = runTest {
         val gate = PreviewFetchGate(CoroutineScope(coroutineContext))
         var runs = 0
         val first = async {
-            gate.run("a", onProgress = {}) { emit ->
-                runs++
-                emit(
-                    PreviewFetchProgress(
-                        PreviewFetchStage.FETCHING, 1L, 2L, null, 0L
+            runCatching {
+                gate.run("a", onProgress = {}) { emit ->
+                    runs++
+                    emit(
+                        PreviewFetchProgress(
+                            PreviewFetchStage.FETCHING, 1L, 2L, null, 0L
+                        )
                     )
-                )
-                delay(5_000L)
-                "A"
+                    delay(5_000L)
+                    "A"
+                }
             }
         }
         val sameFile = async {
-            gate.run("a", onProgress = {}) {
-                runs++
-                "A2"
+            runCatching {
+                gate.run("a", onProgress = {}) {
+                    runs++
+                    "A2"
+                }
             }
         }
-        val otherStages = mutableListOf<PreviewFetchStage>()
+        runCurrent()
+        // vc244: opening B supersedes the abandoned A fetch instead of
+        // queueing B behind it (the "Waiting for the current file"
+        // field shot). Same-file callers still join one run.
         val other = async {
-            gate.run("b", onProgress = { otherStages += it.stage }) {
+            gate.run("b", onProgress = {}) {
                 delay(1_000L)
                 "B"
             }
         }
-        runCurrent()
-        // The neighbour is queued, not competing; same file joined.
-        assertEquals(listOf(PreviewFetchStage.QUEUED), otherStages)
         advanceTimeBy(10_000L)
         runCurrent()
-        assertEquals("A", first.await())
-        assertEquals("A", sameFile.await())
         assertEquals("B", other.await())
+        assertTrue(
+            "superseded A must end as superseded, was ${first.await()}",
+            first.await().exceptionOrNull() is PreviewFetchSupersededException
+        )
+        assertTrue(
+            sameFile.await().exceptionOrNull() is PreviewFetchSupersededException
+        )
         assertEquals(1, runs)
+    }
+
+    @Test
+    fun `parked superseded fetch queues behind current without cancelling it`() = runTest {
+        val gate = PreviewFetchGate(CoroutineScope(coroutineContext))
+        val order = mutableListOf<String>()
+        val first = async {
+            runCatching {
+                gate.run("a", onProgress = {}) {
+                    delay(5_000L)
+                    order += "A1"
+                    "A1"
+                }
+            }
+        }
+        runCurrent()
+        val current = async {
+            gate.run("b", onProgress = {}) {
+                delay(1_000L)
+                order += "B"
+                "B"
+            }
+        }
+        runCurrent()
+        assertTrue(first.await().exceptionOrNull() is PreviewFetchSupersededException)
+        // The abandoned page re-parks (latestWins = false): it must
+        // not cancel B, and it runs after B so swiping back finds it.
+        val parkedStages = mutableListOf<PreviewFetchStage>()
+        val parked = async {
+            gate.run(
+                "a",
+                onProgress = { parkedStages += it.stage },
+                latestWins = false
+            ) {
+                order += "A2"
+                "A2"
+            }
+        }
+        advanceTimeBy(10_000L)
+        runCurrent()
+        assertEquals("B", current.await())
+        assertEquals("A2", parked.await())
+        assertEquals(listOf("B", "A2"), order)
+        assertTrue(PreviewFetchStage.QUEUED in parkedStages)
+    }
+
+    @Test
+    fun `elapsed ticker re-emits stage and bytes every second at zero bytes`() = runTest {
+        val seen = mutableListOf<PreviewFetchProgress>()
+        val outcome = previewFetchWithWatchdog(
+            totalBytes = 50_000L,
+            firstByteWindowMs = 3_500L,
+            stallWindowMs = 60_000L,
+            nowMs = { testScheduler.currentTime },
+            attempt = { silenceAfterZero() },
+            clearManaged = {},
+            onProgress = { seen += it }
+        )
+        assertEquals(PreviewFetchOutcome.Failed, outcome)
+        // First attempt: FETCHING at 0, then a tick each second with
+        // the true elapsed, so the screen never sits frozen at 0 B.
+        val firstAttempt = seen.takeWhile { it.stage == PreviewFetchStage.FETCHING }
+        assertEquals(
+            listOf(0L, 1_000L, 2_000L, 3_000L),
+            firstAttempt.map { it.elapsedMs }
+        )
+        assertTrue(firstAttempt.all { it.transferred == 0L && it.total == 50_000L })
     }
 
     @Test

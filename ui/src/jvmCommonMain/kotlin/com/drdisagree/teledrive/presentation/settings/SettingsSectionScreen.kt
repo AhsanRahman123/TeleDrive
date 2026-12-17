@@ -707,6 +707,9 @@ private fun StorageSection(
 ) {
     val prefs = state.preferences
     val strandedCopies by viewModel.strandedUploadCopies.collectAsStateWithLifecycle()
+    // vc244: re-measure on every Storage section entry; the last
+    // numbers stay visible while the fresh measure runs.
+    LaunchedEffect(Unit) { viewModel.refreshCacheStats() }
     // vc202 (notes 7+8): the whole public download folder, counted on its
     // own — this row's number is the folder total, never added into the
     // cache total or the Android App-info comparison.
@@ -801,11 +804,13 @@ private fun StorageSection(
             // Tapping opens the Local copies tab, whose existing consent
             // flow handles CONSENT_REQUIRED copies.
             SettingsClickRow(
-                title = "Copies left after upload: ${strandedCopies.count}",
-                subtitle = if (strandedCopies.count > 0) {
-                    "${Formatters.bytes(strandedCopies.measuredBytes)} still on this device — tap to review"
-                } else {
-                    "No uploaded copies are waiting to be removed"
+                title = strandedCopies?.let { "Copies left after upload: ${it.count}" }
+                    ?: "Copies left after upload: counting…",
+                subtitle = when {
+                    strandedCopies == null -> "Counting copies left after upload…"
+                    strandedCopies!!.count > 0 ->
+                        "${Formatters.bytes(strandedCopies!!.measuredBytes)} still on this device — tap to review"
+                    else -> "No uploaded copies are waiting to be removed"
                 },
                 onClick = { onOpenCacheManager("LOCAL_COPIES") }
             )
@@ -826,7 +831,11 @@ private fun StorageSection(
                     stringResource(
                         Res.string.settings_cache_current_size,
                         Formatters.bytes(state.cacheStats.totalBytes)
-                    )
+                    ) + if (state.cacheStats.partial) {
+                        " (partial count — part could not be read)"
+                    } else {
+                        ""
+                    }
                 } else {
                     "Measuring storage…"
                 },
@@ -862,10 +871,11 @@ private fun StorageSection(
                     valueLabel = { Formatters.bytes(it * 256L * 1024 * 1024) }
                 )
                 Text(
-                    "The most the app's cache may take: copies kept so files reopen fast — previews, " +
+                    "The most the counted cache may take: copies kept so files reopen fast — previews, " +
                         "streamed parts and Telegram's downloaded copies. Past this, the oldest go first. " +
-                        "Old copies also expire on their own, and thumbnails have their own limit. " +
-                        "Files in your Downloads folder are not counted here.",
+                        "Old copies also expire on their own. Thumbnails are not counted in this limit — " +
+                        "they have their own limit and their own row above. " +
+                        "Files in your Downloads folder are not counted here either.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = space.lg, vertical = 4.dp)

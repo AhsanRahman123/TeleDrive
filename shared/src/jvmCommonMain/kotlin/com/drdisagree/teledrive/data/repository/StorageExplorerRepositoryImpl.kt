@@ -65,10 +65,18 @@ class StorageExplorerRepositoryImpl(
 
     override suspend fun scan(): StorageExplorerSnapshot {
         val preferences = settingsRepository.preferences.first()
-        return withContext(Dispatchers.IO) {
+        val snapshot = withContext(Dispatchers.IO) {
             scanOnIo(preferences.downloadDirectory)
         }
+        // vc244: keep the last landed scan for the process so reopening
+        // the Explorer shows real numbers while it rescans, never 0 B.
+        lastSnapshotCache = snapshot
+        return snapshot
     }
+
+    override fun lastSnapshot(): StorageExplorerSnapshot? = lastSnapshotCache
+
+    override fun lastDownloadedFiles(): com.drdisagree.teledrive.domain.repository.DownloadedFilesInventory? = lastDownloadedCache
 
     private fun scanOnIo(downloadDirectory: String?): StorageExplorerSnapshot {
         val downloadRoot = downloadRoot(downloadDirectory)
@@ -510,12 +518,14 @@ class StorageExplorerRepositoryImpl(
 
     override suspend fun downloadedFiles(): com.drdisagree.teledrive.domain.repository.DownloadedFilesInventory {
         val preferences = settingsRepository.preferences.first()
-        return withContext(Dispatchers.IO) {
+        val inventory = withContext(Dispatchers.IO) {
             // vc202 (notes 7+8): the same download root the explorer uses,
             // measured with the same ruler — the "Files you've downloaded"
             // row and its section both read this one inventory.
             measureDownloadedFiles(downloadRoot(preferences.downloadDirectory), measure)
         }
+        lastDownloadedCache = inventory
+        return inventory
     }
 
     override suspend fun clearTelegramDownloads(): Boolean {
@@ -631,6 +641,15 @@ class StorageExplorerRepositoryImpl(
         runCatching { canonical(file).toPath().nameCount }.getOrDefault(0)
 
     private companion object {
+        // vc244 process cache: last landed scan/inventory. Numbers only;
+        // a rescan always runs on entry and replaces them.
+        @Volatile
+        var lastSnapshotCache: StorageExplorerSnapshot? = null
+
+        @Volatile
+        var lastDownloadedCache:
+            com.drdisagree.teledrive.domain.repository.DownloadedFilesInventory? = null
+
         const val APP_DATA_ROOT_ID = "APP_DATA"
         const val DOWNLOADS_ROOT_ID = "DOWNLOADS"
         const val MAX_DIRECTORY_DEPTH = 128

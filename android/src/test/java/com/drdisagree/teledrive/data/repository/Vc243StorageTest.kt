@@ -6,8 +6,11 @@ import com.drdisagree.teledrive.domain.model.migrateCacheLimitOnce
 import com.drdisagree.teledrive.domain.repository.AppDataKind
 import com.drdisagree.teledrive.domain.repository.CacheStats
 import com.drdisagree.teledrive.presentation.settings.CacheSummaryDisplay
+import com.drdisagree.teledrive.presentation.settings.cacheOverLimitBytes
 import com.drdisagree.teledrive.presentation.settings.cacheSummaryDisplay
 import com.drdisagree.teledrive.presentation.settings.checkBackupsEnabled
+import com.drdisagree.teledrive.presentation.settings.storageHeaderDisplay
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.nio.file.Files
 import org.junit.After
@@ -358,5 +361,174 @@ class Vc243StorageTest {
         assertFalse(eligible(members = 2, administrators = 1))
         assertFalse(eligible(members = 6, administrators = 1))
         assertFalse(eligible(members = 1, administrators = 1))
+    }
+
+    // ---- vc244 slice A planted tests ----
+
+    @Test
+    fun `vc244 explorer thumbnail downloaded stranded headers measure never zero`() {
+        // Every storage header shares this display rule: no value yet is
+        // MEASURING (never a rendered 0 B / 0 count), a landed value stays
+        // on screen through a rescan, a failed first measure is ERROR.
+        assertEquals(
+            CacheSummaryDisplay.MEASURING,
+            storageHeaderDisplay(hasValue = false, loading = true, hasError = false)
+        )
+        assertEquals(
+            CacheSummaryDisplay.ERROR,
+            storageHeaderDisplay(hasValue = false, loading = false, hasError = true)
+        )
+        assertEquals(
+            CacheSummaryDisplay.NUMBERS,
+            storageHeaderDisplay(hasValue = true, loading = true, hasError = false)
+        )
+        assertEquals(
+            CacheSummaryDisplay.NUMBERS,
+            storageHeaderDisplay(hasValue = true, loading = false, hasError = true)
+        )
+        // Unmeasured stats carry no measuredAt; the UI cannot claim a time.
+        assertEquals(0L, CacheStats(0, 0, 0, 0, 0).measuredAt)
+        assertFalse(CacheStats(0, 0, 0, 0, 0).partial)
+    }
+
+    @Test
+    fun `vc244 thumbnail sub rows come from measured files and never exceed headline`() {
+        val archiveThumbs = File(cacheDir, "archive-thumbs").apply { mkdirs() }
+        val unfiled = write(thumbnails, "unfiled.thumb", 100)
+        val orphaned = write(thumbnails, "orphaned.thumb", 50)
+        val filed = write(thumbnails, "filed.thumb", 40)
+        write(archiveThumbs, "zip.thumb", 30)
+        val snap = buildCacheSnapshot(
+            previewDir = previews,
+            thumbnailDir = thumbnails,
+            workingDirs = listOf(staging),
+            tdlibFilesDir = tdlibFiles,
+            indexed = listOf(
+                IndexedCacheFile(unfiled.path, CacheBucket.THUMBNAIL, "f-unfiled", null, fileKnown = true),
+                IndexedCacheFile(orphaned.path, CacheBucket.THUMBNAIL, "f-gone", null, fileKnown = false),
+                IndexedCacheFile(filed.path, CacheBucket.THUMBNAIL, "f-filed", "folder-1", fileKnown = true),
+                // Stale row: DB record whose file is already gone. It must
+                // contribute 0 to every figure and be named as stale.
+                IndexedCacheFile(
+                    File(thumbnails, "stale.thumb").path,
+                    CacheBucket.THUMBNAIL, "f-stale", null, fileKnown = true
+                )
+            ),
+            archiveThumbnailDir = archiveThumbs
+        )
+        assertEquals(220L, snap.thumbnailBytes)
+        assertEquals(100L, snap.unfiledThumbnailBytes)
+        assertEquals(1, snap.unfiledThumbnailEntries)
+        assertEquals(50L, snap.orphanedThumbnailBytes)
+        assertEquals(1, snap.orphanedThumbnailEntries)
+        assertTrue(
+            snap.unfiledThumbnailBytes + snap.orphanedThumbnailBytes <= snap.thumbnailBytes
+        )
+        assertEquals(listOf("f-stale"), snap.staleThumbnailFileIds)
+        // Per-root log data: every measured root is named with its bytes.
+        assertTrue(snap.rootStats.isNotEmpty())
+        assertEquals(snap.totalBytes, snap.rootStats.sumOf { it.bytes })
+        assertFalse(snap.partial)
+    }
+
+    private fun enforcerFixture(
+        snapshots: List<CacheSnapshot>,
+        unfinished: Int,
+        telegramCalls: MutableList<Long>,
+        retries: MutableList<Int>,
+        published: MutableList<CacheSnapshot> = mutableListOf()
+    ): CacheLimitEnforcer {
+        var index = 0
+        return CacheLimitEnforcer(
+            maintenance = {},
+            snapshot = { snapshots[minOf(index++, snapshots.lastIndex)] },
+            indexedEntries = { emptyList() },
+            deleteIndexed = {},
+            unfinishedTransfers = { unfinished },
+            enforceTelegramLimit = { bound -> telegramCalls += bound },
+            scheduleRetry = { attempt -> retries += attempt },
+            publish = { published += it }
+        )
+    }
+
+    private fun pileSnapshot(tdlibBytes: Int): CacheSnapshot {
+        tdlibFiles.deleteRecursively(); tdlibFiles.mkdirs()
+        if (tdlibBytes > 0) write(tdlibFiles, "pile.bin", tdlibBytes)
+        return snapshot()
+    }
+
+    @Test
+    fun `vc244 enforcement blocked by transfers defers logs and schedules retry`() = runBlocking {
+        val telegramCalls = mutableListOf<Long>()
+        val retries = mutableListOf<Int>()
+        val outcome = enforcerFixture(
+            snapshots = listOf(pileSnapshot(5_000)),
+            unfinished = 3,
+            telegramCalls = telegramCalls,
+            retries = retries
+        ).enforce(maxBytes = 1_000, retryAttempt = 0)
+        // Guard held: TDLib storage control was NOT called under transfers,
+        // the deferral is reported, and a retry is scheduled (not silence).
+        assertTrue(telegramCalls.isEmpty())
+        assertTrue(outcome.deferredByTransfers)
+        assertEquals(3, outcome.unfinishedTransfers)
+        assertTrue(outcome.stillOverLimit)
+        assertTrue(outcome.retryScheduled)
+        assertEquals(listOf(1), retries)
+    }
+
+    @Test
+    fun `vc244 enforcement still over after telegram bound schedules retry`() = runBlocking {
+        val telegramCalls = mutableListOf<Long>()
+        val retries = mutableListOf<Int>()
+        val over = pileSnapshot(5_000)
+        val outcome = enforcerFixture(
+            snapshots = listOf(over, over),
+            unfinished = 0,
+            telegramCalls = telegramCalls,
+            retries = retries
+        ).enforce(maxBytes = 1_000, retryAttempt = 0)
+        assertEquals(listOf(1_000L), telegramCalls)
+        assertFalse(outcome.deferredByTransfers)
+        assertTrue(outcome.stillOverLimit)
+        assertEquals(listOf(1), retries)
+        // Retry attempts are capped: a pile that cannot shrink does not
+        // schedule worker runs forever.
+        val cappedRetries = mutableListOf<Int>()
+        val capped = enforcerFixture(
+            snapshots = listOf(over, over),
+            unfinished = 0,
+            telegramCalls = mutableListOf(),
+            retries = cappedRetries
+        ).enforce(maxBytes = 1_000, retryAttempt = CacheLimitEnforcer.MAX_RETRY_ATTEMPTS)
+        assertTrue(capped.stillOverLimit)
+        assertFalse(capped.retryScheduled)
+        assertTrue(cappedRetries.isEmpty())
+    }
+
+    @Test
+    fun `vc244 enforcement within limit calls nothing and schedules nothing`() = runBlocking {
+        val telegramCalls = mutableListOf<Long>()
+        val retries = mutableListOf<Int>()
+        val outcome = enforcerFixture(
+            snapshots = listOf(pileSnapshot(500)),
+            unfinished = 0,
+            telegramCalls = telegramCalls,
+            retries = retries
+        ).enforce(maxBytes = 1_000, retryAttempt = 0)
+        assertTrue(telegramCalls.isEmpty())
+        assertTrue(retries.isEmpty())
+        assertFalse(outcome.stillOverLimit)
+    }
+
+    @Test
+    fun `vc244 over limit state excludes thumbnails own limit`() {
+        val mb = 1024L * 1024
+        // Cache 597 MB of which thumbnails 200 MB, limit 256 MB:
+        // counted cache is 397 MB, over by 141 MB.
+        assertEquals(141 * mb, cacheOverLimitBytes(597 * mb, 200 * mb, 256 * mb))
+        // Thumbnails alone over the slider value is not over this limit.
+        assertEquals(0L, cacheOverLimitBytes(400 * mb, 200 * mb, 256 * mb))
+        assertEquals(0L, cacheOverLimitBytes(256 * mb, 0L, 256 * mb))
     }
 }
