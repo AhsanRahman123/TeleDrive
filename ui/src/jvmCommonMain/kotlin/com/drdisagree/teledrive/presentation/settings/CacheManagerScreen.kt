@@ -1,6 +1,8 @@
 package com.drdisagree.teledrive.presentation.settings
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -78,6 +80,7 @@ import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
 import com.drdisagree.teledrive.presentation.common.Formatters
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -132,6 +135,39 @@ fun cacheManagerInitialTypeFilter(initialFilter: String?): String =
         "ALL", "THUMBNAIL", "PREVIEW", "STREAM", "TEMP" -> initialFilter ?: "ALL"
         else -> "ALL"
     }
+
+/**
+ * vc243: what the Free up space summary area shows. A summary that has
+ * not landed yet is MEASURING (spinner + stage words) or ERROR (retry) —
+ * never the initial all-zero summary rendered as fact, which is how
+ * vc242 showed 0 B while the real count was still running. Once a
+ * summary has landed it stays on screen through refreshes and errors
+ * (last good numbers), with the measuring/error state shown beside it.
+ */
+enum class CacheSummaryDisplay { MEASURING, ERROR, NUMBERS }
+
+fun cacheSummaryDisplay(
+    hasSummary: Boolean,
+    loading: Boolean,
+    hasError: Boolean
+): CacheSummaryDisplay = when {
+    hasSummary -> CacheSummaryDisplay.NUMBERS
+    hasError && !loading -> CacheSummaryDisplay.ERROR
+    else -> CacheSummaryDisplay.MEASURING
+}
+
+/**
+ * vc243: Check backups must be reachable independent of the storage
+ * summary — it lives outside the summary-gated section and works while
+ * the summary is measuring or after it failed. Only an in-flight
+ * check/leave (busy/checking) disables it.
+ */
+fun checkBackupsEnabled(
+    summaryLoading: Boolean,
+    summaryHasError: Boolean,
+    busy: Boolean,
+    checkingBackups: Boolean
+): Boolean = !busy && !checkingBackups
 
 /**
  * vc188 Slice 8 (Option C cleanup checklist): one checklist pile.
@@ -238,7 +274,12 @@ fun CacheManagerScreen(
     // Note 6 status line data — the same permanent counter Settings shows.
     val strandedCopies by settingsViewModel.strandedUploadCopies.collectAsStateWithLifecycle()
 
-    var summary by remember { mutableStateOf(CacheManagerSummary()) }
+    // vc243: null until the first measured summary lands — the page
+    // shows "Measuring storage…" instead of a zero summary as fact,
+    // and keeps the last good summary through refreshes and errors.
+    var summary by remember { mutableStateOf<CacheManagerSummary?>(null) }
+    var summaryLoading by remember { mutableStateOf(true) }
+    var summaryError by remember { mutableStateOf<String?>(null) }
     var thumbnailQueueCount by remember { mutableStateOf(0) }
     var thumbnailQueueEstimate by remember { mutableStateOf("Estimating completion rate…") }
     var folderPath by remember { mutableStateOf(emptyList<CacheFolderUsage>()) }
@@ -286,6 +327,20 @@ fun CacheManagerScreen(
                 selectedFolderIds = emptySet()
             }
             else -> onBack()
+        }
+    }
+
+    suspend fun refreshSummary() {
+        summaryLoading = true
+        try {
+            summary = repository.cacheManagerSummary()
+            summaryError = null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            summaryError = "Could not measure storage just now."
+        } finally {
+            summaryLoading = false
         }
     }
 
@@ -340,7 +395,7 @@ fun CacheManagerScreen(
     }
 
     LaunchedEffect(refreshKey) {
-        summary = repository.cacheManagerSummary()
+        refreshSummary()
     }
 
     // Keep the queue estimate live on this page as well as on Thumbnail Manager
@@ -389,6 +444,7 @@ fun CacheManagerScreen(
 
     LaunchedEffect(folderId, typeFilter, sortOrder, searchQuery, pageOffset, refreshKey) {
         loading = true
+        try {
         folders = repository.cacheFolders(folderId, sortOrder)
         val page = repository.cacheEntries(
             folderId = folderId,
@@ -406,7 +462,13 @@ fun CacheManagerScreen(
         entries = if (pageOffset == 0) page.take(CACHE_MANAGER_PAGE_SIZE)
             else entries + page.take(CACHE_MANAGER_PAGE_SIZE)
         hasMore = page.size > CACHE_MANAGER_PAGE_SIZE
-        loading = false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            message = "Could not load cache entries just now."
+        } finally {
+            loading = false
+        }
     }
 
     /**
@@ -432,7 +494,12 @@ fun CacheManagerScreen(
                         if (paths.isNotEmpty()) repository.removeCacheEntries(paths)
                     }
                     "TEMP" -> repository.clearTemp()
-                    "DOWNLOADED" -> repository.clearUntrackedCache()
+                    "DOWNLOADED" -> {
+                        val result = repository.clearUntrackedCache()
+                        message = result.skippedReason
+                            ?: "Downloaded & streamed files cleared · freed " +
+                                Formatters.bytes(result.removedBytes)
+                    }
                 }
                 selectedPiles = selectedPiles - key
                 pageOffset = 0
@@ -452,7 +519,7 @@ fun CacheManagerScreen(
     }
 
     // The checklist piles for the sticky bar, derived from the same snapshot.
-    val piles = cachePiles(summary)
+    val piles = summary?.let { cachePiles(it) } ?: emptyList()
     val selectedPileBytes = piles.filter { it.key in selectedPiles }.sumOf { it.bytes }
 
     Scaffold(
@@ -477,15 +544,27 @@ fun CacheManagerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text(
-                                "${selectedPiles.size} piles selected",
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                            Text(
-                                "${Formatters.bytes(selectedPileBytes)} will be freed",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (summary == null) {
+                                // vc243: no zero-as-fact in the sticky bar either.
+                                Text(
+                                    if (summaryError != null && !summaryLoading) {
+                                        "Storage not measured yet"
+                                    } else {
+                                        "Measuring storage…"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            } else {
+                                Text(
+                                    "${selectedPiles.size} piles selected",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                Text(
+                                    "${Formatters.bytes(selectedPileBytes)} will be freed",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         Button(
                             enabled = selectedPiles.isNotEmpty() && !busy,
@@ -612,8 +691,85 @@ fun CacheManagerScreen(
             // Android App info. The remainder lines live inside this same
             // card as text only — no new card, no Clear action for them:
             // the app and its account data are not cache.
+            // vc243: measuring and error are first-class states. The
+            // numbers card (and the piles below) render only from a
+            // landed summary; a refresh keeps the last good numbers
+            // with a measuring line beside them.
+            when (cacheSummaryDisplay(summary != null, summaryLoading, summaryError != null)) {
+                CacheSummaryDisplay.MEASURING -> Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.width(20.dp).height(20.dp))
+                            Spacer(Modifier.width(space.sm))
+                            Text(
+                                "Measuring storage…",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        }
+                        Text(
+                            "Counting every cache pile and app data file. " +
+                                "The numbers appear when the count finishes.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Box(
+                            Modifier.fillMaxWidth().height(14.dp).background(
+                                MaterialTheme.colorScheme.surfaceVariant,
+                                RoundedCornerShape(6.dp)
+                            )
+                        )
+                        Box(
+                            Modifier.fillMaxWidth(0.6f).height(14.dp).background(
+                                MaterialTheme.colorScheme.surfaceVariant,
+                                RoundedCornerShape(6.dp)
+                            )
+                        )
+                    }
+                }
+                CacheSummaryDisplay.ERROR -> Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            "Storage could not be measured",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            summaryError ?: "Could not measure storage just now.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        TextButton(onClick = { refreshKey++ }) { Text("Retry") }
+                    }
+                }
+                CacheSummaryDisplay.NUMBERS -> summary?.let { summary ->
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (summaryLoading) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.width(16.dp).height(16.dp))
+                            Spacer(Modifier.width(space.sm))
+                            Text(
+                                "Measuring storage… showing the last measured numbers",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else if (summaryError != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "$summaryError Showing the last measured numbers.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { refreshKey++ }) { Text("Retry") }
+                        }
+                    }
                     Text(
                         "${Formatters.bytes(summary.totalOnPhoneBytes)} on this phone",
                         style = MaterialTheme.typography.headlineSmall
@@ -683,29 +839,11 @@ fun CacheManagerScreen(
                                             onClick = { confirmCompactIndex = true }
                                         ) { Text("Compact") }
                                     }
-                                    AppDataKind.TELEGRAM_DATABASE -> {
-                                        Spacer(Modifier.width(space.sm))
-                                        TextButton(
-                                            enabled = !busy && !checkingBackups,
-                                            onClick = {
-                                                scope.launch {
-                                                    checkingBackups = true
-                                                    try {
-                                                        val found = repository.listBackupChannels()
-                                                        if (found.isEmpty()) {
-                                                            message = "No backup channels found for this account."
-                                                        } else {
-                                                            backupChannels = found
-                                                        }
-                                                    } catch (e: Exception) {
-                                                        message = "Could not check backup channels just now."
-                                                    } finally {
-                                                        checkingBackups = false
-                                                    }
-                                                }
-                                            }
-                                        ) { Text(if (checkingBackups) "Checking…" else "Check backups") }
-                                    }
+                                    // vc243: Check backups lives in its own
+                                    // card outside this summary-gated
+                                    // breakdown, reachable while measuring
+                                    // or after a measuring error.
+                                    AppDataKind.TELEGRAM_DATABASE -> Unit
                                     AppDataKind.LOCAL_COPIES -> {
                                         Spacer(Modifier.width(space.sm))
                                         TextButton(onClick = { selectedTool = "LOCAL_COPIES" }) {
@@ -718,7 +856,7 @@ fun CacheManagerScreen(
                         }
                         if (summary.appDataBreakdown.isEmpty()) {
                             Text(
-                                "Nothing measured yet — pull Refresh after the page loads.",
+                                "No app & account data was measured on this phone.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -726,7 +864,63 @@ fun CacheManagerScreen(
                     }
                 }
             }
+                }
+            }
 
+            // vc243: backup channels are reachable independent of the
+            // storage summary — this card is outside the summary-gated
+            // section above and its button works while measuring and
+            // after a measuring error (the vc242 screenshot had it
+            // buried in the breakdown behind a summary that never
+            // landed).
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Backup channels", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Hidden Backup 1/2/3 channels keep their full message history " +
+                            "in the Telegram database on this phone. Check which ones " +
+                            "this account is in; leaving is confirmed with the list " +
+                            "first and never touches your drives.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Button(
+                            enabled = checkBackupsEnabled(
+                                summaryLoading = summaryLoading,
+                                summaryHasError = summaryError != null,
+                                busy = busy,
+                                checkingBackups = checkingBackups
+                            ),
+                            onClick = {
+                                scope.launch {
+                                    checkingBackups = true
+                                    try {
+                                        val found = repository.listBackupChannels()
+                                        if (found.isEmpty()) {
+                                            message = "No backup channels found for this account."
+                                        } else {
+                                            backupChannels = found
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        message = "Could not check backup channels just now."
+                                    } finally {
+                                        checkingBackups = false
+                                    }
+                                }
+                            }
+                        ) { Text(if (checkingBackups) "Checking…" else "Check backups") }
+                        if (checkingBackups) {
+                            Spacer(Modifier.width(space.sm))
+                            CircularProgressIndicator(Modifier.width(16.dp).height(16.dp))
+                        }
+                    }
+                }
+            }
+
+            if (summary != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Largest first", modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
                 TextButton(
@@ -811,8 +1005,10 @@ fun CacheManagerScreen(
 
             Button(
                 onClick = { confirmClearAllCache = true },
+                enabled = !busy,
                 modifier = Modifier.fillMaxWidth()
             ) { Text("Clear all cache") }
+            }
 
             // Note 6 status line: one line, no file list. The button appears
             // only when leftovers exist and opens the Copies section, whose
@@ -1202,9 +1398,14 @@ fun CacheManagerScreen(
                     scope.launch {
                         busy = true
                         try {
-                            repository.clearUntrackedCache()
-                            summary = repository.cacheManagerSummary()
-                            message = "Other app-managed cache cleared."
+                            val result = repository.clearUntrackedCache()
+                            message = result.skippedReason
+                                ?: "Downloaded & streamed files cleared · freed " +
+                                    Formatters.bytes(result.removedBytes)
+                            // Summary + Manage cache + entries re-read
+                            // together; last good numbers stay while
+                            // measuring (vc243).
+                            refreshKey++
                         } finally {
                             busy = false
                         }
@@ -1244,7 +1445,6 @@ fun CacheManagerScreen(
                             busy = true
                             try {
                                 val result = repository.clearAppDataCache(kind)
-                                summary = repository.cacheManagerSummary()
                                 message = "Cleared $rowName · freed ${Formatters.bytes(result.removedBytes)}"
                                 refreshKey++
                             } finally {
@@ -1280,7 +1480,6 @@ fun CacheManagerScreen(
                             busy = true
                             try {
                                 val result = repository.compactDriveIndex()
-                                summary = repository.cacheManagerSummary()
                                 message = result.skippedReason
                                     ?: "Index compacted · freed ${Formatters.bytes(result.freedBytes)}"
                                 refreshKey++
@@ -1310,11 +1509,12 @@ fun CacheManagerScreen(
                         "These hidden backup channels keep their full message history " +
                             "inside the Telegram database on this phone, even though the " +
                             "app never reads them. That history is a big part of the " +
-                            "database size above."
+                            "database size on this phone."
                     )
                     channels.forEach { channel ->
                         Text(
-                            "• ${channel.title} (${channel.memberCount} members)",
+                            "• ${channel.title} (${channel.memberCount} members, " +
+                                "${channel.administratorCount} admins)",
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
@@ -1338,7 +1538,6 @@ fun CacheManagerScreen(
                             busy = true
                             try {
                                 val result = repository.leaveBackupChannels(ids)
-                                summary = repository.cacheManagerSummary()
                                 message = when {
                                     result.leftCount == 0 ->
                                         "No backup channel was left — nothing changed."
@@ -1431,8 +1630,8 @@ fun CacheManagerScreen(
 internal fun appDataRowText(kind: AppDataKind): Pair<String, String> = when (kind) {
     AppDataKind.TELEGRAM_DATABASE -> "Telegram database" to
         "Telegram's message database — grows with your drives and with hidden backup " +
-            "channels. It is never deleted; Check backups can leave those channels on " +
-            "this account and forget their history here."
+            "channels. It is never deleted; Check backups above can leave those " +
+            "channels on this account and forget their history here."
     AppDataKind.DRIVE_INDEX -> "Pranto Drive index" to
         "The app's own list of your files and folders. Compact gives back its empty space."
     AppDataKind.LOCAL_COPIES -> "Local copies" to

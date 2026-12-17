@@ -28,8 +28,11 @@ class BackupChannelsTest {
             channel: Boolean = true,
             private: Boolean = true,
             admin: Boolean = true,
-            members: Int = 6
-        ) = backupChannelEligible(title, marker, channel, private, admin, members)
+            members: Int = 6,
+            administrators: Int = 6
+        ) = backupChannelEligible(
+            title, marker, channel, private, admin, members, administrators
+        )
 
         assertTrue(eligible())
         assertFalse(eligible(marker = true)) // a real drive, never offered
@@ -38,6 +41,10 @@ class BackupChannelsTest {
         assertFalse(eligible(admin = false))
         assertFalse(eligible(members = 1)) // leaving would orphan it
         assertFalse(eligible(members = 0))
+        // vc243: another member is not enough — another admin must remain.
+        assertFalse(eligible(members = 2, administrators = 1))
+        assertFalse(eligible(administrators = 0))
+        assertTrue(eligible(members = 2, administrators = 2))
         assertFalse(eligible(title = "TeleDrive Pranto Drive 1"))
     }
 }

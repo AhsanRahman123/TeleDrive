@@ -15,6 +15,15 @@ data class UserPreferences(
 
     /** vc242 minimal footprint: 256 MB default (was 1 GB); slider can raise it. */
     val maxCacheSizeMb: Int = 256,
+    /**
+     * vc243: the one-time clamp of a stored pre-vc242 limit (his stored
+     * 1024 MB beat the new 256 MB default, so enforcement bounded
+     * Telegram downloads at 1 GB). Once true, the slider is his again —
+     * raising it past 256 is never clamped a second time.
+     */
+    val cacheLimit256MigrationDone: Boolean = false,
+    /** vc243: plain note under the slider until he dismisses it. */
+    val cacheLimitMigrationNotePending: Boolean = false,
     val trashAutoClearDays: Int = 30,
 
     val appLockEnabled: Boolean = false,

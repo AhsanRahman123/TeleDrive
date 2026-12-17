@@ -135,7 +135,8 @@ class CacheRepositoryImpl(
             previewBytes = snapshot.previewBytes,
             streamBytes = snapshot.streamBytes,
             tempBytes = snapshot.tempBytes + snapshot.untrackedWorkingBytes,
-            tdlibBytes = snapshot.untrackedTdlibBytes
+            tdlibBytes = snapshot.untrackedTdlibBytes,
+            measured = true
         )
     }
 
@@ -229,7 +230,8 @@ class CacheRepositoryImpl(
                 snapshot.tempBytes + snapshot.untrackedBytes,
             maxBytes = maxBytes,
             indexedEntries = indexedEntries,
-            untrackedBytes = snapshot.untrackedBytes
+            untrackedBytes = snapshot.untrackedBytes,
+            untrackedTdlibBytes = snapshot.untrackedTdlibBytes
         )
         if (plan.victimPaths.isNotEmpty()) {
             withContext(Dispatchers.IO) {
@@ -242,8 +244,20 @@ class CacheRepositoryImpl(
         if (plan.needsTelegramLimit || snapshot.untrackedTdlibBytes > maxBytes) {
             // TDLib storage optimisation bound: size only, the proven
             // OptimizeStorage semantics; no TTL/count option is guessed.
+            // vc243: hand TDLib the plan's bound (pile minus the excess
+            // over the whole-cache limit), not the limit itself.
+            val telegramBound = if (plan.needsTelegramLimit) {
+                plan.telegramLimitBytes
+            } else {
+                maxBytes
+            }
             if (!hasUnfinishedTransfers()) {
-                runCatching { telegramClient.enforceStorageLimit(maxBytes) }
+                SafeLog.d(
+                    TAG,
+                    "Enforcing cache limit $maxBytes: Telegram downloads " +
+                        "${snapshot.untrackedTdlibBytes} -> bound $telegramBound"
+                )
+                runCatching { telegramClient.enforceStorageLimit(telegramBound) }
                     .onFailure { SafeLog.w(TAG, "Enforcing the cache limit on Telegram's storage failed", it) }
             }
         }
@@ -339,11 +353,21 @@ class CacheRepositoryImpl(
     }
 
     override suspend fun cacheManagerSummary(): CacheManagerSummary {
+        val startedAt = System.currentTimeMillis()
         val snapshot = measuredSnapshot()
         // vc191 Note 18: the remainder is measured against THIS snapshot —
         // its measured paths are excluded from the remainder walk, so the
         // page total (piles + remainder) counts every file exactly once
         // and can reconcile with Android App info.
+        val breakdownRoots = AppDataRoots(
+            dataDir = storagePaths.dataDir,
+            filesDir = storagePaths.filesDir,
+            cacheDir = storagePaths.cacheDir,
+            codeCacheDir = storagePaths.codeCacheDir,
+            externalCacheDirs = storagePaths.externalCacheDirs,
+            externalFilesDirs = storagePaths.externalFilesDirs,
+            externalMediaDirs = storagePaths.externalMediaDirs
+        )
         val remainder = withContext(Dispatchers.IO) {
             measureStorageRemainder(
                 // vc200: EVERY app-owned root Android App info counts, not
@@ -371,24 +395,23 @@ class CacheRepositoryImpl(
                 // vc242: bucket the same walk into the breakdown rows
                 // (Telegram database, Drive index, local copies, other
                 // cache, code cache, ...) so the rows sum exactly to
-                // App & account data.
-                classify = { file ->
-                    appDataKindFor(
-                        file,
-                        AppDataRoots(
-                            dataDir = storagePaths.dataDir,
-                            filesDir = storagePaths.filesDir,
-                            cacheDir = storagePaths.cacheDir,
-                            codeCacheDir = storagePaths.codeCacheDir,
-                            externalCacheDirs = storagePaths.externalCacheDirs,
-                            externalFilesDirs = storagePaths.externalFilesDirs,
-                            externalMediaDirs = storagePaths.externalMediaDirs
-                        )
-                    )
+                // App & account data. vc243: roots are canonicalised
+                // ONCE here; classify is a string-prefix test on the
+                // path the walk already canonicalised for dedupe.
+                classify = { canonicalPath ->
+                    appDataKindForPath(canonicalPath, breakdownRoots)
                 }
             )
         }
         val reconciliation = reconcileStorage(snapshot, remainder)
+        // vc243 timing evidence: summary must land in well under 2 s on
+        // a 5,588-file tree; the log line proves it on his phone too.
+        SafeLog.d(
+            TAG,
+            "cacheManagerSummary took ${System.currentTimeMillis() - startedAt} ms " +
+                "(${snapshot.files.size} cache files, " +
+                "${remainder.appDataEntries} app-data entries)"
+        )
         return CacheManagerSummary(
             totalBytes = snapshot.totalBytes,
             entryCount = snapshot.entryCount,
@@ -579,15 +602,23 @@ class CacheRepositoryImpl(
         return CacheRemovalResult(removedEntries, removedBytes)
     }
 
-    override suspend fun clearUntrackedCache() {
+    override suspend fun clearUntrackedCache(): CacheRemovalResult {
         // vc242: staging/parts/assembly and Telegram's downloads are the
         // working files of unfinished transfers (vc240 protection) —
         // this clear path was missing the guard the others carry.
         if (hasUnfinishedTransfers()) {
             SafeLog.w(TAG, "Clear downloaded cache: transfers unfinished; preserved")
             refreshStats()
-            return
+            return CacheRemovalResult(
+                skippedReason = "Transfers are still running — downloaded files " +
+                    "were kept. Clear again when they finish."
+            )
         }
+        // vc243: measure the pile before/after through the same snapshot
+        // the page shows, so the freed figure is the pile's real drop
+        // (the 266 MB-class tdlib/files pile included) and Manage cache
+        // (refreshStats below) and the summary agree afterwards.
+        val before = measuredSnapshot()
         withContext(Dispatchers.IO) {
             stagingDir().deleteRecursively()
             partsDir().deleteRecursively()
@@ -595,7 +626,26 @@ class CacheRepositoryImpl(
         }
         runCatching { telegramClient.clearDownloadedFiles() }
             .onFailure { SafeLog.w(TAG, "Clearing Telegram's untracked downloads failed", it) }
-        refreshStats()
+        val after = measuredSnapshot()
+        stats.value = CacheStats(
+            thumbnailBytes = after.thumbnailBytes,
+            previewBytes = after.previewBytes,
+            streamBytes = after.streamBytes,
+            tempBytes = after.tempBytes + after.untrackedWorkingBytes,
+            tdlibBytes = after.untrackedTdlibBytes,
+            measured = true
+        )
+        val freed = (before.untrackedBytes - after.untrackedBytes).coerceAtLeast(0L)
+        SafeLog.d(
+            TAG,
+            "Cleared downloaded pile: ${before.untrackedBytes} -> " +
+                "${after.untrackedBytes} (freed $freed)"
+        )
+        return CacheRemovalResult(
+            removedEntries = (before.untrackedEntries - after.untrackedEntries)
+                .coerceAtLeast(0),
+            removedBytes = freed
+        )
     }
 
 
@@ -651,7 +701,7 @@ class CacheRepositoryImpl(
         val dbDir = File(storagePaths.filesDir, "tdlib/db")
         fun dbBytes(): Long =
             if (!dbDir.exists()) 0L
-            else dbDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            else dbDir.walkTopDown().onFail { _, _ -> }.filter { it.isFile }.sumOf { it.length() }
         val before = dbBytes()
         var left = 0
         for (chatId in chatIds) {
@@ -720,7 +770,7 @@ class CacheRepositoryImpl(
         if (!dir.isDirectory) return 0 to 0L
         var entries = 0
         var bytes = 0L
-        dir.walkBottomUp().forEach { node ->
+        dir.walkBottomUp().onFail { _, _ -> }.forEach { node ->
             if (node == dir) return@forEach
             val wasFile = node.isFile
             val size = if (wasFile) allocatedBytes(node) else 0L
@@ -737,6 +787,7 @@ class CacheRepositoryImpl(
     private fun dirFilesLruFirst(dir: File): List<MaintenanceEntry> {
         if (!dir.isDirectory) return emptyList()
         return dir.walkTopDown()
+            .onFail { _, _ -> }
             .filter { it.isFile }
             .map {
                 MaintenanceEntry(

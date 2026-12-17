@@ -648,6 +648,14 @@ class DesktopTelegramClient(
                 TdApi.GetSupergroupFullInfo(type.supergroupId)
             )
             val isCreator = supergroup.status is TdApi.ChatMemberStatusCreator
+            // vc243 hardening: prove another ADMINISTRATOR remains, not
+            // just another member. Fail closed: if the administrator
+            // list cannot be read, the channel is not offered.
+            val administratorCount = runCatching {
+                send<TdApi.ChatAdministrators>(
+                    TdApi.GetChatAdministrators(chatId)
+                ).administrators.size
+            }.getOrDefault(0)
             val eligible = backupChannelEligible(
                 title = chat.title,
                 hasStorageMarker = fullInfo.description.contains(STORAGE_CHAT_MARKER),
@@ -655,7 +663,8 @@ class DesktopTelegramClient(
                 isPrivate = supergroup.usernames?.activeUsernames.isNullOrEmpty(),
                 isCreatorOrAdministrator = isCreator ||
                     supergroup.status is TdApi.ChatMemberStatusAdministrator,
-                memberCount = fullInfo.memberCount
+                memberCount = fullInfo.memberCount,
+                administratorCount = administratorCount
             )
             if (!eligible) {
                 null
@@ -664,7 +673,8 @@ class DesktopTelegramClient(
                     chatId = chatId,
                     title = chat.title,
                     memberCount = fullInfo.memberCount,
-                    isCreator = isCreator
+                    isCreator = isCreator,
+                    administratorCount = administratorCount
                 )
             }
         }.getOrNull()
@@ -677,11 +687,19 @@ class DesktopTelegramClient(
         SafeLog.d(TAG, "Leaving backup channel ${info.title} (${info.memberCount} members)")
         // Forget local history first (local-only: revoke=false deletes
         // nothing on the server), then leave. Other admins and the
-        // channel itself stay exactly as they are.
-        runCatching {
-            send<TdApi.Ok>(TdApi.DeleteChatHistory(chatId, true, false))
-        }.onFailure {
-            SafeLog.w(TAG, "Forgetting backup channel history failed", it)
+        // channel itself stay exactly as they are. vc243: only ask
+        // TDLib to forget history when the chat says it can be deleted
+        // for self only; otherwise LeaveChat alone is the safe path
+        // and the freed figure stays honest (measured, may be 0).
+        val canForgetLocally = runCatching {
+            send<TdApi.Chat>(TdApi.GetChat(chatId)).canBeDeletedOnlyForSelf
+        }.getOrDefault(false)
+        if (canForgetLocally) {
+            runCatching {
+                send<TdApi.Ok>(TdApi.DeleteChatHistory(chatId, true, false))
+            }.onFailure {
+                SafeLog.w(TAG, "Forgetting backup channel history failed", it)
+            }
         }
         return runCatching {
             send<TdApi.Ok>(TdApi.LeaveChat(chatId))

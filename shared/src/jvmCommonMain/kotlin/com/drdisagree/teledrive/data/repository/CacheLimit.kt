@@ -34,7 +34,8 @@ fun planCacheLimitEviction(
     totalBytes: Long,
     maxBytes: Long,
     indexedEntries: List<CacheLimitEntry>,
-    untrackedBytes: Long
+    untrackedBytes: Long,
+    untrackedTdlibBytes: Long = untrackedBytes
 ): CacheLimitPlan {
     if (totalBytes <= maxBytes) {
         return CacheLimitPlan(emptyList(), needsTelegramLimit = false, telegramLimitBytes = maxBytes)
@@ -48,12 +49,22 @@ fun planCacheLimitEviction(
     }
     // Indexed eviction is exhausted. If bytes remain above the limit, they
     // can only be the untracked piles (Downloaded & streamed / working
-    // files) — TDLib's own storage control must bound them at the same
-    // limit, or the limit does not govern the cache that actually grows.
-    val needsTelegram = remaining > maxBytes && untrackedBytes > 0
+    // files) — TDLib's own storage control must bound its pile, or the
+    // limit does not govern the cache that actually grows.
+    // vc243: the bound handed to TDLib is what brings the WHOLE cache to
+    // the limit, not the limit itself: with 266 MB of Telegram downloads
+    // plus other piles against a 256 MB limit, OptimizeStorage(256 MB)
+    // would leave the total over. Telegram's pile shrinks by the excess.
+    val excess = remaining - maxBytes
+    val needsTelegram = excess > 0 && untrackedTdlibBytes > 0
+    val telegramLimit = if (needsTelegram) {
+        (untrackedTdlibBytes - excess).coerceIn(0L, maxBytes)
+    } else {
+        maxBytes
+    }
     return CacheLimitPlan(
         victimPaths = victims,
         needsTelegramLimit = needsTelegram,
-        telegramLimitBytes = maxBytes
+        telegramLimitBytes = telegramLimit
     )
 }

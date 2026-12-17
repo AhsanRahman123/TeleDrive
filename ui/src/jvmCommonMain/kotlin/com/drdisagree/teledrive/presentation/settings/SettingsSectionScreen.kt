@@ -821,17 +821,26 @@ private fun StorageSection(
         add {
             SettingsClickRow(
                 title = "Manage cache",
-                subtitle = stringResource(
-                    Res.string.settings_cache_current_size,
-                    Formatters.bytes(state.cacheStats.totalBytes)
-                ),
+                // vc243: never 0 B as fact before the first measure lands.
+                subtitle = if (state.cacheStats.measured) {
+                    stringResource(
+                        Res.string.settings_cache_current_size,
+                        Formatters.bytes(state.cacheStats.totalBytes)
+                    )
+                } else {
+                    "Measuring storage…"
+                },
                 onClick = { onOpenCacheManager("ALL") }
             )
         }
         add {
             SettingsClickRow(
                 title = "Manage thumbnail cache",
-                subtitle = Formatters.bytes(state.cacheStats.thumbnailBytes),
+                subtitle = if (state.cacheStats.measured) {
+                    Formatters.bytes(state.cacheStats.thumbnailBytes)
+                } else {
+                    "Measuring storage…"
+                },
                 onClick = { onOpenCacheManager("THUMBNAIL") }
             )
         }
@@ -861,6 +870,33 @@ private fun StorageSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = space.lg, vertical = 4.dp)
                 )
+                if (prefs.cacheLimitMigrationNotePending) {
+                    // vc243 plain note: the stored 1 GB limit from before
+                    // was set to 256 MB once, so the cache stays light.
+                    // The slider above already shows 256 MB; moving it
+                    // is respected and never clamped again.
+                    Row(
+                        modifier = Modifier.padding(horizontal = space.lg, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Your cache limit was set to 256 MB in this update " +
+                                "(it was stored as 1 GB from before, so downloads " +
+                                "kept growing). You can raise it again with the " +
+                                "slider — your choice will stay.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = {
+                                viewModel.update {
+                                    it.copy(cacheLimitMigrationNotePending = false)
+                                }
+                            }
+                        ) { Text("Got it") }
+                    }
+                }
             }
         }
         add {

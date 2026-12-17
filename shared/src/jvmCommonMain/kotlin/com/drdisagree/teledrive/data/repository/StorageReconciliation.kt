@@ -5,6 +5,12 @@ import com.drdisagree.teledrive.domain.repository.AppDataBreakdownRow
 import com.drdisagree.teledrive.domain.repository.AppDataKind
 import com.drdisagree.teledrive.core.files.fileIdentityKey
 import java.io.File
+import java.io.IOException
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 
 /**
  * vc191 Note 18: the NON-cache remainder that makes Free up space reconcile
@@ -62,7 +68,17 @@ data class StorageReconciliation(
 fun reconcileStorage(snapshot: CacheSnapshot, remainder: StorageRemainder): StorageReconciliation =
     StorageReconciliation(cacheBytes = snapshot.totalBytes, remainder = remainder)
 
-/** Roots the breakdown classifier needs to name what a remainder file is. */
+/**
+ * Roots the breakdown classifier needs to name what a remainder file is.
+ *
+ * vc243: every root is canonicalised ONCE here, at construction, into a
+ * string prefix. Classification is then a pure string-prefix test on the
+ * already-canonical path [measureStorageRemainder] computed for dedupe —
+ * zero `canonicalPath` (realpath) calls per file. vc242 re-canonicalised
+ * the file and every root on every call (~12 realpath chains × 5,588
+ * files on his phone), which is why the Free up space summary effectively
+ * never landed and the page sat on its initial 0 B.
+ */
 data class AppDataRoots(
     val dataDir: File,
     val filesDir: File,
@@ -71,49 +87,82 @@ data class AppDataRoots(
     val externalCacheDirs: List<File>,
     val externalFilesDirs: List<File>,
     val externalMediaDirs: List<File>
-)
+) {
+    // Everything TDLib keeps except its files pile (snapshot-measured
+    // and already excluded): db, binlog, session state. Never deleted.
+    internal val telegramDatabasePrefix: String =
+        canonicalPrefix(File(filesDir, "tdlib"))
+    internal val driveIndexPrefix: String =
+        canonicalPrefix(File(dataDir, "databases"))
+    internal val localCopiesPrefix: String =
+        canonicalPrefix(File(filesDir, "local-copies"))
+    internal val importsNotesPrefixes: List<String> = listOf(
+        canonicalPrefix(File(filesDir, "imports")),
+        canonicalPrefix(File(filesDir, "notes"))
+    )
+    internal val codeCachePrefixes: List<String> = listOfNotNull(
+        codeCacheDir?.let { canonicalPrefix(it) },
+        canonicalPrefix(File(dataDir, "code_cache"))
+    )
+    internal val otherCachePrefixes: List<String> =
+        listOf(canonicalPrefix(cacheDir)) +
+            externalCacheDirs.map { canonicalPrefix(it) }
+    internal val externalAppFilesPrefixes: List<String> =
+        externalFilesDirs.map { canonicalPrefix(it) } +
+            externalMediaDirs.map { canonicalPrefix(it) }
+    internal val settingsKeysPrefixes: List<String> = listOf(
+        canonicalPrefix(File(dataDir, "shared_prefs")),
+        canonicalPrefix(File(filesDir, "datastore")),
+        canonicalPrefix(File(filesDir, "keys")),
+        canonicalPrefix(File(filesDir, "duplicate-manager"))
+    )
+}
 
 private fun File.canonicalOrAbsolute(): String =
     runCatching { canonicalPath }.getOrElse { absolutePath }
 
-private fun isUnder(path: String, root: File?): Boolean {
-    if (root == null) return false
-    val rootPath = root.canonicalOrAbsolute()
-    return path == rootPath || path.startsWith(rootPath + File.separator)
+/** Canonical root path as a prefix that always ends with the separator. */
+private fun canonicalPrefix(root: File): String {
+    val path = root.canonicalOrAbsolute()
+    return if (path.endsWith(File.separator)) path else path + File.separator
 }
 
+/** [path] is the prefix's root itself or lives under it. Pure string test. */
+private fun isUnderPrefix(path: String, prefix: String): Boolean =
+    path.startsWith(prefix) || path + File.separator == prefix
+
 /**
- * vc242: name one remainder file. Order matters: the Telegram database
- * and the Drive index are protected account data, local copies/imports
- * are managed user copies, forgotten cache piles and code cache are the
- * clearable rows, settings/keys are protected, anything else is Other —
- * never silently lumped into a guess-label again.
+ * vc242/vc243: name one remainder file by its ALREADY-CANONICAL path.
+ * Order matters: the Telegram database and the Drive index are protected
+ * account data, local copies/imports are managed user copies, forgotten
+ * cache piles and code cache are the clearable rows, settings/keys are
+ * protected, anything else is Other — never silently lumped into a
+ * guess-label again. No filesystem call happens here.
  */
-fun appDataKindFor(file: File, roots: AppDataRoots): AppDataKind {
-    val path = file.canonicalOrAbsolute()
-    val files = roots.filesDir
-    return when {
-        // Everything TDLib keeps except its files pile (snapshot-measured
-        // and already excluded): db, binlog, session state. Never deleted.
-        isUnder(path, File(files, "tdlib")) -> AppDataKind.TELEGRAM_DATABASE
-        isUnder(path, File(roots.dataDir, "databases")) -> AppDataKind.DRIVE_INDEX
-        isUnder(path, File(files, "local-copies")) -> AppDataKind.LOCAL_COPIES
-        isUnder(path, File(files, "imports")) ||
-            isUnder(path, File(files, "notes")) -> AppDataKind.IMPORTS_NOTES
-        isUnder(path, roots.codeCacheDir) ||
-            isUnder(path, File(roots.dataDir, "code_cache")) -> AppDataKind.CODE_CACHE
-        isUnder(path, roots.cacheDir) ||
-            roots.externalCacheDirs.any { isUnder(path, it) } -> AppDataKind.OTHER_CACHE
-        roots.externalFilesDirs.any { isUnder(path, it) } ||
-            roots.externalMediaDirs.any { isUnder(path, it) } ->
+fun appDataKindForPath(canonicalPath: String, roots: AppDataRoots): AppDataKind =
+    when {
+        isUnderPrefix(canonicalPath, roots.telegramDatabasePrefix) ->
+            AppDataKind.TELEGRAM_DATABASE
+        isUnderPrefix(canonicalPath, roots.driveIndexPrefix) ->
+            AppDataKind.DRIVE_INDEX
+        isUnderPrefix(canonicalPath, roots.localCopiesPrefix) ->
+            AppDataKind.LOCAL_COPIES
+        roots.importsNotesPrefixes.any { isUnderPrefix(canonicalPath, it) } ->
+            AppDataKind.IMPORTS_NOTES
+        roots.codeCachePrefixes.any { isUnderPrefix(canonicalPath, it) } ->
+            AppDataKind.CODE_CACHE
+        roots.otherCachePrefixes.any { isUnderPrefix(canonicalPath, it) } ->
+            AppDataKind.OTHER_CACHE
+        roots.externalAppFilesPrefixes.any { isUnderPrefix(canonicalPath, it) } ->
             AppDataKind.EXTERNAL_APP_FILES
-        isUnder(path, File(roots.dataDir, "shared_prefs")) ||
-            isUnder(path, File(files, "datastore")) ||
-            isUnder(path, File(files, "keys")) ||
-            isUnder(path, File(files, "duplicate-manager")) -> AppDataKind.SETTINGS_KEYS
+        roots.settingsKeysPrefixes.any { isUnderPrefix(canonicalPath, it) } ->
+            AppDataKind.SETTINGS_KEYS
         else -> AppDataKind.OTHER
     }
-}
+
+/** Convenience for callers holding a [File]: canonicalises that file once. */
+fun appDataKindFor(file: File, roots: AppDataRoots): AppDataKind =
+    appDataKindForPath(file.canonicalOrAbsolute(), roots)
 
 /**
  * Measures the remainder.
@@ -153,7 +202,9 @@ fun measureStorageRemainder(
     alreadyMeasuredPaths: Set<String>,
     measure: (File) -> Long = ::allocatedBytes,
     directoryMeasure: (File) -> Long = { 0L },
-    classify: (File) -> AppDataKind = { AppDataKind.OTHER }
+    // vc243: classify receives the canonical path countOnce already
+    // computed — a pure string test, never another canonicalPath call.
+    classify: (canonicalPath: String) -> AppDataKind = { AppDataKind.OTHER }
 ): StorageRemainder {
     fun canonical(file: File): String =
         runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
@@ -161,16 +212,18 @@ fun measureStorageRemainder(
     val seenPaths = mutableSetOf<String>()
     val countedIdentities = mutableSetOf<String>()
 
-    // Returns the measured size when this call is the one that counts the
-    // file, or null when the file must contribute nothing (already counted
-    // by the snapshot, a duplicate path, or a second hardlinked name).
-    fun countOnce(file: File): Long? {
+    // Returns (measured size, canonical path) when this call is the one
+    // that counts the file, or null when the file must contribute
+    // nothing (already counted by the snapshot, a duplicate path, or a
+    // second hardlinked name). The path rides along so classification
+    // never re-canonicalises.
+    fun countOnce(file: File): Pair<Long, String>? {
         val path = canonical(file)
         if (path in alreadyMeasuredPaths) return null
         if (!seenPaths.add(path)) return null
         val identity = fileIdentityKey(file)
         if (identity != null && !countedIdentities.add(identity)) return null
-        return measure(file)
+        return measure(file) to path
     }
 
     var appDataBytes = 0L
@@ -178,40 +231,86 @@ fun measureStorageRemainder(
     var appDataDirectories = 0
     val breakdownBytes = mutableMapOf<AppDataKind, Long>()
     val breakdownEntries = mutableMapOf<AppDataKind, Int>()
-    fun bucket(file: File, bytes: Long, isEntry: Boolean) {
-        val kind = classify(file)
+    fun bucket(canonicalPath: String, bytes: Long, isEntry: Boolean) {
+        val kind = classify(canonicalPath)
         breakdownBytes[kind] = (breakdownBytes[kind] ?: 0L) + bytes
         if (isEntry) breakdownEntries[kind] = (breakdownEntries[kind] ?: 0) + 1
     }
+    fun countFile(file: File) {
+        countOnce(file)?.let { (bytes, path) ->
+            appDataBytes += bytes
+            appDataEntries++
+            bucket(path, bytes, isEntry = true)
+        }
+    }
     val seenDirectories = mutableSetOf<String>()
     fun countDirectory(dir: File) {
-        if (!seenDirectories.add(canonical(dir))) return
+        val path = canonical(dir)
+        if (!seenDirectories.add(path)) return
         val bytes = runCatching { directoryMeasure(dir) }.getOrDefault(0L).coerceAtLeast(0L)
         if (bytes > 0L) {
             appDataBytes += bytes
             appDataDirectories++
-            bucket(dir, bytes, isEntry = false)
+            bucket(path, bytes, isEntry = false)
         }
     }
     for (root in remainderRoots) {
         if (!root.exists()) continue
         if (root.isFile) {
-            countOnce(root)?.let { appDataBytes += it; appDataEntries++; bucket(root, it, isEntry = true) }
+            countFile(root)
             continue
         }
-        root.walkTopDown()
-            .forEach { node ->
-                when {
-                    node.isDirectory -> countDirectory(node)
-                    node.isFile -> countOnce(node)?.let { appDataBytes += it; appDataEntries++; bucket(node, it, isEntry = true) }
+        // vc243: walkFileTree with continue-on-fail, like the Explorer's
+        // walk — one unreadable node is skipped, it never kills the
+        // whole summary silently (vc242 walkTopDown had no onFail and
+        // the UI had no catch). Attributes come from the walk itself,
+        // so no extra isFile/isDirectory stat per node either.
+        runCatching {
+            Files.walkFileTree(
+                root.toPath(),
+                object : SimpleFileVisitor<Path>() {
+                    override fun preVisitDirectory(
+                        dir: Path,
+                        attrs: BasicFileAttributes
+                    ): FileVisitResult {
+                        countDirectory(dir.toFile())
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    override fun visitFile(
+                        file: Path,
+                        attrs: BasicFileAttributes
+                    ): FileVisitResult {
+                        // A symlinked regular file counts as the file it
+                        // points at (canonical dedupe still applies); a
+                        // symlinked directory is not descended into, so
+                        // a link cycle can never loop the walk.
+                        if (attrs.isRegularFile ||
+                            (attrs.isSymbolicLink && file.toFile().isFile)
+                        ) {
+                            countFile(file.toFile())
+                        }
+                        return FileVisitResult.CONTINUE
+                    }
+
+                    override fun visitFileFailed(
+                        file: Path,
+                        exc: IOException
+                    ): FileVisitResult = FileVisitResult.CONTINUE
+
+                    override fun postVisitDirectory(
+                        dir: Path,
+                        exc: IOException?
+                    ): FileVisitResult = FileVisitResult.CONTINUE
                 }
-            }
+            )
+        }
     }
 
     var appItselfBytes = 0L
     for (codeFile in appCodeFiles) {
         if (!codeFile.isFile) continue
-        countOnce(codeFile)?.let { appItselfBytes += it }
+        countOnce(codeFile)?.let { (bytes, _) -> appItselfBytes += bytes }
     }
 
     return StorageRemainder(

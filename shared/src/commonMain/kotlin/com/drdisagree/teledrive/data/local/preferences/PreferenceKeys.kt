@@ -23,6 +23,9 @@ object PreferenceKeys {
     val BACKUP_MAX_FILE_SIZE_MB = intPreferencesKey("backup_max_file_size_mb")
 
     val MAX_CACHE_SIZE_MB = intPreferencesKey("max_cache_size_mb")
+    val CACHE_LIMIT_256_MIGRATION_DONE = booleanPreferencesKey("cache_limit_256_migration_done")
+    val CACHE_LIMIT_MIGRATION_NOTE_PENDING =
+        booleanPreferencesKey("cache_limit_migration_note_pending")
     val TRASH_AUTO_CLEAR_DAYS = intPreferencesKey("trash_auto_clear_days")
 
     val BLOCK_SCREEN_CAPTURE = booleanPreferencesKey("block_screen_capture")

@@ -96,5 +96,7 @@ data class IndexCompactionResult(
 
 data class CacheRemovalResult(
     val removedEntries: Int = 0,
-    val removedBytes: Long = 0L
+    val removedBytes: Long = 0L,
+    /** vc243: plain reason when nothing was cleared (e.g. transfers running). */
+    val skippedReason: String? = null
 )

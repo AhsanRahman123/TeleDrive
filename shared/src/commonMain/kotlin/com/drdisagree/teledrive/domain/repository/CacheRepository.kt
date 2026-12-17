@@ -51,7 +51,13 @@ interface CacheRepository {
 
     suspend fun removeCacheEntries(paths: List<String>): CacheRemovalResult = CacheRemovalResult()
 
-    suspend fun clearUntrackedCache() = Unit
+    /**
+     * Clear the Downloaded & streamed pile (working dirs + Telegram's
+     * downloaded files via its own storage control). vc243: reports
+     * what actually freed, or why it was skipped while transfers run —
+     * the UI must never claim "cleared" for a preserved pile.
+     */
+    suspend fun clearUntrackedCache(): CacheRemovalResult = CacheRemovalResult()
 
     /**
      * vc242: clear one clearable breakdown row (OTHER_CACHE or

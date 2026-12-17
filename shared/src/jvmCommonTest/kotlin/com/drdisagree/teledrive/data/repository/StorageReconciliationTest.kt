@@ -307,9 +307,9 @@ class StorageReconciliationTest {
             remainderRoots = listOf(dataDir, externalFiles, externalMedia),
             appCodeFiles = emptyList(),
             alreadyMeasuredPaths = snap.files.map { it.path }.toSet(),
-            classify = { file ->
-                appDataKindFor(
-                    file,
+            classify = { canonicalPath ->
+                appDataKindForPath(
+                    canonicalPath,
                     AppDataRoots(
                         dataDir = dataDir,
                         filesDir = File(dataDir, "files"),

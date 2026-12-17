@@ -10,6 +10,7 @@ import com.drdisagree.teledrive.data.local.preferences.PreferenceKeys
 import com.drdisagree.teledrive.domain.model.AlbumSortField
 import com.drdisagree.teledrive.domain.model.AppLanguage
 import com.drdisagree.teledrive.domain.model.UserPreferences
+import com.drdisagree.teledrive.domain.model.migrateCacheLimitOnce
 import com.drdisagree.teledrive.domain.model.PdfEngine
 import com.drdisagree.teledrive.domain.model.PlayerBackingStrength
 import com.drdisagree.teledrive.domain.model.PlayerTheme
@@ -71,7 +72,11 @@ class SettingsRepositoryImpl(
 
     private fun Preferences.toUserPreferences(): UserPreferences {
         val defaults = UserPreferences()
-        return UserPreferences(
+        // vc243: clamp a stored pre-vc242 limit on read as well, so the
+        // slider and the cleanup worker can never act on the old 1024
+        // even before migrateCacheLimitOnce() persists the flag. The
+        // next write (any settings save) persists clamp + flag + note.
+        return migrateCacheLimitOnce(UserPreferences(
             onboardingComplete = this[PreferenceKeys.ONBOARDING_COMPLETE]
                 ?: defaults.onboardingComplete,
             storageChatId = this[PreferenceKeys.STORAGE_CHAT_ID],
@@ -89,6 +94,11 @@ class SettingsRepositoryImpl(
             backupMaxFileSizeMb = this[PreferenceKeys.BACKUP_MAX_FILE_SIZE_MB]
                 ?: defaults.backupMaxFileSizeMb,
             maxCacheSizeMb = this[PreferenceKeys.MAX_CACHE_SIZE_MB] ?: defaults.maxCacheSizeMb,
+            cacheLimit256MigrationDone = this[PreferenceKeys.CACHE_LIMIT_256_MIGRATION_DONE]
+                ?: defaults.cacheLimit256MigrationDone,
+            cacheLimitMigrationNotePending =
+                this[PreferenceKeys.CACHE_LIMIT_MIGRATION_NOTE_PENDING]
+                    ?: defaults.cacheLimitMigrationNotePending,
             trashAutoClearDays = this[PreferenceKeys.TRASH_AUTO_CLEAR_DAYS]
                 ?: defaults.trashAutoClearDays,
             blockScreenCapture = this[PreferenceKeys.BLOCK_SCREEN_CAPTURE]
@@ -274,7 +284,7 @@ class SettingsRepositoryImpl(
             allowMeteredTransfers = this[PreferenceKeys.ALLOW_METERED_TRANSFERS]
                 ?: defaults.allowMeteredTransfers,
             debugLogging = this[PreferenceKeys.DEBUG_LOGGING] ?: defaults.debugLogging
-        )
+        )).preferences
     }
 
     private fun androidx.datastore.preferences.core.MutablePreferences.write(prefs: UserPreferences) {
@@ -291,6 +301,9 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.BACKUP_INTERVAL_HOURS] = prefs.backupIntervalHours
         this[PreferenceKeys.BACKUP_MAX_FILE_SIZE_MB] = prefs.backupMaxFileSizeMb
         this[PreferenceKeys.MAX_CACHE_SIZE_MB] = prefs.maxCacheSizeMb
+        this[PreferenceKeys.CACHE_LIMIT_256_MIGRATION_DONE] = prefs.cacheLimit256MigrationDone
+        this[PreferenceKeys.CACHE_LIMIT_MIGRATION_NOTE_PENDING] =
+            prefs.cacheLimitMigrationNotePending
         this[PreferenceKeys.TRASH_AUTO_CLEAR_DAYS] = prefs.trashAutoClearDays
         this[PreferenceKeys.BLOCK_SCREEN_CAPTURE] = prefs.blockScreenCapture
         this[PreferenceKeys.APP_LOCK_ENABLED] = prefs.appLockEnabled

@@ -114,7 +114,11 @@ class SettingsViewModel(
 
     init {
         viewModelScope.launch {
-            cacheRepository.refreshStats()
+            // vc243: persist the one-time limit clamp before the slider
+            // or stats are read, then measure (Manage cache shows
+            // "Measuring storage…" until this lands, never 0 B).
+            runCatching { settingsRepository.migrateCacheLimitOnce() }
+            runCatching { cacheRepository.refreshStats() }
             when (val result = telegramAuthRepository.getCurrentUser()) {
                 is AppResult.Success -> user.value = result.value
                 is AppResult.Failure -> Unit

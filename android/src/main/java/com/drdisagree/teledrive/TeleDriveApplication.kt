@@ -19,6 +19,7 @@ import com.drdisagree.teledrive.core.transfer.UploadCopyCleanupService
 import com.drdisagree.teledrive.di.appModules
 import com.drdisagree.teledrive.data.repository.FolderOwnershipRepair
 import com.drdisagree.teledrive.data.repository.MediaCategoryRepair
+import com.drdisagree.teledrive.domain.repository.CacheRepository
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.repository.TransferRepository
@@ -42,6 +43,8 @@ class TeleDriveApplication : Application(), SingletonImageLoader.Factory {
     private val maintenanceScheduler: MaintenanceScheduler by inject()
 
     private val settingsRepository: SettingsRepository by inject()
+
+    private val cacheRepository: CacheRepository by inject()
 
     private val transferRepository: TransferRepository by inject()
 
@@ -102,10 +105,27 @@ class TeleDriveApplication : Application(), SingletonImageLoader.Factory {
         // succeed again. StateFlow only emits on change, so this fires on
         // transitions into READY, not on a polling loop.
         applicationScope.launch {
+            var cacheLimitEnforcedOnReady = false
             telegramClient.connectionState
                 .collect { state ->
                     if (state == TelegramConnectionState.READY) {
                         runCatching { uploadCopyCleanup.retryPending("tdlib-ready") }
+                        // vc243: once TDLib is live, bound its downloaded
+                        // pile at the (migrated) cache limit. Before
+                        // READY there is no client to hand OptimizeStorage
+                        // to, which is how a stored 1 GB limit kept the
+                        // pile growing between daily worker runs.
+                        if (!cacheLimitEnforcedOnReady) {
+                            cacheLimitEnforcedOnReady = true
+                            runCatching {
+                                settingsRepository.migrateCacheLimitOnce()
+                                val maxMb = settingsRepository.preferences.first()
+                                    .maxCacheSizeMb
+                                cacheRepository.enforceLimit(
+                                    maxMb.toLong() * 1024 * 1024
+                                )
+                            }
+                        }
                     }
                 }
         }
@@ -136,6 +156,9 @@ class TeleDriveApplication : Application(), SingletonImageLoader.Factory {
             runCatching { mediaCategoryRepair.repairMisclassifiedAudio() }
             publishScheduler.kick()
             trashRepository.repairTrashTree()
+            // vc243: persist the one-time cache-limit clamp at startup,
+            // before anything reads the limit for the slider or worker.
+            runCatching { settingsRepository.migrateCacheLimitOnce() }
             val prefs = settingsRepository.preferences.first()
             maintenanceScheduler.scheduleAll(
                 backupEnabled = prefs.autoBackupEnabled && prefs.backupIntervalHours > 0,

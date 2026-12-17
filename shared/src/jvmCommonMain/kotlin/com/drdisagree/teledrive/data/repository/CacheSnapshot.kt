@@ -261,7 +261,10 @@ fun buildCacheSnapshot(
         listOfNotNull(archiveThumbnailDir)
     for (root in roots) {
         if (!root.exists()) continue
+        // vc243: one unreadable node is skipped, never fatal to the
+        // whole snapshot (same continue-on-fail rule as the Explorer).
         root.walkTopDown()
+            .onFail { _, _ -> }
             .filter { it.isFile }
             .forEach { file ->
                 val path = canonical(file)
