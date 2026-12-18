@@ -961,7 +961,7 @@ fun CacheManagerScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     enabled = !busy,
                                     onClick = {
@@ -971,11 +971,11 @@ fun CacheManagerScreen(
                                             refreshKey++
                                         }
                                     }
-                                ) { Text("Bring cache to limit") }
+                                ) { Text("Bring cache to limit", maxLines = 1) }
                                 OutlinedButton(
                                     enabled = !busy,
                                     onClick = { confirmUntracked = true }
-                                ) { Text("Clear downloaded") }
+                                ) { Text("Clear downloaded", maxLines = 1) }
                             }
                         }
                     }
@@ -1304,14 +1304,14 @@ fun CacheManagerScreen(
                 }
             }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Column {
                 Text(
                     "${selectedPaths.size} entries · ${selectedFolderIds.size} folders selected",
-                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelLarge,
                     maxLines = if (androidLayout) 1 else Int.MAX_VALUE,
                     overflow = if (androidLayout) TextOverflow.Ellipsis else TextOverflow.Clip
                 )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                 TextButton(
                     enabled = !loading && (entries.isNotEmpty() || folders.isNotEmpty()),
                     onClick = {
@@ -1333,22 +1333,25 @@ fun CacheManagerScreen(
                             }
                         }
                     }
-                ) { Text("Select matching") }
+                ) { Text("Select matching", maxLines = 1) }
                 TextButton(
                     enabled = entries.isNotEmpty(),
                     onClick = { selectedPaths = selectedPaths + entries.map { it.path } }
-                ) { Text("Select visible") }
+                ) { Text("Select visible", maxLines = 1) }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                 TextButton(
                     enabled = folders.isNotEmpty(),
                     onClick = { selectedFolderIds = selectedFolderIds + folders.map { it.id } }
-                ) { Text("Select folders") }
+                ) { Text("Select folders", maxLines = 1) }
                 TextButton(
                     enabled = selectedPaths.isNotEmpty() || selectedFolderIds.isNotEmpty(),
                     onClick = {
                         selectedPaths = emptySet()
                         selectedFolderIds = emptySet()
                     }
-                ) { Text("Clear") }
+                ) { Text("Clear", maxLines = 1) }
+            }
             }
 
             if (selectedPaths.isNotEmpty() || selectedFolderIds.isNotEmpty()) {
@@ -1529,7 +1532,7 @@ fun CacheManagerScreen(
                             busy = false
                         }
                     }
-                }) { Text("Clear downloaded") }
+                }) { Text("Clear downloaded", maxLines = 1) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmUntracked = false }) { Text("Cancel") }

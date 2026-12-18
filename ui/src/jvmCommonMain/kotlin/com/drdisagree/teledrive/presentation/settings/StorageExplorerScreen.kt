@@ -458,6 +458,12 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                          ) "Clear all" else "Select safe items", maxLines = 1
                     )
                 }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End
+            ) {
                 Box {
                     TextButton(onClick = { sortExpanded = true }) {
                         Text("Sort: " + sort.label, maxLines = 1)
