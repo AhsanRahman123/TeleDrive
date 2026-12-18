@@ -105,6 +105,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -370,6 +371,10 @@ class FilesViewModel(
                     )
                 ).map { files -> fileKindCounts(files) to files.size }
             }
+            // vc248: chip counts scan the whole subtree; they must never
+            // gate the folder's first paint. Empty counts first, real
+            // counts land when the scan finishes.
+            .onStart { emit(emptyList<Pair<FileKind, Int>>() to 0) }
 
     private val folderPathsFlow: Flow<Map<String, String>> =
         fileRepository.observeAllFolders().map { folders ->
@@ -378,6 +383,8 @@ class FilesViewModel(
                 DriveFilePath.folderPath(folder.id, byId)?.let { folder.id to it }
             }.toMap()
         }
+        // vc248: all-folder paths are decoration for rows, not a gate.
+        .onStart { emit(emptyMap()) }
 
     private val currentFolders = combine(
         settingsRepository.preferences,

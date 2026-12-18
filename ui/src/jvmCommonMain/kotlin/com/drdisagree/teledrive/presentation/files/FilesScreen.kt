@@ -1194,7 +1194,10 @@ fun FilesScreen(
                 LaunchedEffect(loadingNow) {
                     if (!loadingNow) everLoaded = true
                 }
-                val isLoading = loadingNow && !everLoaded
+                // vc248: folders already known show at once; the full
+                // Opening screen is only for a truly empty first load.
+                val isLoading = loadingNow && !everLoaded &&
+                    state.folders.isEmpty() && files.itemCount == 0
                 val isEmpty = files.itemCount == 0 && state.folders.isEmpty() && !loadingNow
                 Column(
                     modifier = Modifier
@@ -1813,6 +1816,7 @@ private fun Breadcrumbs(
                 }
             }
             Text(
+                modifier = Modifier.padding(start = 8.dp),
                 text = pluralStringResource(Res.plurals.item_count, itemCount, itemCount),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

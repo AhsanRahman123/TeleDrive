@@ -68,7 +68,8 @@ private data class LocalCopyRow(
     val path: String?,
     val exists: Boolean,
     val actualBytes: Long,
-    val managedByTeleDrive: Boolean
+    val managedByTeleDrive: Boolean,
+    val reason: CopyMatchReason = CopyMatchReason.NO_MATCH
 )
 
 @Composable
@@ -152,17 +153,37 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
             }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
         }
     }
+    // vc248: fingerprint only the copies name+size could not match,
+    // and only when a drive file of the same size carries a hash.
+    var physicalHashes by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var hashCheckDone by remember { mutableStateOf(false) }
+    LaunchedEffect(physicalCopies, backedUpFiles) {
+        val phys = physicalCopies ?: return@LaunchedEffect
+        val db = backedUpFiles ?: return@LaunchedEffect
+        val hashSizes = db.mapNotNull { f -> f.contentHash?.let { f.sizeBytes } }.toSet()
+        val names = db.map { it.name.lowercase() to it.sizeBytes }.toSet()
+        val targets = phys.filter {
+            (it.name.lowercase() to it.length()) !in names && it.length() in hashSizes
+        }
+        physicalHashes = withContext(Dispatchers.IO) {
+            targets.mapNotNull { f -> sha256Hex(f)?.let { f.absolutePath to it } }.toMap()
+        }
+        hashCheckDone = true
+    }
     val inventoryLoading = backedUpFiles == null || physicalCopies == null
     val rows = run {
         val dbFiles = backedUpFiles.orEmpty()
         val byPath = dbFiles.mapNotNull { f -> f.localPath?.let { it to f } }.toMap()
         val byNameSize = dbFiles.groupBy { it.name.lowercase() to it.sizeBytes }
+        val byNormalized = dbFiles.groupBy { normalizedCopyName(it.name) to it.sizeBytes }
+        val byHash = dbFiles.mapNotNull { f ->
+            f.contentHash?.lowercase()?.let { it to f }
+        }.groupBy({ it.first }, { it.second })
         val physicalRows = physicalCopies.orEmpty().map { phys ->
-            val matched = byPath[phys.absolutePath]
-                ?: byPath[phys.path]
-                ?: byNameSize[phys.name.lowercase() to phys.length()]
-                    ?.firstOrNull { it.backupState.name == "BACKED_UP" }
-                ?: byNameSize[phys.name.lowercase() to phys.length()]?.firstOrNull()
+            val matched = matchPhysicalCopy(
+                phys, byPath, byNameSize, byNormalized, byHash,
+                physicalHashes[phys.absolutePath]
+            )
             val file = matched ?: DriveFile(
                 id = "physical:" + phys.absolutePath.hashCode(),
                 folderId = null, name = phys.name, sizeBytes = phys.length(),
@@ -184,7 +205,8 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                 // not Available Offline. Unmatched physical copies are
                 // listed honestly but kept safe.
                 managedByTeleDrive = matched != null &&
-                    matched.backupState.name == "BACKED_UP" && !matched.isAvailableOffline
+                    matched.backupState.name == "BACKED_UP" && !matched.isAvailableOffline,
+                reason = copyMatchReason(matched, hashPending = !hashCheckDone)
             )
         }
         val physicalPaths = physicalRows.mapNotNull { it.path }.toSet()
@@ -197,7 +219,8 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                 file = file, path = path, exists = true,
                 actualBytes = localFile.length(),
                 managedByTeleDrive = isManaged(path) &&
-                    file.backupState.name == "BACKED_UP" && !file.isAvailableOffline
+                    file.backupState.name == "BACKED_UP" && !file.isAvailableOffline,
+                reason = copyMatchReason(file, hashPending = false)
             )
         }
         (physicalRows + dbOnlyRows)
@@ -467,9 +490,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                                 Text(
                                     if (row.exists) {
                                         "${Formatters.bytes(row.actualBytes)} on this phone · " +
-                                            if (row.file.isAvailableOffline) "Available Offline"
-                                            else if (row.managedByTeleDrive) "Copy kept by this app"
-                                            else "Not matched to a backed-up file — kept safe"
+                                            row.reason.label
                                     } else {
                                         "No copy on this phone"
                                     },
