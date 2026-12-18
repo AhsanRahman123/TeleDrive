@@ -55,6 +55,7 @@ import com.drdisagree.teledrive.domain.repository.NoOpRecentHistoryRepository
 import com.drdisagree.teledrive.domain.repository.RecentHistoryRepository
 import com.drdisagree.teledrive.domain.repository.SettingsBackupRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
+import com.drdisagree.teledrive.domain.repository.StorageExplorerRepository
 import com.drdisagree.teledrive.domain.repository.SyncRepository
 import com.drdisagree.teledrive.domain.repository.TelegramAuthRepository
 import com.drdisagree.teledrive.domain.repository.TransferRepository
@@ -284,6 +285,7 @@ class KoinGraphConstructionTest {
         single<TrashRepository> { lenient() }
         single<TransferRepository> { lenient() }
         single<CacheRepository> { lenient() }
+        single<StorageExplorerRepository> { lenient() }
         single<SyncRepository> { lenient() }
         // Same exhaustive-when trap as FileRepository.readNote:
         // SettingsViewModel's init calls getCurrentUser().
