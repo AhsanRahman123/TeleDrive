@@ -252,8 +252,11 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
     // items), not only the 88 KB TDLib-download slice. Sum every
     // clearable cache entry; deletion goes through repository.delete
     // (safe roots only) plus the TDLib clear, then a real rescan.
+    // Checker blocker fix: CACHE category only. canDelete also covers
+    // the Pranto Drive downloads folder — his downloaded files must
+    // never ride along in a cache clear.
     val clearableCacheEntries = snapshot.entries.filter {
-        !it.isDirectory && it.canDelete
+        !it.isDirectory && it.canDelete && it.category == CATEGORY_CACHE
     }
     val clearableCacheBytes = clearableCacheEntries.sumOf { it.sizeBytes }
 

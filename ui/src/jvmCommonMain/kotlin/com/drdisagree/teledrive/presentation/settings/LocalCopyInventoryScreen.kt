@@ -210,7 +210,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
             }
     }
 
-    val selectedRows = rows.filter { it.file.id in selectedIds }
+    val selectedRows = rows.filter { it.path in selectedIds }
     val visibleBytes = rows.distinctBy { it.path }.sumOf { it.actualBytes }
     // The repository makes the final deletion decision using verified remote state and
     // managed-path checks. Allow selecting TDLib-only rows too; external paths remain protected.
@@ -225,7 +225,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                 // deleted from the app-owned roots directly (repository
                 // requires localPath, which these rows lack), verified gone,
                 // then the inventory rescans so sizes drop for real.
-                val targets = rows.filter { it.file.id in ids && it.managedByTeleDrive }
+                val targets = rows.filter { it.path in ids && it.managedByTeleDrive }
                 val freed = withContext(Dispatchers.IO) {
                     var count = 0; var bytes = 0L
                     targets.forEach { row ->
@@ -321,7 +321,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                 onClick = {
                     val removable = rows.filter {
                         it.managedByTeleDrive && !it.file.isAvailableOffline
-                    }.map { it.file.id }.toSet()
+                    }.mapNotNull { it.path }.toSet()
                     selectedIds = if (selectedIds == removable) emptySet() else removable
                 }
             ) { Text("Select all copies", maxLines = 1) }
@@ -360,7 +360,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                         onSelectAll = {
                             selectedIds = rows.filter {
                                 it.managedByTeleDrive && !it.file.isAvailableOffline
-                            }.map { it.file.id }.toSet()
+                            }.mapNotNull { it.path }.toSet()
                             true
                         },
                         onCopy = {
@@ -390,7 +390,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                     ),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                itemsIndexed(rows, key = { _, it -> it.file.id }) { index, row ->
+                itemsIndexed(rows, key = { _, it -> it.path ?: it.file.id }) { index, row ->
                     var tdlibPath by remember(row.file.id) { mutableStateOf<String?>(null) }
                     var tdlibCanBeDeleted by remember(row.file.id) { mutableStateOf<Boolean?>(null) }
                     var tdlibInspecting by remember(row.file.id) { mutableStateOf(false) }
@@ -427,10 +427,11 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                         ) {
                             Checkbox(
                                 enabled = row.managedByTeleDrive && !row.file.isAvailableOffline,
-                                checked = row.file.id in selectedIds,
+                                checked = row.path in selectedIds,
                                 onCheckedChange = { checked ->
-                                    selectedIds = if (checked) selectedIds + row.file.id
-                                    else selectedIds - row.file.id
+                                    val key = row.path ?: row.file.id
+                                    selectedIds = if (checked) selectedIds + key
+                                    else selectedIds - key
                                 }
                             )
                             FileThumbnail(
@@ -590,7 +591,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                     enabled = !busy,
                     onClick = {
                         confirmRemove = false
-                        removeLocalCopies(selectedRows.map { it.file.id })
+                        removeLocalCopies(selectedRows.mapNotNull { it.path })
                     }
                 ) { Text("Free up space") }
             },
