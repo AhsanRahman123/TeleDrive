@@ -226,6 +226,14 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                 // requires localPath, which these rows lack), verified gone,
                 // then the inventory rescans so sizes drop for real.
                 val targets = rows.filter { it.path in ids && it.managedByTeleDrive }
+                    .filter { row ->
+                        // Checker: verify the Telegram backup is really
+                        // there before any direct delete (dialog promise).
+                        val remoteId = row.file.remoteFileId
+                        remoteId == null || runCatching {
+                            telegramClient.resolveFile(remoteId)
+                        }.isSuccess
+                    }
                 val freed = withContext(Dispatchers.IO) {
                     var count = 0; var bytes = 0L
                     targets.forEach { row ->
@@ -240,6 +248,8 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                         Formatters.bytes(freed.second) + " freed."
                     selectedIds = emptySet()
                     scanTick++
+                    busy = false
+                    return@launch
                 }
                 when (val result = fileRepository.deleteLocalCopy(ids)) {
                     is AppResult.Success -> {
@@ -459,7 +469,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                                         "${Formatters.bytes(row.actualBytes)} on this phone · " +
                                             if (row.file.isAvailableOffline) "Available Offline"
                                             else if (row.managedByTeleDrive) "Copy kept by this app"
-                                            else "Your own file outside the app — never deleted"
+                                            else "Not matched to a backed-up file — kept safe"
                                     } else {
                                         "No copy on this phone"
                                     },

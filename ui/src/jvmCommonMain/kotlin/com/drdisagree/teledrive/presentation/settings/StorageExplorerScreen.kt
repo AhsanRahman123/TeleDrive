@@ -574,6 +574,11 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                 }
             }
 
+            filteredEntries.isEmpty() && (loading || sorting) -> Box(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentAlignment = Alignment.Center
+            ) { CircularProgressIndicator() }
+
             filteredEntries.isEmpty() -> Box(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 contentAlignment = Alignment.Center
@@ -752,6 +757,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                                     append(if (cleared) "Telegram downloaded cache cleared."
                                         else "Telegram cache could not be cleared.")
                                 }
+                                selectedPaths = emptySet()
                                 loading = true
                                 snapshotState = repository.scan()
                             } catch (cancelled: CancellationException) {
