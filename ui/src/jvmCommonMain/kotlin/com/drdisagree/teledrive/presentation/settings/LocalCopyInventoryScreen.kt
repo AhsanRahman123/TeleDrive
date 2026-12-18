@@ -228,12 +228,15 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
             singleLine = true,
             label = { Text("Search files") }
         )
+        // vc246: selected count on its own line so the two long action
+        // labels never squeeze it at phone width.
+        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            Text("${selectedIds.size} selected", maxLines = 1)
         Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("${selectedIds.size} selected", modifier = Modifier.weight(1f))
             TextButton(
                 enabled = rows.isNotEmpty(),
                 onClick = {
@@ -242,11 +245,12 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                     }.map { it.file.id }.toSet()
                     selectedIds = if (selectedIds == removable) emptySet() else removable
                 }
-            ) { Text("Select all copies") }
+            ) { Text("Select all copies", maxLines = 1) }
             Button(
                 enabled = !busy && !loadingConsent && removableSelection,
                 onClick = { confirmRemove = true }
-            ) { Text("Free up selected") }
+            ) { Text("Free up selected", maxLines = 1) }
+        }
         }
         if (message.isNotBlank()) {
             Text(message, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)

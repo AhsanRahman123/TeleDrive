@@ -409,24 +409,31 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
         }
 
         if (currentRoot != null || search.isNotBlank() || showAllFiles) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            // vc246: title on its own full-width line; actions on the next
+            // line. Sharing one row squeezed the long title to one letter
+            // per line at phone width (Pranto screenshot 2026-12-19).
+            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                 Text(
                     when {
                         search.isNotBlank() -> "Search results"
                         currentRoot != null -> "Folder contents"
                         else -> "Clearable cache items"
                     },
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleSmall
+                    modifier = Modifier.fillMaxWidth(),
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End
+            ) {
                 if (currentRoot == null && search.isBlank()) {
                     TextButton(onClick = {
                         showAllFiles = false
                         selectedPaths = emptySet()
-                    }) { Text("Locations") }
+                    }) { Text("Locations", maxLines = 1) }
                 }
                 TextButton(
                     enabled = filteredEntries.isNotEmpty() &&
@@ -448,7 +455,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                         if (filteredEntries.any { it.canDelete } &&
                             filteredEntries.filter { it.canDelete }
                                 .all { it.path in selectedPaths }
-                        ) "Clear all" else "Select safe items"
+                         ) "Clear all" else "Select safe items", maxLines = 1
                     )
                 }
                 Box {
@@ -470,6 +477,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                         }
                     }
                 }
+            }
             }
         } else {
             Row(
