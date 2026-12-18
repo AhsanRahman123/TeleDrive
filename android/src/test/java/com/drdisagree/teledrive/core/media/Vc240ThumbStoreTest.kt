@@ -400,7 +400,7 @@ class Vc240ThumbStoreTest {
     }
 
     @Test
-    fun `cancel drops queued targets and counts the finishing current file`() {
+    fun `cancel stops everything and count stays frozen`() {
         val cacheDir = Files.createTempDirectory("vc240-cancel").toFile()
         try {
             val image = "fake jpg bytes".toByteArray()
@@ -429,10 +429,12 @@ class Vc240ThumbStoreTest {
                 it.status == ArchiveThumbJobStatus.CANCELLED
             }
             assertEquals(3, cancelled.total)
-            // The in-flight file settles and counts; queued ones never start.
-            val after = awaitGeneration(store) { it.settled >= 1 }
-            assertTrue("current file settle not counted", after.settled >= 1)
-            assertTrue("queued target started after cancel", after.settled < 3)
+            // vc245: cancelled means cancelled — in-flight fetches are
+            // cancelled too, count frozen, reopening (AUTO) no restart.
+            Thread.sleep(900)
+            val after = store.generationProgressByArchive.value["file-1"] ?: cancelled
+            assertEquals("count advanced after cancel", cancelled.settled, after.settled)
+            assertEquals(0, store.generateBatch(driveFile(), refs, ArchiveBatchMode.AUTO))
             assertEquals(
                 after.total, after.done + after.failed + after.skipped + after.left
             )
