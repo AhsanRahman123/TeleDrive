@@ -161,10 +161,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
         val phys = physicalCopies ?: return@LaunchedEffect
         val db = backedUpFiles ?: return@LaunchedEffect
         val hashSizes = db.mapNotNull { f -> f.contentHash?.let { f.sizeBytes } }.toSet()
-        val names = db.map { it.name.lowercase() to it.sizeBytes }.toSet()
-        val targets = phys.filter {
-            (it.name.lowercase() to it.length()) !in names && it.length() in hashSizes
-        }
+        val targets = phys.filter { it.length() in hashSizes }
         physicalHashes = withContext(Dispatchers.IO) {
             targets.mapNotNull { f -> sha256Hex(f)?.let { f.absolutePath to it } }.toMap()
         }
@@ -180,10 +177,11 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
             f.contentHash?.lowercase()?.let { it to f }
         }.groupBy({ it.first }, { it.second })
         val physicalRows = physicalCopies.orEmpty().map { phys ->
-            val matched = matchPhysicalCopy(
+            val matchResult = matchPhysicalCopyVerified(
                 phys, byPath, byNameSize, byNormalized, byHash,
                 physicalHashes[phys.absolutePath]
             )
+            val matched = matchResult.file
             val file = matched ?: DriveFile(
                 id = "physical:" + phys.absolutePath.hashCode(),
                 folderId = null, name = phys.name, sizeBytes = phys.length(),
@@ -204,9 +202,12 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                 // Deletable only when matched to a backed-up drive file and
                 // not Available Offline. Unmatched physical copies are
                 // listed honestly but kept safe.
-                managedByTeleDrive = matched != null &&
+                managedByTeleDrive = matched != null && matchResult.verified &&
                     matched.backupState.name == "BACKED_UP" && !matched.isAvailableOffline,
-                reason = copyMatchReason(matched, hashPending = !hashCheckDone)
+                reason = copyMatchReason(
+                    matched, hashPending = !hashCheckDone,
+                    verified = matchResult.verified
+                )
             )
         }
         val physicalPaths = physicalRows.mapNotNull { it.path }.toSet()

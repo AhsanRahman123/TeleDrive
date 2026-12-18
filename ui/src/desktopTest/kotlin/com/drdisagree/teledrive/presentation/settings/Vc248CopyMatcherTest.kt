@@ -57,6 +57,20 @@ class Vc248CopyMatcherTest {
         assertEquals(CopyMatchReason.NO_MATCH, copyMatchReason(null, false))
     }
 
+    @Test fun hashMismatchNameHitIsUnverified() {
+        val p = phys("movie.mp4", ByteArray(10) { 1 })
+        val db = listOf(drive("movie.mp4", 10, hash = "0".repeat(64)))
+        val result = matchPhysicalCopyVerified(
+            p, emptyMap(),
+            db.groupBy { it.name.lowercase() to it.sizeBytes },
+            db.groupBy { normalizedCopyName(it.name) to it.sizeBytes },
+            db.mapNotNull { f -> f.contentHash?.let { it to f } }
+                .groupBy({ it.first }, { it.second }),
+            sha256Hex(p)
+        )
+        assertEquals(false, result.verified)
+    }
+
     @Test fun notBackedUpStaysSafeWithReason() {
         val f = drive("a.bin", 5, state = BackupState.NONE)
         assertEquals(CopyMatchReason.NOT_BACKED_UP, copyMatchReason(f, false))

@@ -42,6 +42,45 @@ internal fun sha256Hex(file: File): String? = runCatching {
  * A hash match is proof of identical bytes even when the name was
  * changed by TDLib or an editor. Never guesses on size alone.
  */
+internal data class CopyMatch(val file: DriveFile?, val verified: Boolean)
+
+internal fun matchPhysicalCopyVerified(
+    phys: File,
+    byPath: Map<String, DriveFile>,
+    byNameSize: Map<Pair<String, Long>, List<DriveFile>>,
+    byNormalizedNameSize: Map<Pair<String, Long>, List<DriveFile>>,
+    byHash: Map<String, List<DriveFile>>,
+    physicalHash: String?
+): CopyMatch {
+    val pathMatch = byPath[phys.absolutePath] ?: byPath[phys.path]
+    if (pathMatch?.backupState?.name == "BACKED_UP") return CopyMatch(pathMatch, true)
+    // Guardian vc248: fingerprint first. When the physical hash is known,
+    // only a hash-identical backed-up file is verified; a name+size hit
+    // whose stored hash differs is different bytes and must stay safe.
+    if (physicalHash != null) {
+        val hashed = byHash[physicalHash.lowercase()].orEmpty()
+            .filter { it.sizeBytes == phys.length() }
+        hashed.firstOrNull { it.backupState.name == "BACKED_UP" }
+            ?.let { return CopyMatch(it, true) }
+        hashed.firstOrNull()?.let { return CopyMatch(it, false) }
+        // Hash known, no hash match: name hits are unverified labels only.
+        val exact = byNameSize[phys.name.lowercase() to phys.length()].orEmpty()
+        val normalized = byNormalizedNameSize[normalizedCopyName(phys.name) to phys.length()].orEmpty()
+        return CopyMatch(pathMatch ?: exact.firstOrNull() ?: normalized.firstOrNull(), false)
+    }
+    val exact = byNameSize[phys.name.lowercase() to phys.length()].orEmpty()
+    // Exact name+size is verified only when unique backed candidate and
+    // it carries no stored hash that still needs checking.
+    exact.filter { it.backupState.name == "BACKED_UP" && it.contentHash == null }
+        .singleOrNull()?.let { return CopyMatch(it, true) }
+    val normalized = byNormalizedNameSize[normalizedCopyName(phys.name) to phys.length()].orEmpty()
+    normalized.filter { it.backupState.name == "BACKED_UP" && it.contentHash == null }
+        .singleOrNull()?.let { return CopyMatch(it, true) }
+    return CopyMatch(
+        pathMatch ?: exact.firstOrNull() ?: normalized.firstOrNull(), false
+    )
+}
+
 internal fun matchPhysicalCopy(
     phys: File,
     byPath: Map<String, DriveFile>,
@@ -49,30 +88,17 @@ internal fun matchPhysicalCopy(
     byNormalizedNameSize: Map<Pair<String, Long>, List<DriveFile>>,
     byHash: Map<String, List<DriveFile>>,
     physicalHash: String?
-): DriveFile? {
-    val pathMatch = byPath[phys.absolutePath] ?: byPath[phys.path]
-    if (pathMatch?.backupState?.name == "BACKED_UP") return pathMatch
-    val exact = byNameSize[phys.name.lowercase() to phys.length()].orEmpty()
-    exact.firstOrNull { it.backupState.name == "BACKED_UP" }?.let { return it }
-    val normalized = byNormalizedNameSize[normalizedCopyName(phys.name) to phys.length()].orEmpty()
-    // Guardian vc248: a normalized-name hit is only proof when it is the
-    // single backed-up candidate; several candidates could be different
-    // bytes, so fall through to the fingerprint check instead.
-    normalized.filter { it.backupState.name == "BACKED_UP" }
-        .singleOrNull()?.let { return it }
-    if (physicalHash != null) {
-        val hashed = byHash[physicalHash.lowercase()].orEmpty()
-            .filter { it.sizeBytes == phys.length() }
-        hashed.firstOrNull { it.backupState.name == "BACKED_UP" }?.let { return it }
-        hashed.firstOrNull()?.let { return it }
-    }
-    return pathMatch ?: exact.firstOrNull() ?: normalized.firstOrNull()
-}
+): DriveFile? = matchPhysicalCopyVerified(
+    phys, byPath, byNameSize, byNormalizedNameSize, byHash, physicalHash
+).file
 
-internal fun copyMatchReason(matched: DriveFile?, hashPending: Boolean): CopyMatchReason = when {
+internal fun copyMatchReason(
+    matched: DriveFile?, hashPending: Boolean, verified: Boolean = true
+): CopyMatchReason = when {
     matched == null && hashPending -> CopyMatchReason.HASH_PENDING
     matched == null -> CopyMatchReason.NO_MATCH
     matched.isAvailableOffline -> CopyMatchReason.OFFLINE
-    matched.backupState.name == "BACKED_UP" -> CopyMatchReason.REMOVABLE
+    matched.backupState.name == "BACKED_UP" && verified -> CopyMatchReason.REMOVABLE
+    matched.backupState.name == "BACKED_UP" -> CopyMatchReason.NO_MATCH
     else -> CopyMatchReason.NOT_BACKED_UP
 }
