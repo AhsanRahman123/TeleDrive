@@ -105,7 +105,15 @@ class CacheSnapshot(
     /** vc244: per-root measured bytes/entries/skips, roots in walk order. */
     val rootStats: List<CacheRootStat> = emptyList(),
     /** vc244: when this snapshot was taken (epoch ms). */
-    val measuredAt: Long = 0L
+    val measuredAt: Long = 0L,
+    /**
+     * vc244 fixer: ordering sequence captured when the snapshot
+     * STARTED. measuredAt is stamped at the end, so a slow older
+     * scan finishing after a newer one looked fresher and overwrote
+     * its figures; publishers compare this instead (see
+     * [SnapshotPublishGate]). 0 = unsequenced (tests/fixtures).
+     */
+    val sequence: Long = 0L
 ) {
     /** vc244: true when any root had unreadable nodes; figures are a floor. */
     val partial: Boolean get() = rootStats.any { it.skippedNodes > 0 }
@@ -272,7 +280,9 @@ fun buildCacheSnapshot(
     // vc189 Note 13: the ruler. Production uses allocatedBytes (Android
     // Os.stat st_blocks x512); tests inject an independent allocated measure
     // because the desktop JVM cannot read st_blocks through the JDK.
-    measure: (File) -> Long = ::allocatedBytes
+    measure: (File) -> Long = ::allocatedBytes,
+    /** Captured by the caller when the snapshot started; see [CacheSnapshot.sequence]. */
+    sequence: Long = 0L
 ): CacheSnapshot {
     fun canonical(file: File): String =
         runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
@@ -381,6 +391,29 @@ fun buildCacheSnapshot(
         archiveThumbnailEntries = archiveThumbEntries,
         staleThumbnailFileIds = staleThumbnailFileIds,
         rootStats = rootStats,
-        measuredAt = System.currentTimeMillis()
+        measuredAt = System.currentTimeMillis(),
+        sequence = sequence
     )
+}
+
+/**
+ * vc244 fixer: latest-started-wins publishing for measured
+ * snapshots. Concurrent scans (refreshStats, summary, enforcement)
+ * finish out of order; without this a slow older scan overwrote a
+ * newer scan's figures while carrying a fresher measuredAt.
+ * [tryPublish] returns true (and records the sequence) only for a
+ * snapshot that started after every snapshot already published.
+ * Unsequenced snapshots (sequence 0, tests/fixtures) always publish
+ * and never block a sequenced one.
+ */
+class SnapshotPublishGate {
+    private var lastPublishedSequence = 0L
+
+    @Synchronized
+    fun tryPublish(sequence: Long): Boolean {
+        if (sequence == 0L) return true
+        if (sequence <= lastPublishedSequence) return false
+        lastPublishedSequence = sequence
+        return true
+    }
 }

@@ -78,6 +78,11 @@ fun FileThumbnail(
         ThumbnailChangeNotifier.eventsFor(file.id).collect { change ->
             if (change.fileId == file.id) {
                 failed = false
+                // The new revision has not loaded yet: without this
+                // the tile kept claiming the old thumbnail (no
+                // placeholder, no loading sign) while the fresh
+                // one was still fetching.
+                loaded = false
                 thumbnailRevision++
             }
         }
@@ -189,18 +194,23 @@ fun FileThumbnail(
         }
 
         if (file.category == FileCategory.VIDEO) {
-            Box(
-                modifier = Modifier
-                    .size(badgeSize)
-                    .background(color = SCRIM, shape = CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    modifier = Modifier.size(badgeSize * 0.66f),
-                    tint = Color.White
-                )
+            // The play badge and the loading sign share the centre:
+            // while the thumbnail loads, the loading sign stands
+            // alone instead of the two stacking into one blob.
+            if (!showThumbnailLoading) {
+                Box(
+                    modifier = Modifier
+                        .size(badgeSize)
+                        .background(color = SCRIM, shape = CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(badgeSize * 0.66f),
+                        tint = Color.White
+                    )
+                }
             }
             file.durationMs?.takeIf { cornerMap.showStandaloneDuration }?.let { duration ->
                 Text(

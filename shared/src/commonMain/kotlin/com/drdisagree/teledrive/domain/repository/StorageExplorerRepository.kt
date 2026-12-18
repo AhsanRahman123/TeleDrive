@@ -81,6 +81,14 @@ interface StorageExplorerRepository {
     /** vc244: the last landed downloaded-files inventory in this process. */
     fun lastDownloadedFiles(): DownloadedFilesInventory? = null
 
+    /**
+     * Drops the process caches above. Called when they stop
+     * describing reality: the download folder changed, or the
+     * account logged out — the next screen/account must measure
+     * fresh instead of opening on the previous one's numbers.
+     */
+    fun clearProcessCaches() = Unit
+
     /** The public download folder's files and their total (vc202, notes 7+8). */
     suspend fun downloadedFiles(): DownloadedFilesInventory
 

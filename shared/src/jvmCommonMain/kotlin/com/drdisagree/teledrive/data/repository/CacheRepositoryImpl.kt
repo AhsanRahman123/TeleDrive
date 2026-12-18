@@ -76,6 +76,13 @@ class CacheRepositoryImpl(
 
     private val stats = MutableStateFlow(CacheStats(0, 0, 0, 0, 0))
 
+    // vc244 fixer: snapshot ordering. The sequence is captured when
+    // a snapshot STARTS; publishStats only accepts a snapshot newer
+    // than every one already published, so a slow older scan can
+    // never overwrite a newer scan's figures.
+    private val snapshotSequence = java.util.concurrent.atomic.AtomicLong(0L)
+    private val publishGate = SnapshotPublishGate()
+
     override fun observeStats(): Flow<CacheStats> = stats
 
     /**
@@ -87,6 +94,9 @@ class CacheRepositoryImpl(
      * Walking the roots can touch thousands of files, so it stays on IO.
      */
     private suspend fun measuredSnapshot(): CacheSnapshot {
+        // Captured first, before any measuring: this is the order
+        // snapshots publish in, however long each one takes.
+        val sequence = snapshotSequence.incrementAndGet()
         val folderByFileId = fileDao.fileFolderRefs().associate { it.id to it.folderId }
         val indexed = buildList {
             thumbnailDao.allThumbnails().forEach { thumbnail ->
@@ -132,7 +142,8 @@ class CacheRepositoryImpl(
                 // vc189 (Note 34): in-zip thumbnails are part of the one
                 // unified thumbnail system — measured in the Thumbnails
                 // bucket, not as untracked working/temp bytes.
-                archiveThumbnailDir = archiveThumbnailDir()
+                archiveThumbnailDir = archiveThumbnailDir(),
+                sequence = sequence
             )
         }
     }
@@ -144,6 +155,9 @@ class CacheRepositoryImpl(
      * looking fresh, which is how "Currently" froze forever.
      */
     private fun publishStats(snapshot: CacheSnapshot) {
+        // A snapshot that started before one already published is
+        // stale however fresh its measuredAt looks — drop it.
+        if (!publishGate.tryPublish(snapshot.sequence)) return
         stats.value = CacheStats(
             thumbnailBytes = snapshot.thumbnailBytes,
             previewBytes = snapshot.previewBytes,

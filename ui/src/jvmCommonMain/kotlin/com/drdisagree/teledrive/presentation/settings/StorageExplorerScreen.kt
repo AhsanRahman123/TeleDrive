@@ -87,6 +87,15 @@ private enum class StorageExplorerSort(val label: String) {
     TYPE("File type")
 }
 
+/**
+ * vc244 fixer: selection and delete act on the last landed scan,
+ * so both are gated while a rescan runs (or a delete is in
+ * flight) — the rows on screen may already be gone or moved.
+ * Shared by Storage Explorer and Downloaded files.
+ */
+fun storageSelectionEnabled(rescanning: Boolean, busy: Boolean): Boolean =
+    !rescanning && !busy
+
 @Composable
 fun StorageExplorerScreen(modifier: Modifier = Modifier) {
     val repository = koinInject<StorageExplorerRepository>()
@@ -126,6 +135,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
             filteredEntries.getOrNull(index)?.let { it.path in selectedPaths } == true
         },
         onRange = { range, shouldSelect ->
+            if (!storageSelectionEnabled(loading, busy)) return@rememberDragSelect
             val base = dragBase ?: selectedPaths
             val paths = range.mapNotNull { filteredEntries.getOrNull(it)?.path }
             selectedPaths = if (shouldSelect) base + paths else base - paths.toSet()
@@ -143,6 +153,9 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
         scope.launch {
             loading = true
             message = ""
+            // Selection belongs to the previous scan; it must not
+            // survive into (or be deleted from) the rescan.
+            selectedPaths = emptySet()
             try {
                 val result = repository.scan()
                 snapshotState = result
@@ -407,7 +420,8 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                     }) { Text("Locations") }
                 }
                 TextButton(
-                    enabled = filteredEntries.isNotEmpty(),
+                    enabled = filteredEntries.isNotEmpty() &&
+                        storageSelectionEnabled(loading, busy),
                     onClick = {
                         val visible = filteredEntries.map { it.path }.toSet()
                         selectedPaths = if (visible.all { it in selectedPaths }) {
@@ -477,7 +491,8 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                 ) { Text("Clear") }
                 Button(
                     onClick = { confirmDelete = true },
-                    enabled = !busy && deletableSelectionCount > 0
+                    enabled = storageSelectionEnabled(loading, busy) &&
+                        deletableSelectionCount > 0
                 ) {
                     Icon(Icons.Filled.DeleteOutline, contentDescription = null)
                     Text("Delete " + deletableSelectionCount)
@@ -566,14 +581,18 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                         number = index + 1,
                         selected = entry.path in selectedPaths,
                         onSelect = { checked ->
-                            selectedPaths = if (checked) selectedPaths + entry.path
-                            else selectedPaths - entry.path
+                            if (storageSelectionEnabled(loading, busy)) {
+                                selectedPaths = if (checked) selectedPaths + entry.path
+                                else selectedPaths - entry.path
+                            }
                         },
                         // While a selection is active, tapping the entry toggles it
                         // (the same rule as the upload picker) instead of opening it;
                         // the row's Open/Info button always opens.
                         onTap = {
-                            if (selectedPaths.isNotEmpty()) {
+                            if (selectedPaths.isNotEmpty() &&
+                                storageSelectionEnabled(loading, busy)
+                            ) {
                                 selectedPaths = if (entry.path in selectedPaths) {
                                     selectedPaths - entry.path
                                 } else {
@@ -643,11 +662,14 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
             },
             dismissButton = {
                 if (entry.canDelete) {
-                    TextButton(onClick = {
-                        selectedEntry = null
-                        selectedPaths = setOf(entry.path)
-                        confirmDelete = true
-                    }) { Text("Delete") }
+                    TextButton(
+                        enabled = storageSelectionEnabled(loading, busy),
+                        onClick = {
+                            selectedEntry = null
+                            selectedPaths = setOf(entry.path)
+                            confirmDelete = true
+                        }
+                    ) { Text("Delete") }
                 }
             }
         )
@@ -673,7 +695,8 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
             },
             confirmButton = {
                 Button(
-                    enabled = !busy && deletableSelectionCount > 0,
+                    enabled = storageSelectionEnabled(loading, busy) &&
+                        deletableSelectionCount > 0,
                     onClick = {
                         confirmDelete = false
                         deleteSelected()

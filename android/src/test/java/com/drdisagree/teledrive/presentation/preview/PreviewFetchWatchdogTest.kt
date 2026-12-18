@@ -1,6 +1,7 @@
 package com.drdisagree.teledrive.presentation.preview
 
 import com.drdisagree.teledrive.core.telegram.TelegramDownloadEvent
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -364,5 +365,37 @@ class PreviewFetchWatchdogTest {
         runCurrent()
         assertTrue(bad.await().isFailure)
         assertEquals("ok", good.await())
+    }
+
+    // vc244 fixer: a cancelled sole caller must still drop its gate
+    // reference (NonCancellable cleanup) — the fetch nobody wants
+    // is cancelled and the key is free for a fresh fetch.
+    @Test
+    fun `cancelled sole caller still drops its gate reference`() = runTest {
+        val gate = PreviewFetchGate(CoroutineScope(coroutineContext))
+        val started = CompletableDeferred<Unit>()
+        val fetchCancelled = CompletableDeferred<Unit>()
+        val caller = async {
+            gate.run("file", onProgress = {}) {
+                started.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    fetchCancelled.complete(Unit)
+                }
+            }
+        }
+        runCurrent()
+        assertTrue(started.isCompleted)
+        caller.cancel()
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertTrue(fetchCancelled.isCompleted)
+        val fresh = async {
+            gate.run("file", onProgress = {}) { "fresh" }
+        }
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertEquals("fresh", fresh.await())
     }
 }

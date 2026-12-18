@@ -1,7 +1,12 @@
 package com.drdisagree.teledrive.core.media
 
+import com.drdisagree.teledrive.core.telegram.TelegramClient
+import com.drdisagree.teledrive.core.telegram.TelegramDownloadEvent
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.flowOf
@@ -125,6 +130,101 @@ suspend fun <T> withThumbnailRemoteDeadline(
 }
 
 /**
+ * Downloads a file's stored icon (APK icon etc.) for use as its
+ * thumbnail, shared by both stores. Cancellation propagates —
+ * including the [withThumbnailRemoteDeadline] timeout, which is a
+ * [CancellationException]: swallowing it here (the old Android
+ * runCatching) turned a slow icon fetch into a proven
+ * no-thumbnail and rested the tile for an hour. A plain failure
+ * is null (no icon), never a throw into generation. [decrypt]
+ * unwraps sealed icon bytes, or returns them unchanged.
+ */
+suspend fun fetchThumbnailIconBytes(
+    telegramClient: TelegramClient,
+    iconFileId: String,
+    decrypt: (ByteArray) -> ByteArray?
+): ByteArray? {
+    var readyPath: String? = null
+    val rawRemoteFileId = iconFileId.substringBefore(":")
+    try {
+        telegramClient.downloadDocument(rawRemoteFileId).collect { event ->
+            if (event is TelegramDownloadEvent.Completed) {
+                readyPath = event.localPath
+            }
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        return null
+    }
+    val path = readyPath ?: return null
+    val rawBytes = runCatching { File(path).readBytes() }.getOrNull() ?: return null
+    return decrypt(rawBytes)
+}
+
+/**
+ * Telegram's own thumbnail for a message, shared by both stores.
+ * Cancellation (including the remote-deadline timeout) propagates
+ * for the same reason as [fetchThumbnailIconBytes]; a plain
+ * failure is null.
+ */
+suspend fun fetchRemoteThumbnailBytes(
+    telegramClient: TelegramClient,
+    chatId: Long,
+    messageId: Long
+): ByteArray? = try {
+    telegramClient.fetchThumbnail(chatId, messageId)
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    null
+}
+
+/**
+ * Background-job timeout retries (both stores): a remote-fetch
+ * timeout is not proof there is no thumbnail, so it must not burn
+ * one of the job's few durable attempts — three slow fetches used
+ * to delete the job for good. Timeouts reschedule with growing
+ * backoff instead, up to a high timeout-only cap; past the cap
+ * the caller falls back to consuming a durable attempt, so a
+ * permanently hanging fetch still terminates. Counts are
+ * in-memory: a restart re-arms the cap, which only ever grants
+ * more retries, never fewer.
+ */
+class ThumbnailTimeoutBackoff(
+    private val maxTimeoutRetries: Int = MAX_TIMEOUT_RETRIES,
+    private val baseDelayMs: Long = BASE_DELAY_MS,
+    private val maxDelayMs: Long = MAX_DELAY_MS
+) {
+    private val timeoutCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /**
+     * Records one timeout for [fileId] and returns how long to
+     * wait before retrying, or null when the timeout-only cap is
+     * exhausted (the caller then consumes a durable attempt).
+     * Once exhausted it stays exhausted until [clear], so mixed
+     * timeout/failure sequences cannot re-arm forever.
+     */
+    fun onTimeout(fileId: String): Long? {
+        val count = timeoutCounts.merge(fileId, 1) { old, one -> old + one } ?: 1
+        if (count > maxTimeoutRetries) return null
+        val shift = (count - 1).coerceAtMost(20)
+        return (baseDelayMs shl shift).coerceAtMost(maxDelayMs)
+    }
+
+    fun clear(fileId: String) {
+        timeoutCounts.remove(fileId)
+    }
+
+    companion object {
+        /** ~12 timeouts at a 15 s deadline each, then attempts apply. */
+        const val MAX_TIMEOUT_RETRIES = 12
+        const val BASE_DELAY_MS = 15_000L
+        const val MAX_DELAY_MS = 5L * 60L * 1000L
+    }
+}
+
+/**
  * The one-hour rest for proven no-thumbnail files (Android store).
  * A timeout records nothing: it is not proof there is no thumbnail,
  * and resting it hid tiles for an hour after one slow fetch.
@@ -220,15 +320,22 @@ class ThumbnailGenerationGate(
         return try {
             entry.deferred.await()
         } finally {
-            var cancelGeneration = false
-            mapMutex.withLock {
-                entry.refCount--
-                if (entry.refCount <= 0) {
-                    if (entries[key] === entry) entries.remove(key)
-                    cancelGeneration = !entry.deferred.isCompleted
+            // NonCancellable: a cancelled caller (tile scrolled away,
+            // pause-all) must still drop its reference — withLock is
+            // cancellable, so without this the decrement could be
+            // skipped, leaking the entry and never cancelling a
+            // generation nobody wants any more.
+            withContext(NonCancellable) {
+                var cancelGeneration = false
+                mapMutex.withLock {
+                    entry.refCount--
+                    if (entry.refCount <= 0) {
+                        if (entries[key] === entry) entries.remove(key)
+                        cancelGeneration = !entry.deferred.isCompleted
+                    }
                 }
+                if (cancelGeneration) entry.deferred.cancel()
             }
-            if (cancelGeneration) entry.deferred.cancel()
         }
     }
 }

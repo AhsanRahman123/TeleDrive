@@ -103,11 +103,12 @@ class CacheLimitTest {
                 deleteIndexed = {},
                 unfinishedTransfers = { unfinished },
                 enforceTelegramLimit = { telegramCalls += it },
-                scheduleRetry = { retries += it },
+                scheduleRetry = { retries += it; true },
                 publish = {}
             )
             val deferred = enforcer(unfinished = 2).enforce(1_000, retryAttempt = 0)
             assertTrue(deferred.deferredByTransfers)
+            assertTrue(deferred.retryScheduled)
             assertTrue(telegramCalls.isEmpty())
             assertEquals(listOf(1), retries)
 
@@ -116,6 +117,45 @@ class CacheLimitTest {
             assertEquals(listOf(1_000L), telegramCalls)
             assertTrue(stillOver.stillOverLimit)
             assertEquals(listOf(1), retries)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    // vc244 fixer: retryScheduled must be honest — a scheduler that
+    // cannot schedule (desktop) or that throws reports false, and
+    // enforcement still returns its outcome instead of escaping.
+    @Test
+    fun `unscheduled or failing retry reports retryScheduled false`() = runBlocking {
+        val root = Files.createTempDirectory("vc244-enforce-honest").toFile()
+        try {
+            val tdlib = File(root, "tdlib/files").apply { mkdirs() }
+            File(tdlib, "pile.bin").writeBytes(ByteArray(5_000) { 1 })
+            val snap = buildCacheSnapshot(
+                previewDir = File(root, "previews"),
+                thumbnailDir = File(root, "thumbnails"),
+                workingDirs = emptyList(),
+                tdlibFilesDir = tdlib,
+                indexed = emptyList()
+            )
+            fun enforcer(scheduleRetry: (Int) -> Boolean) = CacheLimitEnforcer(
+                maintenance = {},
+                snapshot = { snap },
+                indexedEntries = { emptyList() },
+                deleteIndexed = {},
+                unfinishedTransfers = { 1 },
+                enforceTelegramLimit = {},
+                scheduleRetry = scheduleRetry,
+                publish = {}
+            )
+            val noScheduler = enforcer { false }.enforce(1_000, retryAttempt = 0)
+            assertTrue(noScheduler.deferredByTransfers)
+            assertFalse(noScheduler.retryScheduled)
+
+            val throwing = enforcer { throw IllegalStateException("no worker") }
+                .enforce(1_000, retryAttempt = 0)
+            assertTrue(throwing.deferredByTransfers)
+            assertFalse(throwing.retryScheduled)
         } finally {
             root.deleteRecursively()
         }

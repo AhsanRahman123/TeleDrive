@@ -446,7 +446,7 @@ class Vc243StorageTest {
             deleteIndexed = {},
             unfinishedTransfers = { unfinished },
             enforceTelegramLimit = { bound -> telegramCalls += bound },
-            scheduleRetry = { attempt -> retries += attempt },
+            scheduleRetry = { attempt -> retries += attempt; true },
             publish = { published += it }
         )
     }

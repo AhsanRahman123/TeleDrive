@@ -22,6 +22,7 @@ import com.drdisagree.teledrive.domain.repository.ChannelRepository
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.domain.repository.KeyBackupRepository
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
+import com.drdisagree.teledrive.domain.repository.StorageExplorerRepository
 import com.drdisagree.teledrive.domain.repository.SyncRepository
 import com.drdisagree.teledrive.domain.repository.StrandedCopies
 import com.drdisagree.teledrive.domain.repository.TelegramAuthRepository
@@ -42,6 +43,8 @@ import com.drdisagree.teledrive.resources.rebuild_locked_files
 import com.drdisagree.teledrive.resources.settings_debug_log_empty
 import com.drdisagree.teledrive.resources.settings_free_up_none
 import com.drdisagree.teledrive.resources.settings_nothing_to_remove
+import com.drdisagree.teledrive.core.common.SafeLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -78,7 +81,8 @@ class SettingsViewModel(
     private val uploadCopyCleanup: UploadCopyCleanupService,
     val permissionChecker: PermissionChecker,
     private val updateChecker: UpdateChecker,
-    private val debugLogRecorder: DebugLogRecorder
+    private val debugLogRecorder: DebugLogRecorder,
+    private val storageExplorerRepository: StorageExplorerRepository
 ) : ViewModel() {
 
     private val user = MutableStateFlow<TelegramUser?>(null)
@@ -133,6 +137,11 @@ class SettingsViewModel(
             val current = settingsRepository.preferences.first()
             if (current.linkPreviews != previous.linkPreviews) {
                 cacheRepository.clearLinkThumbnails()
+            }
+            if (current.downloadDirectory != previous.downloadDirectory) {
+                // The Explorer/Downloaded process caches describe the
+                // old folder; never show them for the new one.
+                storageExplorerRepository.clearProcessCaches()
             }
             if (current.allowMeteredTransfers != previous.allowMeteredTransfers ||
                 current.backupChargingOnly != previous.backupChargingOnly ||
@@ -362,8 +371,21 @@ class SettingsViewModel(
      */
     fun enforceCacheLimitNow(maxBytes: Long, onCompleted: () -> Unit = {}) {
         viewModelScope.launch {
-            cacheRepository.enforceLimit(maxBytes)
-            onCompleted()
+            try {
+                cacheRepository.enforceLimit(maxBytes)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // Reported, never silent — and onCompleted still
+                // runs below, so the caller's busy state can never
+                // stick on a failed enforcement.
+                SafeLog.w("SettingsViewModel", "Cache limit enforcement failed", error)
+                _messages.tryEmit(
+                    UiText.Plain("Could not bring the cache to the limit just now.")
+                )
+            } finally {
+                onCompleted()
+            }
         }
     }
 
@@ -432,6 +454,10 @@ class SettingsViewModel(
         viewModelScope.launch {
             when (val result = telegramAuthRepository.logout()) {
                 is AppResult.Success -> {
+                    // The Explorer/Downloaded process caches describe
+                    // this account's storage; the next account must
+                    // never open on them.
+                    storageExplorerRepository.clearProcessCaches()
                     withContext(NonCancellable) {
                         localDataWiper.wipe()
                         settingsRepository.clearTelegramCredentials()

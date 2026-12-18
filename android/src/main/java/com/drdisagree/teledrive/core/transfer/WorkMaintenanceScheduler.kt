@@ -43,7 +43,7 @@ class WorkMaintenanceScheduler(
      * run instead of being discarded as a duplicate (KEEP) or
      * cancelling the running enforcement (REPLACE).
      */
-    override fun scheduleCacheLimitRetry(attempt: Int) {
+    override fun scheduleCacheLimitRetry(attempt: Int): Boolean {
         WorkManager.getInstance(context).enqueueUniqueWork(
             CacheCleanupWorker.RETRY_UNIQUE_NAME,
             ExistingWorkPolicy.APPEND_OR_REPLACE,
@@ -54,6 +54,7 @@ class WorkMaintenanceScheduler(
                 )
                 .build()
         )
+        return true
     }
 
     override fun scheduleAll(

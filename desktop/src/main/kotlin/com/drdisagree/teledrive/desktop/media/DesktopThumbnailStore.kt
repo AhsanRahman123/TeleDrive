@@ -27,6 +27,9 @@ import com.drdisagree.teledrive.core.media.ThumbnailGenerateResult
 import com.drdisagree.teledrive.core.media.ThumbnailGenerationGate
 import com.drdisagree.teledrive.core.media.ThumbnailLane
 import com.drdisagree.teledrive.core.media.ThumbnailStore
+import com.drdisagree.teledrive.core.media.ThumbnailTimeoutBackoff
+import com.drdisagree.teledrive.core.media.fetchRemoteThumbnailBytes
+import com.drdisagree.teledrive.core.media.fetchThumbnailIconBytes
 import com.drdisagree.teledrive.core.media.withThumbnailRemoteDeadline
 import com.drdisagree.teledrive.core.media.ThumbnailChangeNotifier
 import com.drdisagree.teledrive.data.local.dao.ThumbnailPolicyDao
@@ -51,7 +54,6 @@ import kotlinx.coroutines.flow.update
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.Volatile
 import com.drdisagree.teledrive.core.telegram.TelegramClient
-import com.drdisagree.teledrive.core.telegram.TelegramDownloadEvent
 import com.drdisagree.teledrive.data.local.dao.FileDao
 import com.drdisagree.teledrive.data.local.dao.ThumbnailDao
 import com.drdisagree.teledrive.data.local.entity.FileEntity
@@ -110,6 +112,10 @@ class DesktopThumbnailStore(
     // Each video gets its own embedded VLC player. Two simultaneous decoders improve batches
     // without allowing a large batch to overwhelm CPU, disk or native VLC resources.
     private val videoThumbnailSemaphore = Semaphore(2)
+
+    // Background timeouts reschedule with backoff instead of burning
+    // one of the job's durable attempts (see ThumbnailTimeoutBackoff).
+    private val timeoutBackoff = ThumbnailTimeoutBackoff()
     private val schedulerMutex = Mutex()
     @Volatile private var schedulingPaused = false
     private val jobScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -439,7 +445,7 @@ class DesktopThumbnailStore(
         // A non-null byte array alone is not proof that the cache was saved:
         // generate() can return usable bytes for a viewer even when disk writing fails.
         // Keep the durable queue row until both the metadata row and the file exist.
-        generationGate.run(currentJob.fileId, ThumbnailLane.BACKGROUND) {
+        val result = generationGate.run(currentJob.fileId, ThumbnailLane.BACKGROUND) {
             generate(currentJob.fileId)
         }
         currentCoroutineContext().ensureActive()
@@ -448,15 +454,36 @@ class DesktopThumbnailStore(
             target.isFile && target.length() > 0L
         } == true
         if (saved) {
+            timeoutBackoff.clear(currentJob.fileId)
             thumbnailJobDao.delete(currentJob.fileId)
         } else {
-            scheduleRetry(currentJob)
+            scheduleRetry(
+                currentJob,
+                timedOut = result == ThumbnailGenerateResult.TimedOut
+            )
         }
     }
 
-    private suspend fun scheduleRetry(job: ThumbnailJobEntity) {
+    private suspend fun scheduleRetry(
+        job: ThumbnailJobEntity,
+        timedOut: Boolean = false
+    ) {
+        if (timedOut) {
+            // A timeout is not proof there is no thumbnail: it
+            // reschedules with backoff WITHOUT consuming a durable
+            // attempt, up to the timeout-only cap.
+            val backoffMs = timeoutBackoff.onTimeout(job.fileId)
+            if (backoffMs != null) {
+                thumbnailJobDao.reschedule(
+                    job.fileId,
+                    System.currentTimeMillis() + backoffMs
+                )
+                return
+            }
+        }
         val attempts = job.attempts + 1
         val retryAt = if (attempts >= MAX_BACKGROUND_ATTEMPTS) {
+            timeoutBackoff.clear(job.fileId)
             Long.MAX_VALUE
         } else {
             System.currentTimeMillis() + BACKGROUND_RETRY_DELAY_MS
@@ -822,29 +849,18 @@ class DesktopThumbnailStore(
         }
     }
 
-    private suspend fun fetchIconBytes(entity: FileEntity, iconFileId: String): ByteArray? {
-        var readyPath: String? = null
-        val rawRemoteFileId = iconFileId.substringBefore(":")
-        try {
-            telegramClient.downloadDocument(rawRemoteFileId).collect { event ->
-                if (event is TelegramDownloadEvent.Completed) {
-                    readyPath = event.localPath
-                }
+    // Shared helpers: cancellation (including the remote-deadline
+    // timeout) propagates instead of reading as "no thumbnail".
+    private suspend fun fetchIconBytes(entity: FileEntity, iconFileId: String): ByteArray? =
+        fetchThumbnailIconBytes(telegramClient, iconFileId) { rawBytes ->
+            if (entity.isEncrypted) {
+                val key = wrappedKeyRepository.get(CryptoKeys.CONTENT)
+                    ?: return@fetchThumbnailIconBytes null
+                runCatching { streamCrypto.decryptBytes(key, rawBytes) }.getOrNull()
+            } else {
+                rawBytes
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            return null
         }
-        val path = readyPath ?: return null
-        val rawBytes = runCatching { File(path).readBytes() }.getOrNull() ?: return null
-        return if (entity.isEncrypted) {
-            val key = wrappedKeyRepository.get(CryptoKeys.CONTENT) ?: return null
-            runCatching { streamCrypto.decryptBytes(key, rawBytes) }.getOrNull()
-        } else {
-            rawBytes
-        }
-    }
 
     private suspend fun fetchRemoteThumbnail(entity: FileEntity): ByteArray? {
         val chatId = entity.chatId ?: return null
@@ -852,13 +868,7 @@ class DesktopThumbnailStore(
         if (MimeTypes.isText(entity.mimeType) &&
             !settingsRepository.preferences.first().linkPreviews
         ) return null
-        return try {
-            telegramClient.fetchThumbnail(chatId, messageId)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
+        return fetchRemoteThumbnailBytes(telegramClient, chatId, messageId)
     }
 
     private fun thumbnailKey(): ByteArray =

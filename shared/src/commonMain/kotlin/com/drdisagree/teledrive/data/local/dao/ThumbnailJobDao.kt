@@ -57,6 +57,17 @@ interface ThumbnailJobDao {
     )
     suspend fun recordAttempt(fileId: String, retryAt: Long)
 
+    /**
+     * Moves the job's next run without consuming an attempt — for
+     * remote-fetch timeouts, which are not proof there is no
+     * thumbnail (see ThumbnailTimeoutBackoff). The timeout-only
+     * cap in the stores keeps this from rescheduling forever.
+     */
+    @Query(
+        "UPDATE thumbnail_jobs SET queuedAt = :retryAt WHERE fileId = :fileId"
+    )
+    suspend fun reschedule(fileId: String, retryAt: Long)
+
     @Query(
         """WITH RECURSIVE queued_page(fileId, queuedAt, sortName, fileSize, attempts) AS (
                SELECT j.fileId,

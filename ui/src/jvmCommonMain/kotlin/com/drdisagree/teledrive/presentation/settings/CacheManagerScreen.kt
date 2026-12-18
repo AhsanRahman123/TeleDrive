@@ -180,6 +180,28 @@ fun cacheOverLimitBytes(
 ): Long = ((totalCacheBytes - thumbnailBytes) - limitBytes).coerceAtLeast(0L)
 
 /**
+ * vc244 fixer: the over-limit card (and its enforce button) shows
+ * only once settings have loaded. Before that, preferences carry
+ * the default 256 MB limit — enforcing against a limit the user
+ * may never have chosen must never be offered.
+ */
+fun cacheOverLimitVisible(overBytes: Long, settingsLoading: Boolean): Boolean =
+    overBytes > 0L && !settingsLoading
+
+/**
+ * vc244 fixer: what happens while transfers block enforcement,
+ * per platform. Android schedules a background retry; desktop has
+ * no background scheduler, so the card must not promise one.
+ */
+fun cacheOverLimitRetryText(android: Boolean): String = if (android) {
+    "while transfers are running, Telegram's downloaded copies are " +
+        "kept and the cleanup retries on its own."
+} else {
+    "while transfers are running, Telegram's downloaded copies are " +
+        "kept; bring the cache to the limit again once they finish."
+}
+
+/**
  * vc243: Check backups must be reachable independent of the storage
  * summary — it lives outside the summary-gated section and works while
  * the summary is measuring or after it failed. Only an in-flight
@@ -913,7 +935,9 @@ fun CacheManagerScreen(
                 val overBytes = cacheOverLimitBytes(
                     landed.totalBytes, landed.thumbnailBytes, limitBytes
                 )
-                if (overBytes > 0L) {
+                // Never against the pre-load default limit: the card
+                // and its enforce button wait for real preferences.
+                if (cacheOverLimitVisible(overBytes, settingsState.loading)) {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(
                             Modifier.padding(14.dp),
@@ -933,8 +957,7 @@ fun CacheManagerScreen(
                                     Formatters.bytes(landed.thumbnailBytes) +
                                     ") have their own limit and are not counted here. " +
                                     "Bringing it down removes the oldest copies first; " +
-                                    "while transfers are running, Telegram's downloaded " +
-                                    "copies are kept and the cleanup retries on its own.",
+                                    cacheOverLimitRetryText(androidLayout),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

@@ -1,5 +1,10 @@
 package com.drdisagree.teledrive.core.media
 
+import com.drdisagree.teledrive.core.telegram.TelegramClient
+import com.drdisagree.teledrive.core.telegram.TelegramDownloadEvent
+import java.io.File
+import java.lang.reflect.Proxy
+import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -7,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -138,5 +144,118 @@ class ThumbnailGenerationGateTest {
             now + 4_000L
         )
         assertFalse(rest.isResting("none", now + 5_000L))
+    }
+
+    /** Fake client whose icon download is [download]. */
+    private fun iconClient(
+        download: () -> kotlinx.coroutines.flow.Flow<TelegramDownloadEvent>
+    ): TelegramClient = Proxy.newProxyInstance(
+        TelegramClient::class.java.classLoader,
+        arrayOf(TelegramClient::class.java)
+    ) { _, method, _ ->
+        when (method.name) {
+            "downloadDocument" -> download()
+            else -> throw UnsupportedOperationException(method.name)
+        }
+    } as TelegramClient
+
+    @Test
+    fun `hanging icon download times out instead of reading as no thumbnail`() =
+        runBlocking {
+            // The vc244 hunter HIGH: Android's runCatching swallowed
+            // the deadline's TimeoutCancellationException, so a slow
+            // icon fetch read as Missing and rested the tile an hour.
+            val hanging = iconClient { flow { awaitCancellation() } }
+            val result = withThumbnailRemoteDeadline(50L) {
+                fetchThumbnailIconBytes(hanging, "icon-1:2") { it }
+            }
+            assertEquals(ThumbnailDeadlineResult.TimedOut, result)
+
+            // And that outcome earns no failure rest.
+            val rest = ThumbnailFailureRest()
+            rest.record("file", ThumbnailGenerateResult.TimedOut, 1_000L)
+            assertFalse(rest.isResting("file", 2_000L))
+
+            // A plain failure is still Missing, not a throw.
+            val failing = iconClient {
+                flow { throw java.io.IOException("no icon") }
+            }
+            assertEquals(
+                ThumbnailDeadlineResult.Missing,
+                withThumbnailRemoteDeadline(1_000L) {
+                    fetchThumbnailIconBytes(failing, "icon-1") { it }
+                }
+            )
+
+            // A completed icon download returns its bytes.
+            val iconFile = Files.createTempFile("icon", ".jpg").toFile()
+            try {
+                iconFile.writeBytes(byteArrayOf(7, 8, 9))
+                val completing = iconClient {
+                    flow {
+                        emit(
+                            TelegramDownloadEvent.Completed(
+                                iconFile.absolutePath, 3L
+                            )
+                        )
+                    }
+                }
+                val found = withThumbnailRemoteDeadline(1_000L) {
+                    fetchThumbnailIconBytes(completing, "icon-1") { it }
+                }
+                assertTrue(found is ThumbnailDeadlineResult.Found)
+                assertEquals(
+                    listOf<Byte>(7, 8, 9),
+                    (found as ThumbnailDeadlineResult.Found).value.toList()
+                )
+            } finally {
+                iconFile.delete()
+            }
+        }
+
+    @Test
+    fun `background timeouts back off without consuming attempts up to a cap`() {
+        val backoff = ThumbnailTimeoutBackoff(
+            maxTimeoutRetries = 3,
+            baseDelayMs = 100L,
+            maxDelayMs = 250L
+        )
+        assertEquals(100L, backoff.onTimeout("a"))
+        assertEquals(200L, backoff.onTimeout("a"))
+        assertEquals(250L, backoff.onTimeout("a")) // capped delay
+        // Cap exhausted: caller consumes a durable attempt now, and
+        // it stays exhausted until cleared (no re-arming).
+        assertEquals(null, backoff.onTimeout("a"))
+        assertEquals(null, backoff.onTimeout("a"))
+        // Other files are independent; clear re-arms.
+        assertEquals(100L, backoff.onTimeout("b"))
+        backoff.clear("a")
+        assertEquals(100L, backoff.onTimeout("a"))
+    }
+
+    @Test
+    fun `cancelled sole caller still drops its gate reference`() = runBlocking {
+        val gate = ThumbnailGenerationGate(permits = 1, scope = gateScope())
+        val started = CompletableDeferred<Unit>()
+        val blockCancelled = CompletableDeferred<Unit>()
+        val caller = async {
+            gate.run("file", ThumbnailLane.ON_DEMAND) {
+                started.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    blockCancelled.complete(Unit)
+                }
+            }
+        }
+        started.await()
+        caller.cancel()
+        // The generation nobody wants is cancelled, not leaked...
+        blockCancelled.await()
+        // ...and the key is free for a fresh generation.
+        assertEquals(
+            "fresh",
+            gate.run("file", ThumbnailLane.ON_DEMAND) { "fresh" }
+        )
     }
 }

@@ -2,6 +2,8 @@ package com.drdisagree.teledrive.presentation.settings
 
 import com.drdisagree.teledrive.presentation.navigation.Route
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -64,5 +66,32 @@ class CacheManagerInitialToolTest {
         assertEquals("ALL", cacheManagerInitialTypeFilter("QUEUE"))
         assertEquals("ALL", cacheManagerInitialTypeFilter("NOT_A_FILTER"))
         assertEquals("ALL", cacheManagerInitialTypeFilter(null))
+    }
+
+    // vc244 fixer: the over-limit card/enforce button never shows
+    // against the pre-load default limit, and the retry wording
+    // only promises an automatic retry where one exists (Android).
+    @Test
+    fun `over limit card waits for loaded settings`() {
+        assertFalse(cacheOverLimitVisible(overBytes = 1_000L, settingsLoading = true))
+        assertTrue(cacheOverLimitVisible(overBytes = 1_000L, settingsLoading = false))
+        assertFalse(cacheOverLimitVisible(overBytes = 0L, settingsLoading = false))
+    }
+
+    @Test
+    fun `retry wording is platform honest`() {
+        assertTrue(cacheOverLimitRetryText(android = true).contains("retries on its own"))
+        assertFalse(cacheOverLimitRetryText(android = false).contains("retries on its own"))
+        assertTrue(
+            cacheOverLimitRetryText(android = false)
+                .contains("bring the cache to the limit again")
+        )
+    }
+
+    @Test
+    fun `selection and delete gate while rescanning or busy`() {
+        assertTrue(storageSelectionEnabled(rescanning = false, busy = false))
+        assertFalse(storageSelectionEnabled(rescanning = true, busy = false))
+        assertFalse(storageSelectionEnabled(rescanning = false, busy = true))
     }
 }

@@ -7,7 +7,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
@@ -442,15 +444,21 @@ class PreviewFetchGate(private val scope: CoroutineScope) {
             if (entry.superseded) throw PreviewFetchSupersededException()
             throw cancelled
         } finally {
-            var cancelFetch = false
-            mapMutex.withLock {
-                entry.refCount--
-                if (entry.refCount <= 0) {
-                    if (entries[key] === entry) entries.remove(key)
-                    cancelFetch = !entry.deferred.isCompleted
+            // NonCancellable: a cancelled caller must still drop its
+            // reference — withLock is cancellable, so without this
+            // the decrement could be skipped, leaking the entry and
+            // never cancelling a fetch nobody wants any more.
+            withContext(NonCancellable) {
+                var cancelFetch = false
+                mapMutex.withLock {
+                    entry.refCount--
+                    if (entry.refCount <= 0) {
+                        if (entries[key] === entry) entries.remove(key)
+                        cancelFetch = !entry.deferred.isCompleted
+                    }
                 }
+                if (cancelFetch) entry.deferred.cancel()
             }
-            if (cancelFetch) entry.deferred.cancel()
         }
     }
 }

@@ -33,8 +33,10 @@ data class CacheEnforcementOutcome(
  * 597 MB cache sat over a 256 MB limit forever while every screen
  * implied the limit held. Now:
  *  - the guard block is logged with the unfinished-transfer count;
- *  - a one-time retry is scheduled (existing WorkManager route) when
- *    enforcement was deferred or the re-measure is still over;
+ *  - a one-time retry is scheduled (existing WorkManager route on
+ *    Android; desktop has no background scheduler and reports
+ *    retryScheduled=false honestly) when enforcement was deferred
+ *    or the re-measure is still over;
  *  - before/after bytes are re-measured and logged against the limit;
  *  - retries are capped ([MAX_RETRY_ATTEMPTS]) so a pile that cannot
  *    shrink does not schedule worker runs forever — the daily cleanup
@@ -53,7 +55,8 @@ class CacheLimitEnforcer(
     private val deleteIndexed: suspend (List<String>) -> Unit,
     private val unfinishedTransfers: suspend () -> Int,
     private val enforceTelegramLimit: suspend (Long) -> Unit,
-    private val scheduleRetry: (attempt: Int) -> Unit,
+    /** True only when a retry was actually scheduled (desktop: never). */
+    private val scheduleRetry: (attempt: Int) -> Boolean,
     private val publish: (CacheSnapshot) -> Unit
 ) {
 
@@ -97,7 +100,7 @@ class CacheLimitEnforcer(
                     TAG,
                     "Cache limit $maxBytes not enforced on Telegram downloads " +
                         "(${before.untrackedTdlibBytes} bytes): $unfinished unfinished " +
-                        "transfer(s) — deferred, retry will be scheduled"
+                        "transfer(s) — deferred until they finish"
                 )
             } else {
                 telegramBound = bound
@@ -126,8 +129,32 @@ class CacheLimitEnforcer(
         var retryScheduled = false
         if (deferred || stillOver) {
             if (retryAttempt < MAX_RETRY_ATTEMPTS) {
-                scheduleRetry(retryAttempt + 1)
-                retryScheduled = true
+                // retryScheduled is true only when the scheduler
+                // actually scheduled one (desktop has no background
+                // scheduler and returns false); a scheduling failure
+                // is logged, never reported as a scheduled retry,
+                // and never escapes enforcement.
+                retryScheduled = try {
+                    scheduleRetry(retryAttempt + 1)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    SafeLog.w(
+                        TAG,
+                        "Scheduling the cache-limit retry failed; " +
+                            "the next explicit trigger will enforce",
+                        error
+                    )
+                    false
+                }
+                if (!retryScheduled) {
+                    SafeLog.w(
+                        TAG,
+                        "Cache still over limit ($afterBytes > $maxBytes) and no " +
+                            "retry was scheduled on this platform; the next " +
+                            "explicit trigger will enforce"
+                    )
+                }
             } else {
                 SafeLog.w(
                     TAG,

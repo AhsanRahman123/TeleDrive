@@ -78,6 +78,11 @@ class StorageExplorerRepositoryImpl(
 
     override fun lastDownloadedFiles(): com.drdisagree.teledrive.domain.repository.DownloadedFilesInventory? = lastDownloadedCache
 
+    override fun clearProcessCaches() {
+        lastSnapshotCache = null
+        lastDownloadedCache = null
+    }
+
     private fun scanOnIo(downloadDirectory: String?): StorageExplorerSnapshot {
         val downloadRoot = downloadRoot(downloadDirectory)
         val cacheRoots = cacheDeleteRoots()

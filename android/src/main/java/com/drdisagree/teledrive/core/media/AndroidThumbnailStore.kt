@@ -21,7 +21,6 @@ import com.drdisagree.teledrive.core.crypto.WrappedKeyRepository
 import com.drdisagree.teledrive.core.files.MimeTypes
 import com.drdisagree.teledrive.core.files.Urls
 import com.drdisagree.teledrive.core.telegram.TelegramClient
-import com.drdisagree.teledrive.core.telegram.TelegramDownloadEvent
 import com.drdisagree.teledrive.data.local.dao.FileDao
 import com.drdisagree.teledrive.data.local.dao.ThumbnailDao
 import com.drdisagree.teledrive.data.local.dao.ThumbnailPolicyDao
@@ -79,6 +78,10 @@ class AndroidThumbnailStore(
     // for an hour in memory; an explicit generateNow (Thumbnail Manager)
     // always retries. vc244: a remote-fetch TIMEOUT never rests.
     private val failureRest = ThumbnailFailureRest()
+
+    // Background timeouts reschedule with backoff instead of burning
+    // one of the job's durable attempts (see ThumbnailTimeoutBackoff).
+    private val timeoutBackoff = ThumbnailTimeoutBackoff()
     private val jobWakeups = Channel<Unit>(Channel.CONFLATED)
 
     // Global queue pause (C1): mirrors DesktopThumbnailStore. The durable truth is the
@@ -250,7 +253,14 @@ class AndroidThumbnailStore(
             if (job == null) {
                 val nextAttemptAt = thumbnailJobDao.nextQueuedAt(MAX_BACKGROUND_ATTEMPTS)
                     ?: return
-                delay((nextAttemptAt - System.currentTimeMillis()).coerceAtLeast(1L))
+                // Cap the wait: timeout backoff can park the next job
+                // minutes out, and this single consumer must not
+                // sleep through newly enqueued ready jobs meanwhile
+                // (their wakeup only queues in the channel).
+                delay(
+                    (nextAttemptAt - System.currentTimeMillis())
+                        .coerceIn(1L, BACKGROUND_RETRY_DELAY_MS)
+                )
                 continue
             }
 
@@ -272,25 +282,40 @@ class AndroidThumbnailStore(
             // measurement showed no jank benefit, so it was removed. The
             // publish outbox keeps its own F1 gate, untouched.)
             _activeJobs.update { it + job.fileId }
-            val bytes = try {
+            val result = try {
                 generationGate.run(job.fileId, ThumbnailLane.BACKGROUND) {
                     generate(job.fileId)
-                }.bytesOrNull()
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                null
+                ThumbnailGenerateResult.NoThumbnail
             } finally {
                 _activeJobs.update { it - job.fileId }
             }
-            if (bytes != null) {
+            if (result is ThumbnailGenerateResult.Bytes) {
+                timeoutBackoff.clear(job.fileId)
                 thumbnailJobDao.delete(job.fileId)
                 continue
+            }
+            if (result == ThumbnailGenerateResult.TimedOut) {
+                // A timeout is not proof there is no thumbnail: it
+                // reschedules with backoff WITHOUT consuming a
+                // durable attempt, up to the timeout-only cap.
+                val backoffMs = timeoutBackoff.onTimeout(job.fileId)
+                if (backoffMs != null) {
+                    thumbnailJobDao.reschedule(
+                        job.fileId,
+                        System.currentTimeMillis() + backoffMs
+                    )
+                    continue
+                }
             }
 
             val retryAt = System.currentTimeMillis() + BACKGROUND_RETRY_DELAY_MS
             thumbnailJobDao.recordAttempt(job.fileId, retryAt)
             if (job.attempts + 1 >= MAX_BACKGROUND_ATTEMPTS) {
+                timeoutBackoff.clear(job.fileId)
                 thumbnailJobDao.delete(job.fileId)
             }
         }
@@ -817,25 +842,20 @@ class AndroidThumbnailStore(
         override fun close() = Unit
     }
 
-    private suspend fun fetchIconBytes(entity: FileEntity, iconFileId: String): ByteArray? {
-        var readyPath: String? = null
-        val rawRemoteFileId = iconFileId.substringBefore(":")
-        runCatching {
-            telegramClient.downloadDocument(rawRemoteFileId).collect { event ->
-                if (event is TelegramDownloadEvent.Completed) {
-                    readyPath = event.localPath
-                }
+    // Shared helpers: cancellation (including the remote-deadline
+    // timeout) propagates instead of reading as "no thumbnail" —
+    // the old runCatching here swallowed the timeout and rested
+    // the tile for an hour after one slow fetch.
+    private suspend fun fetchIconBytes(entity: FileEntity, iconFileId: String): ByteArray? =
+        fetchThumbnailIconBytes(telegramClient, iconFileId) { rawBytes ->
+            if (entity.isEncrypted) {
+                val key = wrappedKeyRepository.get(CryptoKeys.CONTENT)
+                    ?: return@fetchThumbnailIconBytes null
+                runCatching { streamCrypto.decryptBytes(key, rawBytes) }.getOrNull()
+            } else {
+                rawBytes
             }
         }
-        val path = readyPath ?: return null
-        val rawBytes = runCatching { File(path).readBytes() }.getOrNull() ?: return null
-        return if (entity.isEncrypted) {
-            val key = wrappedKeyRepository.get(CryptoKeys.CONTENT) ?: return null
-            runCatching { streamCrypto.decryptBytes(key, rawBytes) }.getOrNull()
-        } else {
-            rawBytes
-        }
-    }
 
     private suspend fun fetchRemoteThumbnail(entity: FileEntity): ByteArray? {
         val chatId = entity.chatId ?: return null
@@ -843,7 +863,7 @@ class AndroidThumbnailStore(
         if (MimeTypes.isText(entity.mimeType) &&
             !settingsRepository.preferences.first().linkPreviews
         ) return null
-        return runCatching { telegramClient.fetchThumbnail(chatId, messageId) }.getOrNull()
+        return fetchRemoteThumbnailBytes(telegramClient, chatId, messageId)
     }
 
     private fun thumbnailKey(): ByteArray =

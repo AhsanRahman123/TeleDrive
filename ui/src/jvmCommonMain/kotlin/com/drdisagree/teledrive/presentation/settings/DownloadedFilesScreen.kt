@@ -78,10 +78,24 @@ fun DownloadedFilesScreen(
     var confirmDelete by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var refreshKey by remember { mutableStateOf(0) }
+    // vc244 fixer: a scan runs on entry (and after every delete)
+    // even when the process cache already has numbers; while it
+    // runs the header says so and selection/delete are gated, so
+    // nothing acts on the previous scan's rows.
+    var rescanning by remember { mutableStateOf(true) }
 
     LaunchedEffect(refreshKey) {
-        inventoryState = repository.downloadedFiles()
-        loaded = true
+        rescanning = true
+        try {
+            val fresh = repository.downloadedFiles()
+            inventoryState = fresh
+            loaded = true
+            // A selection may only name rows the fresh scan has.
+            val freshPaths = fresh.entries.map { it.path }.toSet()
+            selectedPaths = selectedPaths.intersect(freshPaths)
+        } finally {
+            rescanning = false
+        }
     }
 
     val selectedEntries = inventory.entries.filter { it.path in selectedPaths }
@@ -120,7 +134,7 @@ fun DownloadedFilesScreen(
                             )
                         }
                         Button(
-                            enabled = !busy,
+                            enabled = storageSelectionEnabled(rescanning, busy),
                             onClick = { confirmDelete = true }
                         ) { Text("Delete selected") }
                     }
@@ -154,6 +168,13 @@ fun DownloadedFilesScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (rescanning && inventoryState != null) {
+                        Text(
+                            "Showing the last scan — rescanning now…",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     inventory.folderPath?.let { path ->
                         Text(
                             path,
@@ -177,6 +198,7 @@ fun DownloadedFilesScreen(
                         style = MaterialTheme.typography.labelLarge
                     )
                     TextButton(
+                        enabled = storageSelectionEnabled(rescanning, busy),
                         onClick = {
                             selectedPaths = if (selectedPaths.size == inventory.entries.size) {
                                 emptySet()
@@ -200,6 +222,7 @@ fun DownloadedFilesScreen(
                                 modifier = Modifier.fillMaxWidth()
                                     .toggleable(
                                         value = entry.path in selectedPaths,
+                                        enabled = storageSelectionEnabled(rescanning, busy),
                                         role = Role.Checkbox,
                                         onValueChange = { checked ->
                                             selectedPaths = if (checked) {
@@ -257,7 +280,7 @@ fun DownloadedFilesScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = !busy,
+                    enabled = storageSelectionEnabled(rescanning, busy),
                     onClick = {
                         confirmDelete = false
                         scope.launch {

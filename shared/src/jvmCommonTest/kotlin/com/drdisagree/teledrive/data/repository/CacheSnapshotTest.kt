@@ -9,6 +9,7 @@ import java.io.RandomAccessFile
 import java.nio.file.Files
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -412,5 +413,23 @@ class CacheSnapshotTest {
         val snap = snapshot(emptyList())
         assertEquals(3L, snap.totalBytes)
         assertEquals(3L, snap.untrackedTdlibBytes)
+    }
+
+    // vc244 fixer: publish ordering is by snapshot START sequence,
+    // not finish time — a slow older scan must not overwrite a
+    // newer scan's figures.
+    @Test
+    fun `publish gate accepts only newer-started snapshots`() {
+        val gate = SnapshotPublishGate()
+        assertTrue(gate.tryPublish(1L))
+        assertTrue(gate.tryPublish(3L))
+        // The slow scan that started second finishes last: dropped.
+        assertFalse(gate.tryPublish(2L))
+        assertFalse(gate.tryPublish(3L))
+        assertTrue(gate.tryPublish(4L))
+        // Unsequenced snapshots (fixtures) always publish and never
+        // block a sequenced one.
+        assertTrue(gate.tryPublish(0L))
+        assertTrue(gate.tryPublish(5L))
     }
 }
