@@ -137,7 +137,8 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
         onRange = { range, shouldSelect ->
             if (!storageSelectionEnabled(loading, busy)) return@rememberDragSelect
             val base = dragBase ?: selectedPaths
-            val paths = range.mapNotNull { filteredEntries.getOrNull(it)?.path }
+            val paths = range.mapNotNull { filteredEntries.getOrNull(it) }
+                .filter { it.canDelete }.map { it.path }
             selectedPaths = if (shouldSelect) base + paths else base - paths.toSet()
         },
         onEnd = { dragBase = null },
@@ -187,12 +188,14 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
             filteredEntries = withContext(Dispatchers.Default) {
                 val source = if (search.isNotBlank()) {
                     snapshot.entries.asSequence().filter { entry ->
-                        entry.name.contains(search, ignoreCase = true) ||
-                            entry.path.contains(search, ignoreCase = true)
+                        entry.canDelete && (
+                            entry.name.contains(search, ignoreCase = true) ||
+                                entry.path.contains(search, ignoreCase = true))
                     }
                 } else if (currentRootId != null) {
                     snapshot.entries.asSequence().filter { entry ->
-                        entry.rootId == currentRootId && entry.parentPath == currentPath
+                        entry.rootId == currentRootId && entry.parentPath == currentPath &&
+                            (entry.isDirectory || entry.canDelete)
                     }
                 } else if (showAllFiles) {
                     // vc189 Note 13 (H5): the flat "all" view lists FILES
@@ -202,7 +205,13 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                     // total counts each file once. Directory aggregates
                     // remain only in folder-navigation mode above, where a
                     // row's children are not also listed.
-                    snapshot.entries.asSequence().filter { entry -> !entry.isDirectory }
+                    // vc245: flat view shows only app-owned clearable
+                    // cache/download items. Phone originals, app core,
+                    // database, settings and local copies never appear
+                    // here with a delete path.
+                    snapshot.entries.asSequence().filter { entry ->
+                        !entry.isDirectory && entry.canDelete
+                    }
                 } else {
                     emptySequence()
                 }
@@ -408,7 +417,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                     when {
                         search.isNotBlank() -> "Search results"
                         currentRoot != null -> "Folder contents"
-                        else -> "All storage items"
+                        else -> "Clearable cache items"
                     },
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleSmall
@@ -423,8 +432,12 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                     enabled = filteredEntries.isNotEmpty() &&
                         storageSelectionEnabled(loading, busy),
                     onClick = {
-                        val visible = filteredEntries.map { it.path }.toSet()
-                        selectedPaths = if (visible.all { it in selectedPaths }) {
+                        // vc245: select-all only ever selects safe
+                        // clearable items; protected/core/originals never.
+                        val visible = filteredEntries.filter { it.canDelete }
+                            .map { it.path }.toSet()
+                        selectedPaths = if (visible.isNotEmpty() &&
+                            visible.all { it in selectedPaths }) {
                             selectedPaths - visible
                         } else {
                             selectedPaths + visible
@@ -432,9 +445,10 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                     }
                 ) {
                     Text(
-                        if (filteredEntries.isNotEmpty() &&
-                            filteredEntries.all { it.path in selectedPaths }
-                        ) "Clear all" else "Select all"
+                        if (filteredEntries.any { it.canDelete } &&
+                            filteredEntries.filter { it.canDelete }
+                                .all { it.path in selectedPaths }
+                        ) "Clear all" else "Select safe items"
                     )
                 }
                 Box {
@@ -564,8 +578,8 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    if (search.isNotBlank()) "No files or folders match this search."
-                    else "This location is empty or no items match the selected filter.",
+                    if (search.isNotBlank()) "No clearable cache items match this search. Protected files are not shown here."
+                    else "No clearable cache items here. Protected files are not shown here.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -581,7 +595,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                         number = index + 1,
                         selected = entry.path in selectedPaths,
                         onSelect = { checked ->
-                            if (storageSelectionEnabled(loading, busy)) {
+                            if (entry.canDelete && storageSelectionEnabled(loading, busy)) {
                                 selectedPaths = if (checked) selectedPaths + entry.path
                                 else selectedPaths - entry.path
                             }
@@ -590,7 +604,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                         // (the same rule as the upload picker) instead of opening it;
                         // the row's Open/Info button always opens.
                         onTap = {
-                            if (selectedPaths.isNotEmpty() &&
+                            if (selectedPaths.isNotEmpty() && entry.canDelete &&
                                 storageSelectionEnabled(loading, busy)
                             ) {
                                 selectedPaths = if (entry.path in selectedPaths) {
@@ -826,7 +840,8 @@ private fun StorageEntryRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Checkbox(
-                checked = selected,
+                checked = selected && entry.canDelete,
+                enabled = entry.canDelete,
                 onCheckedChange = onSelect
             )
             Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {

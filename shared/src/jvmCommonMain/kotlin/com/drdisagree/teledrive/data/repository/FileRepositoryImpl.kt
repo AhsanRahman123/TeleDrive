@@ -157,7 +157,10 @@ class FileRepositoryImpl(
     override fun observeFiles(spec: FileQuerySpec): Flow<List<DriveFile>> =
         activeChannel.observe().flatMapLatest { chatId ->
             // vc189 Note 44: same thumbnail-table observation rule as pagedFiles.
-            val query = FileQueryBuilder.build(spec.copy(chatId = chatId))
+            // vc245: allDrives specs (Copies) span every drive.
+            val query = FileQueryBuilder.build(
+                if (spec.allDrives) spec.copy(chatId = null) else spec.copy(chatId = chatId)
+            )
             val source = if (spec.readsThumbnails()) {
                 fileDao.observeListWithThumbnails(query)
             } else {

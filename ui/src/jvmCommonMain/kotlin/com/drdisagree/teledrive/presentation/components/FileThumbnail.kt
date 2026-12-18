@@ -71,7 +71,9 @@ fun FileThumbnail(
     // placeholder below — never a whole-file download for a picture.
     val supportsThumbnail = true
     var failed by remember(file.id) { mutableStateOf(false) }
-    var loaded by remember(file.id) { mutableStateOf(false) }
+    // vc245: a thumbnail that already loaded this session shows
+    // instantly on revisit — no preparing-spinner flash.
+    var loaded by remember(file.id) { mutableStateOf(file.id in LoadedThumbnailIds) }
     var thumbnailRevision by remember(file.id) { mutableStateOf(0L) }
 
     LaunchedEffect(file.id) {
@@ -83,6 +85,7 @@ fun FileThumbnail(
                 // placeholder, no loading sign) while the fresh
                 // one was still fetching.
                 loaded = false
+                LoadedThumbnailIds -= file.id
                 thumbnailRevision++
             }
         }
@@ -148,7 +151,7 @@ fun FileThumbnail(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = contentScale,
                 onError = { failed = true },
-                onSuccess = { loaded = true }
+                onSuccess = { loaded = true; LoadedThumbnailIds += file.id }
             )
         }
 
@@ -163,8 +166,9 @@ fun FileThumbnail(
             hasCopy = file.hasLocalCopy || file.hasRemoteCopy
         )
         val showThumbnailLoading = rememberLoadingVisible(
-            loading = thumbnailLoading,
-            key = file.id to thumbnailRevision
+            loading = thumbnailLoading && file.id !in LoadedThumbnailIds,
+            key = file.id to thumbnailRevision,
+            showDelayMs = 700L
         )
         if (showThumbnailLoading) {
             val indicatorSize = (shortestSide * 0.34f).coerceIn(18.dp, 32.dp)
@@ -289,6 +293,10 @@ fun FileThumbnail(
         }
     }
 }
+
+/** vc245: ids whose thumbnail already landed this process. */
+private val LoadedThumbnailIds: MutableSet<String> =
+    java.util.Collections.synchronizedSet(mutableSetOf())
 
 private val SCRIM = Color.Black.copy(alpha = 0.45f)
 private const val BADGE_RATIO = 0.34f

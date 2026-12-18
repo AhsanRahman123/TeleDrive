@@ -60,7 +60,7 @@ class CacheLimitEnforcer(
     private val publish: (CacheSnapshot) -> Unit
 ) {
 
-    suspend fun enforce(maxBytes: Long, retryAttempt: Int = 0): CacheEnforcementOutcome {
+    suspend fun enforce(maxBytes: Long, retryAttempt: Int = 0, userInitiated: Boolean = false): CacheEnforcementOutcome {
         maintenance()
         val before = snapshot()
         val beforeBytes = before.nonThumbnailBytes()
@@ -94,7 +94,7 @@ class CacheLimitEnforcer(
             // over the whole-cache limit), not the limit itself.
             val bound = if (plan.needsTelegramLimit) plan.telegramLimitBytes else maxBytes
             unfinished = unfinishedTransfers()
-            if (unfinished > 0) {
+            if (unfinished > 0 && !userInitiated) {
                 deferred = true
                 SafeLog.w(
                     TAG,

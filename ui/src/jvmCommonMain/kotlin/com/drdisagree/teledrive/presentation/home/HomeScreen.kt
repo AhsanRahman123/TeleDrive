@@ -10,7 +10,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -190,7 +192,7 @@ import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
 import com.drdisagree.teledrive.presentation.components.NumberPillOverlay
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     onOpenFile: (String, PreviewSequence) -> Unit,
@@ -471,7 +473,13 @@ fun HomeScreen(
                                         .width(112.dp)
                                         .clip(MaterialTheme.shapes.large)
                                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                        .clickable(role = Role.Button) {
+                                        .combinedClickable(
+                                            role = Role.Button,
+                                            // vc245: long-press must not open
+                                            // the file; it goes to the Recent
+                                            // list where selection works.
+                                            onLongClick = { onOpenRecent() }
+                                        ) {
                                             onOpenFile(
                                                 file.id,
                                                 // vc238 item 6: the queue is

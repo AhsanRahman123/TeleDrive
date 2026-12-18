@@ -88,6 +88,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
     val backedUpFiles by remember {
         fileRepository.observeFiles(
             FileQuerySpec(
+                allDrives = true,
                 backedUpOnly = true,
                 showHidden = true,
                 showArchived = true,
@@ -144,14 +145,14 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
             },
             managedByTeleDrive = path?.let(::isManaged) == true
         )
-    }.filter { row ->
+    }.filter { row -> row.exists }.filter { row ->
         search.isBlank() ||
             row.file.name.contains(search, ignoreCase = true) ||
             row.path?.contains(search, ignoreCase = true) == true
     }
 
     val selectedRows = rows.filter { it.file.id in selectedIds }
-    val visibleBytes = rows.sumOf { it.actualBytes }
+    val visibleBytes = rows.distinctBy { it.path }.sumOf { it.actualBytes }
     // The repository makes the final deletion decision using verified remote state and
     // managed-path checks. Allow selecting TDLib-only rows too; external paths remain protected.
     val removableSelection = selectedRows.isNotEmpty()
@@ -236,10 +237,12 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
             TextButton(
                 enabled = rows.isNotEmpty(),
                 onClick = {
-                    selectedIds = if (selectedIds.size == rows.size) emptySet()
-                    else rows.map { it.file.id }.toSet()
+                    val removable = rows.filter {
+                        it.managedByTeleDrive && !it.file.isAvailableOffline
+                    }.map { it.file.id }.toSet()
+                    selectedIds = if (selectedIds == removable) emptySet() else removable
                 }
-            ) { Text(if (selectedIds.size == rows.size && rows.isNotEmpty()) "Clear" else "Select all") }
+            ) { Text("Select all copies") }
             Button(
                 enabled = !busy && !loadingConsent && removableSelection,
                 onClick = { confirmRemove = true }
@@ -268,7 +271,9 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                     .collectionCommandShortcuts(
                         focusRequester = commandFocusRequester,
                         onSelectAll = {
-                            selectedIds = rows.map { it.file.id }.toSet()
+                            selectedIds = rows.filter {
+                                it.managedByTeleDrive && !it.file.isAvailableOffline
+                            }.map { it.file.id }.toSet()
                             true
                         },
                         onCopy = {
@@ -334,6 +339,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Checkbox(
+                                enabled = row.managedByTeleDrive && !row.file.isAvailableOffline,
                                 checked = row.file.id in selectedIds,
                                 onCheckedChange = { checked ->
                                     selectedIds = if (checked) selectedIds + row.file.id

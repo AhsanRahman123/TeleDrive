@@ -594,6 +594,9 @@ class ArchiveEntryThumbnailStore private constructor(
     private var activeRun: BatchRunContext? = null
     private val queuedRuns = ArrayDeque<BatchRunContext>()
     private val runsByArchive = mutableMapOf<String, BatchRunContext>()
+    /** vc245: archives the user cancelled; AUTO never restarts them. */
+    private val cancelledArchives: MutableSet<String> =
+        ConcurrentHashMap.newKeySet()
 
     /** Publishes [snapshot] to the per-archive store, the map flow, the legacy flow and the listener. */
     private fun publishProgress(snapshot: ArchiveThumbJobSnapshot) {
@@ -1063,6 +1066,15 @@ class ArchiveEntryThumbnailStore private constructor(
         mode: ArchiveBatchMode,
         visibleEntryIndices: List<Int> = emptyList()
     ): Int {
+        // vc245: cancelled means cancelled. Reopening the archive
+        // (AUTO) must not restart generation; only a deliberate
+        // SELECTION run clears the cancelled mark.
+        if (mode == ArchiveBatchMode.AUTO && archiveFile.id in cancelledArchives) {
+            return 0
+        }
+        if (mode == ArchiveBatchMode.SELECTION) {
+            cancelledArchives -= archiveFile.id
+        }
         // vc209 (ITEM 5): re-seed remembered failures from the archive's
         // persisted sidecar BEFORE planning, so an AUTO pass after a
         // process death resumes where the last run left off instead of
@@ -1397,10 +1409,10 @@ class ArchiveEntryThumbnailStore private constructor(
                 while (iterator.hasNext()) {
                     val (cacheKey, deferred) = iterator.next()
                     val waitersNow = synchronized(requestLock) { waiters[cacheKey] ?: 0 }
-                    if (fetchPhases[cacheKey] != FetchPhase.NETWORK &&
-                        fetchPhases[cacheKey] != FetchPhase.DECODE &&
-                        waitersNow == 0 && cacheKey !in landInCacheKeys
-                    ) {
+                    // vc245: pause means pause — every launched fetch
+                    // is cancelled and requeued, not just gate-queued
+                    // ones, so the count stops advancing.
+                    if (waitersNow == 0 && cacheKey !in landInCacheKeys) {
                         deferred.cancel()
                         iterator.remove()
                         context.launchedKeys -= cacheKey
@@ -1581,22 +1593,17 @@ class ArchiveEntryThumbnailStore private constructor(
                 if (activeRun === it) activeRun = null
             }
         }
+        cancelledArchives += archiveId
         if (context != null) {
             context.cancelRequested = true
             context.pauseRequested = false
-            val currentWillFinish = context.targets.any { target ->
-                val phase = fetchPhases[target.cacheKey]
-                phase == FetchPhase.NETWORK || phase == FetchPhase.DECODE
-            }
-            // Drop gate-queued fetches nobody is row-waiting on.
+            // vc245: cancelled means cancelled — every in-flight
+            // fetch for this archive is cancelled now, whatever its
+            // phase, and pins are dropped so nothing keeps pulling.
+            val currentWillFinish = false
             for (target in context.targets) {
-                val phase = fetchPhases[target.cacheKey]
-                if (phase == null || phase == FetchPhase.QUEUED) {
-                    val waitersNow = synchronized(requestLock) { waiters[target.cacheKey] ?: 0 }
-                    if (waitersNow == 0 && target.cacheKey !in landInCacheKeys) {
-                        synchronized(requestLock) { inFlight[target.cacheKey] }?.cancel()
-                    }
-                }
+                forcedKeys -= target.cacheKey
+                synchronized(requestLock) { inFlight[target.cacheKey] }?.cancel()
             }
             context.job?.cancel()
             transitionProgress(archiveId, ArchiveThumbJobEvent.CANCEL)

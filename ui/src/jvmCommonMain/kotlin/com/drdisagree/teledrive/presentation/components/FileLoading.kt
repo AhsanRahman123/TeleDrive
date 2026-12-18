@@ -192,14 +192,15 @@ fun loadingVisibleAt(
 fun rememberLoadingVisible(
     loading: Boolean,
     immediate: Boolean = false,
-    key: Any? = Unit
+    key: Any? = Unit,
+    showDelayMs: Long = LOADING_SHOW_DELAY_MS
 ): Boolean {
     var visible by remember(key) { mutableStateOf(false) }
     var shownAtMs by remember(key) { mutableLongStateOf(-1L) }
-    LaunchedEffect(loading, immediate, key) {
+    LaunchedEffect(loading, immediate, key, showDelayMs) {
         if (loading) {
             if (!visible) {
-                if (!immediate) delay(LOADING_SHOW_DELAY_MS)
+                if (!immediate) delay(showDelayMs)
                 visible = true
                 shownAtMs = System.currentTimeMillis()
             }

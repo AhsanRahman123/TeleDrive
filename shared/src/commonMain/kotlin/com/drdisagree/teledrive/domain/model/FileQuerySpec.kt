@@ -2,6 +2,8 @@ package com.drdisagree.teledrive.domain.model
 
 data class FileQuerySpec(
     val chatId: Long? = null,
+    /** vc245: true = every drive, ignore active-channel scoping (Copies). */
+    val allDrives: Boolean = false,
     val folderId: String? = null,
     val filterByFolder: Boolean = false,
     /**

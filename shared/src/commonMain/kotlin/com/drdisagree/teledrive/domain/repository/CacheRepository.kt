@@ -30,6 +30,11 @@ interface CacheRepository {
         enforceLimit(maxBytes)
     }
 
+    /** vc245: explicit Bring-to-limit tap; not deferred by transfers. */
+    suspend fun enforceLimitUserInitiated(maxBytes: Long) {
+        enforceLimit(maxBytes)
+    }
+
     suspend fun cacheManagerSummary(): CacheManagerSummary = CacheManagerSummary()
 
     suspend fun cacheFolders(

@@ -966,7 +966,7 @@ fun CacheManagerScreen(
                                     enabled = !busy,
                                     onClick = {
                                         busy = true
-                                        settingsViewModel.enforceCacheLimitNow(limitBytes) {
+                                        settingsViewModel.enforceCacheLimitNow(limitBytes, userInitiated = true) {
                                             busy = false
                                             refreshKey++
                                         }

@@ -259,7 +259,17 @@ class CacheRepositoryImpl(
         enforceLimit(maxBytes, retryAttempt = 0)
     }
 
+    override suspend fun enforceLimitUserInitiated(maxBytes: Long) {
+        enforceLimitInternal(maxBytes, 0, userInitiated = true)
+    }
+
     override suspend fun enforceLimit(maxBytes: Long, retryAttempt: Int) {
+        enforceLimitInternal(maxBytes, retryAttempt, userInitiated = false)
+    }
+
+    private suspend fun enforceLimitInternal(
+        maxBytes: Long, retryAttempt: Int, userInitiated: Boolean
+    ) {
         // vc202 (report 79, note 9): the limit governs the WHOLE
         // non-thumbnail cache, Downloaded & streamed pile included,
         // via TDLib's own storage control when indexed eviction is not
@@ -299,7 +309,7 @@ class CacheRepositoryImpl(
             enforceTelegramLimit = { bound -> telegramClient.enforceStorageLimit(bound) },
             scheduleRetry = { attempt -> maintenanceScheduler.scheduleCacheLimitRetry(attempt) },
             publish = { snapshot -> publishStats(snapshot) }
-        ).enforce(maxBytes, retryAttempt)
+        ).enforce(maxBytes, retryAttempt, userInitiated)
     }
 
     /**

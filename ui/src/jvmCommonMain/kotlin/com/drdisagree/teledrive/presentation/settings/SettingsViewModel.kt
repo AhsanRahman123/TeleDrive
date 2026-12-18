@@ -369,10 +369,10 @@ class SettingsViewModel(
      * now — not only at the next daily cleanup — so the number they just
      * set is true from the moment they leave this screen.
      */
-    fun enforceCacheLimitNow(maxBytes: Long, onCompleted: () -> Unit = {}) {
+    fun enforceCacheLimitNow(maxBytes: Long, userInitiated: Boolean = false, onCompleted: () -> Unit = {}) {
         viewModelScope.launch {
             try {
-                cacheRepository.enforceLimit(maxBytes)
+                if (userInitiated) cacheRepository.enforceLimitUserInitiated(maxBytes) else cacheRepository.enforceLimit(maxBytes)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
