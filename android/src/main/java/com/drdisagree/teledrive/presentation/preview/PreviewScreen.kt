@@ -661,7 +661,7 @@ fun PreviewScreen(
                     // with its own name + spinner as it slides in —
                     // never a blank page (vc239's blank is superseded
                     // by Pranto's loading-everywhere order).
-                    PreviewContent.Loading(name = file.name)
+                    viewModel.cachedContent(file.id) ?: PreviewContent.Loading(name = file.name)
                 }
                 PreviewPage(
                     loadLinkMetadata = { url -> viewModel.linkPreview(url) },
@@ -2068,7 +2068,7 @@ internal fun HtmlHostWithLoading(
         )
         val showLoading = rememberLoadingVisible(
             loading = htmlHostShowsLoading(pageFinished),
-            immediate = true,
+            immediate = false, // vc247: no guaranteed Preparing flash on cached revisit
             key = html
         )
         if (showLoading) {
@@ -2807,7 +2807,7 @@ internal fun ArchiveEntryPreviewOverlay(
         if (directHtmlEntry != null) {
             val showHtmlLoading = rememberLoadingVisible(
                 loading = htmlHostShowsLoading(htmlPageFinished),
-                immediate = true,
+                immediate = false, // vc247: no guaranteed Preparing flash on cached revisit
                 key = directHtmlEntry.entryIndex
             )
             if (showHtmlLoading) {

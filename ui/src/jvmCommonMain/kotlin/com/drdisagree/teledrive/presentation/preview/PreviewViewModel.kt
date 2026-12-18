@@ -913,6 +913,10 @@ class PreviewViewModel(
      * before this, tapping Download while a video played swapped the player
      * for a "Preparing… 0 B" screen until the transfer ended.
      */
+    /** vc247: neighbour pages peek cached terminal content, never forced Loading. */
+    fun cachedContent(fileId: String): PreviewContent? =
+        contentCache[fileId]?.value?.takeIf { it !is PreviewContent.Loading }
+
     fun contentFor(file: DriveFile): StateFlow<PreviewContent> =
         contentCache.getOrPut(file.id) {
             // vc184 MF-2: resolution is keyed on the file only (see

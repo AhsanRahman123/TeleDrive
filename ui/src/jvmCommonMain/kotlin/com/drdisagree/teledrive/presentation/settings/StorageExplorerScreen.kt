@@ -184,7 +184,6 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
     LaunchedEffect(snapshot, search, currentRootId, currentPath, filter, sort, showAllFiles) {
         sorting = true
         try {
-            delay(140)
             filteredEntries = withContext(Dispatchers.Default) {
                 val source = if (search.isNotBlank()) {
                     snapshot.entries.asSequence().filter { entry ->
@@ -249,6 +248,14 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
     val telegramDownloadBytes = snapshot.entries
         .filter { it.category == CATEGORY_TELEGRAM_DOWNLOADS && !it.isDirectory }
         .sumOf { it.sizeBytes }
+    // vc247: the clear action must free the cache piles he sees (2542
+    // items), not only the 88 KB TDLib-download slice. Sum every
+    // clearable cache entry; deletion goes through repository.delete
+    // (safe roots only) plus the TDLib clear, then a real rescan.
+    val clearableCacheEntries = snapshot.entries.filter {
+        !it.isDirectory && it.canDelete
+    }
+    val clearableCacheBytes = clearableCacheEntries.sumOf { it.sizeBytes }
 
     fun openFolder(entry: StorageExplorerEntry) {
         currentRootId = entry.rootId
@@ -312,12 +319,6 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                             style = MaterialTheme.typography.headlineMedium
                         )
                     }
-                    Text(
-                        "Counting every file Pranto Drive keeps on this device. " +
-                            "The numbers appear when the scan finishes.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 } else {
                     Text(
                         Formatters.bytes(snapshot.totalBytes),
@@ -344,12 +345,6 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Text(
-                    "Overlapping locations are counted once; sizes are the space files " +
-                        "really take on this device. Folder sizes include their contents.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
 
@@ -409,26 +404,24 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
         }
 
         if (currentRoot != null || search.isNotBlank() || showAllFiles) {
-            // vc246: title on its own full-width line; actions on the next
-            // line. Sharing one row squeezed the long title to one letter
-            // per line at phone width (Pranto screenshot 2026-12-19).
-            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+            // vc247: one compact action row. vc246 stacked three rows and
+            // squeezed the list to ~2 rows — he could not scroll. Title is
+            // short, actions are text buttons, list keeps the height.
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
                     when {
-                        search.isNotBlank() -> "Search results"
-                        currentRoot != null -> "Folder contents"
-                        else -> "Clearable cache items"
+                        search.isNotBlank() -> "Results"
+                        currentRoot != null -> "Folder"
+                        else -> "Cache items"
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End
-            ) {
                 if (currentRoot == null && search.isBlank()) {
                     TextButton(onClick = {
                         showAllFiles = false
@@ -439,8 +432,6 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                     enabled = filteredEntries.isNotEmpty() &&
                         storageSelectionEnabled(loading, busy),
                     onClick = {
-                        // vc245: select-all only ever selects safe
-                        // clearable items; protected/core/originals never.
                         val visible = filteredEntries.filter { it.canDelete }
                             .map { it.path }.toSet()
                         selectedPaths = if (visible.isNotEmpty() &&
@@ -455,18 +446,12 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                         if (filteredEntries.any { it.canDelete } &&
                             filteredEntries.filter { it.canDelete }
                                 .all { it.path in selectedPaths }
-                         ) "Clear all" else "Select safe items", maxLines = 1
+                         ) "Clear all" else "Select safe", maxLines = 1
                     )
                 }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End
-            ) {
                 Box {
                     TextButton(onClick = { sortExpanded = true }) {
-                        Text("Sort: " + sort.label, maxLines = 1)
+                        Text("Sort", maxLines = 1)
                     }
                     DropdownMenu(
                         expanded = sortExpanded,
@@ -483,7 +468,6 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                         }
                     }
                 }
-            }
             }
         } else {
             Row(
@@ -528,13 +512,13 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        if (telegramDownloadBytes > 0L && search.isBlank() && currentRootId == null) {
+        if ((clearableCacheBytes > 0L || telegramDownloadBytes > 0L) && search.isBlank() && currentRootId == null) {
             OutlinedButton(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !busy && !loading,
                 onClick = { confirmTelegramClear = true }
             ) {
-                Text("Clear Telegram downloaded cache · " + Formatters.bytes(telegramDownloadBytes))
+                Text("Clear cache · " + Formatters.bytes(clearableCacheBytes + telegramDownloadBytes))
             }
         }
 
@@ -563,7 +547,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
         }
 
         when {
-            loading || sorting -> Box(
+            (loading || sorting) && snapshotState == null -> Box(
                 modifier = Modifier.fillMaxWidth().weight(1f),
                 contentAlignment = Alignment.Center
             ) { CircularProgressIndicator() }
@@ -740,7 +724,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
     if (confirmTelegramClear) {
         AlertDialog(
             onDismissRequest = { confirmTelegramClear = false },
-            title = { Text("Clear Telegram downloaded cache?") },
+            title = { Text("Clear cache?") },
             text = {
                 Text(
                     "Pranto Drive will ask Telegram to clear the copies it downloaded to this phone. This does not delete your files on Telegram, but items marked Available Offline may need to be downloaded again."
@@ -754,11 +738,16 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                         scope.launch {
                             busy = true
                             try {
+                                val paths = clearableCacheEntries.map { it.path }
+                                val result = if (paths.isEmpty()) null else repository.delete(paths)
                                 val cleared = repository.clearTelegramDownloads()
-                                message = if (cleared) {
-                                    "Telegram downloaded cache cleared."
-                                } else {
-                                    "Telegram cache could not be cleared. Check the connection and try again."
+                                message = buildString {
+                                    if (result != null) {
+                                        append("Removed " + result.deletedFiles + " cache files · " +
+                                            Formatters.bytes(result.deletedBytes) + " freed. ")
+                                    }
+                                    append(if (cleared) "Telegram downloaded cache cleared."
+                                        else "Telegram cache could not be cleared.")
                                 }
                                 loading = true
                                 snapshotState = repository.scan()

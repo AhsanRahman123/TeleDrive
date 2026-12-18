@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.scan
 
 /** vc240: one fetch-stage -> plain loading-stage mapping, both routes. */
 fun PreviewFetchStage.toLoadingStage(): LoadingStage = when (this) {
@@ -155,7 +156,17 @@ fun resolvedPreviewContentFlow(
     retryFlow: Flow<Int> = flowOf(0)
 ): Flow<PreviewContent> = combine(
     combine(fileFlow.distinctUntilChanged(), retryFlow.distinctUntilChanged()) { file, _ -> file }
-        .flatMapLatest { latest -> resolve(latest) },
+        .flatMapLatest { latest -> resolve(latest) }
+        // vc247: once terminal content landed, a re-resolve (revisit,
+        // row change, retry) refreshes silently behind it — Loading
+        // never blanks cached content again (double-loading root).
+        .scan(null as PreviewContent?) { previous, next ->
+            if (next is PreviewContent.Loading &&
+                previous != null && previous !is PreviewContent.Loading &&
+                previous !is PreviewContent.DownloadProgress
+            ) previous else next
+        }
+        .map { it ?: PreviewContent.Loading() },
     incomingFlow
         .map { transfer -> transfer?.takeIf { it.type.isIncoming } }
         .distinctUntilChanged()

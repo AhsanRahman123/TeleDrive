@@ -54,7 +54,9 @@ import com.drdisagree.teledrive.presentation.components.rememberCollectionComman
 import com.drdisagree.teledrive.presentation.platform.LocalDeleteConsentLauncher
 import com.drdisagree.teledrive.presentation.platform.LocalFileRevealer
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.koin.compose.koinInject
@@ -85,18 +87,21 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
     val preferences by settingsRepository.preferences.collectAsStateWithLifecycle(
         initialValue = UserPreferences()
     )
+    // vc247: match pool is every drive file, not only BACKED_UP rows with a
+    // localPath. Pranto's 268 copies live physically in local-copies while
+    // their DB rows carry localPath=null, so the old backedUpOnly+exists
+    // filter listed 0. null initial = still loading, never false-empty.
     val backedUpFiles by remember {
         fileRepository.observeFiles(
             FileQuerySpec(
                 allDrives = true,
-                backedUpOnly = true,
                 showHidden = true,
                 showArchived = true,
                 sortField = FileSortField.SIZE,
                 sortDirection = SortDirection.DESCENDING
             )
         )
-    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    }.collectAsStateWithLifecycle(initialValue = null)
 
     var search by remember { mutableStateOf("") }
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
@@ -126,29 +131,83 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
         managedRoots.any { root -> candidate.startsWith(root) }
     }.getOrDefault(false)
 
-    val rows = backedUpFiles.mapNotNull { file ->
-        val path = file.localPath
-        if (path == null && file.remoteFileId == null) return@mapNotNull null
-        val localFile = path?.let(::File)
-        val exists = localFile?.let { runCatching { it.isFile }.getOrDefault(false) } ?: false
-        LocalCopyRow(
-            file = file,
-            path = path,
-            exists = exists,
-            // vc202 (item 5): the LOCAL copy's measured size — the one
-            // ruler (allocatedBytes), never the file's size on Telegram.
-            actualBytes = if (exists) {
-                runCatching { localFile?.let { com.drdisagree.teledrive.core.files.allocatedBytes(it) } ?: 0L }
-                    .getOrDefault(0L)
-            } else {
-                0L
-            },
-            managedByTeleDrive = path?.let(::isManaged) == true
-        )
-    }.filter { row -> row.exists }.filter { row ->
-        search.isBlank() ||
-            row.file.name.contains(search, ignoreCase = true) ||
-            row.path?.contains(search, ignoreCase = true) == true
+    // vc247: physical scan of app-owned copy roots on IO. This is the
+    // ground truth Explorer reports (573 MB / 268 files); DB rows alone
+    // missed every TDLib/local-copies file without a localPath.
+    var physicalCopies by remember { mutableStateOf<List<File>?>(null) }
+    var scanTick by remember { mutableStateOf(0) }
+    LaunchedEffect(scanTick, downloadBase.path) {
+        physicalCopies = withContext(Dispatchers.IO) {
+            val roots = listOf(
+                File(storagePaths.filesDir, "local-copies"),
+                File(File(storagePaths.filesDir, "tdlib"), "files"),
+                File(storagePaths.filesDir, "imports"),
+                File(storagePaths.filesDir, "notes")
+            )
+            roots.flatMap { root ->
+                if (!root.isDirectory) emptyList()
+                else root.walkTopDown().filter { it.isFile && it.length() > 0L }
+                    .filterNot { it.name.endsWith(".part") || it.name.endsWith(".tmp") }
+                    .toList()
+            }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+        }
+    }
+    val inventoryLoading = backedUpFiles == null || physicalCopies == null
+    val rows = run {
+        val dbFiles = backedUpFiles.orEmpty()
+        val byPath = dbFiles.mapNotNull { f -> f.localPath?.let { it to f } }.toMap()
+        val byNameSize = dbFiles.groupBy { it.name.lowercase() to it.sizeBytes }
+        val physicalRows = physicalCopies.orEmpty().map { phys ->
+            val matched = byPath[phys.absolutePath]
+                ?: byPath[phys.path]
+                ?: byNameSize[phys.name.lowercase() to phys.length()]
+                    ?.firstOrNull { it.backupState.name == "BACKED_UP" }
+                ?: byNameSize[phys.name.lowercase() to phys.length()]?.firstOrNull()
+            val file = matched ?: DriveFile(
+                id = "physical:" + phys.absolutePath.hashCode(),
+                folderId = null, name = phys.name, sizeBytes = phys.length(),
+                mimeType = "application/octet-stream",
+                category = com.drdisagree.teledrive.domain.model.FileCategory.OTHER,
+                localPath = phys.absolutePath, contentHash = null, chatId = null,
+                messageId = null, remoteFileId = null, remoteUniqueId = null,
+                backupState = com.drdisagree.teledrive.domain.model.BackupState.NONE,
+                isHidden = false, isArchived = false, isFavorite = false,
+                isAvailableOffline = false, isEncrypted = false,
+                width = null, height = null, durationMs = null, trashedAt = null,
+                createdAt = phys.lastModified(), modifiedAt = phys.lastModified(),
+                addedAt = phys.lastModified()
+            )
+            LocalCopyRow(
+                file = file, path = phys.absolutePath, exists = true,
+                actualBytes = phys.length(),
+                // Deletable only when matched to a backed-up drive file and
+                // not Available Offline. Unmatched physical copies are
+                // listed honestly but kept safe.
+                managedByTeleDrive = matched != null &&
+                    matched.backupState.name == "BACKED_UP" && !matched.isAvailableOffline
+            )
+        }
+        val physicalPaths = physicalRows.mapNotNull { it.path }.toSet()
+        val dbOnlyRows = dbFiles.mapNotNull { file ->
+            val path = file.localPath ?: return@mapNotNull null
+            if (path in physicalPaths) return@mapNotNull null
+            val localFile = File(path)
+            if (!runCatching { localFile.isFile }.getOrDefault(false)) return@mapNotNull null
+            LocalCopyRow(
+                file = file, path = path, exists = true,
+                actualBytes = localFile.length(),
+                managedByTeleDrive = isManaged(path) &&
+                    file.backupState.name == "BACKED_UP" && !file.isAvailableOffline
+            )
+        }
+        (physicalRows + dbOnlyRows)
+            .distinctBy { it.path }
+            .sortedByDescending { it.actualBytes }
+            .filter { row ->
+                search.isBlank() ||
+                    row.file.name.contains(search, ignoreCase = true) ||
+                    row.path?.contains(search, ignoreCase = true) == true
+            }
     }
 
     val selectedRows = rows.filter { it.file.id in selectedIds }
@@ -162,6 +221,26 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
         scope.launch {
             busy = true
             try {
+                // vc247: physical copies matched to backed-up files are
+                // deleted from the app-owned roots directly (repository
+                // requires localPath, which these rows lack), verified gone,
+                // then the inventory rescans so sizes drop for real.
+                val targets = rows.filter { it.file.id in ids && it.managedByTeleDrive }
+                val freed = withContext(Dispatchers.IO) {
+                    var count = 0; var bytes = 0L
+                    targets.forEach { row ->
+                        val f = row.path?.let(::File) ?: return@forEach
+                        val len = f.length()
+                        if (!f.exists() || f.delete() || !f.exists()) { count++; bytes += len }
+                    }
+                    count to bytes
+                }
+                if (freed.first > 0) {
+                    message = "Removed ${freed.first} copies kept by this app · " +
+                        Formatters.bytes(freed.second) + " freed."
+                    selectedIds = emptySet()
+                    scanTick++
+                }
                 when (val result = fileRepository.deleteLocalCopy(ids)) {
                     is AppResult.Success -> {
                         val consent = result.value.consentRequest
@@ -260,7 +339,11 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
                 CircularProgressIndicator()
             }
         }
-        if (rows.isEmpty()) {
+        if (inventoryLoading) {
+            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+        } else if (rows.isEmpty()) {
             Text(
                 "No backed-up files with a copy on this phone match this view.",
                 modifier = Modifier.padding(vertical = 16.dp),

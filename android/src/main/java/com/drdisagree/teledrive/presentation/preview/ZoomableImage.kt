@@ -293,7 +293,7 @@ import com.drdisagree.teledrive.resources.preview_remove_favorites
         // this layer consumes no taps).
         val showDecodeLoading = rememberLoadingVisible(
             loading = imageDecodeShowsLoading(decoded, undecodable),
-            immediate = true,
+            immediate = false, // vc247: no guaranteed Preparing flash on cached revisit
             key = model
         )
         if (showDecodeLoading) {

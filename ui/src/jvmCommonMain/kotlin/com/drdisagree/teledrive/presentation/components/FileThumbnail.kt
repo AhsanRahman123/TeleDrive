@@ -84,8 +84,10 @@ fun FileThumbnail(
                 // the tile kept claiming the old thumbnail (no
                 // placeholder, no loading sign) while the fresh
                 // one was still fetching.
-                loaded = false
-                LoadedThumbnailIds -= file.id
+                // vc247: keep the already-shown thumbnail up while the
+                // new revision fetches; resetting loaded here was the
+                // self-removal race flashing Preparing on revisit.
+                if (!loaded) LoadedThumbnailIds -= file.id
                 thumbnailRevision++
             }
         }
