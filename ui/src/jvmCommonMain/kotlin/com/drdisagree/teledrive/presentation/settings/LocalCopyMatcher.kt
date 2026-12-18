@@ -8,8 +8,8 @@ import java.security.MessageDigest
 internal enum class CopyMatchReason(val label: String) {
     REMOVABLE("Copy kept by this app"),
     OFFLINE("Available Offline"),
-    NOT_BACKED_UP("Matched file is not backed up yet — kept safe"),
-    NO_MATCH("No backed-up file with this name, size or fingerprint — kept safe"),
+    NOT_BACKED_UP("Not backed up yet — kept safe"),
+    NO_MATCH("No backed-up match — kept safe"),
     HASH_PENDING("Checking fingerprint…")
 }
 
@@ -50,19 +50,23 @@ internal fun matchPhysicalCopy(
     byHash: Map<String, List<DriveFile>>,
     physicalHash: String?
 ): DriveFile? {
-    byPath[phys.absolutePath]?.let { return it }
-    byPath[phys.path]?.let { return it }
+    val pathMatch = byPath[phys.absolutePath] ?: byPath[phys.path]
+    if (pathMatch?.backupState?.name == "BACKED_UP") return pathMatch
     val exact = byNameSize[phys.name.lowercase() to phys.length()].orEmpty()
     exact.firstOrNull { it.backupState.name == "BACKED_UP" }?.let { return it }
     val normalized = byNormalizedNameSize[normalizedCopyName(phys.name) to phys.length()].orEmpty()
-    normalized.firstOrNull { it.backupState.name == "BACKED_UP" }?.let { return it }
+    // Guardian vc248: a normalized-name hit is only proof when it is the
+    // single backed-up candidate; several candidates could be different
+    // bytes, so fall through to the fingerprint check instead.
+    normalized.filter { it.backupState.name == "BACKED_UP" }
+        .singleOrNull()?.let { return it }
     if (physicalHash != null) {
         val hashed = byHash[physicalHash.lowercase()].orEmpty()
             .filter { it.sizeBytes == phys.length() }
         hashed.firstOrNull { it.backupState.name == "BACKED_UP" }?.let { return it }
         hashed.firstOrNull()?.let { return it }
     }
-    return exact.firstOrNull() ?: normalized.firstOrNull()
+    return pathMatch ?: exact.firstOrNull() ?: normalized.firstOrNull()
 }
 
 internal fun copyMatchReason(matched: DriveFile?, hashPending: Boolean): CopyMatchReason = when {
