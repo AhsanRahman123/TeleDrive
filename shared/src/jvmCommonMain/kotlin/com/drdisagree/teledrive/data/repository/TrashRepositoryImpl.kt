@@ -42,7 +42,8 @@ class TrashRepositoryImpl(
     private val filePartDao: FilePartDao,
     private val activeChannel: ActiveChannel,
     private val transferRepository: TransferRepository,
-    private val tombstoneDao: FolderTombstoneDao
+    private val tombstoneDao: FolderTombstoneDao,
+    private val backupDrives: com.drdisagree.teledrive.domain.repository.BackupDriveRepository? = null
 ) : TrashRepository {
 
     override fun observeTrash(): Flow<List<TrashItem>> =
@@ -193,6 +194,7 @@ class TrashRepositoryImpl(
     private suspend fun deleteFilesPermanentlyGuarded(ids: List<String>): AppResult<Unit> {
         if (ids.isEmpty()) return AppResult.Success(Unit)
         transferRepository.cancelForFiles(ids)
+        runCatching { backupDrives?.onSourceDeleted(ids) }
         val entities = ids.chunked(SQL_BATCH).flatMap { fileDao.byIds(it) }
 
         val parts = ids.chunked(SQL_BATCH).flatMap { filePartDao.partsOfAll(it) }

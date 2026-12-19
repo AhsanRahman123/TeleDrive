@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.data.repository
 
+import com.drdisagree.teledrive.core.telegram.ForwardedMessage
 import com.drdisagree.teledrive.core.telegram.MessageChange
 import com.drdisagree.teledrive.core.telegram.RemoteDocument
 import com.drdisagree.teledrive.core.telegram.RemoteDocumentPage
@@ -381,6 +382,32 @@ internal class FakeTelegram : TelegramClient by unused() {
         editedCaptionTargets += chatId to messageId
         onEditCaptionInChat?.invoke(chatId, messageId) ?: onEditCaption(messageId)
         editedCaptions[messageId] = caption
+        documents = documents.map {
+            if (it.chatId == chatId && it.messageId == messageId) it.copy(caption = caption) else it
+        }
+    }
+
+    /** vc250: cross-chat forward seam; copies land caption-less in dest. */
+    val forwardedCalls = mutableListOf<Triple<Long, Long, List<Long>>>()
+    override suspend fun forwardDocuments(
+        fromChatId: Long,
+        toChatId: Long,
+        messageIds: List<Long>
+    ): List<ForwardedMessage?> {
+        forwardedCalls += Triple(fromChatId, toChatId, messageIds)
+        return messageIds.map { sourceId ->
+            val source = documents.firstOrNull {
+                it.chatId == fromChatId && it.messageId == sourceId
+            } ?: return@map null
+            val newId = nextMessageId++
+            val copy = source.copy(
+                chatId = toChatId,
+                messageId = newId,
+                caption = ""
+            )
+            documents = documents + copy
+            ForwardedMessage(messageId = newId, document = copy)
+        }
     }
 
     fun cleanUp() {

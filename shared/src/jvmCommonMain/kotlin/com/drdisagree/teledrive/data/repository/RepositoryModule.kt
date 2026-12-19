@@ -5,6 +5,7 @@ import com.drdisagree.teledrive.core.publish.ManifestPostReplacer
 import com.drdisagree.teledrive.core.publish.ParkedPublishActions
 import com.drdisagree.teledrive.core.telegram.TelegramSession
 import com.drdisagree.teledrive.data.remote.telegram.ManifestCodec
+import com.drdisagree.teledrive.domain.repository.BackupDriveRepository
 import com.drdisagree.teledrive.domain.repository.BackupRepository
 import com.drdisagree.teledrive.domain.repository.CacheRepository
 import com.drdisagree.teledrive.domain.repository.ChannelRepository
@@ -49,6 +50,7 @@ val repositoryModule = module {
     singleOf(::TrashRepositoryImpl) bind TrashRepository::class
     singleOf(::TransferRepositoryImpl) bind TransferRepository::class
     singleOf(::BackupRepositoryImpl) bind BackupRepository::class
+    singleOf(::BackupDriveRepositoryImpl) bind BackupDriveRepository::class
     singleOf(::ExclusionRepositoryImpl) bind ExclusionRepository::class
     singleOf(::TelegramAuthRepositoryImpl) bind TelegramAuthRepository::class
     singleOf(::TelegramSession)

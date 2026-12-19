@@ -45,7 +45,8 @@ class PublishOutboxDrainer(
     /** vc191 S1: wrong-chatId self-heal; nullable so existing callers/tests keep compiling. */
     private val chatHealer: ManifestChatHealer? = null,
     /** vc193: replace-post escalation for proven-uneditable posts; nullable like [chatHealer]. */
-    private val postReplacer: ManifestPostReplacer? = null
+    private val postReplacer: ManifestPostReplacer? = null,
+    private val backupDrives: com.drdisagree.teledrive.domain.repository.BackupDriveRepository? = null
 ) {
 
     /** vc189 Note 1: richer drain result so the worker can tell progress from a stall. */
@@ -900,6 +901,11 @@ class PublishOutboxDrainer(
                         "changed while its caption was being published"
                 )
             }
+        }
+        if (accepted) {
+            // vc250: move/rename/trash/restore caption is durable; mirror it
+            // into backup clones (never a delete clone).
+            runCatching { backupDrives?.enqueueForFile(published.id) }
         }
     }
 

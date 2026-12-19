@@ -83,7 +83,8 @@ class TransferExecutor(
     // vc188 Note 6 §3: Koin always supplies the real service in production;
     // the default only keeps direct test constructions compiling, and those
     // fall back to the pre-vc188 single-attempt behaviour below.
-    private val uploadCopyCleanup: UploadCopyCleanupService? = null
+    private val uploadCopyCleanup: UploadCopyCleanupService? = null,
+    private val backupDrives: com.drdisagree.teledrive.domain.repository.BackupDriveRepository? = null
 ) {
 
     /**
@@ -422,6 +423,7 @@ class TransferExecutor(
                             modifiedAt = System.currentTimeMillis()
                         )
                         fileDao.setRemoteBase(entity.id, FileBase.of(manifest).toText())
+                        runCatching { backupDrives?.enqueueForFile(entity.id) }
                         if (transfer.type == TransferType.BACKUP) {
                             backupDao.upsertRecord(
                                 BackupRecordEntity(
@@ -605,6 +607,8 @@ class TransferExecutor(
                                 modifiedAt = System.currentTimeMillis()
                             )
                             fileDao.setRemoteBase(entity.id, FileBase.of(manifest).toText())
+                            runCatching { backupDrives?.enqueueForFile(entity.id) }
+                        runCatching { backupDrives?.enqueueForFile(entity.id) }
                             if (transfer.type == TransferType.BACKUP) {
                                 backupDao.upsertRecord(
                                     BackupRecordEntity(

@@ -9,6 +9,7 @@ import com.drdisagree.teledrive.core.media.OnlineLyricsCache
 import com.drdisagree.teledrive.core.media.OnlineLyricsLookup
 import com.drdisagree.teledrive.core.media.OnlineLyricsSource
 import com.drdisagree.teledrive.presentation.AppViewModel
+import com.drdisagree.teledrive.presentation.backupdrives.BackupDrivesViewModel
 import com.drdisagree.teledrive.presentation.channels.ChannelsViewModel
 import com.drdisagree.teledrive.presentation.collection.CollectionViewModel
 import com.drdisagree.teledrive.presentation.files.FileClipboard
@@ -91,6 +92,7 @@ val sharedUiModule = module {
     viewModelOf(::AppViewModel)
     viewModelOf(::PreviewViewModel)
     viewModelOf(::ChannelsViewModel)
+    viewModelOf(::BackupDrivesViewModel)
     viewModelOf(::CollectionViewModel)
     viewModelOf(::FilesViewModel)
     viewModelOf(::FilesWorkspaceViewModel)

@@ -345,6 +345,8 @@ fun FilesScreen(
     var showHeaderOverflow by remember { mutableStateOf(false) }
     var showAddMenu by remember { mutableStateOf(false) }
     var showMovePicker by remember { mutableStateOf(false) }
+    var showDriveCopyPicker by remember { mutableStateOf(false) }
+    var showDriveMovePicker by remember { mutableStateOf(false) }
     var showCopyPicker by remember { mutableStateOf(false) }
     var showSelectionOverflow by remember { mutableStateOf(false) }
     var confirmTrash by remember { mutableStateOf(false) }
@@ -426,6 +428,20 @@ fun FilesScreen(
                 icon = Icons.AutoMirrored.Filled.DriveFileMove
             ) { showMovePicker = true }
         )
+        if (filesOnly && selectedItemCount > 0) {
+            add(
+                MenuAction(
+                    label = "Copy to another drive",
+                    icon = Icons.Filled.ContentCopy
+                ) { showDriveCopyPicker = true }
+            )
+            add(
+                MenuAction(
+                    label = "Move to another drive",
+                    icon = Icons.AutoMirrored.Filled.DriveFileMove
+                ) { showDriveMovePicker = true }
+            )
+        }
         add(
             MenuAction(
                 label = stringResource(
@@ -1620,6 +1636,43 @@ fun FilesScreen(
             onDismiss = {
                 showMovePicker = false
                 showCopyPicker = false
+            }
+        )
+    }
+    if (showDriveCopyPicker || showDriveMovePicker) {
+        val movingToDrive = showDriveMovePicker
+        val drives by viewModel.destinationDrives.collectAsStateWithLifecycle()
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showDriveCopyPicker = false; showDriveMovePicker = false },
+            title = { Text(if (movingToDrive) "Move to drive" else "Copy to drive") },
+            text = {
+                Column {
+                    if (drives.isEmpty()) Text("No other drives found yet.")
+                    drives.forEach { drive ->
+                        Text(
+                            text = drive.title,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    showDriveCopyPicker = false
+                                    showDriveMovePicker = false
+                                    if (movingToDrive) {
+                                        viewModel.moveSelectedToDrive(drive.chatId)
+                                    } else {
+                                        viewModel.copySelectedToDrive(drive.chatId)
+                                    }
+                                }
+                                .padding(vertical = 12.dp),
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { showDriveCopyPicker = false; showDriveMovePicker = false }
+                ) { Text("Cancel") }
             }
         )
     }

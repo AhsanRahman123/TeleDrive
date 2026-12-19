@@ -5,6 +5,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
@@ -13,6 +14,7 @@ import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.outlined.Backup
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Photo
 import androidx.compose.material.icons.outlined.Settings
@@ -23,6 +25,7 @@ import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.collection_archived_title
 import com.drdisagree.teledrive.resources.collection_favorites_title
 import com.drdisagree.teledrive.resources.collection_hidden_title
+import com.drdisagree.teledrive.resources.nav_backup
 import com.drdisagree.teledrive.resources.nav_files
 import com.drdisagree.teledrive.resources.nav_gallery
 import com.drdisagree.teledrive.resources.nav_home
@@ -104,6 +107,13 @@ enum class TopLevelDestination(
         Res.string.nav_gallery,
         Icons.Outlined.Photo,
         Icons.Filled.Photo,
+        showInBottomBar = true
+    ),
+    BACKUP(
+        Route.BackupDrives,
+        Res.string.nav_backup,
+        Icons.Outlined.Backup,
+        Icons.Filled.Backup,
         showInBottomBar = true
     ),
     SETTINGS(

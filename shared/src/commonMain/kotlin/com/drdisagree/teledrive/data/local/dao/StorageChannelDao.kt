@@ -16,6 +16,34 @@ interface StorageChannelDao {
     @Query("SELECT * FROM storage_channels ORDER BY lastOpenedAt DESC")
     suspend fun all(): List<StorageChannelEntity>
 
+    /** Main drives only: backup channels never join the main drive list. */
+    @Query(
+        "SELECT * FROM storage_channels WHERE kind != 'BACKUP' " +
+            "ORDER BY lastOpenedAt DESC"
+    )
+    fun observeMain(): Flow<List<StorageChannelEntity>>
+
+    @Query(
+        "SELECT * FROM storage_channels WHERE kind = 'BACKUP' " +
+            "ORDER BY lastOpenedAt DESC"
+    )
+    fun observeBackup(): Flow<List<StorageChannelEntity>>
+
+    @Query("SELECT * FROM storage_channels WHERE kind = :kind ORDER BY lastOpenedAt DESC")
+    fun observeByKind(kind: String): Flow<List<StorageChannelEntity>>
+
+    @Query("SELECT * FROM storage_channels WHERE kind = :kind ORDER BY lastOpenedAt DESC")
+    suspend fun allByKind(kind: String): List<StorageChannelEntity>
+
+    @Query("SELECT COUNT(*) FROM storage_channels WHERE kind = :kind")
+    suspend fun countByKind(kind: String): Int
+
+    @Query(
+        "UPDATE storage_channels SET kind = :kind, backupOfChatId = :backupOfChatId " +
+            "WHERE chatId = :chatId"
+    )
+    suspend fun setKind(chatId: Long, kind: String, backupOfChatId: Long?)
+
     @Query("SELECT * FROM storage_channels WHERE chatId = :chatId")
     suspend fun byId(chatId: Long): StorageChannelEntity?
 

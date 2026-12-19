@@ -1,0 +1,88 @@
+package com.drdisagree.teledrive.data.local.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import com.drdisagree.teledrive.data.local.entity.BackupOutboxEntity
+import kotlinx.coroutines.flow.Flow
+
+/** vc250 Backup Drives: durable clone/mirror job queue, oldest first. */
+@Dao
+interface BackupOutboxDao {
+
+    @Query("SELECT * FROM backup_outbox ORDER BY createdAt ASC, id ASC")
+    fun observeAll(): Flow<List<BackupOutboxEntity>>
+
+    @Query(
+        "SELECT * FROM backup_outbox WHERE backupChatId = :backupChatId " +
+            "ORDER BY createdAt ASC, id ASC"
+    )
+    fun observeForBackup(backupChatId: Long): Flow<List<BackupOutboxEntity>>
+
+    @Query("SELECT COUNT(*) FROM backup_outbox")
+    fun observeCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM backup_outbox WHERE backupChatId = :backupChatId")
+    fun observeCountForBackup(backupChatId: Long): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM backup_outbox")
+    suspend fun count(): Int
+
+    @Query("SELECT COUNT(*) FROM backup_outbox WHERE backupChatId = :backupChatId")
+    suspend fun countForBackup(backupChatId: Long): Int
+
+    /** The next job to run, or null when the queue is empty. */
+    @Query("SELECT * FROM backup_outbox ORDER BY createdAt ASC, id ASC LIMIT 1")
+    suspend fun oldest(): BackupOutboxEntity?
+
+    @Query("SELECT * FROM backup_outbox ORDER BY createdAt ASC, id ASC LIMIT :limit")
+    suspend fun pending(limit: Int): List<BackupOutboxEntity>
+
+    @Query(
+        "SELECT * FROM backup_outbox WHERE backupChatId = :backupChatId " +
+            "ORDER BY createdAt ASC, id ASC LIMIT :limit"
+    )
+    suspend fun pendingForBackup(backupChatId: Long, limit: Int): List<BackupOutboxEntity>
+
+    @Query(
+        "SELECT * FROM backup_outbox WHERE sourceFileId = :sourceFileId " +
+            "AND backupChatId = :backupChatId AND jobType = :jobType"
+    )
+    suspend fun byKey(
+        sourceFileId: String,
+        backupChatId: Long,
+        jobType: String
+    ): BackupOutboxEntity?
+
+    /**
+     * Enqueue unless the same (file, backup, job type) is already queued.
+     * Returns the new row id, or -1 when the job was already pending.
+     */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun enqueue(job: BackupOutboxEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(job: BackupOutboxEntity)
+
+    @Query("UPDATE backup_outbox SET attempts = attempts + 1 WHERE id = :id")
+    suspend fun incrementAttempts(id: Long)
+
+    @Query("DELETE FROM backup_outbox WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query(
+        "DELETE FROM backup_outbox WHERE sourceFileId = :sourceFileId " +
+            "AND backupChatId = :backupChatId AND jobType = :jobType"
+    )
+    suspend fun delete(sourceFileId: String, backupChatId: Long, jobType: String)
+
+    @Query("DELETE FROM backup_outbox WHERE sourceFileId = :sourceFileId")
+    suspend fun deleteByFile(sourceFileId: String)
+
+    @Query("DELETE FROM backup_outbox WHERE backupChatId = :backupChatId")
+    suspend fun deleteForBackup(backupChatId: Long)
+
+    @Query("DELETE FROM backup_outbox")
+    suspend fun deleteAll()
+}

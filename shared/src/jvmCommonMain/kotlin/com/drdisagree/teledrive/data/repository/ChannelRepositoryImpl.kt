@@ -33,7 +33,7 @@ class ChannelRepositoryImpl(
 ) : ChannelRepository {
 
     override fun observeChannels(): Flow<List<DriveChannel>> = combine(
-        channelDao.observeAll(),
+        channelDao.observeMain(),
         settingsRepository.preferences.map { it.storageChatId }
     ) { channels, activeId ->
         channels.map { channel -> channel.toDomain(activeId) }
@@ -74,14 +74,21 @@ class ChannelRepositoryImpl(
         }
         val remoteIds = remote.map { it.chatId }.toSet()
         channelDao.all()
-            .filter { it.chatId !in remoteIds && it.chatId != activeId }
+            .filter {
+                it.kind != StorageChannelEntity.KIND_BACKUP &&
+                    it.chatId !in remoteIds && it.chatId != activeId
+            }
             .forEach { stale ->
                 if (telegramClient.chatExists(stale.chatId) == false) {
                     SafeLog.w(TAG, "Dropping a drive no longer on the account #${stale.chatId}")
                     forget(stale.chatId)
                 }
             }
-        AppResult.Success(channelDao.all().map { it.toDomain(activeId) })
+        AppResult.Success(
+            channelDao.all()
+                .filter { it.kind != StorageChannelEntity.KIND_BACKUP }
+                .map { it.toDomain(activeId) }
+        )
     }
 
     /**
@@ -89,7 +96,9 @@ class ChannelRepositoryImpl(
      * known drive is found.
      */
     private suspend fun discoverChannels(): List<StorageChannel>? {
-        val knownIds = channelDao.all().map { it.chatId }
+        val knownIds = channelDao.all()
+            .filter { it.kind != StorageChannelEntity.KIND_BACKUP }
+            .map { it.chatId }
         val found = withTimeoutOrNull(DISCOVERY_BUDGET_MS.milliseconds) {
             var pass: List<StorageChannel> = emptyList()
             repeat(DISCOVERY_ATTEMPTS) { attempt ->
@@ -186,7 +195,7 @@ class ChannelRepositoryImpl(
     }
 
     override suspend fun deleteRemotely(chatId: Long): AppResult<Unit> {
-        if (channelDao.all().size <= 1) {
+        if (channelDao.all().count { it.kind != StorageChannelEntity.KIND_BACKUP } <= 1) {
             return AppResult.Failure(AppError.LastDriveRemaining)
         }
         return deleteConfirmed(chatId)
@@ -245,7 +254,8 @@ class ChannelRepositoryImpl(
         channelDao.deleteFolders(chatId)
         channelDao.delete(chatId)
         if (settingsRepository.preferences.first().storageChatId == chatId) {
-            val fallback = channelDao.all().firstOrNull()
+            val fallback = channelDao.all()
+                .firstOrNull { it.kind != StorageChannelEntity.KIND_BACKUP }
             settingsRepository.update { it.copy(storageChatId = fallback?.chatId) }
             fallback?.let { channelOwnership.claimUnowned(it.chatId) }
         }
@@ -262,7 +272,9 @@ class ChannelRepositoryImpl(
         photoPath = photoPath?.takeIf { File(it).exists() },
         isActive = chatId == activeId,
         isIndexed = lastOpenedAt > 0 || channelDao.fileCount(chatId) > 0,
-        lastOpenedAt = lastOpenedAt
+        lastOpenedAt = lastOpenedAt,
+        kind = kind,
+        backupOfChatId = backupOfChatId
     )
 
     private fun String.toFolderSet(): Set<String> =

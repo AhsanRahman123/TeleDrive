@@ -526,6 +526,26 @@ class DesktopTelegramClient(
         return StorageChannel(chatId = chat.id, title = title, documentCount = 0)
     }
 
+    override suspend fun createBackupChannel(title: String): StorageChannel {
+        awaitAuthorized()
+        // Exact title, and the backup marker instead of the storage
+        // marker: a backup channel must never be discovered as a drive,
+        // but listAdoptableBackupChannels finds it by this description.
+        val chat = send(
+            TdApi.CreateNewSupergroupChat(
+                title,
+                false,
+                true,
+                BACKUP_CHAT_MARKER,
+                null,
+                0,
+                false
+            )
+        )
+        SafeLog.d(TAG, "Created a backup channel")
+        return StorageChannel(chatId = chat.id, title = title, documentCount = 0)
+    }
+
     override suspend fun editDocument(
         chatId: Long,
         messageId: Long,
@@ -624,6 +644,27 @@ class DesktopTelegramClient(
 
     override suspend fun listBackupChannels(): List<BackupChannelInfo> {
         awaitAuthorized()
+        return backupChannelCandidates()
+            .mapNotNull { chatId -> backupChannelInfo(chatId) }
+            .sortedBy { it.title }
+            .also { SafeLog.d(TAG, "Found ${it.size} backup channels") }
+    }
+
+    override suspend fun listAdoptableBackupChannels(): List<BackupChannelInfo> {
+        awaitAuthorized()
+        return backupChannelCandidates()
+            .mapNotNull { chatId -> backupChannelInfo(chatId, adoptable = true) }
+            .sortedBy { it.title }
+            .also { SafeLog.d(TAG, "Found ${it.size} adoptable backup channels") }
+    }
+
+    /**
+     * Candidates for both backup listings: a "Backup" title search plus
+     * every chat in the main and archive lists. The chat lists are what
+     * find a `#teledrive-backup` channel whose title carries no "Backup"
+     * for the search to hit.
+     */
+    private suspend fun backupChannelCandidates(): LinkedHashSet<Long> {
         val candidates = LinkedHashSet<Long>()
         runCatching { send(TdApi.SearchChats("Backup", null, CHAT_SEARCH_LIMIT)) }
             .getOrNull()?.chatIds?.forEach { candidates.add(it) }
@@ -632,15 +673,29 @@ class DesktopTelegramClient(
             runCatching { send(TdApi.GetChats(chatList, CHAT_LIST_LIMIT)) }
                 .getOrNull()?.chatIds?.forEach { candidates.add(it) }
         }
-        return candidates.mapNotNull { chatId -> backupChannelInfo(chatId) }
-            .sortedBy { it.title }
-            .also { SafeLog.d(TAG, "Found ${it.size} backup channels") }
+        return candidates
     }
 
-    private suspend fun backupChannelInfo(chatId: Long): BackupChannelInfo? =
+    /**
+     * [adoptable] false is leave-eligibility (see [listBackupChannels]):
+     * backup title, another member and another administrator remain.
+     * [adoptable] true is adoption discovery (see
+     * [listAdoptableBackupChannels]): backup title OR the
+     * `#teledrive-backup` description, private channel, creator or
+     * administrator, no storage marker, and no member/administrator
+     * count requirement. The channel check itself is shared: anything
+     * that is not a channel is rejected before either rule runs.
+     */
+    private suspend fun backupChannelInfo(
+        chatId: Long,
+        adoptable: Boolean = false
+    ): BackupChannelInfo? =
         runCatching {
             val chat = send<TdApi.Chat>(TdApi.GetChat(chatId))
-            if (!isBackupChannelTitle(chat.title)) return@runCatching null
+            // Leave-eligibility needs the backup title, so it can reject
+            // before the extra fetches; an adoptable channel may qualify
+            // by its description alone, so that check waits for fullInfo.
+            if (!adoptable && !isBackupChannelTitle(chat.title)) return@runCatching null
             val type = chat.type as? TdApi.ChatTypeSupergroup ?: return@runCatching null
             if (!type.isChannel) return@runCatching null
             val supergroup = send<TdApi.Supergroup>(TdApi.GetSupergroup(type.supergroupId))
@@ -648,24 +703,37 @@ class DesktopTelegramClient(
                 TdApi.GetSupergroupFullInfo(type.supergroupId)
             )
             val isCreator = supergroup.status is TdApi.ChatMemberStatusCreator
+            val isCreatorOrAdministrator = isCreator ||
+                supergroup.status is TdApi.ChatMemberStatusAdministrator
             // vc243 hardening: prove another ADMINISTRATOR remains, not
             // just another member. Fail closed: if the administrator
-            // list cannot be read, the channel is not offered.
+            // list cannot be read, the channel is not offered. Adoption
+            // has no count requirement, so there the count is reported
+            // as read (0 when unreadable) and never gates the result.
             val administratorCount = runCatching {
                 send<TdApi.ChatAdministrators>(
                     TdApi.GetChatAdministrators(chatId)
                 ).administrators.size
             }.getOrDefault(0)
-            val eligible = backupChannelEligible(
-                title = chat.title,
-                hasStorageMarker = fullInfo.description.contains(STORAGE_CHAT_MARKER),
-                isChannel = true,
-                isPrivate = supergroup.usernames?.activeUsernames.isNullOrEmpty(),
-                isCreatorOrAdministrator = isCreator ||
-                    supergroup.status is TdApi.ChatMemberStatusAdministrator,
-                memberCount = fullInfo.memberCount,
-                administratorCount = administratorCount
-            )
+            val hasStorageMarker = fullInfo.description.contains(STORAGE_CHAT_MARKER)
+            val isPrivate = supergroup.usernames?.activeUsernames.isNullOrEmpty()
+            val eligible = if (adoptable) {
+                (isBackupChannelTitle(chat.title) ||
+                    fullInfo.description.contains(BACKUP_CHAT_MARKER)) &&
+                    !hasStorageMarker &&
+                    isPrivate &&
+                    isCreatorOrAdministrator
+            } else {
+                backupChannelEligible(
+                    title = chat.title,
+                    hasStorageMarker = hasStorageMarker,
+                    isChannel = true,
+                    isPrivate = isPrivate,
+                    isCreatorOrAdministrator = isCreatorOrAdministrator,
+                    memberCount = fullInfo.memberCount,
+                    administratorCount = administratorCount
+                )
+            }
             if (!eligible) {
                 null
             } else {
@@ -1164,7 +1232,8 @@ class DesktopTelegramClient(
     }
 
     /**
-     * Forwards messages back into the same chat as clean copies (send_copy): Telegram
+     * Forwards messages into the destination chat as clean copies (send_copy;
+     * the same chat for the two-argument form, which delegates here): Telegram
      * duplicates them server-side, with no forward header and — via remove_caption — no
      * caption, so a copy never carries its source's manifest even briefly. The answer lists
      * the new messages in the order the ids were passed; a slot Telegram left empty becomes
@@ -1184,7 +1253,8 @@ class DesktopTelegramClient(
      * by — because the caller never learns that id and could not clean the message up.
      */
     override suspend fun forwardDocuments(
-        chatId: Long,
+        fromChatId: Long,
+        toChatId: Long,
         messageIds: List<Long>
     ): List<ForwardedMessage?> {
         if (messageIds.isEmpty()) return emptyList()
@@ -1204,9 +1274,9 @@ class DesktopTelegramClient(
             val forwarded = paced {
                 send<TdApi.Messages>(
                     TdApi.ForwardMessages(
-                        chatId,
+                        toChatId,
                         null,
-                        chatId,
+                        fromChatId,
                         messageIds.toLongArray(),
                         null,
                         true,
@@ -1252,7 +1322,7 @@ class DesktopTelegramClient(
                                 is TdApi.UpdateMessageSendFailed -> {
                                     if (pending.remove(event.oldMessageId) != null) {
                                         failures++
-                                        deleteForwardsQuietly(chatId, listOf(event.oldMessageId))
+                                        deleteForwardsQuietly(toChatId, listOf(event.oldMessageId))
                                     }
                                 }
                             }
@@ -1272,7 +1342,7 @@ class DesktopTelegramClient(
                         // cancelled, so an operation interrupted mid-resolution still
                         // leaves no forwards behind that nobody can name.
                         withContext(NonCancellable) {
-                            deleteForwardsQuietly(chatId, leftovers)
+                            deleteForwardsQuietly(toChatId, leftovers)
                         }
                     }
                     if (interrupted != null) throw interrupted
@@ -1649,16 +1719,18 @@ class DesktopTelegramClient(
 
     override suspend fun editCaption(chatId: Long, messageId: Long, caption: String) {
         ownWrites.wroteCaption(messageId, caption)
-        paced {
-            send(
-                TdApi.EditMessageCaption(
-                    chatId,
-                    messageId,
-                    null,
-                    TdApi.FormattedText(caption, emptyArray()),
-                    false
+        pacer.pacedEdit {
+            withRateLimitRetry {
+                send(
+                    TdApi.EditMessageCaption(
+                        chatId,
+                        messageId,
+                        null,
+                        TdApi.FormattedText(caption, emptyArray()),
+                        false
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -1730,6 +1802,7 @@ class DesktopTelegramClient(
                 return block()
             } catch (e: TelegramException) {
                 if (!e.isRateLimit || attempt++ >= RATE_LIMIT_RETRIES) throw e
+                pacer.recordFloodWait(e.retryAfterSeconds ?: RATE_LIMIT_FALLBACK_SECONDS)
                 delay(
                     (((e.retryAfterSeconds
                         ?: RATE_LIMIT_FALLBACK_SECONDS) + 1) * 1000L).milliseconds
@@ -1877,6 +1950,7 @@ class DesktopTelegramClient(
         private const val CLOSE_WAIT_LIMIT_MS = 5_000L
         private const val PREVIEW_PRIORITY = 1
         const val STORAGE_CHAT_MARKER = "#teledrive-storage"
+        private const val BACKUP_CHAT_MARKER = "#teledrive-backup"
     }
 }
 

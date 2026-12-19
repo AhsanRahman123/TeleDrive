@@ -96,6 +96,10 @@ sealed interface Route {
     @Serializable
     data object Channels : Route
 
+    /** vc250: Backup Drives section (main drives + their backup drives). */
+    @Serializable
+    data object BackupDrives : Route
+
     @Serializable
     data class NoteEditor(
         val fileId: String? = null,

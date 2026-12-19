@@ -68,6 +68,30 @@ interface TelegramClient {
     suspend fun listBackupChannels(): List<BackupChannelInfo> = emptyList()
 
     /**
+     * Creates a private backup channel with exactly [title] — no drive-title
+     * prefixing or trimming — and the description `#teledrive-backup`. It
+     * deliberately does NOT carry the `#teledrive-storage` marker, so it is
+     * never discovered as a drive; the backup marker is how
+     * [listAdoptableBackupChannels] finds it again. The default cannot
+     * create one, so simple/test clients keep compiling.
+     */
+    suspend fun createBackupChannel(title: String): StorageChannel =
+        throw TelegramException(501, "Creating a backup channel is not supported by this client")
+
+    /**
+     * Backup channels this account could adopt as a backup drive: a private
+     * channel with no storage marker where this account is creator or
+     * administrator and either the title matches the Backup 1/2/3 pattern or
+     * the description contains `#teledrive-backup` (so a channel created by
+     * [createBackupChannel] is found even under a different title). Unlike
+     * [listBackupChannels] there is no member/administrator-count
+     * requirement — adoption keeps the channel, so nobody needs to remain
+     * behind — which also means this list must never drive the leave flow;
+     * [leaveBackupChannel] keeps its own stricter eligibility.
+     */
+    suspend fun listAdoptableBackupChannels(): List<BackupChannelInfo> = emptyList()
+
+    /**
      * vc242: forget one backup channel's local history
      * (DeleteChatHistory, local-only, revoke=false) and leave it
      * (LeaveChat). The channel, its files and other admins on the
@@ -185,6 +209,22 @@ interface TelegramClient {
      */
     suspend fun forwardDocuments(
         chatId: Long,
+        messageIds: List<Long>
+    ): List<ForwardedMessage?> = forwardDocuments(chatId, chatId, messageIds)
+
+    /**
+     * Cross-chat form of [forwardDocuments]: forwards existing messages from
+     * [fromChatId] into [toChatId] as clean copies (no reference to the
+     * original sender, no caption). Slot semantics are identical to the
+     * same-chat form — results in [messageIds] order, null for a slot
+     * Telegram created nothing for, final ids resolved before returning —
+     * and clean-up of a failed or unresolved forward deletes in [toChatId],
+     * where the copy was being created, never in [fromChatId]. The default
+     * implementation cannot forward, so simple/test clients keep compiling.
+     */
+    suspend fun forwardDocuments(
+        fromChatId: Long,
+        toChatId: Long,
         messageIds: List<Long>
     ): List<ForwardedMessage?> =
         throw TelegramException(501, "Forwarding is not supported by this client")

@@ -166,7 +166,8 @@ class FilesViewModel(
     // ParkedPublishActions owns the replace-from-local-copy machinery.
     private val fileDao: FileDao,
     private val publishScheduler: PublishScheduler,
-    private val parkedPublishActions: ParkedPublishActions
+    private val parkedPublishActions: ParkedPublishActions,
+    private val backupDrives: com.drdisagree.teledrive.domain.repository.BackupDriveRepository? = null
 ) : ViewModel() {
 
     /**
@@ -984,6 +985,29 @@ class FilesViewModel(
             if (ids.isNotEmpty()) fileRepository.setFilesArchived(ids, archived)
             folderIds.forEach { fileRepository.setFolderArchived(it, archived) }
         }
+    }
+
+    /** vc250: destination drives for cross-drive copy/move. */
+    val destinationDrives: kotlinx.coroutines.flow.StateFlow<List<com.drdisagree.teledrive.domain.repository.BackupDriveInfo>> =
+        kotlinx.coroutines.flow.MutableStateFlow(emptyList())
+    init {
+        val repo = backupDrives
+        if (repo != null) {
+            viewModelScope.launch {
+                kotlinx.coroutines.flow.combine(
+                    repo.observeMainDrives(), repo.observeBackupDrives()
+                ) { main, backup -> main + backup }
+                    .collect { (destinationDrives as kotlinx.coroutines.flow.MutableStateFlow).value = it }
+            }
+        }
+    }
+    fun copySelectedToDrive(destChatId: Long) {
+        val ids = selection.value.toList(); clearSelection()
+        viewModelScope.launch { runCatching { backupDrives?.copyToDrive(ids, destChatId, "") } }
+    }
+    fun moveSelectedToDrive(destChatId: Long) {
+        val ids = selection.value.toList(); clearSelection()
+        viewModelScope.launch { runCatching { backupDrives?.moveToDrive(ids, destChatId, "") } }
     }
 
     fun moveSelected(targetFolderId: String?) {

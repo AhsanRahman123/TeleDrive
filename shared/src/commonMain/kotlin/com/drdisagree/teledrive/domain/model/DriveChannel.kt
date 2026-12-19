@@ -10,7 +10,11 @@ data class DriveChannel(
     val photoPath: String?,
     val isActive: Boolean,
     val isIndexed: Boolean,
-    val lastOpenedAt: Long
+    val lastOpenedAt: Long,
+    /** vc250 Backup Drives: "MAIN" or "BACKUP" (StorageChannelEntity kind). */
+    val kind: String = "MAIN",
+    /** For a backup channel, the main drive it mirrors; null for main drives. */
+    val backupOfChatId: Long? = null
 ) {
 
     /** The part the user chose, empty for a drive that was never named. */

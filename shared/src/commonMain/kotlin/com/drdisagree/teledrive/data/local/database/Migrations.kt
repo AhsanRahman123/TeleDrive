@@ -4,6 +4,80 @@ import androidx.room.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 
+/** vc250 Backup Drives: channel kind/backup-of plus light backup index + outbox. */
+val MIGRATION_22_23 = object : Migration(22, 23) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "ALTER TABLE `storage_channels` ADD COLUMN `kind` TEXT NOT NULL DEFAULT 'MAIN'"
+        )
+        connection.execSQL(
+            "ALTER TABLE `storage_channels` ADD COLUMN `backupOfChatId` INTEGER"
+        )
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `backup_links` (" +
+                "`sourceFileId` TEXT NOT NULL, " +
+                "`backupChatId` INTEGER NOT NULL, " +
+                "`sourceChatId` INTEGER NOT NULL, " +
+                "`cloneFileId` TEXT, " +
+                "`cloneMessageId` INTEGER, " +
+                "`cloneRemoteUniqueId` TEXT, " +
+                "`name` TEXT NOT NULL, " +
+                "`folderPath` TEXT NOT NULL, " +
+                "`sizeBytes` INTEGER NOT NULL, " +
+                "`contentHash` TEXT, " +
+                "`mirroredBase` TEXT, " +
+                "`state` TEXT NOT NULL, " +
+                "`attempts` INTEGER NOT NULL, " +
+                "`lastError` TEXT, " +
+                "`updatedAt` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`sourceFileId`, `backupChatId`))"
+        )
+        connection.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_backup_links_backupChatId_state` " +
+                "ON `backup_links` (`backupChatId`, `state`)"
+        )
+        connection.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_backup_links_sourceChatId` " +
+                "ON `backup_links` (`sourceChatId`)"
+        )
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `backup_link_parts` (" +
+                "`sourceFileId` TEXT NOT NULL, " +
+                "`backupChatId` INTEGER NOT NULL, " +
+                "`partIndex` INTEGER NOT NULL, " +
+                "`cloneMessageId` INTEGER, " +
+                "`cloneRemoteUniqueId` TEXT, " +
+                "PRIMARY KEY(`sourceFileId`, `backupChatId`, `partIndex`))"
+        )
+        connection.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_backup_link_parts_backupChatId` " +
+                "ON `backup_link_parts` (`backupChatId`)"
+        )
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `backup_outbox` (" +
+                "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "`sourceFileId` TEXT NOT NULL, " +
+                "`backupChatId` INTEGER NOT NULL, " +
+                "`jobType` TEXT NOT NULL, " +
+                "`createdAt` INTEGER NOT NULL, " +
+                "`attempts` INTEGER NOT NULL)"
+        )
+        connection.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                "`index_backup_outbox_sourceFileId_backupChatId_jobType` " +
+                "ON `backup_outbox` (`sourceFileId`, `backupChatId`, `jobType`)"
+        )
+        connection.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_backup_outbox_backupChatId` " +
+                "ON `backup_outbox` (`backupChatId`)"
+        )
+        connection.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_backup_outbox_createdAt` " +
+                "ON `backup_outbox` (`createdAt`)"
+        )
+    }
+}
+
 /** vc199: durable publish park (see FileEntity.publishParked). */
 val MIGRATION_21_22 = object : Migration(21, 22) {
     override fun migrate(connection: SQLiteConnection) {

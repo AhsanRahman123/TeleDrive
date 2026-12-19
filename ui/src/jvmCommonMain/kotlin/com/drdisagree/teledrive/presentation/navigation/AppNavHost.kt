@@ -15,6 +15,7 @@ import androidx.navigation.toRoute
 import org.koin.compose.viewmodel.koinViewModel
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.album_not_in_folder
+import com.drdisagree.teledrive.presentation.backupdrives.BackupDrivesScreen
 import com.drdisagree.teledrive.presentation.channels.ChannelsScreen
 import com.drdisagree.teledrive.presentation.common.LocalOpenTransfers
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
@@ -284,6 +285,11 @@ fun AppNavHost(
         composable<Route.Channels> {
             UnderBottomBar {
             ChannelsScreen(onBack = { navController.popBackStackOnce() })
+            }
+        }
+        composable<Route.BackupDrives> {
+            UnderBottomBar {
+            BackupDrivesScreen()
             }
         }
         composable<Route.Trash> {
