@@ -1383,7 +1383,7 @@ fun FilesScreen(
                             FilterChip(
                                 selected = state.kindFilter == null,
                                 onClick = { viewModel.setKindFilter(null) },
-                                label = { Text("All ${state.kindTotal}") }
+                                label = { Text(if (state.kindTotal > 0) "All ${state.kindTotal}" else "All") }
                             )
                             state.kindCounts.forEach { (kind, count) ->
                                 FilterChip(

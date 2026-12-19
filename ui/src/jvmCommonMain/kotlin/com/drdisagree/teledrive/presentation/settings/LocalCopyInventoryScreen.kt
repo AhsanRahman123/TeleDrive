@@ -155,15 +155,24 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
     }
     // vc248: fingerprint only the copies name+size could not match,
     // and only when a drive file of the same size carries a hash.
+    // Guardian vc248: cache fingerprints by path+size+mtime so DB
+    // emissions do not re-hash hundreds of MB, and a changed file at
+    // the same path never reuses its predecessor's fingerprint.
+    val hashCache = remember { mutableMapOf<String, String>() }
     var physicalHashes by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var hashCheckDone by remember { mutableStateOf(false) }
-    LaunchedEffect(physicalCopies, backedUpFiles) {
+    LaunchedEffect(physicalCopies, backedUpFiles, scanTick) {
         val phys = physicalCopies ?: return@LaunchedEffect
         val db = backedUpFiles ?: return@LaunchedEffect
+        hashCheckDone = false
         val hashSizes = db.mapNotNull { f -> f.contentHash?.let { f.sizeBytes } }.toSet()
         val targets = phys.filter { it.length() in hashSizes }
         physicalHashes = withContext(Dispatchers.IO) {
-            targets.mapNotNull { f -> sha256Hex(f)?.let { f.absolutePath to it } }.toMap()
+            targets.mapNotNull { f ->
+                val key = "${f.absolutePath}|${f.length()}|${f.lastModified()}"
+                val hash = hashCache[key] ?: sha256Hex(f)?.also { hashCache[key] = it }
+                hash?.let { f.absolutePath to it }
+            }.toMap()
         }
         hashCheckDone = true
     }
