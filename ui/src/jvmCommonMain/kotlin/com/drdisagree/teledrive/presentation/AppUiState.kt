@@ -17,5 +17,8 @@ data class AppUiState(
     val showThumbnailPills: Boolean = true,
     val lastSection: String? = null,
     val lastFilesFolderId: String? = null,
-    val locked: Boolean = false
+    val locked: Boolean = false,
+    val viewMode: com.drdisagree.teledrive.domain.model.ViewMode =
+        com.drdisagree.teledrive.domain.model.ViewMode.GRID,
+    val gridSize: Int = 3
 )

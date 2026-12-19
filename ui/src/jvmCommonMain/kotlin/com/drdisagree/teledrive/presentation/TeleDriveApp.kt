@@ -195,6 +195,8 @@ fun TeleDriveApp(
                     onboardingComplete = state.onboardingComplete,
                     lastSection = state.lastSection,
                     lastFilesFolderId = state.lastFilesFolderId,
+                    seedViewMode = state.viewMode,
+                    seedGridSize = state.gridSize,
                     onSectionChanged = viewModel::rememberSection,
                     notificationDestination = notificationDestination,
                     onDestinationHandled = onDestinationHandled,
@@ -229,6 +231,8 @@ private fun MainScaffold(
     onboardingComplete: Boolean,
     lastSection: String?,
     lastFilesFolderId: String?,
+    seedViewMode: com.drdisagree.teledrive.domain.model.ViewMode,
+    seedGridSize: Int,
     onSectionChanged: (String) -> Unit,
     notificationDestination: String?,
     onDestinationHandled: () -> Unit,
@@ -237,6 +241,13 @@ private fun MainScaffold(
     miniPlayerVisible: Boolean = false,
     miniPlayer: @Composable BoxScope.(navVisible: Boolean) -> Unit = {}
 ) {
+    // vc249 guardian: seed chosen layout from loaded prefs before any
+    // Files composition, so cold-start first paint never flips GRID->chosen.
+    remember(seedViewMode, seedGridSize) {
+        com.drdisagree.teledrive.presentation.files.FilesViewModel.lastViewMode = seedViewMode
+        com.drdisagree.teledrive.presentation.files.FilesViewModel.lastGridSize = seedGridSize
+        true
+    }
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
 
@@ -274,21 +285,32 @@ private fun MainScaffold(
                 .firstOrNull { it.name == lastSection }?.route
         }
     }
+    var restoreDecided by remember { mutableStateOf(restoredDestination == null) }
     LaunchedEffect(Unit) {
         val target = restoredDestination ?: return@LaunchedEffect
         val graphReady = withTimeoutOrNull(NAV_READY_TIMEOUT_MS.milliseconds) {
             while (navController.currentBackStackEntry == null) delay(NAV_READY_POLL_MS.milliseconds)
             true
         } == true
-        if (!graphReady) return@LaunchedEffect
-        if (navController.currentBackStack.value.size == 1 &&
-            navController.currentDestination?.hasRoute(Route.Home::class) == true
-        ) {
-            navController.navigate(target)
+        if (!graphReady) { restoreDecided = true; return@LaunchedEffect }
+        val stack = navController.currentBackStack.value
+        when {
+            stack.size == 1 &&
+                navController.currentDestination?.hasRoute(Route.Home::class) == true ->
+                navController.navigate(target)
+            stack.size == 1 -> {
+                // Sole non-Home restored stack (process death / upgrade):
+                // rebuild as [Home, restored] so back always works.
+                navController.navigate(Route.Home) { popUpTo(0) { inclusive = true } }
+                navController.navigate(target)
+            }
+            else -> Unit // real saved stack, leave untouched
         }
+        restoreDecided = true
     }
 
-    LaunchedEffect(backStackEntry) {
+    LaunchedEffect(backStackEntry, restoreDecided) {
+        if (!restoreDecided) return@LaunchedEffect
         TopLevelDestination.entries
             .firstOrNull { it.matches(backStackEntry) }
             ?.let { onSectionChanged(it.name) }

@@ -77,6 +77,8 @@ interface StorageExplorerRepository {
      * rendering default zeros while the first scan runs.
      */
     fun lastSnapshot(): StorageExplorerSnapshot? = null
+    /** vc249: in-progress partial scan, never a completed result. */
+    fun partialSnapshot(): StorageExplorerSnapshot? = null
 
     /** vc244: the last landed downloaded-files inventory in this process. */
     fun lastDownloadedFiles(): DownloadedFilesInventory? = null

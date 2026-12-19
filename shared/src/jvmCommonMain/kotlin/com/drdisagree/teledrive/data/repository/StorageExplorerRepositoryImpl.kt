@@ -15,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -36,6 +37,12 @@ class StorageExplorerRepositoryImpl(
      * because the desktop JVM cannot read st_blocks through the JDK.
      */
     internal var measure: (File) -> Long = ::allocatedBytes
+    // vc249: category roots canonicalized once, not per file.
+    private val tdlibDbRoot by lazy { canonical(File(File(storagePaths.filesDir, "tdlib"), "db")) }
+    private val tdlibFilesRoot by lazy { canonical(File(File(storagePaths.filesDir, "tdlib"), "files")) }
+    private val localCopiesRoot by lazy { canonical(File(storagePaths.filesDir, "local-copies")) }
+    private val databasesRoot by lazy { canonical(File(storagePaths.dataDir, "databases")) }
+    private val sharedPrefsRoot by lazy { canonical(File(storagePaths.dataDir, "shared_prefs")) }
 
     private enum class RootKind {
         APP_DATA,
@@ -63,7 +70,11 @@ class StorageExplorerRepositoryImpl(
         val entries: List<StorageExplorerEntry>
     )
 
-    override suspend fun scan(): StorageExplorerSnapshot {
+    private val scanMutex = kotlinx.coroutines.sync.Mutex()
+    override suspend fun scan(): StorageExplorerSnapshot =
+        scanMutex.withLock { scanLocked() }
+
+    private suspend fun scanLocked(): StorageExplorerSnapshot {
         val preferences = settingsRepository.preferences.first()
         val snapshot = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
             scanOnIo(preferences.downloadDirectory)
@@ -75,11 +86,13 @@ class StorageExplorerRepositoryImpl(
     }
 
     override fun lastSnapshot(): StorageExplorerSnapshot? = lastSnapshotCache
+    override fun partialSnapshot(): StorageExplorerSnapshot? = partialSnapshotCache
 
     override fun lastDownloadedFiles(): com.drdisagree.teledrive.domain.repository.DownloadedFilesInventory? = lastDownloadedCache
 
     override fun clearProcessCaches() {
         lastSnapshotCache = null
+        partialSnapshotCache = null
         lastDownloadedCache = null
     }
 
@@ -104,7 +117,7 @@ class StorageExplorerRepositoryImpl(
             entries += scanned.entries
             // vc249: publish partial progress so the screen shows climbing
             // real counts instead of a blank measuring list.
-            lastSnapshotCache = StorageExplorerSnapshot(
+            partialSnapshotCache = StorageExplorerSnapshot(
                 scannedAt = System.currentTimeMillis(),
                 totalBytes = roots.sumOf { it.sizeBytes },
                 fileCount = roots.sumOf { it.fileCount },
@@ -563,13 +576,12 @@ class StorageExplorerRepositoryImpl(
     ): String {
         if (downloadRoot != null && isWithin(file, downloadRoot)) return CATEGORY_DOWNLOADS
 
-        val tdlibRoot = File(storagePaths.filesDir, "tdlib")
-        if (isWithin(file, File(tdlibRoot, "db"))) return CATEGORY_TELEGRAM_DATABASE
-        if (isWithin(file, File(tdlibRoot, "files"))) return CATEGORY_TELEGRAM_DOWNLOADS
-        if (isWithin(file, File(storagePaths.filesDir, "local-copies"))) return CATEGORY_LOCAL_COPIES
+        if (isWithin(file, tdlibDbRoot)) return CATEGORY_TELEGRAM_DATABASE
+        if (isWithin(file, tdlibFilesRoot)) return CATEGORY_TELEGRAM_DOWNLOADS
+        if (isWithin(file, localCopiesRoot)) return CATEGORY_LOCAL_COPIES
         if (isWithinAny(file, cacheRoots)) return CATEGORY_CACHE
-        if (isWithin(file, File(storagePaths.dataDir, "databases"))) return CATEGORY_DATABASE
-        if (isWithin(file, File(storagePaths.dataDir, "shared_prefs"))) return CATEGORY_SETTINGS
+        if (isWithin(file, databasesRoot)) return CATEGORY_DATABASE
+        if (isWithin(file, sharedPrefsRoot)) return CATEGORY_SETTINGS
 
         return when (kind) {
             RootKind.APP_DATA -> CATEGORY_APP_DATA
@@ -665,6 +677,7 @@ class StorageExplorerRepositoryImpl(
         // a rescan always runs on entry and replaces them.
         @Volatile
         var lastSnapshotCache: StorageExplorerSnapshot? = null
+        @Volatile var partialSnapshotCache: StorageExplorerSnapshot? = null
 
         @Volatile
         var lastDownloadedCache:

@@ -75,7 +75,9 @@ class AppViewModel(
             showThumbnailPills = prefs.showThumbnailPills,
             lastSection = BrowsingState.get(prefs.browsingState, "nav.section"),
             lastFilesFolderId = BrowsingState.get(prefs.browsingState, "nav.filesFolder"),
-            locked = locked
+            locked = locked,
+            viewMode = prefs.viewMode,
+            gridSize = prefs.gridSize
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, AppUiState())
 

@@ -182,7 +182,7 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
     // counts) instead of a blank list for the whole scan.
     LaunchedEffect(loading) {
         while (loading) {
-            repository.lastSnapshot()?.let { partial ->
+            repository.partialSnapshot()?.let { partial ->
                 if ((snapshotState?.scannedAt ?: 0L) < partial.scannedAt) {
                     snapshotState = partial
                 }
