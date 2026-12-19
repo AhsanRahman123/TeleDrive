@@ -46,8 +46,8 @@ class ChannelRepositoryImpl(
             )
         val now = System.currentTimeMillis()
         for (channel in remote) {
-            if (com.drdisagree.teledrive.core.telegram.isBackupChannelTitle(channel.title) &&
-                channelDao.byId(channel.chatId)?.kind != StorageChannelEntity.KIND_BACKUP
+            if (com.drdisagree.teledrive.core.telegram.isBackupChannelTitle(channel.title) ||
+                channelDao.byId(channel.chatId)?.kind == StorageChannelEntity.KIND_BACKUP
             ) continue
             val known = channelDao.byId(channel.chatId)
             if (known == null) {

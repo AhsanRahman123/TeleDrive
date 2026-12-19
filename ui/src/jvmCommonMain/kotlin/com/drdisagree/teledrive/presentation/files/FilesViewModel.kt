@@ -994,9 +994,7 @@ class FilesViewModel(
         val repo = backupDrives
         if (repo != null) {
             viewModelScope.launch {
-                kotlinx.coroutines.flow.combine(
-                    repo.observeMainDrives(), repo.observeBackupDrives()
-                ) { main, backup -> main + backup }
+                repo.observeDestinationDrives()
                     .collect { (destinationDrives as kotlinx.coroutines.flow.MutableStateFlow).value = it }
             }
         }

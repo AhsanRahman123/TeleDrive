@@ -16,7 +16,7 @@ class BackupChannelsTest {
         assertFalse(isBackupChannelTitle("TeleDrive All Google Drive"))
         assertFalse(isBackupChannelTitle("TeleDrive"))
         assertFalse(isBackupChannelTitle("My Backup 1"))
-        assertFalse(isBackupChannelTitle("TeleDrive Pranto Drive 1 Backup 4"))
+        assertTrue(isBackupChannelTitle("TeleDrive Pranto Drive 1 Backup 4"))
         assertFalse(isBackupChannelTitle("TeleDrive Pranto Drive 1 Backup"))
     }
 

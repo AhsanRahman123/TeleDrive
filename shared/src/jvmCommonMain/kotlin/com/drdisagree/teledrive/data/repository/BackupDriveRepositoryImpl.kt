@@ -56,7 +56,8 @@ class BackupDriveRepositoryImpl(
     private val linkDao: BackupLinkDao,
     private val outboxDao: BackupOutboxDao,
     private val manifestCodec: ManifestCodec,
-    private val folderPathResolver: FolderPathResolver
+    private val folderPathResolver: FolderPathResolver,
+    private val activeChannel: ActiveChannel? = null
 ) : BackupDriveRepository {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -97,16 +98,35 @@ class BackupDriveRepositoryImpl(
                         backupOfTitle = channel.backupOfChatId?.let { byId[it]?.title },
                         linkedFiles = links.count {
                             it.backupChatId == channel.chatId &&
-                                it.state == BackupLinkEntity.STATE_DONE
+                                it.state == BackupLinkEntity.STATE_DONE &&
+                                (mainChatId == null || it.sourceChatId == mainChatId)
                         },
                         mainFiles = counts.firstOrNull { it.chatId == mainChatId }?.count ?: 0,
-                        pendingJobs = jobs.count { it.backupChatId == channel.chatId },
+                        pendingJobs = jobs.filter { it.backupChatId == channel.chatId }
+                            .distinctBy { it.sourceFileId }.size,
                         failedJobs = links.count {
                             it.backupChatId == channel.chatId &&
                                 it.state == BackupLinkEntity.STATE_FAILED
                         }
                     )
                 }
+        }
+
+    override fun observeDestinationDrives(): Flow<List<BackupDriveInfo>> =
+        channelDao.observeAll().map { channels ->
+            val byId = channels.associateBy { it.chatId }
+            channels.map { channel ->
+                BackupDriveInfo(
+                    chatId = channel.chatId,
+                    title = channel.title,
+                    backupOfChatId = channel.backupOfChatId,
+                    backupOfTitle = channel.backupOfChatId?.let { byId[it]?.title },
+                    linkedFiles = 0,
+                    mainFiles = 0,
+                    pendingJobs = 0,
+                    failedJobs = 0
+                )
+            }
         }
 
     override fun observeLinks(backupChatId: Long): Flow<List<BackupLinkInfo>> =
@@ -130,6 +150,7 @@ class BackupDriveRepositoryImpl(
         val mains = channels.filter { it.kind != StorageChannelEntity.KIND_BACKUP }
         var adopted = 0
         for (info in found) {
+            if (info.chatId == activeChannel?.id()) continue // never convert active drive
             val existing = channelDao.byId(info.chatId)
             if (existing?.kind == StorageChannelEntity.KIND_BACKUP) continue
             val main = matchMain(info.title, mains)
@@ -243,6 +264,9 @@ class BackupDriveRepositoryImpl(
         } else {
             BackupOutboxEntity.JOB_CLONE
         }
+        if (type == BackupOutboxEntity.JOB_CLONE) {
+            outboxDao.delete(file.id, backupChatId, BackupOutboxEntity.JOB_MIRROR)
+        }
         outboxDao.enqueue(
             BackupOutboxEntity(
                 sourceFileId = file.id,
@@ -283,6 +307,13 @@ class BackupDriveRepositoryImpl(
         try {
             while (true) {
                 if (paused) break
+                if (telegramClient.authState.value !is
+                    com.drdisagree.teledrive.core.telegram.TelegramAuthState.Ready
+                ) {
+                    delay(5_000)
+                    if (outboxDao.count() == 0) break
+                    continue
+                }
                 val job = outboxDao.oldest() ?: break
                 val file = fileDao.byId(job.sourceFileId)
                 if (file == null || file.chatId == null || file.messageId == null) {
@@ -307,6 +338,10 @@ class BackupDriveRepositoryImpl(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: TelegramException) {
+                    if (error.isNetworkFailure || error.code == 408 || error.code == 500) {
+                        delay(15_000)
+                        continue
+                    }
                     if (error.isRateLimit) {
                         delay(((error.retryAfterSeconds ?: 5) + 1) * 1000L)
                         continue // same job, checkpoint kept
@@ -353,9 +388,10 @@ class BackupDriveRepositoryImpl(
         queueState.value = queueState.value.copy(lastError = message)
     }
 
-    private fun fingerprint(file: FileEntity): String =
+    private suspend fun fingerprint(file: FileEntity): String =
         FileBase.of(file).toText() + "|" + (file.contentHash ?: "") + "|" +
-            file.sizeBytes + "|" + file.messageId
+            file.sizeBytes + "|" + file.messageId + "|" +
+            folderPathResolver.pathOf(file.folderId)
 
     private suspend fun process(file: FileEntity, backupChatId: Long, jobType: String) {
         val link = linkDao.byKey(file.id, backupChatId)
@@ -365,7 +401,11 @@ class BackupDriveRepositoryImpl(
         ) {
             return // fingerprint dedupe-skip
         }
-        if (jobType == BackupOutboxEntity.JOB_MIRROR && link?.cloneMessageId != null) {
+        val contentMismatch = link != null &&
+            (link.contentHash != file.contentHash || link.sizeBytes != file.sizeBytes)
+        if (jobType == BackupOutboxEntity.JOB_MIRROR && link?.cloneMessageId != null &&
+            !contentMismatch
+        ) {
             mirrorCaption(file, link)
             return
         }
@@ -375,12 +415,14 @@ class BackupDriveRepositoryImpl(
     private suspend fun manifestFor(
         file: FileEntity,
         cloneFileId: String,
-        folderPath: String
+        folderPath: String,
+        folderIdOverride: String? = null,
+        useFolderIdOverride: Boolean = false
     ): RemoteFileManifest = RemoteFileManifest(
         fileId = cloneFileId,
         name = file.name,
         folderPath = folderPath,
-        folderId = file.folderId,
+        folderId = if (useFolderIdOverride) folderIdOverride else file.folderId,
         mimeType = file.mimeType,
         sizeBytes = file.sizeBytes,
         contentHash = file.contentHash,
@@ -400,9 +442,11 @@ class BackupDriveRepositoryImpl(
         file: FileEntity,
         cloneFileId: String,
         folderPath: String,
-        parts: List<FilePartEntity>
+        parts: List<FilePartEntity>,
+        folderIdOverride: String? = null,
+        useFolderIdOverride: Boolean = false
     ): List<RemoteFileManifest> {
-        val base = manifestFor(file, cloneFileId, folderPath)
+        val base = manifestFor(file, cloneFileId, folderPath, folderIdOverride, useFolderIdOverride)
         if (parts.size <= 1) return listOf(base)
         return parts.sortedBy { it.partIndex }.map { part ->
             base.copy(
@@ -422,7 +466,7 @@ class BackupDriveRepositoryImpl(
         )
         val folderPath = folderPathResolver.pathOf(file.folderId)
         val parts = filePartDao.partsOf(file.id)
-        val manifests = partManifests(file, cloneFileId, folderPath, parts)
+        val manifests = partManifests(file, cloneFileId, folderPath, parts, folderIdOverride, useFolderIdOverride)
         val linkParts = linkDao.partsFor(file.id, link.backupChatId)
             .sortedBy { it.partIndex }
         if (linkParts.isNotEmpty() && linkParts.size == manifests.size) {
@@ -466,7 +510,9 @@ class BackupDriveRepositoryImpl(
         file: FileEntity,
         destChatId: Long,
         cloneFileId: String,
-        folderPath: String
+        folderPath: String,
+        folderIdOverride: String? = null,
+        useFolderIdOverride: Boolean = false
     ): List<Pair<Long, String?>>? {
         val sourceChatId = file.chatId ?: return null
         val parts = filePartDao.partsOf(file.id).sortedBy { it.partIndex }
@@ -475,7 +521,7 @@ class BackupDriveRepositoryImpl(
         } else {
             listOf(file.messageId ?: return null)
         }
-        val manifests = partManifests(file, cloneFileId, folderPath, parts)
+        val manifests = partManifests(file, cloneFileId, folderPath, parts, folderIdOverride, useFolderIdOverride)
         val landed = mutableListOf<Long>()
         try {
             val answers = mutableMapOf<Long, Long>()
@@ -549,7 +595,9 @@ class BackupDriveRepositoryImpl(
                 telegramClient.searchDocumentsByCaption(backupChatId, file.id)
             }.getOrDefault(emptyList())
             val match = found.firstOrNull { doc ->
-                manifestCodec.decode(doc.caption)?.fileId == file.id
+                val decoded = manifestCodec.decode(doc.caption)
+                decoded?.fileId == file.id && decoded.sizeBytes == file.sizeBytes &&
+                    (file.contentHash == null || decoded.contentHash == file.contentHash)
             }
             if (match != null) {
                 val cloneFileId = UUID.randomUUID().toString()
@@ -583,18 +631,21 @@ class BackupDriveRepositoryImpl(
                 return
             }
         }
-        if (existing?.cloneMessageId != null) {
-            val oldIds = buildList {
+        val supersededIds = if (existing?.cloneMessageId != null) {
+            buildList {
                 existing.cloneMessageId?.let { add(it) }
                 addAll(linkDao.partsFor(file.id, backupChatId).mapNotNull { it.cloneMessageId })
             }.distinct()
-            cleanup(backupChatId, oldIds)
-            linkDao.deleteParts(file.id, backupChatId)
+        } else {
+            emptyList()
         }
         val cloneFileId = existing?.cloneFileId ?: UUID.randomUUID().toString()
         val folderPath = folderPathOverride ?: folderPathResolver.pathOf(file.folderId)
         val landed = forwardAndLabel(file, backupChatId, cloneFileId, folderPath)
             ?: throw IllegalStateException("Forward into backup did not land")
+        // Replacement verified landed; only now delete superseded clone.
+        cleanup(backupChatId, supersededIds - landed.map { it.first }.toSet())
+        if (supersededIds.isNotEmpty()) linkDao.deleteParts(file.id, backupChatId)
         linkDao.upsert(
             BackupLinkEntity(
                 sourceFileId = file.id,
@@ -658,13 +709,15 @@ class BackupDriveRepositoryImpl(
                 continue
             }
             val cloneFileId = UUID.randomUUID().toString()
-            val landed = forwardAndLabel(file, destChatId, cloneFileId, destFolderPath)
-                ?: continue
             val folderId = if (destFolderPath.isBlank()) {
                 null
             } else {
                 folderPathResolver.resolveOrCreate(destFolderPath, chatId = destChatId)
             }
+            val landed = forwardAndLabel(
+                file, destChatId, cloneFileId, destFolderPath,
+                folderIdOverride = folderId, useFolderIdOverride = true
+            ) ?: continue
             val now = System.currentTimeMillis()
             val copy = file.copy(
                 id = cloneFileId,
@@ -676,6 +729,7 @@ class BackupDriveRepositoryImpl(
                 remoteUniqueId = landed.first().second,
                 backupState = BackupState.BACKED_UP,
                 isAvailableOffline = false,
+                iconFileId = null,
                 pendingPublish = false,
                 remoteBase = FileBase.of(file.copy(folderId = folderId)).toText(),
                 publishAttempts = 0,

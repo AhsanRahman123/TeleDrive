@@ -28,7 +28,7 @@ data class BackupChannelInfo(
     val administratorCount: Int = 0
 )
 
-private val BACKUP_CHANNEL_TITLE = Regex("""^TeleDrive .+ Backup [123]$""")
+private val BACKUP_CHANNEL_TITLE = Regex("""^TeleDrive .+ Backup \d+$""")
 
 fun isBackupChannelTitle(title: String): Boolean =
     BACKUP_CHANNEL_TITLE.matches(title.trim())

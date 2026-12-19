@@ -43,6 +43,8 @@ interface BackupDriveRepository {
     fun observeMainDrives(): Flow<List<BackupDriveInfo>>
     fun observeQueue(): Flow<BackupQueueState>
     fun observeLinks(backupChatId: Long): Flow<List<BackupLinkInfo>>
+    /** Lightweight destination list (channels only, no link index). */
+    fun observeDestinationDrives(): Flow<List<BackupDriveInfo>>
     /** Discover #teledrive-backup / Backup N channels and adopt without re-copying. Returns adopted count. */
     suspend fun adoptExisting(): Int
     suspend fun createBackupDrive(mainChatId: Long): Long?
