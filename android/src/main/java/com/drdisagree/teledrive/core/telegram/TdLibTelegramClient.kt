@@ -829,7 +829,7 @@ class TdLibTelegramClient(
             runCatching {
                 val chat = send<TdApi.Chat>(TdApi.GetChat(chatId))
                 val type = chat.type as? TdApi.ChatTypeSupergroup ?: return@runCatching null
-                if (!type.isChannel || !isDriveTitle(chat.title)) return@runCatching null
+                if (!type.isChannel || !isDriveTitle(chat.title) || isBackupChannelTitle(chat.title)) return@runCatching null
                 if (!isOwnPrivateChannel(type.supergroupId)) return@runCatching null
                 StorageChannel(
                     chatId = chatId,

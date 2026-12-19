@@ -387,6 +387,15 @@ interface FileDao {
     @Query("SELECT * FROM files WHERE chatId = :chatId AND messageId IS NOT NULL")
     suspend fun boundRowsInChat(chatId: Long): List<FileEntity>
 
+    data class ChatFileCount(val chatId: Long, val count: Int)
+
+    @Query(
+        "SELECT chatId AS chatId, COUNT(*) AS count FROM files " +
+            "WHERE chatId IS NOT NULL AND messageId IS NOT NULL AND trashedAt IS NULL " +
+            "GROUP BY chatId"
+    )
+    fun observeBoundCountsByChat(): Flow<List<ChatFileCount>>
+
     /**
      * One pass for every home screen number: separate observed queries each rescan the table on any
      * write.

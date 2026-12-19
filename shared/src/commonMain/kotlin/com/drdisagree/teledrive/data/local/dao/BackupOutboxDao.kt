@@ -80,6 +80,12 @@ interface BackupOutboxDao {
     @Query("DELETE FROM backup_outbox WHERE sourceFileId = :sourceFileId")
     suspend fun deleteByFile(sourceFileId: String)
 
+    @Query(
+        "DELETE FROM backup_outbox WHERE sourceFileId = :sourceFileId " +
+            "AND backupChatId = :backupChatId"
+    )
+    suspend fun deleteByFileAndBackup(sourceFileId: String, backupChatId: Long)
+
     @Query("DELETE FROM backup_outbox WHERE backupChatId = :backupChatId")
     suspend fun deleteForBackup(backupChatId: Long)
 

@@ -608,7 +608,6 @@ class TransferExecutor(
                             )
                             fileDao.setRemoteBase(entity.id, FileBase.of(manifest).toText())
                             runCatching { backupDrives?.enqueueForFile(entity.id) }
-                        runCatching { backupDrives?.enqueueForFile(entity.id) }
                             if (transfer.type == TransferType.BACKUP) {
                                 backupDao.upsertRecord(
                                     BackupRecordEntity(

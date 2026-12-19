@@ -534,6 +534,7 @@ private fun FloatingNavigationBar(
                     NavigationPillItem(
                         destination = destination,
                         selected = index == selectedIndex,
+                        compact = entries.size > 4,
                         onClick = { if (index != selectedIndex) onNavigate(destination) },
                         modifier = Modifier.onGloballyPositioned { coordinates ->
                             val left = with(density) {
@@ -554,7 +555,8 @@ private fun NavigationPillItem(
     destination: TopLevelDestination,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     val contentColor by animateColorAsState(
         targetValue = if (selected) {
@@ -572,14 +574,14 @@ private fun NavigationPillItem(
         verticalAlignment = Alignment.CenterVertically
     ) {
         AnimatedVisibility(
-            visible = selected,
+            visible = selected || compact,
             enter = expandHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) +
                     fadeIn(spring(stiffness = Spring.StiffnessMediumLow)),
             exit = shrinkHorizontally(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut()
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = destination.selectedIcon,
+                    imageVector = if (selected) destination.selectedIcon else destination.icon,
                     contentDescription = null,
                     tint = contentColor,
                     modifier = Modifier.size(20.dp)
@@ -587,7 +589,7 @@ private fun NavigationPillItem(
                 Spacer(Modifier.width(6.dp))
             }
         }
-        Text(
+        if (!compact || selected) Text(
             text = stringResource(destination.labelRes),
             style = MaterialTheme.typography.labelLarge,
             color = contentColor,

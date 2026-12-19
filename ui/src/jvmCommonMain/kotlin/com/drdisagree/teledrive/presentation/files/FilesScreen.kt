@@ -1646,7 +1646,7 @@ fun FilesScreen(
             onDismissRequest = { showDriveCopyPicker = false; showDriveMovePicker = false },
             title = { Text(if (movingToDrive) "Move to drive" else "Copy to drive") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
                     if (drives.isEmpty()) Text("No other drives found yet.")
                     drives.forEach { drive ->
                         Text(

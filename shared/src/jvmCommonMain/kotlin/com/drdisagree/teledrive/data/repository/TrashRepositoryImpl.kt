@@ -194,7 +194,6 @@ class TrashRepositoryImpl(
     private suspend fun deleteFilesPermanentlyGuarded(ids: List<String>): AppResult<Unit> {
         if (ids.isEmpty()) return AppResult.Success(Unit)
         transferRepository.cancelForFiles(ids)
-        runCatching { backupDrives?.onSourceDeleted(ids) }
         val entities = ids.chunked(SQL_BATCH).flatMap { fileDao.byIds(it) }
 
         val parts = ids.chunked(SQL_BATCH).flatMap { filePartDao.partsOfAll(it) }
@@ -255,6 +254,7 @@ class TrashRepositoryImpl(
         for ((chatId, messageIds) in remoteByChat) {
             pendingDeleteDao.clear(chatId, messageIds)
         }
+        runCatching { backupDrives?.onSourceDeleted(ids) }
         return AppResult.Success(Unit)
     }
 

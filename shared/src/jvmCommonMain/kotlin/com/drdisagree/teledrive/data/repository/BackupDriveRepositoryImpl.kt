@@ -65,6 +65,11 @@ class BackupDriveRepositoryImpl(
     @Volatile private var drainJob: Job? = null
     @Volatile private var paused = false
 
+    init {
+        // Process-death resume: pending outbox jobs drain on app start.
+        scope.launch { if (outboxDao.count() > 0) kickDrain() }
+    }
+
     override fun observeQueue(): Flow<BackupQueueState> =
         combine(queueState, outboxDao.observeCount()) { state, pending ->
             state.copy(pending = pending)
@@ -77,8 +82,9 @@ class BackupDriveRepositoryImpl(
         combine(
             channelDao.observeAll(),
             linkDao.observeAll(),
-            outboxDao.observeAll()
-        ) { channels, links, jobs ->
+            outboxDao.observeAll(),
+            fileDao.observeBoundCountsByChat()
+        ) { channels, links, jobs, counts ->
             val byId = channels.associateBy { it.chatId }
             channels
                 .filter { (it.kind == StorageChannelEntity.KIND_BACKUP) == backup }
@@ -93,23 +99,13 @@ class BackupDriveRepositoryImpl(
                             it.backupChatId == channel.chatId &&
                                 it.state == BackupLinkEntity.STATE_DONE
                         },
-                        mainFiles = 0, // filled below by caller-side count flow
+                        mainFiles = counts.firstOrNull { it.chatId == mainChatId }?.count ?: 0,
                         pendingJobs = jobs.count { it.backupChatId == channel.chatId },
                         failedJobs = links.count {
                             it.backupChatId == channel.chatId &&
                                 it.state == BackupLinkEntity.STATE_FAILED
                         }
-                    ).let { info ->
-                        // mainFiles needs a suspend count; approximate from links
-                        // + pending until refreshCounts runs. syncNow/adopt seed
-                        // PENDING links so behind-by stays honest.
-                        info.copy(
-                            mainFiles = maxOf(
-                                info.linkedFiles,
-                                links.count { it.backupChatId == channel.chatId }
-                            )
-                        )
-                    }
+                    )
                 }
         }
 
@@ -155,7 +151,13 @@ class BackupDriveRepositoryImpl(
                     main?.chatId ?: existing.backupOfChatId
                 )
             }
+            // Light index: drop any heavy history index for this chat.
+            runCatching {
+                channelDao.deleteFiles(info.chatId)
+                channelDao.deleteFolders(info.chatId)
+            }
             adopted++
+            if (main != null) syncNow(info.chatId)
         }
         SafeLog.d(TAG, "BackupDrives: adopted $adopted backup channels")
         return adopted
@@ -190,6 +192,7 @@ class BackupDriveRepositoryImpl(
                 lastOpenedAt = System.currentTimeMillis()
             )
         )
+        syncNow(created.chatId)
         return created.chatId
     }
 
@@ -233,7 +236,9 @@ class BackupDriveRepositoryImpl(
                 )
             )
         }
-        val type = if (link?.cloneMessageId != null) {
+        val contentChanged = link != null &&
+            (link.contentHash != file.contentHash || link.sizeBytes != file.sizeBytes)
+        val type = if (link?.cloneMessageId != null && !contentChanged) {
             BackupOutboxEntity.JOB_MIRROR
         } else {
             BackupOutboxEntity.JOB_CLONE
@@ -343,7 +348,7 @@ class BackupDriveRepositoryImpl(
         } else {
             // Move to back of queue so one bad file never wedges the rest.
             outboxDao.deleteById(job.id)
-            outboxDao.enqueue(job.copy(id = 0, createdAt = System.currentTimeMillis()))
+            outboxDao.enqueue(job.copy(id = 0, attempts = job.attempts + 1, createdAt = System.currentTimeMillis()))
         }
         queueState.value = queueState.value.copy(lastError = message)
     }
@@ -538,7 +543,8 @@ class BackupDriveRepositoryImpl(
     ) {
         // Adopt an already-forwarded copy (external mirror kept the source td1):
         // find by caption probe, retag to a fresh clone id, never re-copy bytes.
-        if (!file.isEncrypted && existing?.cloneMessageId == null) {
+        if (!file.isEncrypted && existing?.cloneMessageId == null &&
+            filePartDao.partsOf(file.id).size <= 1) {
             val found = runCatching {
                 telegramClient.searchDocumentsByCaption(backupChatId, file.id)
             }.getOrDefault(emptyList())
@@ -576,6 +582,14 @@ class BackupDriveRepositoryImpl(
                 )
                 return
             }
+        }
+        if (existing?.cloneMessageId != null) {
+            val oldIds = buildList {
+                existing.cloneMessageId?.let { add(it) }
+                addAll(linkDao.partsFor(file.id, backupChatId).mapNotNull { it.cloneMessageId })
+            }.distinct()
+            cleanup(backupChatId, oldIds)
+            linkDao.deleteParts(file.id, backupChatId)
         }
         val cloneFileId = existing?.cloneFileId ?: UUID.randomUUID().toString()
         val folderPath = folderPathOverride ?: folderPathResolver.pathOf(file.folderId)
@@ -622,7 +636,7 @@ class BackupDriveRepositoryImpl(
         if (ids.isNotEmpty()) telegramClient.deleteMessages(backupChatId, ids)
         linkDao.deleteParts(sourceFileId, backupChatId)
         linkDao.delete(sourceFileId, backupChatId)
-        outboxDao.deleteByFile(sourceFileId)
+        outboxDao.deleteByFileAndBackup(sourceFileId, backupChatId)
         return true
     }
 
@@ -634,8 +648,10 @@ class BackupDriveRepositoryImpl(
         val dest = channelDao.byId(destChatId) ?: return 0
         var copied = 0
         for (fileId in fileIds) {
+          try {
             val file = fileDao.byId(fileId) ?: continue
             if (file.chatId == null || file.messageId == null) continue
+            if (file.chatId == destChatId) continue
             if (dest.kind == StorageChannelEntity.KIND_BACKUP) {
                 clone(file, destChatId, linkDao.byKey(file.id, destChatId), destFolderPath)
                 copied++
@@ -692,6 +708,11 @@ class BackupDriveRepositoryImpl(
             }
             copied++
             enqueueForFile(cloneFileId)
+          } catch (error: CancellationException) {
+            throw error
+          } catch (error: Exception) {
+            SafeLog.d(TAG, "Cross-drive copy failed for $fileId: ${error.message}")
+          }
         }
         return copied
     }
@@ -717,6 +738,7 @@ class BackupDriveRepositoryImpl(
             }
             filePartDao.deleteFor(listOf(file.id))
             fileDao.deleteByIds(listOf(file.id))
+            onSourceDeleted(listOf(file.id))
             moved++
         }
         return moved

@@ -95,7 +95,8 @@ class FileRepositoryImpl(
     private val settingsRepository: SettingsRepository,
     private val fileImporter: FileImporter,
     private val storagePaths: AppStoragePaths,
-    private val mediaMetadataExtractor: MediaMetadataExtractor
+    private val mediaMetadataExtractor: MediaMetadataExtractor,
+    private val backupDrives: com.drdisagree.teledrive.domain.repository.BackupDriveRepository? = null
 ) : FileRepository {
 
     /**
@@ -538,6 +539,7 @@ class FileRepositoryImpl(
                     when (val result = copyRemote(candidate.copy, candidate.remoteFileId, chatId)) {
                         is AppResult.Success -> {
                             fileDao.upsert(result.value)
+                            runCatching { backupDrives?.enqueueForFile(result.value.id) }
                             copied++
                         }
                         is AppResult.Failure -> {
@@ -908,6 +910,7 @@ class FileRepositoryImpl(
                     remoteBase = FileBase.of(candidate.copy).toText()
                 )
                 fileDao.upsert(stored)
+                runCatching { backupDrives?.enqueueForFile(stored.id) }
                 if (candidate.partTotal > 1) {
                     forwarded.forEachIndexed { index, document ->
                         val sourcePart = candidate.sourceParts[index]
