@@ -44,6 +44,7 @@ import com.drdisagree.teledrive.data.repository.ActiveChannel
 import com.drdisagree.teledrive.data.repository.FolderPathResolver
 import com.drdisagree.teledrive.data.repository.LocalDataWiper
 import com.drdisagree.teledrive.domain.model.UserPreferences
+import com.drdisagree.teledrive.domain.repository.BackupDriveRepository
 import com.drdisagree.teledrive.domain.repository.BackupRepository
 import com.drdisagree.teledrive.domain.repository.CacheRepository
 import com.drdisagree.teledrive.domain.repository.ChannelRepository
@@ -305,6 +306,7 @@ class KoinGraphConstructionTest {
             }
         }
         single<BackupRepository> { lenient() }
+        single<BackupDriveRepository> { lenient() }
         single<ChannelRepository> { lenient() }
         single<ExclusionRepository> { lenient() }
         single<ProxyRepository> { lenient() }
