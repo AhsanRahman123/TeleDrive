@@ -8,8 +8,8 @@ import java.security.MessageDigest
 internal enum class CopyMatchReason(val label: String) {
     REMOVABLE("Copy kept by this app"),
     OFFLINE("Available Offline"),
-    NOT_BACKED_UP("Not backed up yet — kept safe"),
-    NO_MATCH("No backed-up match — kept safe"),
+    NOT_BACKED_UP("Not backed up — kept"),
+    NO_MATCH("No match — kept safe"),
     HASH_PENDING("Checking fingerprint…")
 }
 

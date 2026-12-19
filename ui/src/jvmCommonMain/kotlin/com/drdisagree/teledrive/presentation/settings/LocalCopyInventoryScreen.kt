@@ -230,9 +230,15 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
             LocalCopyRow(
                 file = file, path = path, exists = true,
                 actualBytes = localFile.length(),
+                // Guardian: DB-path identity alone is not proof if the
+                // file changed size since backup (edited in place).
                 managedByTeleDrive = isManaged(path) &&
-                    file.backupState.name == "BACKED_UP" && !file.isAvailableOffline,
-                reason = copyMatchReason(file, hashPending = false)
+                    file.backupState.name == "BACKED_UP" && !file.isAvailableOffline &&
+                    localFile.length() == file.sizeBytes,
+                reason = copyMatchReason(
+                    file, hashPending = false,
+                    verified = localFile.length() == file.sizeBytes
+                )
             )
         }
         (physicalRows + dbOnlyRows)
