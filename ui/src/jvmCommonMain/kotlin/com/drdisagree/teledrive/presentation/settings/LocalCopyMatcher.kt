@@ -50,35 +50,43 @@ internal fun matchPhysicalCopyVerified(
     byNameSize: Map<Pair<String, Long>, List<DriveFile>>,
     byNormalizedNameSize: Map<Pair<String, Long>, List<DriveFile>>,
     byHash: Map<String, List<DriveFile>>,
-    physicalHash: String?
+    physicalHash: String?,
+    hashPending: Boolean = false
 ): CopyMatch {
     val pathMatch = byPath[phys.absolutePath] ?: byPath[phys.path]
-    if (pathMatch?.backupState?.name == "BACKED_UP") return CopyMatch(pathMatch, true)
-    // Guardian vc248: fingerprint first. When the physical hash is known,
-    // only a hash-identical backed-up file is verified; a name+size hit
-    // whose stored hash differs is different bytes and must stay safe.
+    val exact = byNameSize[phys.name.lowercase() to phys.length()].orEmpty()
+    val normalized = byNormalizedNameSize[normalizedCopyName(phys.name) to phys.length()].orEmpty()
+    fun contradicts(f: DriveFile): Boolean =
+        f.sizeBytes != phys.length() ||
+            (physicalHash != null && f.contentHash != null &&
+                !f.contentHash.equals(physicalHash, ignoreCase = true))
+    // Backed path identity, unless size/fingerprint proves edited bytes.
+    if (pathMatch?.backupState?.name == "BACKED_UP" && !contradicts(pathMatch)) {
+        return CopyMatch(pathMatch, true)
+    }
+    // Fingerprint proof.
     if (physicalHash != null) {
         val hashed = byHash[physicalHash.lowercase()].orEmpty()
             .filter { it.sizeBytes == phys.length() }
         hashed.firstOrNull { it.backupState.name == "BACKED_UP" }
             ?.let { return CopyMatch(it, true) }
         hashed.firstOrNull()?.let { return CopyMatch(it, false) }
-        // Hash known, no hash match: name hits are unverified labels only.
-        val exact = byNameSize[phys.name.lowercase() to phys.length()].orEmpty()
-        val normalized = byNormalizedNameSize[normalizedCopyName(phys.name) to phys.length()].orEmpty()
-        return CopyMatch(pathMatch ?: exact.firstOrNull() ?: normalized.firstOrNull(), false)
     }
-    val exact = byNameSize[phys.name.lowercase() to phys.length()].orEmpty()
-    // Exact name+size is verified only when unique backed candidate and
-    // it carries no stored hash that still needs checking.
-    exact.filter { it.backupState.name == "BACKED_UP" && it.contentHash == null }
-        .singleOrNull()?.let { return CopyMatch(it, true) }
-    val normalized = byNormalizedNameSize[normalizedCopyName(phys.name) to phys.length()].orEmpty()
-    normalized.filter { it.backupState.name == "BACKED_UP" && it.contentHash == null }
-        .singleOrNull()?.let { return CopyMatch(it, true) }
-    return CopyMatch(
-        pathMatch ?: exact.firstOrNull() ?: normalized.firstOrNull(), false
-    )
+    // Non-backed path identity is never overridden by name hits.
+    if (pathMatch != null) return CopyMatch(pathMatch, false)
+    // While fingerprinting, nothing name-based is deletable yet.
+    if (hashPending) {
+        return CopyMatch(exact.firstOrNull() ?: normalized.firstOrNull(), false)
+    }
+    // Unique across ALL candidates (not just backed/no-hash subset),
+    // backed, and stored hash does not contradict the physical hash.
+    exact.singleOrNull()?.takeIf {
+        it.backupState.name == "BACKED_UP" && !contradicts(it)
+    }?.let { return CopyMatch(it, true) }
+    normalized.singleOrNull()?.takeIf {
+        it.backupState.name == "BACKED_UP" && !contradicts(it)
+    }?.let { return CopyMatch(it, true) }
+    return CopyMatch(exact.firstOrNull() ?: normalized.firstOrNull(), false)
 }
 
 internal fun matchPhysicalCopy(
@@ -99,6 +107,7 @@ internal fun copyMatchReason(
     matched == null -> CopyMatchReason.NO_MATCH
     matched.isAvailableOffline -> CopyMatchReason.OFFLINE
     matched.backupState.name == "BACKED_UP" && verified -> CopyMatchReason.REMOVABLE
+    matched.backupState.name == "BACKED_UP" && hashPending -> CopyMatchReason.HASH_PENDING
     matched.backupState.name == "BACKED_UP" -> CopyMatchReason.NO_MATCH
     else -> CopyMatchReason.NOT_BACKED_UP
 }

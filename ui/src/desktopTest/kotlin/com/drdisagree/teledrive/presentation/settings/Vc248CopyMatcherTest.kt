@@ -71,6 +71,32 @@ class Vc248CopyMatcherTest {
         assertEquals(false, result.verified)
     }
 
+    private fun verified(p: File, db: List<DriveFile>, hash: String? = null,
+                         pending: Boolean = false) = matchPhysicalCopyVerified(
+        p, emptyMap(),
+        db.groupBy { it.name.lowercase() to it.sizeBytes },
+        db.groupBy { normalizedCopyName(it.name) to it.sizeBytes },
+        db.mapNotNull { f -> f.contentHash?.let { it.lowercase() to f } }
+            .groupBy({ it.first }, { it.second }),
+        hash, pending
+    )
+
+    @Test fun ambiguousTwinUnverified() {
+        val p = phys("movie.mp4", ByteArray(10))
+        val db = listOf(drive("movie.mp4", 10), drive("movie.mp4", 10, hash = "a".repeat(64)))
+        assertEquals(false, verified(p, db).verified)
+    }
+
+    @Test fun hashPendingUnverified() {
+        val p = phys("movie.mp4", ByteArray(10))
+        assertEquals(false, verified(p, listOf(drive("movie.mp4", 10)), pending = true).verified)
+    }
+
+    @Test fun uniqueNoHashStaysVerifiedAfterHashComputed() {
+        val p = phys("movie.mp4", ByteArray(10) { 2 })
+        assertEquals(true, verified(p, listOf(drive("movie.mp4", 10)), sha256Hex(p)).verified)
+    }
+
     @Test fun notBackedUpStaysSafeWithReason() {
         val f = drive("a.bin", 5, state = BackupState.NONE)
         assertEquals(CopyMatchReason.NOT_BACKED_UP, copyMatchReason(f, false))

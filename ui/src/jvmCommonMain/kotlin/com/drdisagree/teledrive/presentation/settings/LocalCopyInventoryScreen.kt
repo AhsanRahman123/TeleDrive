@@ -153,7 +153,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
             }.distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
         }
     }
-    // vc248: fingerprint only the copies name+size could not match,
+    // vc248: fingerprint copies whose size matches a stored hash,
     // and only when a drive file of the same size carries a hash.
     // Guardian vc248: cache fingerprints by path+size+mtime so DB
     // emissions do not re-hash hundreds of MB, and a changed file at
@@ -165,6 +165,7 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
         val phys = physicalCopies ?: return@LaunchedEffect
         val db = backedUpFiles ?: return@LaunchedEffect
         hashCheckDone = false
+        physicalHashes = emptyMap()
         val hashSizes = db.mapNotNull { f -> f.contentHash?.let { f.sizeBytes } }.toSet()
         val targets = phys.filter { it.length() in hashSizes }
         physicalHashes = withContext(Dispatchers.IO) {
@@ -188,7 +189,8 @@ fun LocalCopyInventoryScreen(modifier: Modifier = Modifier) {
         val physicalRows = physicalCopies.orEmpty().map { phys ->
             val matchResult = matchPhysicalCopyVerified(
                 phys, byPath, byNameSize, byNormalized, byHash,
-                physicalHashes[phys.absolutePath]
+                physicalHashes[phys.absolutePath],
+                hashPending = !hashCheckDone
             )
             val matched = matchResult.file
             val file = matched ?: DriveFile(
