@@ -466,7 +466,7 @@ class BackupDriveRepositoryImpl(
         )
         val folderPath = folderPathResolver.pathOf(file.folderId)
         val parts = filePartDao.partsOf(file.id)
-        val manifests = partManifests(file, cloneFileId, folderPath, parts, folderIdOverride, useFolderIdOverride)
+        val manifests = partManifests(file, cloneFileId, folderPath, parts)
         val linkParts = linkDao.partsFor(file.id, link.backupChatId)
             .sortedBy { it.partIndex }
         if (linkParts.isNotEmpty() && linkParts.size == manifests.size) {
