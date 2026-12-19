@@ -178,6 +178,19 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
 
     LaunchedEffect(Unit) { refresh() }
 
+    // vc249: while measuring, surface partial scans (real climbing
+    // counts) instead of a blank list for the whole scan.
+    LaunchedEffect(loading) {
+        while (loading) {
+            repository.lastSnapshot()?.let { partial ->
+                if ((snapshotState?.scannedAt ?: 0L) < partial.scannedAt) {
+                    snapshotState = partial
+                }
+            }
+            kotlinx.coroutines.delay(500)
+        }
+    }
+
     val currentRoot = snapshot.roots.firstOrNull { it.id == currentRootId }
 
     // Large inventories can contain many thousands of paths. Filter and sort off the UI thread.

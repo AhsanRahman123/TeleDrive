@@ -101,6 +101,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.getAndUpdate
@@ -374,6 +375,7 @@ class FilesViewModel(
             // vc248: chip counts scan the whole subtree; they must never
             // gate the folder's first paint. Empty counts first, real
             // counts land when the scan finishes.
+            .flowOn(kotlinx.coroutines.Dispatchers.Default)
             .onStart { emit(emptyList<Pair<FileKind, Int>>() to 0) }
 
     private val folderPathsFlow: Flow<Map<String, String>> =
@@ -383,21 +385,24 @@ class FilesViewModel(
                 DriveFilePath.folderPath(folder.id, byId)?.let { folder.id to it }
             }.toMap()
         }
+        .flowOn(kotlinx.coroutines.Dispatchers.Default)
         // vc248: all-folder paths are decoration for rows, not a gate.
         .onStart { emit(emptyMap()) }
 
     private val currentFolders = combine(
-        settingsRepository.preferences,
+        settingsRepository.preferences
+            .map { it.sortField to it.sortDirection }.distinctUntilChanged(),
         currentFolder
-    ) { prefs, folder ->
-        prefs to folder
-    }.flatMapLatest { (prefs, folder) ->
+    ) { sort, folder ->
+        sort to folder
+    }.flatMapLatest { (sort, folder) ->
+        val (sortField, sortDirection) = sort
         fileRepository.observeFolders(
             parentId = folderId,
             showHidden = folder?.isHidden == true,
             showArchived = folder?.isArchived == true,
-            sortField = prefs.sortField,
-            sortDirection = prefs.sortDirection
+            sortField = sortField,
+            sortDirection = sortDirection
         )
     }
 
@@ -471,6 +476,7 @@ class FilesViewModel(
         }
     ) { prefs: UserPreferences, selectionState, selectedFolders, folder, browse ->
         val (selected, capabilities) = selectionState
+        lastViewMode = prefs.viewMode; lastGridSize = prefs.gridSize
         FilesUiState(
             folderId = folderId,
             folderName = folder?.name?.let(UiText::Plain)
@@ -493,7 +499,7 @@ class FilesViewModel(
             loaded = true,
             capabilities = capabilities
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FilesUiState())
+    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FilesUiState(folderId = folderId, viewMode = lastViewMode, gridSize = lastGridSize))
 
     private suspend fun breadcrumbsFor(folder: DriveFolder?): List<FolderCrumb> {
         // vc193 Item 1c: this runs inside the uiState combine — a folder whose
@@ -753,8 +759,10 @@ class FilesViewModel(
         }
     }
 
-    fun setViewMode(mode: ViewMode) =
+    fun setViewMode(mode: ViewMode) {
+        lastViewMode = mode
         updatePrefs { it.copy(viewMode = mode) }
+    }
 
     fun setSort(field: FileSortField, direction: SortDirection) =
         updatePrefs { it.copy(sortField = field, sortDirection = direction) }
@@ -1761,6 +1769,11 @@ class FilesViewModel(
     }
 
     companion object {
+        // vc249: last-known layout, seeded into first paint so a folder
+        // never flashes GRID then snaps to the chosen DETAILS/LIST.
+        @Volatile var lastViewMode: ViewMode = ViewMode.GRID
+        @Volatile var lastGridSize: Int = 3
+
         private const val MIN_REFRESH_VISIBLE_MS = 700L
         private const val MAX_BREADCRUMB_DEPTH = 64
     }

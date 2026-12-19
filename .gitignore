@@ -14,3 +14,4 @@ local.properties
 
 # Android signing material must stay outside Git
 .github/keys/
+ci-artifacts/

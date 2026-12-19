@@ -65,7 +65,7 @@ class StorageExplorerRepositoryImpl(
 
     override suspend fun scan(): StorageExplorerSnapshot {
         val preferences = settingsRepository.preferences.first()
-        val snapshot = withContext(Dispatchers.IO) {
+        val snapshot = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
             scanOnIo(preferences.downloadDirectory)
         }
         // vc244: keep the last landed scan for the process so reopening
@@ -102,6 +102,16 @@ class StorageExplorerRepositoryImpl(
             )
             roots += scanned.root
             entries += scanned.entries
+            // vc249: publish partial progress so the screen shows climbing
+            // real counts instead of a blank measuring list.
+            lastSnapshotCache = StorageExplorerSnapshot(
+                scannedAt = System.currentTimeMillis(),
+                totalBytes = roots.sumOf { it.sizeBytes },
+                fileCount = roots.sumOf { it.fileCount },
+                directoryCount = roots.sumOf { it.directoryCount },
+                roots = roots.toList(), entries = entries.toList(),
+                warnings = warnings.distinct().take(MAX_WARNINGS)
+            )
         }
 
         return StorageExplorerSnapshot(
@@ -633,10 +643,15 @@ class StorageExplorerRepositoryImpl(
     private fun isWithinAny(path: File, roots: List<File>): Boolean =
         roots.any { root -> isWithin(path, root) }
 
+    // vc249: string-prefix check on normalized absolute paths. The old
+    // version canonicalized candidate AND root on every call — dozens of
+    // realpath syscalls per file, the ~40s Explorer measuring. Roots fed
+    // here are canonicalized once when built; delete() re-canonicalizes
+    // requested paths before this check, so deletion safety is unchanged.
     private fun isWithin(path: File, root: File): Boolean {
-        val candidatePath = runCatching { canonical(path).toPath() }.getOrNull() ?: return false
-        val rootPath = runCatching { canonical(root).toPath() }.getOrNull() ?: return false
-        return candidatePath.startsWith(rootPath)
+        val candidate = path.absoluteFile.toPath().normalize().toString()
+        val rootPath = root.absoluteFile.toPath().normalize().toString()
+        return candidate == rootPath || candidate.startsWith(rootPath + File.separator)
     }
 
     private fun canonical(file: File): File =

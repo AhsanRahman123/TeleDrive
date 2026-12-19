@@ -73,6 +73,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import java.io.File
 import java.net.URI
 import java.util.UUID
@@ -249,8 +250,8 @@ class FileRepositoryImpl(
         activeChannel.observe().flatMapLatest { chatId ->
             combine(
                 folderDao.observeChildrenWithCountsScoped(parentId, chatId, showHidden, showArchived),
-                folderDao.observeFolderTotalSizes(chatId),
-                folderDao.observeFolderDownloadCounts(chatId)
+                folderDao.observeFolderTotalSizes(chatId).onStart { emit(emptyList()) },
+                folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) }
             ) { list, sizes, counts ->
                 val totals = sizes.associate { it.folderId to it.totalBytes }
                 list.map { it.toDomain().copy(totalSizeBytes = totals[it.folder.id] ?: 0L) }
@@ -276,8 +277,8 @@ class FileRepositoryImpl(
                     showArchived = showArchived,
                     limit = FOLDER_SEARCH_LIMIT
                 ),
-                folderDao.observeFolderTotalSizes(chatId),
-                folderDao.observeFolderDownloadCounts(chatId)
+                folderDao.observeFolderTotalSizes(chatId).onStart { emit(emptyList()) },
+                folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) }
             ) { list, sizes, counts ->
                 val totals = sizes.associate { it.folderId to it.totalBytes }
                 list.map { it.toDomain().copy(totalSizeBytes = totals[it.folder.id] ?: 0L) }

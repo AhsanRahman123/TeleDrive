@@ -256,16 +256,35 @@ private fun MainScaffold(
     // vc235 item 20: reopen where he left off (section + Files folder),
     // read once from the first loaded preferences; later changes are
     // written back continuously below and never move the live stack.
+    // vc249: Home is always the start entry. Making the restored section
+    // the sole start entry left nothing underneath it: back could not pop,
+    // the bottom bar hid for non-bar sections, and popUpTo(Home) failed —
+    // a dead screen needing force stop. Restore is pushed ON TOP of Home
+    // once, only on a fresh stack (exactly [Home]); an Android-restored
+    // saved stack is left untouched.
     val startDestination: Route = remember {
-        if (!onboardingComplete) {
-            Route.Onboarding
-        } else {
-            when (lastSection) {
-                "FILES" -> Route.Files(folderId = lastFilesFolderId)
-                "GALLERY" -> Route.Gallery()
-                else -> TopLevelDestination.entries
-                    .firstOrNull { it.name == lastSection }?.route ?: Route.Home
-            }
+        if (!onboardingComplete) Route.Onboarding else Route.Home
+    }
+    val restoredDestination: Route? = remember {
+        if (!onboardingComplete) null else when (lastSection) {
+            "FILES" -> Route.Files(folderId = lastFilesFolderId)
+            "GALLERY" -> Route.Gallery()
+            "HOME", null -> null
+            else -> TopLevelDestination.entries
+                .firstOrNull { it.name == lastSection }?.route
+        }
+    }
+    LaunchedEffect(Unit) {
+        val target = restoredDestination ?: return@LaunchedEffect
+        val graphReady = withTimeoutOrNull(NAV_READY_TIMEOUT_MS.milliseconds) {
+            while (navController.currentBackStackEntry == null) delay(NAV_READY_POLL_MS.milliseconds)
+            true
+        } == true
+        if (!graphReady) return@LaunchedEffect
+        if (navController.currentBackStack.value.size == 1 &&
+            navController.currentDestination?.hasRoute(Route.Home::class) == true
+        ) {
+            navController.navigate(target)
         }
     }
 
