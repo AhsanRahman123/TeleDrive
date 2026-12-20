@@ -142,7 +142,12 @@ class BackupDriveRepositoryImpl(
         }
         initialized = true
         publishQueueState()
-        if (!paused && outboxDao.count() > 0) kickDrain()
+        if (!paused) {
+            // Hooks that fired during startup remembered PENDING links
+            // instead of queueing; queue them now that state is known.
+            runCatching { requeuePendingLinks() }
+            if (outboxDao.count() > 0) kickDrain()
+        }
     }
 
     /** Local-only heal; returns (removed, kept) job counts. */
@@ -611,7 +616,13 @@ class BackupDriveRepositoryImpl(
         quarantined = false
         healMessage = null
         persistQueueState()
-        // Re-queue links remembered while paused (no outbox row yet).
+        requeuePendingLinks()
+        SafeLog.w(TAG, "vc251 queue resumed pending=${outboxDao.count()}")
+        kickDrain()
+    }
+
+    /** Re-queue links remembered while paused (no outbox row yet). */
+    private suspend fun requeuePendingLinks() {
         for (link in linkDao.byState(BackupLinkEntity.STATE_PENDING)) {
             if (outboxDao.byFileAndBackup(link.sourceFileId, link.backupChatId) == null) {
                 val type = if (link.cloneMessageId != null) {
@@ -629,8 +640,6 @@ class BackupDriveRepositoryImpl(
                 )
             }
         }
-        SafeLog.w(TAG, "vc251 queue resumed pending=${outboxDao.count()}")
-        kickDrain()
     }
 
     override suspend fun cancelQueue() {
