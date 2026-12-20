@@ -362,7 +362,7 @@ private fun EmptyCard(icon: ImageVector, title: String, description: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun QueueCard(
+internal fun QueueCard(
     queue: BackupQueueState,
     busy: Boolean,
     onPause: () -> Unit,
@@ -479,7 +479,7 @@ private fun QueueCard(
 }
 
 @Composable
-private fun MainDriveCard(
+internal fun MainDriveCard(
     drive: BackupDriveInfo,
     backupCount: Int,
     creating: Boolean,
@@ -549,7 +549,7 @@ private fun MainDriveCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BackupDriveCard(
+internal fun BackupDriveCard(
     drive: BackupDriveInfo,
     queue: BackupQueueState,
     expanded: Boolean,

@@ -76,6 +76,17 @@ jobs:
           --tests "*BackupDriveTest*"
           --tests "*BackupDriveVc251Test*"
 
+      - name: Render backup drive cards
+        run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*"
+
+      - name: Upload backup screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: backup-screenshots
+          path: ui/build/backup-screenshots
+          if-no-files-found: ignore
+
       - name: Upload generated Room schemas
         if: always()
         uses: actions/upload-artifact@v7

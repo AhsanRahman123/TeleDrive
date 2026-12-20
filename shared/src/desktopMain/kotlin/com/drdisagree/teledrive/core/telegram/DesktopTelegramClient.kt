@@ -741,9 +741,7 @@ class DesktopTelegramClient(
                     isPrivate = isPrivate,
                     isCreatorOrAdministrator = isCreatorOrAdministrator,
                     memberCount = fullInfo.memberCount,
-                    administratorCount = administratorCount,
-                    accessible = accessReason == null,
-                    accessReason = accessReason
+                    administratorCount = administratorCount
                 )
             }
             if (!eligible) {
@@ -754,7 +752,9 @@ class DesktopTelegramClient(
                     title = chat.title,
                     memberCount = fullInfo.memberCount,
                     isCreator = isCreator,
-                    administratorCount = administratorCount
+                    administratorCount = administratorCount,
+                    accessible = accessReason == null,
+                    accessReason = accessReason
                 )
             }
         }.getOrNull()
