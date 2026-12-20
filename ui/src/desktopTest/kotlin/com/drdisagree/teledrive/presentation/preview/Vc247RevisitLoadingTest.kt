@@ -40,8 +40,10 @@ class Vc247RevisitLoadingTest {
             }
         ).toList()
         val afterTerminal = out.dropWhile { it is PreviewContent.Loading }
-        assertTrue(afterTerminal.none { it is PreviewContent.Loading },
-            "Loading after terminal content = double-loading flash: $out")
+        assertTrue(
+            "Loading after terminal content = double-loading flash: $out",
+            afterTerminal.none { it is PreviewContent.Loading }
+        )
         assertEquals(PreviewContent.Image("/tmp/a.jpg"), out.last())
     }
 }
