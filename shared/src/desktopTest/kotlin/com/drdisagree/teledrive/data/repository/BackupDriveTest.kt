@@ -76,6 +76,7 @@ class BackupDriveTest {
             filePartDao = db.filePartDao(),
             linkDao = db.backupLinkDao(),
             outboxDao = db.backupOutboxDao(),
+            queueStateDao = db.backupQueueStateDao(),
             manifestCodec = h.codec,
             folderPathResolver = h.folderPaths
         )

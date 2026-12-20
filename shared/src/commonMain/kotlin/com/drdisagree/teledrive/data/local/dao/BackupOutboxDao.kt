@@ -62,6 +62,25 @@ interface BackupOutboxDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun enqueue(job: BackupOutboxEntity): Long
 
+    /** vc251: batch enqueue (IGNORE per row) for whole-drive sync. */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun enqueueAll(jobs: List<BackupOutboxEntity>)
+
+    @Query(
+        "SELECT * FROM backup_outbox WHERE sourceFileId = :sourceFileId " +
+            "AND backupChatId = :backupChatId"
+    )
+    suspend fun byFileAndBackup(
+        sourceFileId: String,
+        backupChatId: Long
+    ): BackupOutboxEntity?
+
+    @Query("UPDATE backup_outbox SET jobType = :jobType WHERE id = :id")
+    suspend fun setJobType(id: Long, jobType: String)
+
+    @Query("SELECT * FROM backup_outbox ORDER BY createdAt ASC, id ASC")
+    suspend fun all(): List<BackupOutboxEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(job: BackupOutboxEntity)
 

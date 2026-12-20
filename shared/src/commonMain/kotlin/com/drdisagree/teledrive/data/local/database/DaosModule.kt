@@ -20,4 +20,5 @@ val daosModule = module {
     single { get<TeleDriveDatabase>().folderTombstoneDao() }
     single { get<TeleDriveDatabase>().backupLinkDao() }
     single { get<TeleDriveDatabase>().backupOutboxDao() }
+    single { get<TeleDriveDatabase>().backupQueueStateDao() }
 }

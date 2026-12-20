@@ -67,6 +67,23 @@ jobs:
       - name: Run Android unit tests
         run: ./gradlew testDebugUnitTest
 
+      # vc251: backup-drive planted-defect rows live in shared desktop
+      # tests (Room fixture DBs); run them in CI where Gradle can
+      # resolve dependencies, and keep the generated Room schema.
+      - name: Run backup drive desktop tests
+        run: >-
+          ./gradlew :shared:desktopTest
+          --tests "*BackupDriveTest*"
+          --tests "*BackupDriveVc251Test*"
+
+      - name: Upload generated Room schemas
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: room-schemas
+          path: shared/schemas
+          if-no-files-found: ignore
+
       # On failure, dump the JUnit XML reports (full failure messages and
       # stack traces) into the job log: Gradle's console rendering condenses
       # coroutine-thrown failures to a single frame with no message.

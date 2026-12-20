@@ -12,12 +12,27 @@ data class BackupDriveInfo(
     val backupOfChatId: Long?,
     val backupOfTitle: String?,
     val linkedFiles: Int,
-    val mainFiles: Int,
+    /**
+     * vc251: files in the main drive, or null when not counted yet
+     * (main never opened/indexed and no remote count known). Null is
+     * shown as "Not counted yet" — never as a false 0, and a backup
+     * with an unknown main count is never "Caught up".
+     */
+    val mainFiles: Int?,
     val pendingJobs: Int,
-    val failedJobs: Int
+    val failedJobs: Int,
+    /** vc251: "OK" or "NEEDS_ATTENTION" (marked backup this account cannot administer). */
+    val accessState: String = "OK",
+    val accessReason: String? = null
 ) {
-    val behindBy: Int get() = (mainFiles - linkedFiles).coerceAtLeast(0)
-    val caughtUp: Boolean get() = pendingJobs == 0 && behindBy == 0
+    val needsAttention: Boolean get() = accessState == "NEEDS_ATTENTION"
+    val behindBy: Int? get() = mainFiles?.let { (it - linkedFiles).coerceAtLeast(0) }
+    /** Caught up only on proof: known main count, every file linked,
+     * nothing pending, nothing failed, channel accessible. A proven
+     * empty main (mainFiles == 0 from a completed index) qualifies. */
+    val caughtUp: Boolean
+        get() = !needsAttention && mainFiles != null &&
+            linkedFiles >= mainFiles && pendingJobs == 0 && failedJobs == 0
 }
 
 data class BackupQueueState(
@@ -26,7 +41,11 @@ data class BackupQueueState(
     val pending: Int = 0,
     val doneThisRun: Int = 0,
     val currentLabel: String? = null,
-    val lastError: String? = null
+    val lastError: String? = null,
+    /** vc251: truthful first-launch quarantine summary, shown until resumed. */
+    val healMessage: String? = null,
+    /** vc251: true while the stale pre-vc251 queue is quarantined/paused. */
+    val quarantined: Boolean = false
 )
 
 data class BackupLinkInfo(
@@ -38,6 +57,13 @@ data class BackupLinkInfo(
     val orphaned: Boolean
 )
 
+/** vc251: outcome of one Adopt-existing scan. */
+data class AdoptResult(
+    val found: Int,
+    val adopted: Int,
+    val needsAttention: Int
+)
+
 interface BackupDriveRepository {
     fun observeBackupDrives(): Flow<List<BackupDriveInfo>>
     fun observeMainDrives(): Flow<List<BackupDriveInfo>>
@@ -45,14 +71,26 @@ interface BackupDriveRepository {
     fun observeLinks(backupChatId: Long): Flow<List<BackupLinkInfo>>
     /** Lightweight destination list (channels only, no link index). */
     fun observeDestinationDrives(): Flow<List<BackupDriveInfo>>
-    /** Discover #teledrive-backup / Backup N channels and adopt without re-copying. Returns adopted count. */
-    suspend fun adoptExisting(): Int
+    /**
+     * Discover #teledrive-backup / Backup N channels and register every
+     * one found (accessible or needs-attention) before returning.
+     * Registering never waits on queueing files, so a large main drive
+     * can never hide the backups sorted after it.
+     */
+    suspend fun adoptExisting(): AdoptResult
     suspend fun createBackupDrive(mainChatId: Long): Long?
-    /** Enqueue every backed-up main file missing/stale in this backup, then drain. */
+    /** Enqueue every backed-up main file missing/stale in this backup, then drain.
+     * Explicit user action: also clears a pause/quarantine. */
     suspend fun syncNow(backupChatId: Long)
+    /** Halt queue work and pending growth; persists across reopen. */
     suspend fun pauseQueue()
+    /** Explicit resume: re-queue remembered pending links and drain. */
     suspend fun resumeQueue()
-    /** Cancel truly cancels: pending jobs deleted, in-flight forward cleaned up. */
+    /**
+     * Cancel pending backup jobs only: queued rows are removed and the
+     * queue stays paused. Files, channels and copies already in backup
+     * drives are never touched; Sync now can queue the work again.
+     */
     suspend fun cancelQueue()
     /** Delete clone inside backup only; main untouched. */
     suspend fun deleteClone(backupChatId: Long, sourceFileId: String): Boolean

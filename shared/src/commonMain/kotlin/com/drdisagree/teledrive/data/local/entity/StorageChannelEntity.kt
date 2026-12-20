@@ -19,10 +19,17 @@ data class StorageChannelEntity(
     /** vc250 Backup Drives: KIND_MAIN for a normal drive, KIND_BACKUP for a backup channel. */
     @ColumnInfo(defaultValue = "'MAIN'") val kind: String = KIND_MAIN,
     /** For a backup channel, the main drive it mirrors; null for main drives. */
-    val backupOfChatId: Long? = null
+    val backupOfChatId: Long? = null,
+    /** vc251: ACCESS_OK, or ACCESS_NEEDS_ATTENTION when a marked backup
+     * channel was found but this account cannot administer it. Such a
+     * channel stays listed with its reason, never silently missing. */
+    @ColumnInfo(defaultValue = "'OK'") val backupAccess: String = ACCESS_OK,
+    val backupAccessReason: String? = null
 ) {
     companion object {
         const val KIND_MAIN = "MAIN"
         const val KIND_BACKUP = "BACKUP"
+        const val ACCESS_OK = "OK"
+        const val ACCESS_NEEDS_ATTENTION = "NEEDS_ATTENTION"
     }
 }

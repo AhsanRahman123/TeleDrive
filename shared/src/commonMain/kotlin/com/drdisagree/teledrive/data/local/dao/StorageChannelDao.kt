@@ -44,6 +44,12 @@ interface StorageChannelDao {
     )
     suspend fun setKind(chatId: Long, kind: String, backupOfChatId: Long?)
 
+    @Query(
+        "UPDATE storage_channels SET backupAccess = :access, " +
+            "backupAccessReason = :reason WHERE chatId = :chatId"
+    )
+    suspend fun setBackupAccess(chatId: Long, access: String, reason: String?)
+
     @Query("SELECT * FROM storage_channels WHERE chatId = :chatId")
     suspend fun byId(chatId: Long): StorageChannelEntity?
 

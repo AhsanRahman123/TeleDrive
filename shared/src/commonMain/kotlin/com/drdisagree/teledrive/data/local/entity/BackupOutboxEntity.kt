@@ -6,15 +6,16 @@ import androidx.room.PrimaryKey
 
 /**
  * vc250 Backup Drives: durable queue of backup work (clone/mirror jobs), so
- * process death cannot strand a half-mirrored file. One row per
- * (file, backup channel, job type): re-enqueueing the same job is a no-op.
+ * process death cannot strand a half-mirrored file. vc251: one row per
+ * (file, backup channel) across BOTH job types, so a CLONE and a MIRROR
+ * for the same file can never double-count as two pending jobs.
  * Deletes are never enqueued here; a delete stays inside its own channel.
  */
 @Entity(
     tableName = "backup_outbox",
     indices = [
         Index(
-            value = ["sourceFileId", "backupChatId", "jobType"],
+            value = ["sourceFileId", "backupChatId"],
             unique = true
         ),
         Index("backupChatId"),

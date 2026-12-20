@@ -1,9 +1,11 @@
 package com.drdisagree.teledrive.data.repository
 
+import com.drdisagree.teledrive.core.telegram.BackupChannelInfo
 import com.drdisagree.teledrive.core.telegram.ForwardedMessage
 import com.drdisagree.teledrive.core.telegram.MessageChange
 import com.drdisagree.teledrive.core.telegram.RemoteDocument
 import com.drdisagree.teledrive.core.telegram.RemoteDocumentPage
+import com.drdisagree.teledrive.core.telegram.TelegramAuthState
 import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.telegram.TelegramException
 import com.drdisagree.teledrive.core.telegram.TelegramDownloadEvent
@@ -17,11 +19,15 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.json.Json
 
 internal class FakeTelegram : TelegramClient by unused() {
+    override val authState: StateFlow<TelegramAuthState> =
+        MutableStateFlow(TelegramAuthState.Ready)
     var documents: List<RemoteDocument> = emptyList()
     val editedCaptions = mutableMapOf<Long, String>()
     val uploads = mutableListOf<Pair<String, String>>()
@@ -380,6 +386,9 @@ internal class FakeTelegram : TelegramClient by unused() {
 
     override suspend fun editCaption(chatId: Long, messageId: Long, caption: String) {
         editedCaptionTargets += chatId to messageId
+        if (messageId in nonEditableMessageIds) {
+            throw TelegramException(400, "Message can't be edited")
+        }
         onEditCaptionInChat?.invoke(chatId, messageId) ?: onEditCaption(messageId)
         editedCaptions[messageId] = caption
         documents = documents.map {
@@ -409,6 +418,17 @@ internal class FakeTelegram : TelegramClient by unused() {
             ForwardedMessage(messageId = newId, document = copy)
         }
     }
+
+    /** vc251: adoptable backup channels discovery seam. */
+    var adoptableBackupChannels: List<BackupChannelInfo> = emptyList()
+    var listAdoptableCalls = 0
+    override suspend fun listAdoptableBackupChannels(): List<BackupChannelInfo> {
+        listAdoptableCalls++
+        return adoptableBackupChannels
+    }
+
+    /** vc251: message ids whose caption edit Telegram refuses. */
+    val nonEditableMessageIds = mutableSetOf<Long>()
 
     fun cleanUp() {
         stateFiles.forEach { it.delete() }

@@ -6,6 +6,7 @@ import androidx.room.RoomDatabase
 import com.drdisagree.teledrive.data.local.dao.BackupDao
 import com.drdisagree.teledrive.data.local.dao.BackupLinkDao
 import com.drdisagree.teledrive.data.local.dao.BackupOutboxDao
+import com.drdisagree.teledrive.data.local.dao.BackupQueueStateDao
 import com.drdisagree.teledrive.data.local.dao.CacheDao
 import com.drdisagree.teledrive.data.local.dao.ExclusionDao
 import com.drdisagree.teledrive.data.local.dao.FileDao
@@ -23,6 +24,7 @@ import com.drdisagree.teledrive.data.local.dao.TransferDao
 import com.drdisagree.teledrive.data.local.entity.BackupLinkEntity
 import com.drdisagree.teledrive.data.local.entity.BackupLinkPartEntity
 import com.drdisagree.teledrive.data.local.entity.BackupOutboxEntity
+import com.drdisagree.teledrive.data.local.entity.BackupQueueStateEntity
 import com.drdisagree.teledrive.data.local.entity.BackupRecordEntity
 import com.drdisagree.teledrive.data.local.entity.BackupSessionEntity
 import com.drdisagree.teledrive.data.local.entity.CacheEntryEntity
@@ -60,9 +62,10 @@ import com.drdisagree.teledrive.data.local.entity.TransferEntity
         ThumbnailJobEntity::class,
         BackupLinkEntity::class,
         BackupLinkPartEntity::class,
-        BackupOutboxEntity::class
+        BackupOutboxEntity::class,
+        BackupQueueStateEntity::class
     ],
-    version = 23,
+    version = 24,
     exportSchema = true
 )
 @ConstructedBy(TeleDriveDatabaseConstructor::class)
@@ -84,6 +87,7 @@ abstract class TeleDriveDatabase : RoomDatabase() {
     abstract fun folderTombstoneDao(): FolderTombstoneDao
     abstract fun backupLinkDao(): BackupLinkDao
     abstract fun backupOutboxDao(): BackupOutboxDao
+    abstract fun backupQueueStateDao(): BackupQueueStateDao
 
     companion object {
         const val NAME = "teledrive.db"

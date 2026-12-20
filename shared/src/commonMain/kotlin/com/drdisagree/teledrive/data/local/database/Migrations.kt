@@ -4,6 +4,49 @@ import androidx.room.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 
+/**
+ * vc251 backup fix: durable pause/quarantine state, backup access
+ * state, non-editable-caption flag, and one outbox row per
+ * (file, backup) across job types. The stale vc250 queue is deduped
+ * here in SQL (oldest row kept) so no duplicate can survive upgrade;
+ * the repository quarantine then pauses before any network work.
+ * No file, channel or copy is deleted by this migration.
+ */
+val MIGRATION_23_24 = object : Migration(23, 24) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "ALTER TABLE `storage_channels` ADD COLUMN `backupAccess` " +
+                "TEXT NOT NULL DEFAULT 'OK'"
+        )
+        connection.execSQL(
+            "ALTER TABLE `storage_channels` ADD COLUMN `backupAccessReason` TEXT"
+        )
+        connection.execSQL(
+            "ALTER TABLE `backup_links` ADD COLUMN `captionEditable` " +
+                "INTEGER NOT NULL DEFAULT 1"
+        )
+        connection.execSQL(
+            "DELETE FROM `backup_outbox` WHERE `id` NOT IN (" +
+                "SELECT MIN(`id`) FROM `backup_outbox` " +
+                "GROUP BY `sourceFileId`, `backupChatId`)"
+        )
+        connection.execSQL(
+            "DROP INDEX IF EXISTS `index_backup_outbox_sourceFileId_backupChatId_jobType`"
+        )
+        connection.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                "`index_backup_outbox_sourceFileId_backupChatId` " +
+                "ON `backup_outbox` (`sourceFileId`, `backupChatId`)"
+        )
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `backup_queue_state` (" +
+                "`id` INTEGER NOT NULL, `paused` INTEGER NOT NULL, " +
+                "`healedAt` INTEGER, `healMessage` TEXT, " +
+                "`updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"
+        )
+    }
+}
+
 /** vc250 Backup Drives: channel kind/backup-of plus light backup index + outbox. */
 val MIGRATION_22_23 = object : Migration(22, 23) {
     override fun migrate(connection: SQLiteConnection) {

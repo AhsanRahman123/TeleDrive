@@ -97,23 +97,25 @@ fun BackupDrivesScreen(
     if (confirmCancelQueue) {
         AlertDialog(
             onDismissRequest = { confirmCancelQueue = false },
-            title = { Text("Cancel backup queue?") },
+            title = { Text("Cancel pending backup jobs?") },
             text = {
                 Text(
-                    "Pending backup jobs are removed. Files already copied " +
-                        "into backup drives stay there, and nothing in your " +
-                        "main drives is touched."
+                    "Only the waiting jobs are removed and the queue stays " +
+                        "paused. Files, channels and copies already in " +
+                        "backup drives stay exactly as they are, and " +
+                        "nothing in your main drives is touched. " +
+                        "Sync now can queue the work again later."
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     confirmCancelQueue = false
                     viewModel.cancelQueue()
-                }) { Text("Cancel queue", maxLines = 1) }
+                }) { Text("Cancel pending jobs", maxLines = 1) }
             },
             dismissButton = {
                 TextButton(onClick = { confirmCancelQueue = false }) {
-                    Text("Keep syncing", maxLines = 1)
+                    Text("Keep jobs", maxLines = 1)
                 }
             }
         )
@@ -368,6 +370,7 @@ private fun QueueCard(
     onCancel: () -> Unit
 ) {
     val status = when {
+        queue.quarantined -> "Paused — old queue cleaned"
         queue.paused -> "Paused"
         queue.running -> "Syncing"
         queue.pending > 0 -> "Waiting"
@@ -413,6 +416,16 @@ private fun QueueCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            queue.healMessage?.takeIf { it.isNotBlank() }?.let { heal ->
+                Spacer(Modifier.height(space.xs))
+                Text(
+                    heal,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             queue.currentLabel?.takeIf { it.isNotBlank() }?.let { label ->
                 Spacer(Modifier.height(space.xs))
                 Text(
@@ -458,7 +471,7 @@ private fun QueueCard(
                     onClick = onCancel,
                     enabled = !busy && (queue.running || queue.paused || queue.pending > 0)
                 ) {
-                    Text("Cancel", maxLines = 1)
+                    Text("Cancel pending jobs", maxLines = 1)
                 }
             }
         }
@@ -487,7 +500,12 @@ private fun MainDriveCard(
             Spacer(Modifier.height(space.xs))
             Text(
                 buildString {
-                    append("${drive.mainFiles} file${if (drive.mainFiles == 1) "" else "s"}")
+                    val mainFiles = drive.mainFiles
+                    if (mainFiles == null) {
+                        append("Not counted yet — open this drive once to count its files")
+                    } else {
+                        append("$mainFiles file${if (mainFiles == 1) "" else "s"}")
+                    }
                     append(" · ")
                     append(
                         when (backupCount) {
@@ -516,7 +534,11 @@ private fun MainDriveCard(
                     Spacer(Modifier.width(space.sm))
                 }
                 Text(
-                    "Create backup drive",
+                    if (backupCount > 0) {
+                        "Create another backup drive"
+                    } else {
+                        "Create backup drive"
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -536,12 +558,15 @@ private fun BackupDriveCard(
     onToggleFiles: () -> Unit
 ) {
     val status = when {
+        drive.needsAttention -> "Needs attention"
         drive.pendingJobs > 0 && queue.running && !queue.paused -> "Syncing…"
         drive.pendingJobs > 0 && queue.paused -> "Paused — ${drive.pendingJobs} waiting"
-        drive.caughtUp && drive.failedJobs == 0 -> "Caught up"
-        drive.behindBy > 0 -> "Behind by ${drive.behindBy}"
+        drive.mainFiles == null -> "Not counted yet"
+        drive.caughtUp -> "Caught up"
+        (drive.behindBy ?: 0) > 0 -> "Behind by ${drive.behindBy}"
         drive.pendingJobs > 0 -> "Waiting to sync"
-        else -> "Caught up"
+        drive.failedJobs > 0 -> "Needs attention — ${drive.failedJobs} failed"
+        else -> "Checking…"
     }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -565,7 +590,7 @@ private fun BackupDriveCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (drive.caughtUp && drive.failedJobs == 0) {
+                if (drive.caughtUp) {
                     Spacer(Modifier.width(space.sm))
                     Icon(
                         Icons.Filled.CheckCircle,
@@ -583,12 +608,22 @@ private fun BackupDriveCard(
             )
             Text(
                 buildString {
-                    append("${drive.linkedFiles} of ${drive.mainFiles} files backed up")
+                    val mainFiles = drive.mainFiles
+                    if (mainFiles == null) {
+                        append("${drive.linkedFiles} files backed up · main count not known yet")
+                    } else {
+                        append("${drive.linkedFiles} of $mainFiles files backed up")
+                    }
                     if (drive.pendingJobs > 0) append(" · ${drive.pendingJobs} pending")
-                    if (drive.failedJobs > 0) append(" · ${drive.failedJobs} failed")
+                    if (drive.failedJobs > 0) {
+                        append(" · ${drive.failedJobs} failed — needs attention")
+                    }
+                    drive.accessReason?.takeIf { drive.needsAttention }?.let {
+                        append(" · $it")
+                    }
                 },
                 style = MaterialTheme.typography.bodySmall,
-                color = if (drive.failedJobs > 0) {
+                color = if (drive.failedJobs > 0 || drive.needsAttention) {
                     MaterialTheme.colorScheme.error
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -601,7 +636,10 @@ private fun BackupDriveCard(
                 horizontalArrangement = Arrangement.spacedBy(space.sm),
                 verticalArrangement = Arrangement.spacedBy(space.sm)
             ) {
-                FilledTonalButton(onClick = onSyncNow, enabled = !syncing) {
+                FilledTonalButton(
+                    onClick = onSyncNow,
+                    enabled = !syncing && !drive.needsAttention
+                ) {
                     if (syncing) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),

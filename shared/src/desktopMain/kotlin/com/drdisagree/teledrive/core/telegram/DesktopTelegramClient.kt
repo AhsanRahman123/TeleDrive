@@ -668,6 +668,11 @@ class DesktopTelegramClient(
         val candidates = LinkedHashSet<Long>()
         runCatching { send(TdApi.SearchChats("Backup", null, CHAT_SEARCH_LIMIT)) }
             .getOrNull()?.chatIds?.forEach { candidates.add(it) }
+        // vc251: server search too (see Android twin).
+        runCatching { send(TdApi.SearchChatsOnServer("Backup", null, CHAT_SEARCH_LIMIT)) }
+            .getOrNull()?.chatIds?.forEach { candidates.add(it) }
+        runCatching { send(TdApi.SearchChatsOnServer("TeleDrive", null, CHAT_SEARCH_LIMIT)) }
+            .getOrNull()?.chatIds?.forEach { candidates.add(it) }
         for (chatList in listOf(TdApi.ChatListMain(), TdApi.ChatListArchive())) {
             loadEveryChat(chatList)
             runCatching { send(TdApi.GetChats(chatList, CHAT_LIST_LIMIT)) }
@@ -717,12 +722,17 @@ class DesktopTelegramClient(
             }.getOrDefault(0)
             val hasStorageMarker = fullInfo.description.contains(STORAGE_CHAT_MARKER)
             val isPrivate = supergroup.usernames?.activeUsernames.isNullOrEmpty()
+            val markedBackup = isBackupChannelTitle(chat.title) ||
+                fullInfo.description.contains(BACKUP_CHAT_MARKER)
+            val accessReason = when {
+                !adoptable -> null
+                !isCreatorOrAdministrator ->
+                    "This account is not an administrator of this backup channel"
+                !isPrivate -> "This backup channel is not private"
+                else -> null
+            }
             val eligible = if (adoptable) {
-                (isBackupChannelTitle(chat.title) ||
-                    fullInfo.description.contains(BACKUP_CHAT_MARKER)) &&
-                    !hasStorageMarker &&
-                    isPrivate &&
-                    isCreatorOrAdministrator
+                markedBackup && !hasStorageMarker
             } else {
                 backupChannelEligible(
                     title = chat.title,
@@ -731,7 +741,9 @@ class DesktopTelegramClient(
                     isPrivate = isPrivate,
                     isCreatorOrAdministrator = isCreatorOrAdministrator,
                     memberCount = fullInfo.memberCount,
-                    administratorCount = administratorCount
+                    administratorCount = administratorCount,
+                    accessible = accessReason == null,
+                    accessReason = accessReason
                 )
             }
             if (!eligible) {

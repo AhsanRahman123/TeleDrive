@@ -35,7 +35,11 @@ data class BackupLinkEntity(
     val state: String = STATE_PENDING,
     val attempts: Int = 0,
     val lastError: String? = null,
-    val updatedAt: Long = 0
+    val updatedAt: Long = 0,
+    /** vc251: false once Telegram refused a caption edit on the clone
+     * ("Message can't be edited" — forwarded by another account). The
+     * copy is adopted as-is and its caption is never edited again. */
+    @androidx.room.ColumnInfo(defaultValue = "1") val captionEditable: Boolean = true
 ) {
     companion object {
         const val STATE_PENDING = "PENDING"

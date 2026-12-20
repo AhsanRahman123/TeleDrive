@@ -5,18 +5,21 @@ import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.telegram.TelegramException
 import com.drdisagree.teledrive.data.local.dao.BackupLinkDao
 import com.drdisagree.teledrive.data.local.dao.BackupOutboxDao
+import com.drdisagree.teledrive.data.local.dao.BackupQueueStateDao
 import com.drdisagree.teledrive.data.local.dao.FileDao
 import com.drdisagree.teledrive.data.local.dao.FilePartDao
 import com.drdisagree.teledrive.data.local.dao.StorageChannelDao
 import com.drdisagree.teledrive.data.local.entity.BackupLinkEntity
 import com.drdisagree.teledrive.data.local.entity.BackupLinkPartEntity
 import com.drdisagree.teledrive.data.local.entity.BackupOutboxEntity
+import com.drdisagree.teledrive.data.local.entity.BackupQueueStateEntity
 import com.drdisagree.teledrive.data.local.entity.FileEntity
 import com.drdisagree.teledrive.data.local.entity.FilePartEntity
 import com.drdisagree.teledrive.data.local.entity.StorageChannelEntity
 import com.drdisagree.teledrive.data.remote.telegram.ManifestCodec
 import com.drdisagree.teledrive.data.remote.telegram.RemoteFileManifest
 import com.drdisagree.teledrive.domain.model.BackupState
+import com.drdisagree.teledrive.domain.repository.AdoptResult
 import com.drdisagree.teledrive.domain.repository.BackupDriveInfo
 import com.drdisagree.teledrive.domain.repository.BackupDriveRepository
 import com.drdisagree.teledrive.domain.repository.BackupLinkInfo
@@ -55,6 +58,7 @@ class BackupDriveRepositoryImpl(
     private val filePartDao: FilePartDao,
     private val linkDao: BackupLinkDao,
     private val outboxDao: BackupOutboxDao,
+    private val queueStateDao: BackupQueueStateDao,
     private val manifestCodec: ManifestCodec,
     private val folderPathResolver: FolderPathResolver,
     private val activeChannel: ActiveChannel? = null
@@ -64,11 +68,148 @@ class BackupDriveRepositoryImpl(
     private val queueState = MutableStateFlow(BackupQueueState())
     private val drainMutex = Mutex()
     @Volatile private var drainJob: Job? = null
-    @Volatile private var paused = false
+    // vc251: start paused until durable state is read, so a stale queue
+    // can never drain (or edit a caption) before quarantine/heal runs.
+    @Volatile private var paused = true
+    @Volatile private var quarantined = false
+    @Volatile private var healMessage: String? = null
+    @Volatile private var initialized = false
 
     init {
-        // Process-death resume: pending outbox jobs drain on app start.
-        scope.launch { if (outboxDao.count() > 0) kickDrain() }
+        scope.launch { initialize() }
+    }
+
+    /**
+     * vc251 first-launch quarantine. On the first vc251 launch with a
+     * pre-existing backup queue/index (the vc250 failure shape), heal
+     * locally BEFORE any backup network work: dedupe jobs, drop jobs
+     * whose link is already DONE, terminal-fail exhausted jobs, adopt
+     * can't-edit links as-is, then stay Paused with a truthful summary
+     * until the user explicitly resumes/syncs. No file, channel or
+     * copy is deleted and nothing is re-copied here.
+     */
+    private suspend fun initialize() {
+        runCatching {
+            val stored = queueStateDao.current()
+            if (stored == null) {
+                val pendingBefore = outboxDao.count()
+                val linksBefore = linkDao.totalCount()
+                if (pendingBefore > 0 || linksBefore > 0) {
+                    val (removed, kept) = healStaleQueue()
+                    paused = true
+                    quarantined = true
+                    healMessage = "Old backup queue cleaned: $removed stale " +
+                        "job${if (removed == 1) "" else "s"} removed, $kept kept. " +
+                        "Nothing was copied or deleted. " +
+                        "Press Resume or Sync now to continue."
+                    queueStateDao.upsert(
+                        BackupQueueStateEntity(
+                            paused = true,
+                            healedAt = System.currentTimeMillis(),
+                            healMessage = healMessage,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                    SafeLog.w(
+                        TAG,
+                        "vc251 quarantine healed pendingBefore=$pendingBefore " +
+                            "removed=$removed kept=$kept paused=true"
+                    )
+                } else {
+                    paused = false
+                    queueStateDao.upsert(
+                        BackupQueueStateEntity(
+                            paused = false,
+                            healedAt = System.currentTimeMillis(),
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                    SafeLog.w(TAG, "vc251 queue state initialized fresh paused=false")
+                }
+            } else {
+                paused = stored.paused
+                quarantined = stored.paused && stored.healMessage != null
+                healMessage = stored.healMessage
+                SafeLog.w(
+                    TAG,
+                    "vc251 queue state restored paused=$paused quarantined=$quarantined"
+                )
+            }
+        }.onFailure {
+            // Fail closed: stay paused rather than drain an unknown queue.
+            paused = true
+            SafeLog.w(TAG, "vc251 queue init failed; staying paused", it)
+        }
+        initialized = true
+        publishQueueState()
+        if (!paused && outboxDao.count() > 0) kickDrain()
+    }
+
+    /** Local-only heal; returns (removed, kept) job counts. */
+    private suspend fun healStaleQueue(): Pair<Int, Int> {
+        val jobs = outboxDao.all()
+        val seen = HashSet<Pair<String, Long>>()
+        var removed = 0
+        var kept = 0
+        for (job in jobs) {
+            val key = job.sourceFileId to job.backupChatId
+            val link = linkDao.byKey(job.sourceFileId, job.backupChatId)
+            val stale = !seen.add(key) ||
+                link?.state == BackupLinkEntity.STATE_DONE ||
+                job.attempts >= MAX_ATTEMPTS
+            if (stale) {
+                outboxDao.deleteById(job.id)
+                removed++
+                if (link != null && job.attempts >= MAX_ATTEMPTS &&
+                    link.state != BackupLinkEntity.STATE_DONE
+                ) {
+                    linkDao.upsert(
+                        link.copy(
+                            state = BackupLinkEntity.STATE_FAILED,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                }
+            } else {
+                kept++
+            }
+        }
+        // Links stuck on a can't-edit error with a clone already in
+        // place are backed up as-is; never edit that caption again.
+        for (link in linkDao.byState(BackupLinkEntity.STATE_PENDING)) {
+            if (link.cloneMessageId != null && isCantEditMessage(link.lastError)) {
+                linkDao.upsert(
+                    link.copy(
+                        state = BackupLinkEntity.STATE_DONE,
+                        captionEditable = false,
+                        lastError = null,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+        return removed to kept
+    }
+
+    private fun publishQueueState() {
+        queueState.value = queueState.value.copy(
+            paused = paused,
+            quarantined = quarantined,
+            healMessage = healMessage
+        )
+    }
+
+    private suspend fun persistQueueState() {
+        queueStateDao.upsert(
+            BackupQueueStateEntity(
+                paused = paused,
+                healedAt = queueStateDao.current()?.healedAt
+                    ?: System.currentTimeMillis(),
+                healMessage = healMessage,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        publishQueueState()
     }
 
     override fun observeQueue(): Flow<BackupQueueState> =
@@ -101,16 +242,40 @@ class BackupDriveRepositoryImpl(
                                 it.state == BackupLinkEntity.STATE_DONE &&
                                 (mainChatId == null || it.sourceChatId == mainChatId)
                         },
-                        mainFiles = counts.firstOrNull { it.chatId == mainChatId }?.count ?: 0,
+                        mainFiles = mainFileCount(
+                            main = mainChatId?.let { byId[it] },
+                            localCount = counts.firstOrNull {
+                                it.chatId == mainChatId
+                            }?.count ?: 0
+                        ),
                         pendingJobs = jobs.filter { it.backupChatId == channel.chatId }
                             .distinctBy { it.sourceFileId }.size,
                         failedJobs = links.count {
                             it.backupChatId == channel.chatId &&
                                 it.state == BackupLinkEntity.STATE_FAILED
-                        }
+                        },
+                        accessState = channel.backupAccess,
+                        accessReason = channel.backupAccessReason
                     )
                 }
         }
+
+    /**
+     * vc251 truthful main count: the local index when it has rows, else
+     * the remote document count from discovery, else 0 only when the
+     * drive was opened (indexed) and proved empty, else null = not
+     * counted yet. Unknown must never render as 0 / caught up.
+     */
+    private fun mainFileCount(
+        main: StorageChannelEntity?,
+        localCount: Int
+    ): Int? = when {
+        localCount > 0 -> localCount
+        main == null -> null
+        main.remoteFileCount > 0 -> main.remoteFileCount
+        main.lastOpenedAt > 0 -> 0
+        else -> null
+    }
 
     override fun observeDestinationDrives(): Flow<List<BackupDriveInfo>> =
         channelDao.observeAll().map { channels ->
@@ -122,7 +287,7 @@ class BackupDriveRepositoryImpl(
                     backupOfChatId = channel.backupOfChatId,
                     backupOfTitle = channel.backupOfChatId?.let { byId[it]?.title },
                     linkedFiles = 0,
-                    mainFiles = 0,
+                    mainFiles = null,
                     pendingJobs = 0,
                     failedJobs = 0
                 )
@@ -143,17 +308,29 @@ class BackupDriveRepositoryImpl(
             }
         }
 
-    override suspend fun adoptExisting(): Int {
+    override suspend fun adoptExisting(): AdoptResult {
         val found = runCatching { telegramClient.listAdoptableBackupChannels() }
             .getOrDefault(emptyList())
         val channels = channelDao.all()
         val mains = channels.filter { it.kind != StorageChannelEntity.KIND_BACKUP }
         var adopted = 0
+        var needsAttention = 0
+        // vc251: register EVERY found backup first. vc250 awaited a
+        // whole-drive syncNow inside this loop, so the first large main
+        // (Drive 1, 2294 files) blocked registration of every backup
+        // sorted after it — only 4 of 12 ever appeared and the Adopt
+        // spinner never finished. Queueing happens after, in the
+        // background, and only when the queue is not paused.
+        val toSync = mutableListOf<Long>()
         for (info in found) {
             if (info.chatId == activeChannel?.id()) continue // never convert active drive
             val existing = channelDao.byId(info.chatId)
-            if (existing?.kind == StorageChannelEntity.KIND_BACKUP) continue
             val main = matchMain(info.title, mains)
+            val access = if (info.accessible) {
+                StorageChannelEntity.ACCESS_OK
+            } else {
+                StorageChannelEntity.ACCESS_NEEDS_ATTENTION
+            }
             if (existing == null) {
                 channelDao.upsert(
                     StorageChannelEntity(
@@ -162,7 +339,9 @@ class BackupDriveRepositoryImpl(
                         kind = StorageChannelEntity.KIND_BACKUP,
                         backupOfChatId = main?.chatId,
                         addedAt = System.currentTimeMillis(),
-                        lastOpenedAt = System.currentTimeMillis()
+                        lastOpenedAt = System.currentTimeMillis(),
+                        backupAccess = access,
+                        backupAccessReason = info.accessReason
                     )
                 )
             } else {
@@ -171,17 +350,42 @@ class BackupDriveRepositoryImpl(
                     StorageChannelEntity.KIND_BACKUP,
                     main?.chatId ?: existing.backupOfChatId
                 )
+                channelDao.setTitle(info.chatId, info.title)
+                channelDao.setBackupAccess(info.chatId, access, info.accessReason)
             }
-            // Light index: drop any heavy history index for this chat.
-            runCatching {
-                channelDao.deleteFiles(info.chatId)
-                channelDao.deleteFolders(info.chatId)
+            if (existing?.kind != StorageChannelEntity.KIND_BACKUP) {
+                // Light index: drop any heavy history index for this chat.
+                runCatching {
+                    channelDao.deleteFiles(info.chatId)
+                    channelDao.deleteFolders(info.chatId)
+                }
+                adopted++
             }
-            adopted++
-            if (main != null) syncNow(info.chatId)
+            if (!info.accessible) {
+                needsAttention++
+            } else if (main != null) {
+                toSync += info.chatId
+            }
         }
-        SafeLog.d(TAG, "BackupDrives: adopted $adopted backup channels")
-        return adopted
+        SafeLog.w(
+            TAG,
+            "vc251 adopt found=${found.size} adopted=$adopted " +
+                "needsAttention=$needsAttention paused=$paused"
+        )
+        if (!paused && toSync.isNotEmpty()) {
+            scope.launch {
+                for (chatId in toSync) {
+                    if (paused) break
+                    runCatching { enqueueDrive(chatId) }
+                }
+                kickDrain()
+            }
+        }
+        return AdoptResult(
+            found = found.size,
+            adopted = adopted,
+            needsAttention = needsAttention
+        )
     }
 
     private fun matchMain(
@@ -219,11 +423,29 @@ class BackupDriveRepositoryImpl(
 
     override suspend fun syncNow(backupChatId: Long) {
         val backup = channelDao.byId(backupChatId) ?: return
+        if (backup.backupAccess == StorageChannelEntity.ACCESS_NEEDS_ATTENTION) {
+            SafeLog.w(TAG, "vc251 sync skipped needs-attention backup")
+            return
+        }
+        // Explicit user action: clears pause/quarantine.
+        if (paused || quarantined) {
+            paused = false
+            quarantined = false
+            healMessage = null
+            persistQueueState()
+            SafeLog.w(TAG, "vc251 sync-now cleared pause/quarantine")
+        }
+        enqueueDrive(backupChatId)
+        kickDrain()
+    }
+
+    /** Batch-queue one backup drive; idempotent and pause-aware. */
+    private suspend fun enqueueDrive(backupChatId: Long) {
+        val backup = channelDao.byId(backupChatId) ?: return
         val mainChatId = backup.backupOfChatId ?: return
         val files = fileDao.boundRowsInChat(mainChatId)
             .filter { it.messageId != null && it.trashedAt == null }
-        for (file in files) enqueue(file, backupChatId)
-        kickDrain()
+        enqueueAll(files, backupChatId)
     }
 
     override suspend fun enqueueForFile(fileId: String) {
@@ -233,11 +455,110 @@ class BackupDriveRepositoryImpl(
         val source = channelDao.byId(chatId) ?: return
         if (source.kind == StorageChannelEntity.KIND_BACKUP) return // never clone a clone
         val backups = channelDao.all().filter {
-            it.kind == StorageChannelEntity.KIND_BACKUP && it.backupOfChatId == chatId
+            it.kind == StorageChannelEntity.KIND_BACKUP && it.backupOfChatId == chatId &&
+                it.backupAccess != StorageChannelEntity.ACCESS_NEEDS_ATTENTION
         }
         if (backups.isEmpty()) return
-        for (backup in backups) enqueue(file, backup.chatId)
-        kickDrain()
+        for (backup in backups) {
+            if (paused) {
+                // vc251: Pause halts pending growth. Remember the link
+                // as PENDING; Resume re-queues it. No outbox row is
+                // added while paused.
+                rememberPendingLink(file, backup.chatId)
+            } else {
+                enqueue(file, backup.chatId)
+            }
+        }
+        if (!paused) kickDrain()
+    }
+
+    private suspend fun rememberPendingLink(file: FileEntity, backupChatId: Long) {
+        val link = linkDao.byKey(file.id, backupChatId)
+        if (link?.state == BackupLinkEntity.STATE_DONE &&
+            link.contentHash == file.contentHash && link.sizeBytes == file.sizeBytes &&
+            link.name == file.name
+        ) {
+            return
+        }
+        linkDao.upsert(
+            (link ?: BackupLinkEntity(
+                sourceFileId = file.id,
+                backupChatId = backupChatId,
+                sourceChatId = file.chatId ?: 0
+            )).copy(
+                sourceChatId = file.chatId ?: 0,
+                name = file.name,
+                folderPath = folderPathResolver.pathOf(file.folderId),
+                sizeBytes = file.sizeBytes,
+                contentHash = file.contentHash,
+                state = BackupLinkEntity.STATE_PENDING,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    /**
+     * vc251 batched idempotent enqueue: one link read for the drive,
+     * chunked upserts/inserts, folder paths cached per folder. Files
+     * already DONE and unchanged are not re-queued, so repeated
+     * adopt/sync/reopen leaves the pending count stable.
+     */
+    private suspend fun enqueueAll(files: List<FileEntity>, backupChatId: Long) {
+        if (files.isEmpty()) return
+        val existingLinks = linkDao.forBackup(backupChatId)
+            .associateBy { it.sourceFileId }
+        val folderPaths = HashMap<String?, String>()
+        suspend fun pathOf(folderId: String?): String =
+            folderPaths.getOrPut(folderId) { folderPathResolver.pathOf(folderId) }
+        val newLinks = mutableListOf<BackupLinkEntity>()
+        val jobs = mutableListOf<BackupOutboxEntity>()
+        val now = System.currentTimeMillis()
+        for (file in files) {
+            val link = existingLinks[file.id]
+            val folderPath = pathOf(file.folderId)
+            val unchanged = link != null &&
+                link.state == BackupLinkEntity.STATE_DONE &&
+                link.cloneMessageId != null &&
+                link.contentHash == file.contentHash &&
+                link.sizeBytes == file.sizeBytes &&
+                link.name == file.name &&
+                link.folderPath == folderPath
+            if (unchanged) continue
+            if (link == null) {
+                newLinks += BackupLinkEntity(
+                    sourceFileId = file.id,
+                    backupChatId = backupChatId,
+                    sourceChatId = file.chatId ?: 0,
+                    name = file.name,
+                    folderPath = folderPath,
+                    sizeBytes = file.sizeBytes,
+                    contentHash = file.contentHash,
+                    state = BackupLinkEntity.STATE_PENDING,
+                    updatedAt = now
+                )
+            }
+            val contentChanged = link != null &&
+                (link.contentHash != file.contentHash || link.sizeBytes != file.sizeBytes)
+            val type = if (link?.cloneMessageId != null && !contentChanged) {
+                BackupOutboxEntity.JOB_MIRROR
+            } else {
+                BackupOutboxEntity.JOB_CLONE
+            }
+            jobs += BackupOutboxEntity(
+                sourceFileId = file.id,
+                backupChatId = backupChatId,
+                jobType = type,
+                createdAt = now
+            )
+        }
+        newLinks.chunked(500).forEach { linkDao.upsertAll(it) }
+        // IGNORE on the (file, backup) unique index: re-enqueue is a no-op.
+        jobs.chunked(500).forEach { outboxDao.enqueueAll(it) }
+        SafeLog.w(
+            TAG,
+            "vc251 enqueueDrive files=${files.size} queued=${jobs.size} " +
+                "skippedUnchanged=${files.size - jobs.size}"
+        )
     }
 
     private suspend fun enqueue(file: FileEntity, backupChatId: Long) {
@@ -264,39 +585,74 @@ class BackupDriveRepositoryImpl(
         } else {
             BackupOutboxEntity.JOB_CLONE
         }
-        if (type == BackupOutboxEntity.JOB_CLONE) {
-            outboxDao.delete(file.id, backupChatId, BackupOutboxEntity.JOB_MIRROR)
-        }
-        outboxDao.enqueue(
-            BackupOutboxEntity(
-                sourceFileId = file.id,
-                backupChatId = backupChatId,
-                jobType = type,
-                createdAt = System.currentTimeMillis()
+        val existingJob = outboxDao.byFileAndBackup(file.id, backupChatId)
+        if (existingJob == null) {
+            outboxDao.enqueue(
+                BackupOutboxEntity(
+                    sourceFileId = file.id,
+                    backupChatId = backupChatId,
+                    jobType = type,
+                    createdAt = System.currentTimeMillis()
+                )
             )
-        )
+        } else if (existingJob.jobType != type) {
+            outboxDao.setJobType(existingJob.id, type)
+        }
     }
 
     override suspend fun pauseQueue() {
         paused = true
-        queueState.value = queueState.value.copy(paused = true)
+        persistQueueState()
+        SafeLog.w(TAG, "vc251 queue paused pending=${outboxDao.count()}")
     }
 
     override suspend fun resumeQueue() {
         paused = false
-        queueState.value = queueState.value.copy(paused = false)
+        quarantined = false
+        healMessage = null
+        persistQueueState()
+        // Re-queue links remembered while paused (no outbox row yet).
+        for (link in linkDao.byState(BackupLinkEntity.STATE_PENDING)) {
+            if (outboxDao.byFileAndBackup(link.sourceFileId, link.backupChatId) == null) {
+                val type = if (link.cloneMessageId != null) {
+                    BackupOutboxEntity.JOB_MIRROR
+                } else {
+                    BackupOutboxEntity.JOB_CLONE
+                }
+                outboxDao.enqueue(
+                    BackupOutboxEntity(
+                        sourceFileId = link.sourceFileId,
+                        backupChatId = link.backupChatId,
+                        jobType = type,
+                        createdAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+        SafeLog.w(TAG, "vc251 queue resumed pending=${outboxDao.count()}")
         kickDrain()
     }
 
     override suspend fun cancelQueue() {
+        // vc251 semantics: pending jobs only. The queue stays paused so
+        // nothing restarts by itself; files, channels and copies in
+        // backup drives are untouched. Sync now can queue work again.
+        paused = true
+        persistQueueState()
         outboxDao.deleteAll()
         drainJob?.cancel()
         drainJob = null
-        paused = false
-        queueState.value = BackupQueueState()
+        queueState.value = queueState.value.copy(
+            running = false,
+            currentLabel = null,
+            lastError = null
+        )
+        publishQueueState()
+        SafeLog.w(TAG, "vc251 queue cancelled pendingJobsRemoved=true paused=true")
     }
 
     private fun kickDrain() {
+        if (!initialized || paused) return
         if (drainJob?.isActive == true) return
         drainJob = scope.launch { drain() }
     }
@@ -338,6 +694,13 @@ class BackupDriveRepositoryImpl(
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: TelegramException) {
+                    if (isCantEditMessage(error.message)) {
+                        // vc251: a caption Telegram will not let this
+                        // account edit is terminal for this job — never
+                        // an error loop, never blocks the queue.
+                        failJobTerminal(job, error.message)
+                        continue
+                    }
                     if (error.isNetworkFailure || error.code == 408 || error.code == 500) {
                         delay(15_000)
                         continue
@@ -386,6 +749,36 @@ class BackupDriveRepositoryImpl(
             outboxDao.enqueue(job.copy(id = 0, attempts = job.attempts + 1, createdAt = System.currentTimeMillis()))
         }
         queueState.value = queueState.value.copy(lastError = message)
+    }
+
+    /** Terminal failure: job removed once, link needs-attention, queue moves on. */
+    private suspend fun failJobTerminal(job: BackupOutboxEntity, message: String) {
+        linkDao.byKey(job.sourceFileId, job.backupChatId)?.let {
+            linkDao.upsert(
+                it.copy(
+                    state = if (it.cloneMessageId != null) {
+                        BackupLinkEntity.STATE_DONE
+                    } else {
+                        BackupLinkEntity.STATE_FAILED
+                    },
+                    captionEditable = false,
+                    lastError = if (it.cloneMessageId != null) null else message,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+        outboxDao.deleteById(job.id)
+        queueState.value = queueState.value.copy(lastError = message)
+        SafeLog.w(TAG, "vc251 cant-edit terminal jobRemoved=true")
+    }
+
+    private fun isCantEditMessage(message: String?): Boolean {
+        val text = message?.lowercase() ?: return false
+        return "can't be edited" in text ||
+            "cannot be edited" in text ||
+            "can not be edited" in text ||
+            "message_edit_time_expired" in text ||
+            "edit_time_expired" in text
     }
 
     private suspend fun fingerprint(file: FileEntity): String =
@@ -465,27 +858,38 @@ class BackupDriveRepositoryImpl(
             file, link.backupChatId, link, folderPathOverride = null
         )
         val folderPath = folderPathResolver.pathOf(file.folderId)
-        val parts = filePartDao.partsOf(file.id)
-        val manifests = partManifests(file, cloneFileId, folderPath, parts)
-        val linkParts = linkDao.partsFor(file.id, link.backupChatId)
-            .sortedBy { it.partIndex }
-        if (linkParts.isNotEmpty() && linkParts.size == manifests.size) {
-            linkParts.forEachIndexed { index, part ->
-                part.cloneMessageId?.let { messageId ->
-                    telegramClient.editCaption(
-                        link.backupChatId,
-                        messageId,
-                        manifestCodec.encode(manifests[index], file.isEncrypted)
-                    )
+        var captionEditable = link.captionEditable
+        if (captionEditable) {
+            val parts = filePartDao.partsOf(file.id)
+            val manifests = partManifests(file, cloneFileId, folderPath, parts)
+            val linkParts = linkDao.partsFor(file.id, link.backupChatId)
+                .sortedBy { it.partIndex }
+            try {
+                if (linkParts.isNotEmpty() && linkParts.size == manifests.size) {
+                    linkParts.forEachIndexed { index, part ->
+                        part.cloneMessageId?.let { messageId ->
+                            telegramClient.editCaption(
+                                link.backupChatId,
+                                messageId,
+                                manifestCodec.encode(manifests[index], file.isEncrypted)
+                            )
+                        }
+                    }
+                } else {
+                    link.cloneMessageId?.let { messageId ->
+                        telegramClient.editCaption(
+                            link.backupChatId,
+                            messageId,
+                            manifestCodec.encode(manifests.first(), file.isEncrypted)
+                        )
+                    }
                 }
-            }
-        } else {
-            link.cloneMessageId?.let { messageId ->
-                telegramClient.editCaption(
-                    link.backupChatId,
-                    messageId,
-                    manifestCodec.encode(manifests.first(), file.isEncrypted)
-                )
+            } catch (error: TelegramException) {
+                if (!isCantEditMessage(error.message)) throw error
+                // Adopted copy forwarded by another account: keep it
+                // as-is, update only the local index, never retry.
+                captionEditable = false
+                SafeLog.w(TAG, "vc251 mirror cant-edit adoptedAsIs=true")
             }
         }
         linkDao.upsert(
@@ -496,6 +900,7 @@ class BackupDriveRepositoryImpl(
                 contentHash = file.contentHash,
                 mirroredBase = fingerprint(file),
                 state = BackupLinkEntity.STATE_DONE,
+                captionEditable = captionEditable,
                 lastError = null,
                 updatedAt = System.currentTimeMillis()
             )
@@ -600,17 +1005,31 @@ class BackupDriveRepositoryImpl(
                     (file.contentHash == null || decoded.contentHash == file.contentHash)
             }
             if (match != null) {
-                val cloneFileId = UUID.randomUUID().toString()
+                // vc251: adopt the forwarded copy as-is. Its td1 caption
+                // already identifies the file; retagging to a fresh id
+                // is optional and must never fail adoption — copies
+                // forwarded by another account refuse caption edits
+                // ("Message can't be edited", the vc250 loop). On a
+                // refused edit the copy is kept exactly as found.
+                var cloneFileId = UUID.randomUUID().toString()
+                var captionEditable = true
                 val folderPath = folderPathOverride
                     ?: folderPathResolver.pathOf(file.folderId)
-                telegramClient.editCaption(
-                    backupChatId,
-                    match.messageId,
-                    manifestCodec.encode(
-                        manifestFor(file, cloneFileId, folderPath),
-                        file.isEncrypted
+                try {
+                    telegramClient.editCaption(
+                        backupChatId,
+                        match.messageId,
+                        manifestCodec.encode(
+                            manifestFor(file, cloneFileId, folderPath),
+                            file.isEncrypted
+                        )
                     )
-                )
+                } catch (error: TelegramException) {
+                    if (!isCantEditMessage(error.message)) throw error
+                    cloneFileId = file.id
+                    captionEditable = false
+                    SafeLog.w(TAG, "vc251 adopt cant-edit adoptedAsIs=true")
+                }
                 linkDao.upsert(
                     BackupLinkEntity(
                         sourceFileId = file.id,
@@ -625,6 +1044,7 @@ class BackupDriveRepositoryImpl(
                         contentHash = file.contentHash,
                         mirroredBase = fingerprint(file),
                         state = BackupLinkEntity.STATE_DONE,
+                        captionEditable = captionEditable,
                         updatedAt = System.currentTimeMillis()
                     )
                 )

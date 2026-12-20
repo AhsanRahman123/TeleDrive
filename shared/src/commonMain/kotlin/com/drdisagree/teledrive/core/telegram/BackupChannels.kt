@@ -25,7 +25,16 @@ data class BackupChannelInfo(
     val memberCount: Int,
     val isCreator: Boolean,
     /** Administrators including this account; always >= 2 when offered. */
-    val administratorCount: Int = 0
+    val administratorCount: Int = 0,
+    /**
+     * vc251: false when a marked backup channel was found but this
+     * account is not its creator/administrator. It is still reported
+     * (with [accessReason]) so the UI lists it as needs-attention
+     * instead of silently missing it. Leave-eligibility listings
+     * never include inaccessible channels.
+     */
+    val accessible: Boolean = true,
+    val accessReason: String? = null
 )
 
 private val BACKUP_CHANNEL_TITLE = Regex("""^TeleDrive .+ Backup \d+$""")

@@ -36,6 +36,12 @@ interface BackupLinkDao {
     @Query("SELECT * FROM backup_links WHERE backupChatId = :backupChatId")
     suspend fun forBackup(backupChatId: Long): List<BackupLinkEntity>
 
+    @Query("SELECT * FROM backup_links WHERE state = :state")
+    suspend fun byState(state: String): List<BackupLinkEntity>
+
+    @Query("SELECT COUNT(*) FROM backup_links")
+    suspend fun totalCount(): Int
+
     @Query("SELECT COUNT(*) FROM backup_links WHERE backupChatId = :backupChatId")
     fun observeCountForBackup(backupChatId: Long): Flow<Int>
 

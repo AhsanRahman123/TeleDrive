@@ -667,6 +667,14 @@ class TdLibTelegramClient(
         val candidates = LinkedHashSet<Long>()
         runCatching { send(TdApi.SearchChats("Backup", CHAT_SEARCH_LIMIT)) }
             .getOrNull()?.chatIds?.forEach { candidates.add(it) }
+        // vc251: server search too — a backup channel this account
+        // administers but has not opened/synced locally (different
+        // creator among the owner's accounts) may be absent from the
+        // local chat list while still joined on the server.
+        runCatching { send(TdApi.SearchChatsOnServer("Backup", CHAT_SEARCH_LIMIT)) }
+            .getOrNull()?.chatIds?.forEach { candidates.add(it) }
+        runCatching { send(TdApi.SearchChatsOnServer("TeleDrive", CHAT_SEARCH_LIMIT)) }
+            .getOrNull()?.chatIds?.forEach { candidates.add(it) }
         for (chatList in listOf(TdApi.ChatListMain(), TdApi.ChatListArchive())) {
             loadEveryChat(chatList)
             runCatching { send(TdApi.GetChats(chatList, CHAT_LIST_LIMIT)) }
@@ -716,12 +724,21 @@ class TdLibTelegramClient(
             }.getOrDefault(0)
             val hasStorageMarker = fullInfo.description.contains(STORAGE_CHAT_MARKER)
             val isPrivate = supergroup.usernames?.activeUsernames.isNullOrEmpty()
+            val markedBackup = isBackupChannelTitle(chat.title) ||
+                fullInfo.description.contains(BACKUP_CHAT_MARKER)
+            // vc251: a marked backup this account cannot administer is
+            // still reported (accessible=false) so it is listed as
+            // needs-attention instead of silently missing. The leave
+            // listing (adoptable=false) keeps its strict eligibility.
+            val accessReason = when {
+                !adoptable -> null
+                !isCreatorOrAdministrator ->
+                    "This account is not an administrator of this backup channel"
+                !isPrivate -> "This backup channel is not private"
+                else -> null
+            }
             val eligible = if (adoptable) {
-                (isBackupChannelTitle(chat.title) ||
-                    fullInfo.description.contains(BACKUP_CHAT_MARKER)) &&
-                    !hasStorageMarker &&
-                    isPrivate &&
-                    isCreatorOrAdministrator
+                markedBackup && !hasStorageMarker
             } else {
                 backupChannelEligible(
                     title = chat.title,
@@ -741,7 +758,9 @@ class TdLibTelegramClient(
                     title = chat.title,
                     memberCount = fullInfo.memberCount,
                     isCreator = isCreator,
-                    administratorCount = administratorCount
+                    administratorCount = administratorCount,
+                    accessible = accessReason == null,
+                    accessReason = accessReason
                 )
             }
         }.getOrNull()

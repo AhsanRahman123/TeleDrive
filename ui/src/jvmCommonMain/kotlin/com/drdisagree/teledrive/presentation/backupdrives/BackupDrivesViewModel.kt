@@ -85,12 +85,21 @@ class BackupDrivesViewModel(
     }
 
     fun adoptExisting() = runAction(KEY_ADOPT) {
-        val adopted = backupDriveRepository.adoptExisting()
+        val result = backupDriveRepository.adoptExisting()
         channelRepository.refreshKnown()
         _messages.tryEmit(
             UiText.Plain(
-                if (adopted == 0) "No existing backup drives found"
-                else "Adopted $adopted backup drive${if (adopted == 1) "" else "s"}"
+                when {
+                    result.found == 0 -> "No existing backup drives found"
+                    result.needsAttention > 0 ->
+                        "Found ${result.found} backup drives; " +
+                            "${result.needsAttention} need attention"
+                    result.adopted == 0 ->
+                        "All ${result.found} backup drives already listed"
+                    else ->
+                        "Adopted ${result.adopted} backup " +
+                            "drive${if (result.adopted == 1) "" else "s"}"
+                }
             )
         )
     }
