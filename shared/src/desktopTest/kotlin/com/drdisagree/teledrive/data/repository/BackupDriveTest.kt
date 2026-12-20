@@ -12,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
@@ -69,7 +70,7 @@ class BackupDriveTest {
             contentHash = "hash-1", createdAt = 1, modifiedAt = 2
         )
         h.telegram.documents = listOf(doc(MAIN, 10, h.caption(manifest)))
-        return BackupDriveRepositoryImpl(
+        val repo = BackupDriveRepositoryImpl(
             telegramClient = h.telegram,
             channelDao = db.storageChannelDao(),
             fileDao = db.fileDao(),
@@ -80,6 +81,11 @@ class BackupDriveTest {
             manifestCodec = h.codec,
             folderPathResolver = h.folderPaths
         )
+        // Wait for durable queue state to load (starts paused).
+        withTimeout(15_000) {
+            while (repo.observeQueue().first().paused) delay(50)
+        }
+        return repo
     }
 
     private suspend fun awaitLink(h: SyncHarness): BackupLinkEntity =
