@@ -254,9 +254,9 @@ class BackupDriveVc251Test {
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
             for (i in 1..50) h.database.fileDao().upsert(file("f$i", 100L, i.toLong()))
-            h.telegram.documents = (1..50).map {
-                doc(100L, it.toLong(), h.caption(manifest("f$it")))
-            }
+            // No source documents: drain attempts fail and requeue the
+            // same row, so the pending count is stable while it runs.
+            h.telegram.documents = emptyList()
             val repo = repo(h)
             awaitQueue(repo) { !it.paused }
             repo.pauseQueue()

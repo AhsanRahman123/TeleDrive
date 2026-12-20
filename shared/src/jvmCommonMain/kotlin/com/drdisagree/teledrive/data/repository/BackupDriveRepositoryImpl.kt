@@ -65,7 +65,7 @@ class BackupDriveRepositoryImpl(
 ) : BackupDriveRepository {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val queueState = MutableStateFlow(BackupQueueState())
+    private val queueState = MutableStateFlow(BackupQueueState(paused = true))
     private val drainMutex = Mutex()
     @Volatile private var drainJob: Job? = null
     // vc251: start paused until durable state is read, so a stale queue
