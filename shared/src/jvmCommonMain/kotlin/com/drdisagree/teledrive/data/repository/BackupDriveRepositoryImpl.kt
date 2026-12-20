@@ -94,7 +94,7 @@ class BackupDriveRepositoryImpl(
             if (stored == null) {
                 val pendingBefore = outboxDao.count()
                 val linksBefore = linkDao.totalCount()
-                if (pendingBefore > 0 || linksBefore > 0) {
+                if (pendingBefore > 0) {
                     val (removed, kept) = healStaleQueue()
                     paused = true
                     quarantined = true
@@ -124,7 +124,7 @@ class BackupDriveRepositoryImpl(
                             updatedAt = System.currentTimeMillis()
                         )
                     )
-                    SafeLog.w(TAG, "vc251 queue state initialized fresh paused=false")
+                    SafeLog.w(TAG, "vc251 queue state initialized paused=false links=$linksBefore")
                 }
             } else {
                 paused = stored.paused
