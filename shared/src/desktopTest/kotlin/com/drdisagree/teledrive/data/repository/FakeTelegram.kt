@@ -419,6 +419,9 @@ internal class FakeTelegram : TelegramClient by unused() {
         }
     }
 
+    // Interface defaults are not reached through the unused() proxy.
+    override suspend fun isMessageSettled(chatId: Long, messageId: Long): Boolean = true
+
     /** vc251: adoptable backup channels discovery seam. */
     var adoptableBackupChannels: List<BackupChannelInfo> = emptyList()
     var listAdoptableCalls = 0
