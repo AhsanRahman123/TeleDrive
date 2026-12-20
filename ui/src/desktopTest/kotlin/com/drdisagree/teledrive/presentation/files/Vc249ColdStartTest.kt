@@ -2,9 +2,9 @@ package com.drdisagree.teledrive.presentation.files
 
 import com.drdisagree.teledrive.domain.model.ViewMode
 import java.io.File
-import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertTrue
+import org.junit.Test
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 
 /** vc249 cold-start matrix guards: resume, layout seed, aggregates. */
 class Vc249ColdStartTest {
