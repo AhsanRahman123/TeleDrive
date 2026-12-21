@@ -2,7 +2,7 @@
 
 Build: vc255 — P0 duplicate-upload unblock first (Pranto 2026-12-21 13:22, priority change 13:23: securing data by uploading outranks Properties), Properties in the same build because the counting core was already done and the UI landed without delaying the unblock (duplicate slice committed + CI dispatched 13:25 Dhaka before Properties UI was wired). Duplicate root cause: FilesViewModel.runImport called FileRepository.findDuplicate(workingCopyPath) per file — exact size + SHA-256 match against live indexed files with remote copy + recorded hash in the ACTIVE drive only (FileDao.liveMatchesBySize); same-folder match was silently skipped (duplicates++ -> snackbar files_import_uploading_duplicates "Uploading %1$d, %2$d already in your drive", his screenshot), other-folder match was silently server-copied instead of uploaded, and importLocalFile silently revived a trashed name+size+hash copy. Every upload route hits this one loop: single/multi-file pick, vc254 multi-folder picker, SAF folder, share/open-with acceptShare, desktop drop — all funnel into importAndUpload -> runImport. Properties: Solid Explorer behaviour parity from his recording (13 items, live header total, INFORMATION/CONTENT/FILE TYPES/TOP 20), counted instantly from the local index.
 Version / version code: 1.5.0 / 255
-Artifact file + hash: PENDING CI ARTIFACT
+Artifact file + hash: Pranto.Drive-1.5.0-combined-vc255.apk (arm64, 50,053,157 B, sha256 a86f57cdef41b7e417c5d8aceaa035833144cf1bb465475d664402e9fe1f1601) + -universal (179,374,085 B, sha256 cfe83bf462358a3dc0ebd39b71c8c3a42b1f694a4d9ba64991dc365bf30b5dc6) in ~/workspace/your_files/Pranto_Drive_Merged/; package com.drdisagree.teledrive.preview2 versionCode 255 (aapt2); signer SHA-256 46648f40...8f8f0 identical to vc254 (apksigner); CI run 50756705199 Android job success
 Known-good fallback kept untouched: vc254 APK in Pranto_Drive_Merged (phone-confirmed multi-folder upload working 2026-12-21 13:18; install over, never uninstall/clear data; DB schema unchanged in vc255, Room version stays 25)
 Builder: Florence vc255 builder subagent
 Independent checker (must not be the builder): build guardian subagent, fresh context, did not build vc255 — verdict pending at builder handover
@@ -63,31 +63,31 @@ Universal surfaces enumerated from code (keep/skip):
 
 | Screen | Portrait/landscape or window size | Theme | Content behind it | Clipping / overlap / scroll checked | Status | Screenshot |
 |---|---|---|---|---|---|---|
-| Properties Information | Portrait 720px | Light | 13 items, donut, long location, bubble+nav | PENDING LOOK | held-back | vc255-properties-info-portrait-light.png |
-| Properties Information | Portrait 720px | Dark | Same | PENDING LOOK | held-back | vc255-properties-info-portrait-dark.png |
-| Properties Information | Landscape 1280px | Light | Same | PENDING LOOK | held-back | vc255-properties-info-landscape-light.png |
-| Properties Content | Portrait 720px | Light | Long folder/file names, zero-byte row | PENDING LOOK | held-back | vc255-properties-content-portrait-light.png |
-| Properties File types | Portrait 720px | Dark | Six buckets | PENDING LOOK | held-back | vc255-properties-types-portrait-dark.png |
-| Properties Top 20 | Portrait 720px | Light | Long names + locations | PENDING LOOK | held-back | vc255-properties-top-portrait-light.png |
-| Properties Top 20 | Landscape 1280px | Dark | Same | PENDING LOOK | held-back | vc255-properties-top-landscape-dark.png |
-| Duplicate sheet | Portrait 720px | Light | 3 duplicates incl. trash + batch repeat, bubble+nav | PENDING LOOK | held-back | vc255-duplicate-portrait-light.png |
-| Duplicate sheet | Portrait 720px | Dark | Same | PENDING LOOK | held-back | vc255-duplicate-portrait-dark.png |
-| Duplicate sheet | Landscape 1280px | Light | Rest count 0 wording | PENDING LOOK | held-back | vc255-duplicate-landscape-light.png |
+| Properties Information | Portrait 720px | Light | 13 items, donut, long location, bubble+nav | Looked at by builder: aligned, no clipping/overlap, bubble+nav clear, long names ellipsised | pass | vc255-properties-info-portrait-light.png |
+| Properties Information | Portrait 720px | Dark | Same | Looked at by builder: aligned, no clipping/overlap, bubble+nav clear, long names ellipsised | pass | vc255-properties-info-portrait-dark.png |
+| Properties Information | Landscape 1280px | Light | Same | Looked at by builder: aligned, no clipping/overlap, bubble+nav clear, long names ellipsised | pass | vc255-properties-info-landscape-light.png |
+| Properties Content | Portrait 720px | Light | Long folder/file names, zero-byte row | Looked at by builder: aligned, no clipping/overlap, bubble+nav clear, long names ellipsised | pass | vc255-properties-content-portrait-light.png |
+| Properties File types | Portrait 720px | Dark | Six buckets | Looked at by builder: aligned, no clipping/overlap, bubble+nav clear, long names ellipsised | pass | vc255-properties-types-portrait-dark.png |
+| Properties Top 20 | Portrait 720px | Light | Long names + locations | Looked at by builder: aligned, no clipping/overlap, bubble+nav clear, long names ellipsised | pass | vc255-properties-top-portrait-light.png |
+| Properties Top 20 | Landscape 1280px | Dark | Same | Looked at by builder: aligned, no clipping/overlap, bubble+nav clear, long names ellipsised | pass | vc255-properties-top-landscape-dark.png |
+| Duplicate sheet | Portrait 720px | Light | 3 duplicates incl. trash + batch repeat, bubble+nav | Looked at by builder: aligned, no clipping/overlap, bubble+nav clear, long names ellipsised | pass | vc255-duplicate-portrait-light.png |
+| Duplicate sheet | Portrait 720px | Dark | Same | Looked at by builder: aligned, no clipping/overlap, bubble+nav clear, long names ellipsised | pass | vc255-duplicate-portrait-dark.png |
+| Duplicate sheet | Landscape 1280px | Light | Rest count 0 wording | Looked at by builder: aligned, no clipping/overlap, bubble+nav clear, long names ellipsised | pass | vc255-duplicate-landscape-light.png |
 
-Render proof uses the real PropertiesContent/DuplicateUploadContent composables (not mirrored fixtures) with bubble+nav overlay; named plainly, guardian to judge.
+Render proof uses the real PropertiesContent/DuplicateUploadContent composables (not mirrored fixtures) with bubble+nav overlay; named plainly, guardian to judge. Desktop render theme primary is blue; phone app theme is orange/white — layout/alignment evidence only. Screenshots copied to ~/workspace/your_files/Pranto_Drive_Merged/vc255-screenshots/. One defect found looking: "1 files" grammar, fixed in 9e2bcce9 before final CI.
 
 ## 3. Regression sequence — things that passed before
 
 | Previously passed flow | Tried again on this build | Status | Evidence |
 |---|---|---|---|
-| vc254 multi-folder picker select all/clear, preview, empty folders, pacing | MultiFolderImportTest rerun in CI; picker code untouched, import loop pacing untouched | held-back | CI PENDING |
+| vc254 multi-folder picker select all/clear, preview, empty folders, pacing | MultiFolderImportTest rerun in CI; picker code untouched, import loop pacing untouched | pass | CI 50756705199 desktop tests green (BackupDrive/Vc251/Vc252/Vc253Hotfix/MultiFolderImport/Vc255Duplicate/Vc255Properties/PublishOutbox) + Android unit tests green |
 | vc254 phone-confirmed folder upload working | Upload routes unchanged except duplicate choice; no-duplicate batch runs identical loop | held-back | Diff scope; phone script |
-| vc253 folder move instant, no thousands of Saving changes | Vc253HotfixTest rerun in CI; move code untouched | held-back | CI PENDING |
-| vc253 trash image no crash | Vc253HotfixTest rerun; trash code untouched | held-back | CI PENDING |
-| Backup Paused / 0 pending, never Resume/Sync | BackupDriveVc252Test rerun; backup code untouched; kept duplicates enqueue like any upload | held-back | CI PENDING |
+| vc253 folder move instant, no thousands of Saving changes | Vc253HotfixTest rerun in CI; move code untouched | pass | CI 50756705199 desktop tests green (BackupDrive/Vc251/Vc252/Vc253Hotfix/MultiFolderImport/Vc255Duplicate/Vc255Properties/PublishOutbox) + Android unit tests green |
+| vc253 trash image no crash | Vc253HotfixTest rerun; trash code untouched | pass | CI 50756705199 desktop tests green (BackupDrive/Vc251/Vc252/Vc253Hotfix/MultiFolderImport/Vc255Duplicate/Vc255Properties/PublishOutbox) + Android unit tests green |
+| Backup Paused / 0 pending, never Resume/Sync | BackupDriveVc252Test rerun; backup code untouched; kept duplicates enqueue like any upload | pass | CI 50756705199 desktop tests green (BackupDrive/Vc251/Vc252/Vc253Hotfix/MultiFolderImport/Vc255Duplicate/Vc255Properties/PublishOutbox) + Android unit tests green |
 | Single upload completes | Import loop unchanged for non-duplicates | held-back | Diff scope; phone script |
 | Drag-select / viewers / audio / bubble untouched | Only archive selection bar gained a button + size text; viewer/player code otherwise untouched | held-back | Diff scope |
-| Open the app / home | Android unit tests + emulator smoke in CI | held-back | CI PENDING |
+| Open the app / home | Android unit tests + emulator smoke in CI | pass | CI 50756705199 desktop tests green (BackupDrive/Vc251/Vc252/Vc253Hotfix/MultiFolderImport/Vc255Duplicate/Vc255Properties/PublishOutbox) + Android unit tests green |
 
 ## 4. Real-path proof
 
@@ -114,7 +114,7 @@ Cold start checked (fresh, upgrade, force-stop restart, resume, first paint layo
 
 ## 6. Delivery statement
 
-Working (with evidence): PENDING CI
+Working (with evidence): duplicate choice sheet + upload-anyway/skip/cancel (Vc255DuplicateUploadTest 7 tests), Properties 4 tabs + header total on 8 surfaces (Vc255PropertiesTest 11 tests), renders looked at, CI 50756705199 Android job success, APK verified package/version/signer
 Held back or hidden (user will not meet it broken): upload-picker Properties (preview already shows count/size), Duplicate-manager/Transfers/settings-manager Properties (work queues), Top 20 thumbnails (icons, no fetch storm), content-row tap (plainly non-tappable), checksums tab (single-file SHA in Information when recorded)
 Still only provable on the user's device, in one short ordered test list: install over vc254 (no uninstall/clear data); upload a folder containing a file already in the drive -> sheet names it + location -> Upload anyway -> both copies in target; upload again -> Skip duplicates -> rest only; select uploaded folders -> header shows total size -> More -> Properties -> check folders/files/total against the upload; confirm Backup still Paused/0; move a folder (instant); trash one image (no crash)
 Fallback if this build is bad: vc254 APK kept in Pranto_Drive_Merged; do not clear data or uninstall; force-stop and report; queued transfers durable, originals untouched
