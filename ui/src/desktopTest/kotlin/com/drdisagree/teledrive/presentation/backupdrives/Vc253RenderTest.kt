@@ -99,14 +99,17 @@ class Vc253RenderTest {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             FolderRow(
+                number = 1,
                 folder = folder("moved", "Moved folders (new parent)", 4_583),
                 onClick = {}
             )
             FolderRow(
+                number = 2,
                 folder = folder("long", "A very long folder name that must ellipsize cleanly at phone width without clipping neighbours", 191),
                 onClick = {}
             )
             FileListItem(
+                number = 3,
                 file = file("f1", "pasted-image-2026-12-21.webp"),
                 selected = false,
                 selectionMode = false,
@@ -114,6 +117,7 @@ class Vc253RenderTest {
                 onLongClick = {}
             )
             FileListItem(
+                number = 4,
                 file = file(
                     "f2",
                     "media-generation-inspiration-glassmorphism-desi-0-d7e5364b-0be5-4843-a7d4-17de595fb217.webp"
@@ -124,6 +128,7 @@ class Vc253RenderTest {
                 onLongClick = {}
             )
             FileListItem(
+                number = 5,
                 file = file("f3", "large-upload-today.bin"),
                 selected = false,
                 selectionMode = false,
@@ -149,6 +154,7 @@ class Vc253RenderTest {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             FileListItem(
+                number = 6,
                 file = file("t1", "pasted-image-2026-12-21.webp", trashedAt = 2_000),
                 selected = false,
                 selectionMode = false,
