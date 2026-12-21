@@ -5,7 +5,7 @@ Version / version code: 1.5.0 / 253
 Artifact file + hash: Pranto.Drive-1.5.0-combined-vc253.apk (arm64, 50,200,613 bytes, sha256 85baad792f9750527daa9b851b147492ab7487427448e6daf21322a751b8f5b7) + Pranto.Drive-1.5.0-combined-vc253-universal.apk (179,931,141 bytes, sha256 c9b7ad7b548b594233fa0db14f9ad5709d11351937ce23f1fad2dca218e5e884) in ~/workspace/your_files/Pranto_Drive_Merged/; package com.drdisagree.teledrive.preview2, versionCode 253, versionName 1.5.0, signer SHA-256 46648f405622ce2099aad5f7af2410a3ab8120f8915d6c59329a24bb8a78f8f0 identical to vc252 (aapt/apksigner verified from files). CI run 50720097263 Android job success (unit tests, desktop tests, renders, APK assembly + signer verify); emulator job still running instrumented tests at handoff. Branch feat/android-vc253-trash-cursorwindow-20261221, code HEAD 451185b8; this gate commit is docs-only after CI.
 Known-good fallback kept untouched: vc252 APK in Pranto_Drive_Merged (install over, never uninstall/clear data; DB schema unchanged in vc253, files/channels on Telegram untouched)
 Builder: Florence vc253 builder subagent
-Independent checker (must not be the builder): build guardian subagent, fresh context, did not build vc253 — verdict pending
+Independent checker (must not be the builder): build guardian subagent, fresh context, did not build vc253 — verdict DELIVER, guardian-vc253-report.md
 
 Root causes (2026-12-21 phone, debug log teledrive-log_17_dbq2.txt):
 - CursorWindow crash 07:54:38: FileDao_Impl.observeList entity converter, row 712 col 0, on list refresh after trashing a pasted image in Drive 2 root (4,774 files). FileQueryBuilder built SELECT * and every list/paging/trash/recent/favorites/by-ids observation loaded full FileEntity rows including unbounded manifestExtra/remoteBase/lastPublishError/name/localPath text through Android's ~2 MB CursorWindow. One fat row (or fat rows among thousands) makes the window unreadable; which single column was fat on his phone cannot be proven from the log, so the fix removes/caps every unbounded column on every list path.
@@ -84,8 +84,8 @@ Cold start checked (fresh, upgrade, force-stop restart, resume, first paint layo
 ## 5. Independent check
 
 - Checker read the diff and the filled rows above, then re-tried the highest risk rows without trusting the builder's summary.
-- Checker verdict: pending guardian (fresh context, did not build vc253)
-- Rows the checker changed from pass to fail/held-back: none yet
+- Checker verdict: DELIVER (fresh-context guardian, did not build vc253; evidence in guardian-vc253-report.md — gate/APK/CI/scan_bugs/screenshots re-verified independently, projection coverage and quarantine distinction scrutinised in code)
+- Rows the checker changed from pass to fail/held-back: none; checker added named residuals (pendingPublish full-row single-fat-row limit, parked path-only rows seal only via Retry, bulkDrain computed pre-quarantine may defer one replace-post attempt on first drain, screenshots are render fixtures)
 
 ## 6. Delivery statement
 
