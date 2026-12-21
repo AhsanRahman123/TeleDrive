@@ -28,7 +28,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.foundation.layout.Box
 import com.drdisagree.teledrive.presentation.properties.PropertiesDialog
 import com.drdisagree.teledrive.presentation.properties.SelectionTitleWithSize
 import androidx.compose.material3.ExperimentalMaterial3Api
