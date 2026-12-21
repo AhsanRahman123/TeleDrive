@@ -192,6 +192,13 @@ class Vc253RenderTest {
     ) {
         val scene = ImageComposeScene(width, height) {
             TeleDriveTheme(darkTheme = dark, dynamicColor = false) {
+              // Surface sets LocalContentColor like the real Scaffold;
+              // a plain background Box left dark-theme text black.
+              Surface(
+                color = MaterialTheme.colorScheme.background,
+                contentColor = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.fillMaxSize()
+              ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -228,6 +235,7 @@ class Vc253RenderTest {
                         }
                     }
                 }
+              }
             }
         }
         try {
