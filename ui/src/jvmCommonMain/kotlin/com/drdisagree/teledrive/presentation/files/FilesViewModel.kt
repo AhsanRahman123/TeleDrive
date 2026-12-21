@@ -1551,6 +1551,7 @@ class FilesViewModel(
         target: String?,
         uploadGeneration: Long
     ) {
+        _messages.tryEmit(UiText.Resource(Res.string.files_import_preparing))
         val duplicates = runCatching {
             scanUploadDuplicates(
                 sources = sources,
