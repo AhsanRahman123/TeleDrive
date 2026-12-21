@@ -41,11 +41,13 @@ class BackupDrivesViewModel(
     /** Null until the first emission, so "loading" never reads as "empty". */
     val mainDrives: StateFlow<List<BackupDriveInfo>?> =
         backupDriveRepository.observeMainDrives()
+            .map { it as List<BackupDriveInfo>? }
             .catch { e -> logFlowFailure("main drives", e); emit(null) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val backupDrives: StateFlow<List<BackupDriveInfo>?> =
         backupDriveRepository.observeBackupDrives()
+            .map { it as List<BackupDriveInfo>? }
             .catch { e -> logFlowFailure("backup drives", e); emit(null) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
