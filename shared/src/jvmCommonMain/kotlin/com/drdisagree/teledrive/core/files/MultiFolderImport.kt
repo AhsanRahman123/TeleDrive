@@ -126,3 +126,57 @@ fun planImportSources(sources: List<ImportSource>): List<ImportSource> {
         }
     }
 }
+
+/**
+ * vc254 guardian fix: Keep-both renames must avoid the batch's own top names
+ * too, not just existing drive folders — drive Alpha + batch Alpha/Alpha (2)
+ * renames the clashing Alpha to Alpha (3), never merging into Alpha (2).
+ */
+fun planKeepBothRenames(
+    clashes: List<String>,
+    existingNames: List<String>,
+    batchTopNames: List<String>
+): Map<String, String> {
+    val taken = (existingNames + batchTopNames).mapTo(mutableSetOf()) { it.lowercase() }
+    return clashes.associateWith { name ->
+        generateSequence(2) { it + 1 }
+            .map { "$name ($it)" }
+            .first { it.lowercase() !in taken }
+            .also { taken += it.lowercase() }
+    }
+}
+
+enum class WorkingCopyDecision { READY, WAIT, NO_SPACE }
+
+/**
+ * vc254 guardian fix: pacing caps only the growth of managed working copies
+ * above the baseline present when the batch started. Retained copies
+ * (offline pins, old/downloaded copies, paused/failed) are in the baseline
+ * and can never stall an import. A no-progress escape bounds the wait: if
+ * waiting copies have not shrunk for [noProgressLimitMs], proceed when the
+ * copy fits, else skip truthfully — the loop can never wait forever.
+ */
+fun workingCopyDecision(
+    copiesBytes: Long,
+    baselineBytes: Long,
+    sourceSize: Long,
+    usableBytes: Long,
+    capBytes: Long,
+    reserveBytes: Long,
+    minReserveBytes: Long,
+    noProgressMs: Long,
+    noProgressLimitMs: Long
+): WorkingCopyDecision {
+    val growth = maxOf(0L, copiesBytes - baselineBytes)
+    val fits = usableBytes >= sourceSize + minReserveBytes
+    if (growth <= capBytes && usableBytes >= sourceSize + reserveBytes) {
+        return WorkingCopyDecision.READY
+    }
+    if (growth == 0L) {
+        return if (fits) WorkingCopyDecision.READY else WorkingCopyDecision.NO_SPACE
+    }
+    if (noProgressMs >= noProgressLimitMs) {
+        return if (fits) WorkingCopyDecision.READY else WorkingCopyDecision.NO_SPACE
+    }
+    return WorkingCopyDecision.WAIT
+}

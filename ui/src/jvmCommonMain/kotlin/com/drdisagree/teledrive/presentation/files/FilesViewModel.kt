@@ -17,7 +17,10 @@ import com.drdisagree.teledrive.core.files.DeleteConsentRequest
 import com.drdisagree.teledrive.core.files.FileImporter
 import com.drdisagree.teledrive.core.files.ImportSource
 import com.drdisagree.teledrive.core.files.minimalFolderRoots
+import com.drdisagree.teledrive.core.files.WorkingCopyDecision
 import com.drdisagree.teledrive.core.files.planImportSources
+import com.drdisagree.teledrive.core.files.planKeepBothRenames
+import com.drdisagree.teledrive.core.files.workingCopyDecision
 import com.drdisagree.teledrive.core.files.BrowsingState
 import com.drdisagree.teledrive.core.files.FileKind
 import com.drdisagree.teledrive.core.files.MimeTypes
@@ -1527,13 +1530,12 @@ class FilesViewModel(
                 runImport(sources, target, uploadGeneration)
                 return@launch
             }
-            val taken = existing.mapTo(mutableSetOf()) { it.lowercase() }
-            val renamed = clashes.associateWith { name ->
-                generateSequence(2) { it + 1 }
-                    .map { "$name ($it)" }
-                    .first { it.lowercase() !in taken }
-                    .also { taken += it.lowercase() }
-            }
+            // Guardian fix: seed with batch tops too, so Keep both can never
+            // rename into another batch folder and merge silently.
+            val batchTops = sources
+                .mapNotNull { it.relativeFolder.substringBefore('/').takeIf(String::isNotEmpty) }
+                .distinct()
+            val renamed = planKeepBothRenames(clashes, existing, batchTops)
             _folderConflict.value = FolderConflict(clashes, renamed, sources, target, uploadGeneration)
         }
     }
@@ -1572,6 +1574,9 @@ class FilesViewModel(
         var failed = 0
         var foldersCreated = 0
         var spaceWaitingAnnounced = false
+        // Guardian fix: pacing caps growth above this baseline; retained
+        // copies already on the phone never stall the batch.
+        val workingCopyBaseline = managedCopiesBytes()
         val failedReasons = mutableListOf<String>()
         for (source in sources) {
             // vc254 cancel mid-batch: Cancel all in Transfers advances the
@@ -1592,7 +1597,7 @@ class FilesViewModel(
             // before upload, so a big batch must not copy gigabytes ahead of
             // the queue on a nearly full phone. Wait for uploaded copies to
             // be cleaned up; originals are never touched.
-            when (awaitWorkingCopyRoom(source, uploadGeneration) {
+            when (awaitWorkingCopyRoom(source, uploadGeneration, workingCopyBaseline) {
                 if (!spaceWaitingAnnounced) {
                     spaceWaitingAnnounced = true
                     _messages.tryEmit(
@@ -1705,34 +1710,50 @@ class FilesViewModel(
     private enum class WorkingCopyRoom { READY, CANCELLED, NO_SPACE }
 
     /**
-     * vc254: bounds managed working copies waiting for upload. A single file
-     * larger than the cap still proceeds once earlier copies have cleared.
+     * vc254: bounds growth of managed working copies waiting for upload
+     * above the batch baseline (retained copies never stall), with a
+     * no-progress escape so the wait is always bounded.
      * Only platforms that auto-remove managed copies after upload pace here;
      * elsewhere copies are user-controlled and behaviour is unchanged.
      */
+    private fun managedCopiesBytes(): Long =
+        File(storagePaths.filesDir, "local-copies").listFiles().orEmpty()
+            .sumOf { if (it.isFile) it.length() else 0L }
+
     private suspend fun awaitWorkingCopyRoom(
         source: ImportSource,
         uploadGeneration: Long,
+        baselineBytes: Long,
         onWaiting: () -> Unit
     ): WorkingCopyRoom {
         if (!storagePaths.autoRemoveManagedCopiesAfterUpload) return WorkingCopyRoom.READY
         val sourceSize = runCatching { File(source.reference).length() }.getOrDefault(0L)
-        val copiesDir = File(storagePaths.filesDir, "local-copies")
+        var bestCopiesBytes = Long.MAX_VALUE
+        var lastProgressAt = System.currentTimeMillis()
         while (true) {
-            val copiesBytes = copiesDir.listFiles().orEmpty()
-                .sumOf { if (it.isFile) it.length() else 0L }
-            val usable = runCatching { storagePaths.filesDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
-            val overCap = copiesBytes > WORKING_COPY_CAP_BYTES
-            val lowSpace = usable < sourceSize + WORKING_COPY_RESERVE_BYTES
-            if (!overCap && !lowSpace) return WorkingCopyRoom.READY
-            if (copiesBytes == 0L) {
-                // Nothing of ours to clear: proceed if the copy itself fits,
-                // otherwise say so truthfully instead of filling the phone.
-                return if (usable >= sourceSize + WORKING_COPY_MIN_RESERVE_BYTES) {
-                    WorkingCopyRoom.READY
-                } else {
-                    WorkingCopyRoom.NO_SPACE
-                }
+            val copiesBytes = managedCopiesBytes()
+            if (copiesBytes < bestCopiesBytes) {
+                bestCopiesBytes = copiesBytes
+                lastProgressAt = System.currentTimeMillis()
+            }
+            val usable = runCatching { storagePaths.filesDir.usableSpace }
+                .getOrDefault(Long.MAX_VALUE)
+            when (
+                workingCopyDecision(
+                    copiesBytes = copiesBytes,
+                    baselineBytes = baselineBytes,
+                    sourceSize = sourceSize,
+                    usableBytes = usable,
+                    capBytes = WORKING_COPY_CAP_BYTES,
+                    reserveBytes = WORKING_COPY_RESERVE_BYTES,
+                    minReserveBytes = WORKING_COPY_MIN_RESERVE_BYTES,
+                    noProgressMs = System.currentTimeMillis() - lastProgressAt,
+                    noProgressLimitMs = WORKING_COPY_NO_PROGRESS_MS
+                )
+            ) {
+                WorkingCopyDecision.READY -> return WorkingCopyRoom.READY
+                WorkingCopyDecision.NO_SPACE -> return WorkingCopyRoom.NO_SPACE
+                WorkingCopyDecision.WAIT -> Unit
             }
             onWaiting()
             delay(1_500)
@@ -1940,5 +1961,6 @@ class FilesViewModel(
         private const val WORKING_COPY_CAP_BYTES = 192L * 1024 * 1024
         private const val WORKING_COPY_RESERVE_BYTES = 96L * 1024 * 1024
         private const val WORKING_COPY_MIN_RESERVE_BYTES = 16L * 1024 * 1024
+        private const val WORKING_COPY_NO_PROGRESS_MS = 120_000L
     }
 }

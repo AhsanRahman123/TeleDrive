@@ -123,6 +123,80 @@ class MultiFolderImportTest {
     }
 
     @Test
+    fun `keep both with existing Alpha and two batch Alphas gives three distinct folders`() {
+        val renamed = planKeepBothRenames(
+            clashes = listOf("Alpha"),
+            existingNames = listOf("Alpha"),
+            batchTopNames = listOf("Alpha", "Alpha (2)")
+        )
+        assertEquals(mapOf("Alpha" to "Alpha (3)"), renamed)
+        val tops = setOf("Alpha", "Alpha (2)", renamed.getValue("Alpha"))
+        assertEquals(3, tops.size)
+    }
+
+    private fun decision(
+        copies: Long,
+        baseline: Long,
+        source: Long = 1_000_000L,
+        usable: Long = 1_000_000_000L,
+        noProgressMs: Long = 0L
+    ) = workingCopyDecision(
+        copiesBytes = copies,
+        baselineBytes = baseline,
+        sourceSize = source,
+        usableBytes = usable,
+        capBytes = 192L * 1024 * 1024,
+        reserveBytes = 96L * 1024 * 1024,
+        minReserveBytes = 16L * 1024 * 1024,
+        noProgressMs = noProgressMs,
+        noProgressLimitMs = 120_000L
+    )
+
+    @Test
+    fun `pre-existing retained copies over cap never stall a small import`() {
+        val retained = 500L * 1024 * 1024
+        assertEquals(
+            WorkingCopyDecision.READY,
+            decision(copies = retained, baseline = retained)
+        )
+    }
+
+    @Test
+    fun `single large file proceeds when it fits`() {
+        val retained = 500L * 1024 * 1024
+        assertEquals(
+            WorkingCopyDecision.READY,
+            decision(
+                copies = retained,
+                baseline = retained,
+                source = 600L * 1024 * 1024,
+                usable = 900L * 1024 * 1024
+            )
+        )
+    }
+
+    @Test
+    fun `waiting copies over cap still pace, no-progress escape bounds the wait`() {
+        val baseline = 10L * 1024 * 1024
+        val waiting = baseline + 300L * 1024 * 1024
+        assertEquals(WorkingCopyDecision.WAIT, decision(waiting, baseline))
+        assertEquals(
+            WorkingCopyDecision.READY,
+            decision(waiting, baseline, noProgressMs = 120_000L)
+        )
+        assertEquals(
+            WorkingCopyDecision.NO_SPACE,
+            decision(
+                waiting,
+                baseline,
+                source = 500L * 1024 * 1024,
+                usable = 100L * 1024 * 1024,
+                noProgressMs = 120_000L
+            )
+        )
+    }
+
+    @Test
     fun `deselect all leaves nothing to count or upload`() {
         assertEquals(emptyList<String>(), minimalFolderRoots(emptyList()))
         val count = countFolderSelection(emptyList(), isCancelled = { false }, onProgress = {})!!
