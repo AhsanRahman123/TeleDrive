@@ -186,16 +186,16 @@ class BackupDriveVc252Test {
                 val repo = repo(h)
                 val state = awaitQueue(repo) { it.quarantined }
                 assertTrue(state.paused)
-                assertTrue(state.healMessage!!.contains("1005 stale jobs removed"))
-                assertTrue(state.healMessage!!.contains("4500 kept"))
-                assertEquals(4500, h.database.backupOutboxDao().count())
+                assertTrue(state.healMessage!!.contains("5505 stale jobs removed"))
+                assertTrue(state.healMessage!!.contains("0 kept"))
+                assertEquals(0, h.database.backupOutboxDao().count())
                 // Zero network/copy/edit/search before explicit Resume.
                 assertTrue(h.telegram.fetchCalls.isEmpty())
                 assertTrue(h.telegram.forwardedCalls.isEmpty())
                 assertTrue(h.telegram.editedCaptionTargets.isEmpty())
                 assertTrue(h.telegram.captionSearchCalls.isEmpty())
                 delay(1000)
-                assertEquals(4500, h.database.backupOutboxDao().count())
+                assertEquals(0, h.database.backupOutboxDao().count())
 
                 // Reopen (process death shape): still paused, pending
                 // frozen, still zero network. Never auto-resumes.
@@ -203,7 +203,7 @@ class BackupDriveVc252Test {
                 val state2 = awaitQueue(reopened) { it.paused }
                 assertTrue(state2.paused)
                 delay(1000)
-                assertEquals(4500, h.database.backupOutboxDao().count())
+                assertEquals(0, h.database.backupOutboxDao().count())
                 assertTrue(h.telegram.fetchCalls.isEmpty())
                 assertTrue(h.telegram.forwardedCalls.isEmpty())
             }

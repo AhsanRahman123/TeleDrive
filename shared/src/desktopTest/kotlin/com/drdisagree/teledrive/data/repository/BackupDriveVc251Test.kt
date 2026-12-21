@@ -416,9 +416,9 @@ class BackupDriveVc251Test {
             assertTrue(h.telegram.forwardedCalls.isEmpty())
             assertTrue(h.telegram.editedCaptionTargets.isEmpty())
             assertTrue(h.telegram.captionSearchCalls.isEmpty())
-            // DONE-link and exhausted jobs removed; the rest kept.
+            // vc252 order: ALL pending job rows cleaned, none kept.
             val kept = h.database.backupOutboxDao().count()
-            assertTrue(kept in 1 until 1750)
+            assertEquals(0, kept)
             delay(1000)
             assertEquals(kept, h.database.backupOutboxDao().count())
             assertTrue(h.telegram.forwardedCalls.isEmpty())

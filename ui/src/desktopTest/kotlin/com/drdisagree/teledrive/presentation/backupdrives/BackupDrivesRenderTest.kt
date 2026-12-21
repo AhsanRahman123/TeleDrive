@@ -65,10 +65,10 @@ class BackupDrivesRenderTest {
                     BackupQueueState(
                         paused = true,
                         quarantined = true,
-                        pending = 5505,
+                        pending = 0,
                         doneThisRun = 0,
-                        healMessage = "Old backup queue cleaned: 1005 stale " +
-                            "jobs removed, 4500 kept. Nothing was copied " +
+                        healMessage = "Old backup queue cleaned: 5505 stale " +
+                            "jobs removed, 0 kept. Nothing was copied " +
                             "or deleted. Press Resume or Sync now to continue."
                     )
                 },

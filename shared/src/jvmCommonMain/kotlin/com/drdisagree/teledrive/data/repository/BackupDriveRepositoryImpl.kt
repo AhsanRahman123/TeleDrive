@@ -120,12 +120,12 @@ class BackupDriveRepositoryImpl(
      * vc252 first-launch quarantine + cold-start safety.
      *
      * First vc252 launch over the stale vc251 queue (~5505 rows on
-     * Pranto's phone): heal locally BEFORE any backup network work —
-     * dedupe jobs, drop jobs whose link is already DONE or whose
-     * backup needs attention, terminal-fail exhausted jobs, adopt
-     * can't-edit links as-is — then stay Paused with a truthful
-     * removed/kept summary until explicit Resume/Sync. No file,
-     * channel or copy is deleted and nothing is re-copied here.
+     * Pranto's phone): heal locally BEFORE any backup network work.
+     * Per Pranto's 2026-12-21 order, ALL pending backup job rows are
+     * cleaned (jobs only — links, files, channels and copies stay;
+     * Resume later re-derives work by checking existing copies), then
+     * stay Paused with a truthful removed/kept summary until explicit
+     * Resume/Sync. Nothing is copied or deleted here.
      *
      * Every later cold start: the queue NEVER auto-resumes on open,
      * reopen or process death. If work remains (queued jobs, pending
@@ -212,38 +212,12 @@ class BackupDriveRepositoryImpl(
 
     /** Local-only heal; returns (removed, kept) job counts. */
     private suspend fun healStaleQueue(): Pair<Int, Int> {
-        val jobs = outboxDao.all()
-        val channelsById = channelDao.all().associateBy { it.chatId }
-        val seen = HashSet<Pair<String, Long>>()
-        var removed = 0
-        var kept = 0
-        for (job in jobs) {
-            val key = job.sourceFileId to job.backupChatId
-            val link = linkDao.byKey(job.sourceFileId, job.backupChatId)
-            val backup = channelsById[job.backupChatId]
-            val stale = !seen.add(key) ||
-                link?.state == BackupLinkEntity.STATE_DONE ||
-                job.attempts >= MAX_ATTEMPTS ||
-                backup == null ||
-                backup.kind != StorageChannelEntity.KIND_BACKUP ||
-                backup.backupAccess == StorageChannelEntity.ACCESS_NEEDS_ATTENTION
-            if (stale) {
-                outboxDao.deleteById(job.id)
-                removed++
-                if (link != null && job.attempts >= MAX_ATTEMPTS &&
-                    link.state != BackupLinkEntity.STATE_DONE
-                ) {
-                    linkDao.upsert(
-                        link.copy(
-                            state = BackupLinkEntity.STATE_FAILED,
-                            updatedAt = System.currentTimeMillis()
-                        )
-                    )
-                }
-            } else {
-                kept++
-            }
-        }
+        // Pranto order 2026-12-21: clean ALL pending backup job rows
+        // on first vc252 open. Jobs only — backup links stay (they
+        // are the light index Resume re-derives work from), files,
+        // channels and copies in backup drives are never touched.
+        val removed = outboxDao.count()
+        outboxDao.deleteAll()
         // Links stuck on a can't-edit error with a clone already in
         // place are backed up as-is; never edit that caption again.
         for (link in linkDao.byState(BackupLinkEntity.STATE_PENDING)) {
@@ -258,7 +232,7 @@ class BackupDriveRepositoryImpl(
                 )
             }
         }
-        return removed to kept
+        return removed to 0
     }
 
     private fun publishQueueState() {
