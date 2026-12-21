@@ -9,6 +9,7 @@ import com.drdisagree.teledrive.data.local.dao.FileDao
 import com.drdisagree.teledrive.data.local.dao.FolderDao
 import com.drdisagree.teledrive.data.local.dao.FolderTombstoneDao
 import com.drdisagree.teledrive.data.local.dao.PendingDeleteDao
+import com.drdisagree.teledrive.data.local.dao.TransferDao
 import com.drdisagree.teledrive.data.local.database.TeleDriveDatabase
 import com.drdisagree.teledrive.data.local.database.inImmediateTransaction
 import com.drdisagree.teledrive.data.local.entity.FileEntity
@@ -46,8 +47,24 @@ class PublishOutboxDrainer(
     private val chatHealer: ManifestChatHealer? = null,
     /** vc193: replace-post escalation for proven-uneditable posts; nullable like [chatHealer]. */
     private val postReplacer: ManifestPostReplacer? = null,
-    private val backupDrives: com.drdisagree.teledrive.domain.repository.BackupDriveRepository? = null
+    private val backupDrives: com.drdisagree.teledrive.domain.repository.BackupDriveRepository? = null,
+    /** vc253: bulk caption publish yields to active uploads; nullable for tests. */
+    private val transferDao: TransferDao? = null
 ) {
+
+    /**
+     * vc253: true while this drain started with a bulk backlog. Replace-post
+     * / empty-caption repair (download + re-upload per file) is deferred in
+     * bulk drains so a mass queue cannot eat storage/network/battery;
+     * the row records the failure as before and a later small drain (or
+     * the user's per-file Retry) runs the corridor.
+     */
+    @Volatile
+    private var bulkDrain: Boolean = false
+
+    /** Test seam: shorten the upload-yield bound/poll. Production defaults stand. */
+    internal var uploadYieldMs: Long = UPLOAD_YIELD_MS
+    internal var uploadYieldPollMs: Long = UPLOAD_YIELD_POLL_MS
 
     /** vc189 Note 1: richer drain result so the worker can tell progress from a stall. */
     data class DrainOutcome(
@@ -175,12 +192,29 @@ class PublishOutboxDrainer(
                 .filter { it.second > 0 }
                 .sortedBy { it.first }
                 .toMap()
+        bulkDrain = fileDao.pendingPublishCount() > BULK_DRAIN_THRESHOLD
+        // vc253 first-open quarantine, before any caption edit: seal
+        // path-only rows locally (see quarantinePathOnlyRows). On the
+        // 2026-12-21 phone state this removes ~4,282 obsolete rows in
+        // seconds with zero Telegram edits; genuine rows stay pending.
+        val quarantined = quarantinePathOnlyRows()
+        if (quarantined > 0) {
+            onProgress(quarantined, quarantined + fileDao.pendingPublishCount())
+        }
+        // vc253: publish the folders index before file captions. The
+        // folder tree (folders.json) is authoritative for rebuilds
+        // (caption "fid" + this index; caption "p" is legacy fallback),
+        // it is one small upload, and a stale index must never wait
+        // behind a bulk file backlog. A failed push does not block the
+        // file phase; the end-of-drain folder phase retries and the
+        // drained verdict still accounts for it.
+        runFolderPhase()
         // vc189 Note 1 fix 6: a failing delete group no longer blocks the file
         // phase. Deletes are idempotent and stay queued for the next drain.
         replayDeletes(isStopped)
         if (isStopped()) return DrainResult(drained = false, stopReasons = stopReasonSnapshot())
 
-        val published = AtomicInteger(0)
+        val published = AtomicInteger(quarantined)
         var permanentFailures = 0
         var deadLetteredTotal = 0
         var deferredTotal = 0
@@ -210,6 +244,13 @@ class PublishOutboxDrainer(
         var revivedDeadLetter = false
         while (true) {
             if (isStopped() || deadlineExceeded()) {
+                return DrainResult(false, permanentFailures, deadLetteredTotal, stopReasonSnapshot())
+            }
+            // vc253 upload priority: a bulk caption backlog yields the
+            // network to active uploads. Pending rows are durable, so
+            // waiting (bounded) and resuming loses nothing; small
+            // backlogs still publish immediately.
+            if (!awaitUploadWindow(isStopped, deadlineExceeded)) {
                 return DrainResult(false, permanentFailures, deadLetteredTotal, stopReasonSnapshot())
             }
             val fetched = fileDao.pendingPublish(BATCH_SIZE)
@@ -255,36 +296,123 @@ class PublishOutboxDrainer(
             }
         }
 
+        val foldersDrained = runFolderPhase()
+        return DrainResult(
+            drained = foldersDrained && permanentFailures == 0 &&
+                deferredTotal == 0 && deadLetteredTotal == 0,
+            permanentFailures = permanentFailures,
+            deadLettered = deadLetteredTotal,
+            stopReasons = stopReasonSnapshot()
+        )
+    }
+
+    /**
+     * vc253 first-open quarantine of obsolete path-only publish rows.
+     *
+     * A folder move/rename used to mark every descendant pendingPublish
+     * because the caption carries a folder path ("p"). The caption also
+     * carries the folder id ("fid"), sync resolves fid first, and the
+     * folders index (folders.json) carries the tree — so for a row whose
+     * name/folder/hidden/archived/favorite/trashedAt still equal the
+     * last-published baseline ([FileEntity.remoteBase], adopted only
+     * after an accepted publish or a sync adoption of the manifest),
+     * the only stale caption field is "p". Rewriting that caption is
+     * pure waste: seal the row locally, no Telegram edit.
+     *
+     * Genuine rows are kept pending and publish normally: any baseline
+     * difference (rename, move of the file itself, trash/restore, flag
+     * change), no baseline (unknown — never guess), split files
+     * (caption repair owns those), and local-only rows. Durable and
+     * idempotent: sealed rows leave the pending set in chunked writes;
+     * a crash mid-scan simply re-runs the scan next drain. Nothing is
+     * deleted; the local DB state stays authoritative and the next
+     * natural change to a sealed file republishes its caption whole.
+     *
+     * Returns the number sealed.
+     */
+    private suspend fun quarantinePathOnlyRows(): Int {
+        var sealed = 0
+        var kept = 0
+        var afterAddedAt = Long.MIN_VALUE
+        var afterId = ""
+        while (true) {
+            val batch = fileDao.pendingPublishRefs(afterAddedAt, afterId, QUARANTINE_BATCH)
+            if (batch.isEmpty()) break
+            afterAddedAt = batch.last().addedAt
+            afterId = batch.last().id
+            val pathOnly = batch.filter { row ->
+                row.chatId != null && row.messageId != null && row.partCount <= 1 &&
+                    FileBase.fromText(row.remoteBase)?.let { it == FileBase.of(row) } == true
+            }
+            kept += batch.size - pathOnly.size
+            pathOnly.map { it.id }.chunked(SQL_BATCH).forEach { ids ->
+                fileDao.clearPendingPublishBatch(ids)
+                sealed += ids.size
+            }
+            if (batch.size < QUARANTINE_BATCH) break
+        }
+        if (sealed > 0 || kept > BULK_DRAIN_THRESHOLD) {
+            SafeLog.w(
+                TAG,
+                "vc253 publish quarantine: sealed $sealed path-only rows " +
+                    "(folder tree/index authoritative, zero caption edits), " +
+                    "kept $kept genuine rows pending, nothing deleted"
+            )
+        }
+        return sealed
+    }
+
+    /**
+     * vc253: push the folders index if dirty. Returns true when no
+     * folder publish remains. Bounded pushes with the snapshot guard:
+     * a folder edit landing during the push keeps the flag for the
+     * next pass instead of being silently cleared.
+     */
+    private suspend fun runFolderPhase(): Boolean {
+        if (folderDao.pendingPublishCount() == 0) return true
         SafeLog.d(
             TAG,
             "Folder phase started: ${folderDao.pendingPublishCount()} folders pending"
         )
         repeat(MAX_FOLDER_PUSHES) {
-            if (folderDao.pendingPublishCount() == 0) {
-                return DrainResult(
-                    drained = permanentFailures == 0 && deferredTotal == 0 &&
-                        deadLetteredTotal == 0,
-                    permanentFailures = permanentFailures,
-                    deadLettered = deadLetteredTotal,
-                    stopReasons = stopReasonSnapshot()
-                )
-            }
+            if (folderDao.pendingPublishCount() == 0) return true
             val before = folderSnapshot()
             val pushed = runCatching { folderStateSynchronizer.push() }
                 .onFailure { SafeLog.w(TAG, "Folder state push failed", it) }
                 .isSuccess
-            if (!pushed) return DrainResult(false, permanentFailures, deadLetteredTotal, stopReasonSnapshot())
+            if (!pushed) return false
             database.inImmediateTransaction {
                 if (folderSnapshot() == before) folderDao.clearPendingPublish()
             }
         }
-        return DrainResult(
-            drained = folderDao.pendingPublishCount() == 0 &&
-                permanentFailures == 0 && deferredTotal == 0 && deadLetteredTotal == 0,
-            permanentFailures = permanentFailures,
-            deadLettered = deadLetteredTotal,
-            stopReasons = stopReasonSnapshot()
-        )
+        return folderDao.pendingPublishCount() == 0
+    }
+
+    /**
+     * vc253 upload priority. While a bulk backlog (> [BULK_DRAIN_THRESHOLD]
+     * genuine rows) and an upload is active, wait in short polls up to
+     * [UPLOAD_YIELD_MS] per batch window. Returns false when the drain
+     * should stop for now (upload still running after the bound, stop
+     * requested, or deadline) — the durable queue resumes next drain,
+     * so no pending change is lost and uploads keep the network.
+     */
+    private suspend fun awaitUploadWindow(
+        isStopped: () -> Boolean,
+        deadlineExceeded: () -> Boolean
+    ): Boolean {
+        val dao = transferDao ?: return true
+        if (fileDao.pendingPublishCount() <= BULK_DRAIN_THRESHOLD) return true
+        if (dao.activeUploadCount() == 0) return true
+        SafeLog.d(TAG, "Bulk publish yielding to active upload")
+        var waitedMs = 0L
+        while (dao.activeUploadCount() > 0) {
+            if (isStopped() || deadlineExceeded()) return false
+            if (waitedMs >= uploadYieldMs) return false
+            delay(uploadYieldPollMs.milliseconds)
+            waitedMs += uploadYieldPollMs
+        }
+        SafeLog.d(TAG, "Upload finished; bulk publish resuming")
+        return true
     }
 
     private data class BatchResult(
@@ -725,6 +853,19 @@ class PublishOutboxDrainer(
                 val retryError = retry.error
                 if (retryError is AppError.TelegramError &&
                     ChatHealDecision.isHealableFailure(retryError.code, retryError.message) &&
+                    bulkDrain
+                ) {
+                    // vc253: replace-post downloads + re-uploads the file.
+                    // In a bulk drain that eats storage/network/battery
+                    // per row; defer it — the failure is recorded as
+                    // before and a later small drain runs the corridor.
+                    SafeLog.w(
+                        TAG,
+                        "Replace-post deferred for ${healed.id} during bulk drain"
+                    )
+                    HealAttemptOutcome.Failed
+                } else if (retryError is AppError.TelegramError &&
+                    ChatHealDecision.isHealableFailure(retryError.code, retryError.message) &&
                     replacePost(healed, stopReasonRecorder)
                 ) {
                     HealAttemptOutcome.Published
@@ -759,6 +900,13 @@ class PublishOutboxDrainer(
         entity: FileEntity,
         stopReasonRecorder: (String) -> Unit = {}
     ): HealAttemptOutcome {
+        if (bulkDrain) {
+            // vc253: same bulk deferral as replace-post — the repair
+            // downloads the file to verify it. Recorded as a normal
+            // failure for this drain; a small drain runs the corridor.
+            SafeLog.w(TAG, "Empty-caption repair deferred for ${entity.id} during bulk drain")
+            return HealAttemptOutcome.Failed
+        }
         val replacer = postReplacer ?: return HealAttemptOutcome.Failed
         val outcome = try {
             replacer.repairEmptyCaption(entity, onStopReason = stopReasonRecorder) { replaced ->
@@ -902,9 +1050,10 @@ class PublishOutboxDrainer(
                 )
             }
         }
-        if (accepted) {
-            // vc250: move/rename/trash/restore caption is durable; mirror it
+        if (accepted && published.trashedAt == null) {
+            // vc250: move/rename/restore caption is durable; mirror it
             // into backup clones (never a delete clone).
+            // vc253: a trash caption never enqueues backup work.
             runCatching { backupDrives?.enqueueForFile(published.id) }
         }
     }
@@ -1000,5 +1149,11 @@ class PublishOutboxDrainer(
         const val MAX_INLINE_WAIT_SECONDS_PER_FILE = 120
         /** Soft drain deadline, safely under WorkManager's ~10-minute limit. */
         const val DRAIN_DEADLINE_MS = 420_000L
+        /** vc253: above this pending count a drain is "bulk" (upload yield + replace defer). */
+        const val BULK_DRAIN_THRESHOLD = 20
+        const val QUARANTINE_BATCH = 500
+        const val SQL_BATCH = 400
+        const val UPLOAD_YIELD_MS = 120_000L
+        const val UPLOAD_YIELD_POLL_MS = 5_000L
     }
 }

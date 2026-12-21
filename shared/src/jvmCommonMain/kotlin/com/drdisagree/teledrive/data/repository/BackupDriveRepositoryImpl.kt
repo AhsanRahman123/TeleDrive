@@ -508,6 +508,11 @@ class BackupDriveRepositoryImpl(
             return
         }
         val file = fileDao.byId(fileId) ?: return
+        // vc253: a trashed file never creates backup links/jobs. The
+        // publish drainer calls this after a trash caption lands;
+        // cloning a trashed file into backups is pure waste and grows
+        // the pending queue the user is trying to drain.
+        if (file.trashedAt != null) return
         val chatId = file.chatId ?: return
         if (file.messageId == null) return
         val source = channelDao.byId(chatId) ?: return

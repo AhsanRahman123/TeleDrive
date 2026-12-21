@@ -94,7 +94,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import com.drdisagree.teledrive.core.common.SafeLog
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -377,6 +379,13 @@ class FilesViewModel(
             // gate the folder's first paint. Empty counts first, real
             // counts land when the scan finishes.
             .flowOn(kotlinx.coroutines.Dispatchers.Default)
+            // vc253: kind counts are decoration; a throw (e.g. a list
+            // read failure) degrades to empty counts, never a crash.
+            .catch { e ->
+                if (e is CancellationException) throw e
+                SafeLog.w("FilesViewModel", "Kind counts failed", e)
+                emit(emptyList<Pair<FileKind, Int>>() to 0)
+            }
             .onStart { emit(emptyList<Pair<FileKind, Int>>() to 0) }
 
     private val folderPathsFlow: Flow<Map<String, String>> =
@@ -500,7 +509,14 @@ class FilesViewModel(
             loaded = true,
             capabilities = capabilities
         )
-    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FilesUiState(folderId = folderId, viewMode = lastViewMode, gridSize = lastGridSize))
+    }.distinctUntilChanged()
+        // vc253: last-resort guard — a combine throw keeps the previous
+        // state instead of killing the process; the error is logged.
+        .catch { e ->
+            if (e is CancellationException) throw e
+            SafeLog.w("FilesViewModel", "Files uiState failed", e)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), FilesUiState(folderId = folderId, viewMode = lastViewMode, gridSize = lastGridSize))
 
     private suspend fun breadcrumbsFor(folder: DriveFolder?): List<FolderCrumb> {
         // vc193 Item 1c: this runs inside the uiState combine — a folder whose
@@ -844,12 +860,36 @@ class FilesViewModel(
         clearSelection()
         _working.value = UiText.Resource(Res.string.files_moving_to_trash, total)
         viewModelScope.launch {
-            withContext(NonCancellable) {
-                if (ids.isNotEmpty()) trashRepository.moveFilesToTrash(ids)
-                folderIds.forEach { trashRepository.moveFolderToTrash(it) }
+            // vc253: a trash failure must surface and must never leave
+            // the working banner stuck or kill the process.
+            var failure: AppResult.Failure? = null
+            var threw = false
+            try {
+                withContext(NonCancellable) {
+                    if (ids.isNotEmpty()) {
+                        (trashRepository.moveFilesToTrash(ids) as? AppResult.Failure)
+                            ?.let { failure = it }
+                    }
+                    folderIds.forEach { folderId ->
+                        (trashRepository.moveFolderToTrash(folderId) as? AppResult.Failure)
+                            ?.let { failure = it }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                threw = true
+                SafeLog.w("FilesViewModel", "Trash selected failed", e)
+                _messages.tryEmit(UiText.Plain(e.message ?: "Could not move to trash"))
+            } finally {
+                _working.value = null
             }
-            _working.value = null
-            _messages.tryEmit(UiText.Resource(Res.string.message_moved_to_trash_count, total))
+            when {
+                failure != null -> _messages.tryEmit(failure!!.error.toUiText())
+                !threw -> _messages.tryEmit(
+                    UiText.Resource(Res.string.message_moved_to_trash_count, total)
+                )
+            }
         }
     }
 
@@ -994,7 +1034,14 @@ class FilesViewModel(
         val repo = backupDrives
         if (repo != null) {
             viewModelScope.launch {
+                // vc253: a collector throw here must degrade to an empty
+                // destination list, never kill the process.
                 repo.observeDestinationDrives()
+                    .catch { e ->
+                        if (e is CancellationException) throw e
+                        SafeLog.w("FilesViewModel", "Destination drives failed", e)
+                        emit(emptyList())
+                    }
                     .collect { (destinationDrives as kotlinx.coroutines.flow.MutableStateFlow).value = it }
             }
         }

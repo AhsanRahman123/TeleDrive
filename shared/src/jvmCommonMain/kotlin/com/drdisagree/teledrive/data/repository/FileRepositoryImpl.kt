@@ -412,8 +412,13 @@ class FileRepositoryImpl(
             return AppResult.Failure(AppError.FolderNameTaken)
         }
         folderDao.rename(id, sanitized, System.currentTimeMillis())
+        // vc253: folder record + folders index only. Descendant files
+        // reference the folder by id (caption "fid"); the caption "p"
+        // path is a legacy fallback, not authoritative, and sync
+        // resolves fid first. Marking every descendant pendingPublish
+        // rewrote thousands of captions for one rename (2026-12-21:
+        // 4,583 edits). The folders.json push carries the tree.
         markFolderStateDirty()
-        markFolderContentsDirty(id)
         return AppResult.Success(Unit)
     }
 
@@ -1171,8 +1176,9 @@ class FileRepositoryImpl(
             )
         }
         folderDao.move(id, targetParentId, System.currentTimeMillis())
+        // vc253: folder record + folders index only — see renameFolder.
+        // A folder move must never enqueue descendant caption edits.
         markFolderStateDirty()
-        markFolderContentsDirty(id)
         return AppResult.Success(Unit)
     }
 
@@ -1196,8 +1202,9 @@ class FileRepositoryImpl(
     }
 
     /**
-     * Marks rows by folder instead of walking files: a rename can cover thousands of captions
-     * without blocking the caller.
+     * vc253: copy-folder only. Copied files are new rows whose forwarded
+     * posts still need their own captions, so their contents are marked.
+     * Folder move/rename must NOT call this (folder-record only, above).
      */
     private suspend fun markFolderContentsDirty(folderId: String) {
         var frontier = listOf(folderId)

@@ -27,7 +27,33 @@ object FileQueryBuilder {
     private fun notUnder(name: String): String =
         " AND (folderId IS NULL OR folderId NOT IN (SELECT id FROM $name))"
 
-    fun build(spec: FileQuerySpec): RoomRawQuery = query("*", spec)
+    /**
+     * vc253: list rows must never carry heavy/unbounded text columns.
+     * Android reads query results through a ~2 MB CursorWindow; one row
+     * with a multi-MB manifestExtra/remoteBase/name (or thousands of
+     * ordinary rows plus a few fat ones) made the Drive 2 root list
+     * (4,774 rows) crash with "Couldn't read row 712, col 0 from
+     * CursorWindow" on the refresh after a trash. List/paging observation
+     * therefore projects manifestExtra/remoteBase away entirely (no list
+     * surface reads them; full rows load by id) and caps every other
+     * unbounded text column. Caps are far above any real value, so
+     * display and actions are unchanged for genuine data.
+     */
+    const val LIST_PROJECTION: String =
+        "id, folderId, substr(name, 1, 2048) AS name, sizeBytes, " +
+            "substr(mimeType, 1, 256) AS mimeType, category, " +
+            "substr(localPath, 1, 4096) AS localPath, " +
+            "substr(contentHash, 1, 512) AS contentHash, chatId, messageId, " +
+            "substr(remoteFileId, 1, 4096) AS remoteFileId, " +
+            "substr(remoteUniqueId, 1, 4096) AS remoteUniqueId, backupState, " +
+            "isHidden, isArchived, isFavorite, isAvailableOffline, isEncrypted, " +
+            "width, height, durationMs, trashedAt, preTrashFolderId, " +
+            "pendingPublish, partCount, substr(iconFileId, 1, 4096) AS iconFileId, " +
+            "createdAt, modifiedAt, addedAt, NULL AS manifestExtra, " +
+            "NULL AS remoteBase, publishAttempts, " +
+            "substr(lastPublishError, 1, 512) AS lastPublishError, publishParked"
+
+    fun build(spec: FileQuerySpec): RoomRawQuery = query(LIST_PROJECTION, spec)
 
     fun buildIds(spec: FileQuerySpec): RoomRawQuery = query("id", spec)
 

@@ -14,6 +14,7 @@ import com.drdisagree.teledrive.domain.model.SortDirection
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.presentation.common.UiText
+import com.drdisagree.teledrive.presentation.common.toUiText
 import com.drdisagree.teledrive.presentation.common.batchSummaryUiText
 import com.drdisagree.teledrive.presentation.common.batchEnqueueUiText
 import com.drdisagree.teledrive.presentation.common.batchEnqueueSummaryOrNull
@@ -438,8 +439,21 @@ class CollectionViewModel(
         val folderIds = _folderSelection.value.toList()
         clearSelection()
         viewModelScope.launch {
-            if (ids.isNotEmpty()) trashRepository.moveFilesToTrash(ids)
-            folderIds.forEach { trashRepository.moveFolderToTrash(it) }
+            // vc253: surface trash failures, never throw out of the VM.
+            try {
+                if (ids.isNotEmpty()) {
+                    (trashRepository.moveFilesToTrash(ids) as? AppResult.Failure)
+                        ?.let { _messages.tryEmit(it.error.toUiText()) }
+                }
+                folderIds.forEach { folderId ->
+                    (trashRepository.moveFolderToTrash(folderId) as? AppResult.Failure)
+                        ?.let { _messages.tryEmit(it.error.toUiText()) }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messages.tryEmit(UiText.Plain(e.message ?: "Could not move to trash"))
+            }
         }
     }
 }

@@ -80,7 +80,7 @@ jobs:
           --tests "*PublishOutboxNote1Test*"
 
       - name: Render backup drive cards
-        run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*"
+        run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*" --tests "*Vc253RenderTest*"
 
       - name: Upload backup screenshots
         if: always()

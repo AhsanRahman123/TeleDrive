@@ -15,7 +15,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import com.drdisagree.teledrive.core.common.SafeLog
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -39,14 +41,20 @@ class BackupDrivesViewModel(
     /** Null until the first emission, so "loading" never reads as "empty". */
     val mainDrives: StateFlow<List<BackupDriveInfo>?> =
         backupDriveRepository.observeMainDrives()
+            .catch { e -> logFlowFailure("main drives", e); emit(null) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val backupDrives: StateFlow<List<BackupDriveInfo>?> =
         backupDriveRepository.observeBackupDrives()
+            .catch { e -> logFlowFailure("backup drives", e); emit(null) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val queue: StateFlow<BackupQueueState> =
         backupDriveRepository.observeQueue()
+            .catch { e ->
+                logFlowFailure("backup queue", e)
+                emit(BackupQueueState(paused = true))
+            }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BackupQueueState(paused = true))
 
     private val _expandedChatId = MutableStateFlow<Long?>(null)
@@ -62,6 +70,7 @@ class BackupDrivesViewModel(
             if (chatId == null) flowOf(null)
             else backupDriveRepository.observeLinks(chatId).map { chatId to it }
         }
+        .catch { e -> logFlowFailure("expanded links", e); emit(null) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** Busy keys for in-flight actions ("adopt", "sync:<chatId>", …). */
@@ -70,6 +79,13 @@ class BackupDrivesViewModel(
 
     private val _messages = MutableSharedFlow<UiText>(extraBufferCapacity = 4)
     val messages = _messages.asSharedFlow()
+
+    // vc253: a backup state collector throw degrades to the loading/
+    // paused state and is logged — it must never kill the process.
+    private fun logFlowFailure(what: String, e: Throwable) {
+        if (e is CancellationException) throw e
+        SafeLog.w("BackupDrivesViewModel", "Backup $what flow failed", e)
+    }
 
     init {
         // Make sure the channel list behind the drive flows is fresh;

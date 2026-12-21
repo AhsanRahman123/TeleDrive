@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
 import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.presentation.common.UiText
+import com.drdisagree.teledrive.presentation.common.toUiText
 import com.drdisagree.teledrive.presentation.common.batchEnqueueUiText
 import com.drdisagree.teledrive.presentation.common.batchEnqueueSummaryOrNull
 import com.drdisagree.teledrive.presentation.common.batchSkipReasonText
@@ -389,7 +390,18 @@ class SearchViewModel(
         val ids = uiState.value.selection.toList()
         clearSelection()
         viewModelScope.launch {
-            withContext(NonCancellable) { trashRepository.moveFilesToTrash(ids) }
+            // vc253: surface trash failures, never throw out of the VM.
+            try {
+                val result = withContext(NonCancellable) {
+                    trashRepository.moveFilesToTrash(ids)
+                }
+                (result as? AppResult.Failure)
+                    ?.let { _messages.tryEmit(it.error.toUiText()) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messages.tryEmit(UiText.Plain(e.message ?: "Could not move to trash"))
+            }
         }
     }
 

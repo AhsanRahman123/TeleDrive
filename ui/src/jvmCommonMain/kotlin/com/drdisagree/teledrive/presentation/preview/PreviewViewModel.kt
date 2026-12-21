@@ -2637,7 +2637,19 @@ class PreviewViewModel(
 
     fun moveToTrash(file: DriveFile) {
         viewModelScope.launch {
-            trashRepository.moveFilesToTrash(listOf(file.id))
+            // vc253: a failed trash must not claim success or crash.
+            val result = try {
+                trashRepository.moveFilesToTrash(listOf(file.id))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messages.tryEmit(UiText.Plain(e.message ?: "Could not move to trash"))
+                return@launch
+            }
+            if (result is AppResult.Failure) {
+                _messages.tryEmit(result.error.toUiText())
+                return@launch
+            }
             _messages.tryEmit(UiText.Resource(Res.string.message_moved_to_trash))
             val remaining = _uiState.value.files.filterNot { it.id == file.id }
             if (remaining.isEmpty()) {

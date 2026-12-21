@@ -82,14 +82,21 @@ class TrashRepositoryImpl(
         return folders + files
     }
 
-    override suspend fun moveFilesToTrash(ids: List<String>): AppResult<Unit> {
-        if (ids.isEmpty()) return AppResult.Success(Unit)
-        fileDao.moveToTrashAndMarkPendingPublish(ids, System.currentTimeMillis())
-        publishScheduler.kick()
-        return AppResult.Success(Unit)
-    }
+    // vc253: guarded like every other trash action — these two were the
+    // only unguarded entry points, so a DAO throw escaped into
+    // viewModelScope and killed the process.
+    override suspend fun moveFilesToTrash(ids: List<String>): AppResult<Unit> =
+        guardTrashAction("move files to trash") {
+            if (ids.isEmpty()) return@guardTrashAction AppResult.Success(Unit)
+            fileDao.moveToTrashAndMarkPendingPublish(ids, System.currentTimeMillis())
+            publishScheduler.kick()
+            AppResult.Success(Unit)
+        }
 
-    override suspend fun moveFolderToTrash(id: String): AppResult<Unit> {
+    override suspend fun moveFolderToTrash(id: String): AppResult<Unit> =
+        guardTrashAction("move folder to trash") { moveFolderToTrashGuarded(id) }
+
+    private suspend fun moveFolderToTrashGuarded(id: String): AppResult<Unit> {
         val descendants = collectDescendantFolderIds(id)
         val chatId = activeChannel.id()
         val fileIds = descendants.flatMap { fileDao.filesInFolder(it, chatId) }.map { it.id }

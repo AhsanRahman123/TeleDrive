@@ -23,7 +23,9 @@ import com.drdisagree.teledrive.domain.repository.TransferRepository
 import com.drdisagree.teledrive.testing.unused
 import java.io.File
 import java.lang.reflect.Proxy
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -319,7 +321,13 @@ class Vc253HotfixTest {
                 manifestCodec = h.codec,
                 folderPathResolver = h.folderPaths
             )
+            // Wait for durable queue state (starts paused) so the hook
+            // runs its real path instead of the deferred-init path.
+            withTimeout(15_000) {
+                while (repo.observeQueue().first().paused) delay(50)
+            }
             repo.enqueueForFile("trashed-1")
+            delay(500)
             assertNull(db.backupLinkDao().byKey("trashed-1", 200L))
             assertEquals(0, db.backupOutboxDao().countForBackup(200L))
         }
@@ -357,7 +365,10 @@ class Vc253HotfixTest {
                     updatedAt = 1
                 )
             )
-            val outcome = drainer(h).drainOutcome(isStopped = { false })
+            val outcome = drainer(h).apply {
+                uploadYieldMs = 200
+                uploadYieldPollMs = 20
+            }.drainOutcome(isStopped = { false })
             assertTrue("bulk drain must yield while upload runs", !outcome.drained)
             assertEquals("no caption edits while upload runs", 0, h.telegram.editedCaptions.size)
             assertEquals(50, files.pendingPublishCount())

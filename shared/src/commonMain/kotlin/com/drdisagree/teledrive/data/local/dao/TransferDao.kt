@@ -174,6 +174,13 @@ interface TransferDao {
     @Query("SELECT COUNT(*) FROM transfers WHERE state = 'RUNNING'")
     suspend fun runningTransferCount(): Int
 
+    /** vc253: uploads in flight — bulk caption publish yields to these. */
+    @Query(
+        "SELECT COUNT(*) FROM transfers " +
+            "WHERE type = 'UPLOAD' AND state IN ('QUEUED', 'RUNNING')"
+    )
+    suspend fun activeUploadCount(): Int
+
     /** All unfinished incoming jobs in the persistent app queue's priority/FIFO order. */
     @Query(
         """SELECT * FROM transfers

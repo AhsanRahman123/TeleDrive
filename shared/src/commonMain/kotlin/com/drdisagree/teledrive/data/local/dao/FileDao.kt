@@ -190,7 +190,7 @@ interface FileDao {
     fun observeFailedPublishCount(): Flow<Int>
 
     @Query(
-        "SELECT * FROM files WHERE pendingPublish = 1 " +
+        "SELECT id, folderId, substr(name, 1, 2048) AS name, sizeBytes, substr(mimeType, 1, 256) AS mimeType, category, substr(localPath, 1, 4096) AS localPath, substr(contentHash, 1, 512) AS contentHash, chatId, messageId, substr(remoteFileId, 1, 4096) AS remoteFileId, substr(remoteUniqueId, 1, 4096) AS remoteUniqueId, backupState, isHidden, isArchived, isFavorite, isAvailableOffline, isEncrypted, width, height, durationMs, trashedAt, preTrashFolderId, pendingPublish, partCount, substr(iconFileId, 1, 4096) AS iconFileId, createdAt, modifiedAt, addedAt, NULL AS manifestExtra, NULL AS remoteBase, publishAttempts, substr(lastPublishError, 1, 512) AS lastPublishError, publishParked FROM files WHERE pendingPublish = 1 " +
             "AND (publishAttempts >= 3 OR publishParked = 1) " +
             "ORDER BY addedAt ASC, id ASC"
     )
@@ -251,6 +251,33 @@ interface FileDao {
     )
     suspend fun pendingPublish(limit: Int): List<FileEntity>
 
+    /**
+     * vc253 first-open quarantine scan: every unparked pending row in
+     * deterministic cursor order, with the list projection plus the
+     * (capped) last-published baseline, so the drainer can seal
+     * path-only rows locally without loading heavy columns and without
+     * issuing caption edits. Cursor pagination (addedAt, id) stays
+     * correct while sealed rows leave the pending set mid-scan.
+     */
+    @Query(
+        "SELECT id, folderId, substr(name, 1, 2048) AS name, sizeBytes, substr(mimeType, 1, 256) AS mimeType, category, substr(localPath, 1, 4096) AS localPath, substr(contentHash, 1, 512) AS contentHash, chatId, messageId, substr(remoteFileId, 1, 4096) AS remoteFileId, substr(remoteUniqueId, 1, 4096) AS remoteUniqueId, backupState, isHidden, isArchived, isFavorite, isAvailableOffline, isEncrypted, width, height, durationMs, trashedAt, preTrashFolderId, pendingPublish, partCount, substr(iconFileId, 1, 4096) AS iconFileId, createdAt, modifiedAt, addedAt, NULL AS manifestExtra, substr(remoteBase, 1, 16384) AS remoteBase, publishAttempts, substr(lastPublishError, 1, 512) AS lastPublishError, publishParked FROM files WHERE pendingPublish = 1 " +
+            "AND publishParked = 0 " +
+            "AND (addedAt > :afterAddedAt OR (addedAt = :afterAddedAt AND id > :afterId)) " +
+            "ORDER BY addedAt ASC, id ASC LIMIT :limit"
+    )
+    suspend fun pendingPublishRefs(
+        afterAddedAt: Long,
+        afterId: String,
+        limit: Int
+    ): List<FileEntity>
+
+    /** vc253: seal a batch of quarantined path-only rows in one write. */
+    @Query(
+        "UPDATE files SET pendingPublish = 0, publishAttempts = 0, " +
+            "lastPublishError = NULL, publishParked = 0 WHERE id IN (:ids)"
+    )
+    suspend fun clearPendingPublishBatch(ids: List<String>)
+
     @Query("SELECT * FROM files WHERE id = :id")
     suspend fun byId(id: String): FileEntity?
 
@@ -264,7 +291,7 @@ interface FileDao {
     @Query("SELECT id AS id, COALESCE(folderId, preTrashFolderId) AS folderId FROM files")
     suspend fun fileFolderRefs(): List<FileFolderRef>
 
-    @Query("SELECT * FROM files WHERE id IN (:ids)")
+    @Query("SELECT id, folderId, substr(name, 1, 2048) AS name, sizeBytes, substr(mimeType, 1, 256) AS mimeType, category, substr(localPath, 1, 4096) AS localPath, substr(contentHash, 1, 512) AS contentHash, chatId, messageId, substr(remoteFileId, 1, 4096) AS remoteFileId, substr(remoteUniqueId, 1, 4096) AS remoteUniqueId, backupState, isHidden, isArchived, isFavorite, isAvailableOffline, isEncrypted, width, height, durationMs, trashedAt, preTrashFolderId, pendingPublish, partCount, substr(iconFileId, 1, 4096) AS iconFileId, createdAt, modifiedAt, addedAt, NULL AS manifestExtra, NULL AS remoteBase, publishAttempts, substr(lastPublishError, 1, 512) AS lastPublishError, publishParked FROM files WHERE id IN (:ids)")
     fun observeByIds(ids: List<String>): Flow<List<FileEntity>>
 
     @Query("SELECT * FROM files WHERE localPath = :path AND chatId IS :chatId LIMIT 1")
@@ -306,14 +333,14 @@ interface FileDao {
     suspend fun idList(query: RoomRawQuery): List<String>
 
     @Query(
-        """SELECT * FROM files
+        """SELECT id, folderId, substr(name, 1, 2048) AS name, sizeBytes, substr(mimeType, 1, 256) AS mimeType, category, substr(localPath, 1, 4096) AS localPath, substr(contentHash, 1, 512) AS contentHash, chatId, messageId, substr(remoteFileId, 1, 4096) AS remoteFileId, substr(remoteUniqueId, 1, 4096) AS remoteUniqueId, backupState, isHidden, isArchived, isFavorite, isAvailableOffline, isEncrypted, width, height, durationMs, trashedAt, preTrashFolderId, pendingPublish, partCount, substr(iconFileId, 1, 4096) AS iconFileId, createdAt, modifiedAt, addedAt, NULL AS manifestExtra, NULL AS remoteBase, publishAttempts, substr(lastPublishError, 1, 512) AS lastPublishError, publishParked FROM files
            WHERE trashedAt IS NULL AND chatId IS :chatId AND isHidden = 0 AND isArchived = 0
            ORDER BY addedAt DESC LIMIT :limit"""
     )
     fun observeRecent(limit: Int, chatId: Long?): Flow<List<FileEntity>>
 
     @Query(
-        """SELECT * FROM files
+        """SELECT id, folderId, substr(name, 1, 2048) AS name, sizeBytes, substr(mimeType, 1, 256) AS mimeType, category, substr(localPath, 1, 4096) AS localPath, substr(contentHash, 1, 512) AS contentHash, chatId, messageId, substr(remoteFileId, 1, 4096) AS remoteFileId, substr(remoteUniqueId, 1, 4096) AS remoteUniqueId, backupState, isHidden, isArchived, isFavorite, isAvailableOffline, isEncrypted, width, height, durationMs, trashedAt, preTrashFolderId, pendingPublish, partCount, substr(iconFileId, 1, 4096) AS iconFileId, createdAt, modifiedAt, addedAt, NULL AS manifestExtra, NULL AS remoteBase, publishAttempts, substr(lastPublishError, 1, 512) AS lastPublishError, publishParked FROM files
            WHERE trashedAt IS NULL AND isFavorite = 1 AND chatId IS :chatId
            ORDER BY name COLLATE NOCASE ASC"""
     )
@@ -384,7 +411,7 @@ interface FileDao {
     suspend fun byMessageIds(chatId: Long, messageIds: List<Long>): List<FileEntity>
 
     /** Every row in the chat that is bound to a channel message. */
-    @Query("SELECT * FROM files WHERE chatId = :chatId AND messageId IS NOT NULL")
+    @Query("SELECT id, folderId, substr(name, 1, 2048) AS name, sizeBytes, substr(mimeType, 1, 256) AS mimeType, category, substr(localPath, 1, 4096) AS localPath, substr(contentHash, 1, 512) AS contentHash, chatId, messageId, substr(remoteFileId, 1, 4096) AS remoteFileId, substr(remoteUniqueId, 1, 4096) AS remoteUniqueId, backupState, isHidden, isArchived, isFavorite, isAvailableOffline, isEncrypted, width, height, durationMs, trashedAt, preTrashFolderId, pendingPublish, partCount, substr(iconFileId, 1, 4096) AS iconFileId, createdAt, modifiedAt, addedAt, NULL AS manifestExtra, substr(remoteBase, 1, 16384) AS remoteBase, publishAttempts, substr(lastPublishError, 1, 512) AS lastPublishError, publishParked FROM files WHERE chatId = :chatId AND messageId IS NOT NULL")
     suspend fun boundRowsInChat(chatId: Long): List<FileEntity>
 
     data class ChatFileCount(val chatId: Long, val count: Int)
@@ -700,7 +727,7 @@ interface FileDao {
     suspend fun restoreFromTrash(ids: List<String>)
 
     @Query(
-        """SELECT * FROM files
+        """SELECT id, folderId, substr(name, 1, 2048) AS name, sizeBytes, substr(mimeType, 1, 256) AS mimeType, category, substr(localPath, 1, 4096) AS localPath, substr(contentHash, 1, 512) AS contentHash, chatId, messageId, substr(remoteFileId, 1, 4096) AS remoteFileId, substr(remoteUniqueId, 1, 4096) AS remoteUniqueId, backupState, isHidden, isArchived, isFavorite, isAvailableOffline, isEncrypted, width, height, durationMs, trashedAt, preTrashFolderId, pendingPublish, partCount, substr(iconFileId, 1, 4096) AS iconFileId, createdAt, modifiedAt, addedAt, NULL AS manifestExtra, NULL AS remoteBase, publishAttempts, substr(lastPublishError, 1, 512) AS lastPublishError, publishParked FROM files
            WHERE trashedAt IS NOT NULL AND chatId IS :chatId
              AND (preTrashFolderId IS NULL
                   OR preTrashFolderId NOT IN
@@ -710,7 +737,7 @@ interface FileDao {
     fun observeTrashRoots(chatId: Long?): Flow<List<FileEntity>>
 
     @Query(
-        """SELECT * FROM files
+        """SELECT id, folderId, substr(name, 1, 2048) AS name, sizeBytes, substr(mimeType, 1, 256) AS mimeType, category, substr(localPath, 1, 4096) AS localPath, substr(contentHash, 1, 512) AS contentHash, chatId, messageId, substr(remoteFileId, 1, 4096) AS remoteFileId, substr(remoteUniqueId, 1, 4096) AS remoteUniqueId, backupState, isHidden, isArchived, isFavorite, isAvailableOffline, isEncrypted, width, height, durationMs, trashedAt, preTrashFolderId, pendingPublish, partCount, substr(iconFileId, 1, 4096) AS iconFileId, createdAt, modifiedAt, addedAt, NULL AS manifestExtra, NULL AS remoteBase, publishAttempts, substr(lastPublishError, 1, 512) AS lastPublishError, publishParked FROM files
            WHERE trashedAt IS NOT NULL AND preTrashFolderId IN (:folderIds)
              AND (chatId IS :chatId OR chatId IS NULL)"""
     )
@@ -724,24 +751,24 @@ interface FileDao {
     )
     suspend fun trashedFileCounts(folderIds: List<String>, chatId: Long?): List<TrashChildCount>
 
-    @Query("SELECT * FROM files WHERE trashedAt IS NOT NULL AND trashedAt < :threshold")
+    @Query("SELECT id, folderId, substr(name, 1, 2048) AS name, sizeBytes, substr(mimeType, 1, 256) AS mimeType, category, substr(localPath, 1, 4096) AS localPath, substr(contentHash, 1, 512) AS contentHash, chatId, messageId, substr(remoteFileId, 1, 4096) AS remoteFileId, substr(remoteUniqueId, 1, 4096) AS remoteUniqueId, backupState, isHidden, isArchived, isFavorite, isAvailableOffline, isEncrypted, width, height, durationMs, trashedAt, preTrashFolderId, pendingPublish, partCount, substr(iconFileId, 1, 4096) AS iconFileId, createdAt, modifiedAt, addedAt, NULL AS manifestExtra, NULL AS remoteBase, publishAttempts, substr(lastPublishError, 1, 512) AS lastPublishError, publishParked FROM files WHERE trashedAt IS NOT NULL AND trashedAt < :threshold")
     suspend fun trashOlderThan(threshold: Long): List<FileEntity>
 
-    @Query("SELECT * FROM files WHERE trashedAt IS NOT NULL AND chatId IS :chatId")
+    @Query("SELECT id, folderId, substr(name, 1, 2048) AS name, sizeBytes, substr(mimeType, 1, 256) AS mimeType, category, substr(localPath, 1, 4096) AS localPath, substr(contentHash, 1, 512) AS contentHash, chatId, messageId, substr(remoteFileId, 1, 4096) AS remoteFileId, substr(remoteUniqueId, 1, 4096) AS remoteUniqueId, backupState, isHidden, isArchived, isFavorite, isAvailableOffline, isEncrypted, width, height, durationMs, trashedAt, preTrashFolderId, pendingPublish, partCount, substr(iconFileId, 1, 4096) AS iconFileId, createdAt, modifiedAt, addedAt, NULL AS manifestExtra, NULL AS remoteBase, publishAttempts, substr(lastPublishError, 1, 512) AS lastPublishError, publishParked FROM files WHERE trashedAt IS NOT NULL AND chatId IS :chatId")
     suspend fun trashInChat(chatId: Long?): List<FileEntity>
 
     @Query("DELETE FROM files WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: List<String>)
 
     @Query(
-        """SELECT * FROM files
+        """SELECT id, folderId, substr(name, 1, 2048) AS name, sizeBytes, substr(mimeType, 1, 256) AS mimeType, category, substr(localPath, 1, 4096) AS localPath, substr(contentHash, 1, 512) AS contentHash, chatId, messageId, substr(remoteFileId, 1, 4096) AS remoteFileId, substr(remoteUniqueId, 1, 4096) AS remoteUniqueId, backupState, isHidden, isArchived, isFavorite, isAvailableOffline, isEncrypted, width, height, durationMs, trashedAt, preTrashFolderId, pendingPublish, partCount, substr(iconFileId, 1, 4096) AS iconFileId, createdAt, modifiedAt, addedAt, NULL AS manifestExtra, NULL AS remoteBase, publishAttempts, substr(lastPublishError, 1, 512) AS lastPublishError, publishParked FROM files
            WHERE folderId = :folderId AND trashedAt IS NULL
              AND (chatId IS :chatId OR chatId IS NULL)"""
     )
     suspend fun filesInFolder(folderId: String, chatId: Long?): List<FileEntity>
 
     @Query(
-        """SELECT files.* FROM files
+        """SELECT files.id, files.folderId, substr(files.name, 1, 2048) AS name, files.sizeBytes, substr(files.mimeType, 1, 256) AS mimeType, files.category, substr(files.localPath, 1, 4096) AS localPath, substr(files.contentHash, 1, 512) AS contentHash, files.chatId, files.messageId, substr(files.remoteFileId, 1, 4096) AS remoteFileId, substr(files.remoteUniqueId, 1, 4096) AS remoteUniqueId, files.backupState, files.isHidden, files.isArchived, files.isFavorite, files.isAvailableOffline, files.isEncrypted, files.width, files.height, files.durationMs, files.trashedAt, files.preTrashFolderId, files.pendingPublish, files.partCount, substr(files.iconFileId, 1, 4096) AS iconFileId, files.createdAt, files.modifiedAt, files.addedAt, NULL AS manifestExtra, NULL AS remoteBase, files.publishAttempts, substr(files.lastPublishError, 1, 512) AS lastPublishError, files.publishParked FROM files
            JOIN folders ON folders.id = COALESCE(files.folderId, files.preTrashFolderId)
            WHERE files.chatId IS NOT NULL AND folders.chatId IS NOT NULL
              AND files.chatId != folders.chatId"""
@@ -754,7 +781,7 @@ interface FileDao {
     @Query("SELECT COUNT(*) FROM files WHERE folderId = :folderId OR preTrashFolderId = :folderId")
     suspend fun countInFolder(folderId: String): Int
 
-    @Query("SELECT * FROM files WHERE messageId IS NOT NULL")
+    @Query("SELECT id, folderId, substr(name, 1, 2048) AS name, sizeBytes, substr(mimeType, 1, 256) AS mimeType, category, substr(localPath, 1, 4096) AS localPath, substr(contentHash, 1, 512) AS contentHash, chatId, messageId, substr(remoteFileId, 1, 4096) AS remoteFileId, substr(remoteUniqueId, 1, 4096) AS remoteUniqueId, backupState, isHidden, isArchived, isFavorite, isAvailableOffline, isEncrypted, width, height, durationMs, trashedAt, preTrashFolderId, pendingPublish, partCount, substr(iconFileId, 1, 4096) AS iconFileId, createdAt, modifiedAt, addedAt, NULL AS manifestExtra, substr(remoteBase, 1, 16384) AS remoteBase, publishAttempts, substr(lastPublishError, 1, 512) AS lastPublishError, publishParked FROM files WHERE messageId IS NOT NULL")
     suspend fun filesWithRemote(): List<FileEntity>
 
     @Query("SELECT localPath FROM files WHERE localPath IS NOT NULL")

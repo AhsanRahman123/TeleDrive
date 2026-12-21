@@ -1091,8 +1091,15 @@ class GalleryViewModel(
         val (ids, folders) = takeSelection()
         if (ids.isEmpty() && folders.isEmpty()) return
         viewModelScope.launch {
-            if (ids.isNotEmpty()) trashRepository.moveFilesToTrash(ids).reportFailure()
-            folders.forEach { trashRepository.moveFolderToTrash(it).reportFailure() }
+            // vc253: surface trash failures, never throw out of the VM.
+            try {
+                if (ids.isNotEmpty()) trashRepository.moveFilesToTrash(ids).reportFailure()
+                folders.forEach { trashRepository.moveFolderToTrash(it).reportFailure() }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _messages.tryEmit(UiText.Plain(e.message ?: "Could not move to trash"))
+            }
         }
     }
 
