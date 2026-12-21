@@ -55,6 +55,9 @@ import com.drdisagree.teledrive.domain.model.FileQuerySpec
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.presentation.components.EmptyState
 import com.drdisagree.teledrive.presentation.components.SelectionBarCountText
+import com.drdisagree.teledrive.presentation.properties.PropertiesDialog
+import com.drdisagree.teledrive.presentation.properties.rememberSelectionTotalBytes
+import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
 import com.drdisagree.teledrive.presentation.theme.space
 import kotlinx.coroutines.CancellationException
@@ -89,6 +92,7 @@ fun EmptyItemsScreen(
     var refreshToken by remember(folderId) { mutableIntStateOf(0) }
     var results by remember(folderId) { mutableStateOf(emptyList<EmptyItemEntry>()) }
     var selectedKeys by remember(folderId) { mutableStateOf(emptySet<String>()) }
+    var showProperties by remember(folderId) { mutableStateOf(false) }
     var search by remember(folderId) { mutableStateOf("") }
     var scanning by remember { mutableStateOf(false) }
     var scannedFolders by remember { mutableIntStateOf(0) }
@@ -377,6 +381,13 @@ fun EmptyItemsScreen(
         // selection bar uses). Shown only while a selection exists; labels
         // are single-line at intrinsic width and the row scrolls sideways
         // rather than squeezing (vc191 Note 12 pattern).
+        if (showProperties && selectedItems.isNotEmpty()) {
+            PropertiesDialog(
+                fileIds = selectedFileIds.toSet(),
+                folderIds = selectedFolderIds.toSet(),
+                onDismiss = { showProperties = false }
+            )
+        }
         if (selectedItems.isNotEmpty()) {
             Surface(
                 modifier = Modifier
@@ -395,9 +406,16 @@ fun EmptyItemsScreen(
                     horizontalArrangement = Arrangement.spacedBy(space.sm),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    SelectionBarCountText(
-                        text = selectedItems.size.toString() + " selected"
+                    val selectionTotal = rememberSelectionTotalBytes(
+                        selectedFileIds.toSet(), selectedFolderIds.toSet()
                     )
+                    SelectionBarCountText(
+                        text = selectedItems.size.toString() + " selected" +
+                            (selectionTotal?.let { " · " + Formatters.bytes(it) } ?: "")
+                    )
+                    OutlinedButton(
+                        onClick = { showProperties = true }
+                    ) { Text("Properties", maxLines = 1, softWrap = false) }
                     OutlinedButton(
                         onClick = { onMoveSelected(selectedFileIds, selectedFolderIds) }
                     ) { Text("Move", maxLines = 1, softWrap = false) }

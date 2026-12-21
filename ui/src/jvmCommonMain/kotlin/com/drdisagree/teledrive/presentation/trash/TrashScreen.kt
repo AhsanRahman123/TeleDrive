@@ -26,6 +26,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Info
+import com.drdisagree.teledrive.domain.model.TrashItem
+import com.drdisagree.teledrive.presentation.properties.PropertiesDialog
+import com.drdisagree.teledrive.presentation.properties.SelectionTitleWithSize
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.ExpandLess
@@ -133,6 +137,7 @@ fun TrashScreen(
     var confirmEmpty by remember { mutableStateOf(false) }
     var confirmDeleteSelected by remember { mutableStateOf(false) }
     var showSelectionOverflow by remember { mutableStateOf(false) }
+    var showProperties by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectionMode) {
         if (!selectionMode) showSelectionOverflow = false
@@ -145,6 +150,15 @@ fun TrashScreen(
     }
 
     AppBackHandler(enabled = selectionMode) { viewModel.clearSelection() }
+    if (showProperties && state.selection.isNotEmpty()) {
+        PropertiesDialog(
+            fileIds = state.items.filterIsInstance<TrashItem.File>()
+                .map { it.id }.filter { it in state.selection }.toSet(),
+            folderIds = state.items.filterIsInstance<TrashItem.Folder>()
+                .map { it.id }.filter { it in state.selection }.toSet(),
+            onDismiss = { showProperties = false }
+        )
+    }
 
     // Use the same one-column LazyVerticalGrid as Files LIST mode. This deliberately
     // shares Files' x/y hit-testing, nearest-visible-item resolution and edge auto-scroll
@@ -211,10 +225,21 @@ fun TrashScreen(
                         // vc191 Note 12 audit: same maxLines guard as the
                         // other selection titles (vc190 Note 1 family) — an
                         // unguarded title soft-wraps in a narrow slot.
-                        Text(
-                            text = stringResource(Res.string.common_selection_count, state.selection.size),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        SelectionTitleWithSize(
+                            count = state.selection.size,
+                            fileIds = state.items
+                                .filterIsInstance<TrashItem.File>()
+                                .map { it.id }
+                                .filter { it in state.selection }
+                                .toSet(),
+                            folderIds = state.items
+                                .filterIsInstance<TrashItem.Folder>()
+                                .map { it.id }
+                                .filter { it in state.selection }
+                                .toSet(),
+                            countText = stringResource(
+                                Res.string.common_selection_count, state.selection.size
+                            )
                         )
                     },
                     navigationIcon = {
@@ -275,6 +300,16 @@ fun TrashScreen(
                                     onClick = {
                                         showSelectionOverflow = false
                                         viewModel.restoreSelected()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Properties") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.Info, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        showSelectionOverflow = false
+                                        showProperties = true
                                     }
                                 )
                                 DropdownMenuItem(

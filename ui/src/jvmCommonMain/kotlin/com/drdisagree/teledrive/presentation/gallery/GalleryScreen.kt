@@ -163,6 +163,8 @@ import com.drdisagree.teledrive.resources.common_restore_trash_emptied
 import com.drdisagree.teledrive.resources.common_select_all
 import com.drdisagree.teledrive.resources.common_select_range
 import com.drdisagree.teledrive.resources.common_selection_count
+import com.drdisagree.teledrive.presentation.properties.PropertiesDialog
+import com.drdisagree.teledrive.presentation.properties.SelectionTitleWithSize
 import com.drdisagree.teledrive.resources.common_select
 import com.drdisagree.teledrive.resources.common_share
 import com.drdisagree.teledrive.resources.common_upload
@@ -542,6 +544,7 @@ fun GalleryScreen(
     val refreshing by viewModel.refreshing.collectAsStateWithLifecycle()
     var confirmTrash by remember { mutableStateOf(false) }
     var showSelectionOverflow by remember { mutableStateOf(false) }
+    var showProperties by remember { mutableStateOf(false) }
     var showMovePicker by remember { mutableStateOf(false) }
     var showCopyPicker by remember { mutableStateOf(false) }
     var showCreateAlbum by remember { mutableStateOf(false) }
@@ -598,6 +601,13 @@ fun GalleryScreen(
         onClear = if (selectionMode) viewModel::clearSelection else null
     )
     val infoTarget by viewModel.infoTarget.collectAsStateWithLifecycle()
+    if (showProperties && state.selectionCount > 0) {
+        PropertiesDialog(
+            fileIds = state.selection,
+            folderIds = state.albumSelection,
+            onDismiss = { showProperties = false }
+        )
+    }
     val infoFolderPath by viewModel.infoFolderPath.collectAsStateWithLifecycle()
 
     LaunchedEffect(selectionMode) {
@@ -814,13 +824,14 @@ fun GalleryScreen(
                 TopAppBar(
                     colors = liftedTopAppBarColors(lifted),
                     title = {
-                        Text(
-                            text = stringResource(
+                        SelectionTitleWithSize(
+                            count = state.selectionCount,
+                            fileIds = state.selection,
+                            folderIds = state.albumSelection,
+                            countText = stringResource(
                                 Res.string.common_selection_count,
                                 state.selectionCount
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            )
                         )
                     },
                     navigationIcon = {
@@ -1049,6 +1060,14 @@ fun GalleryScreen(
                                         children = organize
                                     )
                                 )
+                                if (state.selectionCount > 0) {
+                                    add(
+                                        MenuAction(
+                                            label = "Properties",
+                                            icon = Icons.Outlined.Info
+                                        ) { showProperties = true }
+                                    )
+                                }
                                 add(
                                     MenuAction(
                                         label = stringResource(Res.string.common_move_trash),

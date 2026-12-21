@@ -204,6 +204,8 @@ import com.drdisagree.teledrive.presentation.platform.LocalFolderPicker
 import com.drdisagree.teledrive.presentation.platform.LocalMultiFilePicker
 import com.drdisagree.teledrive.presentation.platform.LocalPlatformCapabilities
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
+import com.drdisagree.teledrive.presentation.properties.PropertiesDialog
+import com.drdisagree.teledrive.presentation.properties.SelectionTitleWithSize
 import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.presentation.transfers.FILES_SELECTION_BAR_LIFT_DP
 import com.drdisagree.teledrive.presentation.transfers.SelectionBarPresence
@@ -349,6 +351,7 @@ fun FilesScreen(
     var showDriveMovePicker by remember { mutableStateOf(false) }
     var showCopyPicker by remember { mutableStateOf(false) }
     var showSelectionOverflow by remember { mutableStateOf(false) }
+    var showProperties by remember { mutableStateOf(false) }
     var confirmTrash by remember { mutableStateOf(false) }
     // vc199: the parked file awaiting a Remove confirmation (see the
     // FileInfoSheet parked section).
@@ -496,6 +499,14 @@ fun FilesScreen(
                     label = stringResource(Res.string.info_details),
                     icon = Icons.Outlined.Info
                 ) { viewModel.showInfoForSelection() }
+            )
+        }
+        if (selectedItemCount > 0) {
+            add(
+                MenuAction(
+                    label = "Properties",
+                    icon = Icons.Outlined.Info
+                ) { showProperties = true }
             )
         }
         add(
@@ -872,13 +883,14 @@ fun FilesScreen(
                         TopAppBar(
                             colors = liftedTopAppBarColors(lifted),
                             title = {
-                                Text(
-                                    text = stringResource(
+                                SelectionTitleWithSize(
+                                    count = selectedCount,
+                                    fileIds = selectedFileIds,
+                                    folderIds = selectedFolderIds,
+                                    countText = stringResource(
                                         Res.string.common_selection_count,
                                         selectedCount
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    )
                                 )
                             },
                             navigationIcon = {
@@ -1613,6 +1625,13 @@ fun FilesScreen(
     // vc255 P0: one duplicate sheet per upload batch. Tapping an existing
     // location pushes that folder; this screen (and the prompt) stays on
     // the back stack, so Back returns to the choice with nothing uploaded.
+    if (showProperties && selectedCount > 0) {
+        PropertiesDialog(
+            fileIds = selectedFileIds,
+            folderIds = selectedFolderIds,
+            onDismiss = { showProperties = false }
+        )
+    }
     val duplicatePrompt by viewModel.duplicatePrompt.collectAsStateWithLifecycle()
     duplicatePrompt?.let { prompt ->
         DuplicateUploadDialog(

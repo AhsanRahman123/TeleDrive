@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -94,6 +95,8 @@ import com.drdisagree.teledrive.resources.common_move_trash
 import com.drdisagree.teledrive.resources.common_restore_trash_emptied
 import com.drdisagree.teledrive.resources.common_select_all
 import com.drdisagree.teledrive.resources.common_selection_count
+import com.drdisagree.teledrive.presentation.properties.PropertiesDialog
+import com.drdisagree.teledrive.presentation.properties.SelectionTitleWithSize
 import org.jetbrains.compose.resources.stringResource
 import org.koin.compose.viewmodel.koinViewModel
 
@@ -139,12 +142,20 @@ fun CollectionScreen(
     val offline = viewModel.type == CollectionType.AVAILABLE_OFFLINE
     var confirmTrash by remember { mutableStateOf(false) }
     var showSelectionOverflow by remember { mutableStateOf(false) }
+    var showProperties by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectionMode) {
         if (!selectionMode) showSelectionOverflow = false
     }
 
     AppBackHandler(enabled = selectionMode) { viewModel.clearSelection() }
+    if (showProperties && selectionCount > 0) {
+        PropertiesDialog(
+            fileIds = selection,
+            folderIds = folderSelection,
+            onDismiss = { showProperties = false }
+        )
+    }
 
     if (confirmTrash) {
         ConfirmDialog(
@@ -169,15 +180,22 @@ fun CollectionScreen(
             TopAppBar(
                 colors = liftedTopAppBarColors(lifted),
                 title = {
-                    Text(
-                        text = if (selectionMode) {
-                            stringResource(Res.string.common_selection_count, selectionCount)
-                        } else {
-                            stringResource(viewModel.type.titleRes)
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (selectionMode) {
+                        SelectionTitleWithSize(
+                            count = selectionCount,
+                            fileIds = selection,
+                            folderIds = folderSelection,
+                            countText = stringResource(
+                                Res.string.common_selection_count, selectionCount
+                            )
+                        )
+                    } else {
+                        Text(
+                            text = stringResource(viewModel.type.titleRes),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 },
                 navigationIcon = {
                     TooltipIconButton(
@@ -309,6 +327,16 @@ fun CollectionScreen(
                                         onClick = {
                                             showSelectionOverflow = false
                                             viewModel.removeFromCollection()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Properties") },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.Info, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showSelectionOverflow = false
+                                            showProperties = true
                                         }
                                     )
                                     DropdownMenuItem(

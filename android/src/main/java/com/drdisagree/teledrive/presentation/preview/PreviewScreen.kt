@@ -185,6 +185,8 @@ import com.drdisagree.teledrive.presentation.components.htmlHostShowsLoading
 import com.drdisagree.teledrive.presentation.components.neighbourPageShowsLoading
 import com.drdisagree.teledrive.presentation.components.rememberLoadingVisible
 import com.drdisagree.teledrive.presentation.components.SelectionBarRow
+import com.drdisagree.teledrive.presentation.properties.PropertiesDialog
+import com.drdisagree.teledrive.presentation.properties.archiveSelectionProperties
 import com.drdisagree.teledrive.presentation.components.SelectionCheckbox
 import com.drdisagree.teledrive.presentation.components.NumberPillOverlay
 import com.drdisagree.teledrive.core.files.FileKind
@@ -3159,6 +3161,7 @@ internal fun ArchiveList(
     var rangeBaseFolders by remember(archive) { mutableStateOf<Set<String>?>(null) }
     var showSortMenu by remember(archive) { mutableStateOf(false) }
     var showArchiveMenu by remember(archive) { mutableStateOf(false) }
+    var showProperties by remember(archive) { mutableStateOf(false) }
     // vc205 (report 84 note 5): the in-archive search gets a clear
     // affordance — a search icon button in the header row toggles the
     // search field below. The field also stays visible while a query is
@@ -4118,6 +4121,15 @@ internal fun ArchiveList(
                     countText = stringResource(
                         Res.string.picker_selected_count,
                         selectedEntries.size + selectedFolders.size
+                    ) + " · " + Formatters.bytes(
+                        remember(archive, selectedEntries, selectedFolders) {
+                            archiveSelectionProperties(
+                                archiveName = archiveFile?.name,
+                                entries = archive.entries,
+                                selectedEntryIndices = selectedEntries,
+                                selectedFolderPaths = selectedFolders
+                            ).totalBytes
+                        }
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -4169,6 +4181,13 @@ internal fun ArchiveList(
                             )
                         }
                     }
+                    TextButton(onClick = { showProperties = true }) {
+                        Text(
+                            text = "Properties",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                     Button(
                         // Always enabled while shown (vc183 N8): the batch
                         // queues behind any running extraction in the
@@ -4195,6 +4214,20 @@ internal fun ArchiveList(
                     }
                 }
             }
+        }
+
+        if (showProperties && selectionMode) {
+            PropertiesDialog(
+                properties = remember(archive, selectedEntries, selectedFolders) {
+                    archiveSelectionProperties(
+                        archiveName = archiveFile?.name,
+                        entries = archive.entries,
+                        selectedEntryIndices = selectedEntries,
+                        selectedFolderPaths = selectedFolders
+                    )
+                },
+                onDismiss = { showProperties = false }
+            )
         }
 
         // vc189 (Note 33): the cost confirmation for a large selection

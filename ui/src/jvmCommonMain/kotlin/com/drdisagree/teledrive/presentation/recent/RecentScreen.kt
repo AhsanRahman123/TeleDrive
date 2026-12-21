@@ -24,6 +24,13 @@ import androidx.compose.material.icons.filled.Deselect
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.layout.Box
+import com.drdisagree.teledrive.presentation.properties.PropertiesDialog
+import com.drdisagree.teledrive.presentation.properties.SelectionTitleWithSize
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -229,12 +236,21 @@ fun RecentScreen(
     val touchRangeSelection = LocalPlatformCapabilities.current.supportsTouchSelectionActionBar
     var kindFilter by remember { mutableStateOf<FileCategory?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
+    var showProperties by remember { mutableStateOf(false) }
+    var showSelectionOverflow by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val clearedText = stringResource(Res.string.recent_cleared)
     val undoText = stringResource(Res.string.recent_undo)
 
     AppBackHandler(enabled = selectionMode) { viewModel.clearSelection() }
+    if (showProperties && selection.isNotEmpty()) {
+        PropertiesDialog(
+            fileIds = selection,
+            folderIds = emptySet(),
+            onDismiss = { showProperties = false }
+        )
+    }
 
     fun showUndoSnackbar(message: String) {
         scope.launch {
@@ -285,20 +301,23 @@ fun RecentScreen(
             TopAppBar(
                 colors = liftedTopAppBarColors(lifted),
                 title = {
-                    Column {
-                        Text(
-                            text = if (selectionMode) {
-                                stringResource(
-                                    Res.string.common_selection_count,
-                                    selection.size
-                                )
-                            } else {
-                                stringResource(Res.string.recent_title)
-                            },
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    if (selectionMode) {
+                        SelectionTitleWithSize(
+                            count = selection.size,
+                            fileIds = selection,
+                            folderIds = emptySet(),
+                            countText = stringResource(
+                                Res.string.common_selection_count,
+                                selection.size
+                            )
                         )
-                        if (!selectionMode) {
+                    } else {
+                        Column {
+                            Text(
+                                text = stringResource(Res.string.recent_title),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Text(
                                 text = stringResource(Res.string.recent_subtitle),
                                 style = MaterialTheme.typography.bodySmall,
@@ -403,6 +422,34 @@ fun RecentScreen(
                                     Icons.Filled.RemoveCircleOutline,
                                     contentDescription = stringResource(Res.string.recent_remove)
                                 )
+                            }
+                        }
+                        if (selection.isNotEmpty()) {
+                            Box {
+                                TooltipIconButton(
+                                    tooltip = "Properties",
+                                    onClick = { showSelectionOverflow = true }
+                                ) {
+                                    Icon(
+                                        Icons.Filled.MoreVert,
+                                        contentDescription = "Properties"
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showSelectionOverflow,
+                                    onDismissRequest = { showSelectionOverflow = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Properties") },
+                                        leadingIcon = {
+                                            Icon(Icons.Outlined.Info, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showSelectionOverflow = false
+                                            showProperties = true
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

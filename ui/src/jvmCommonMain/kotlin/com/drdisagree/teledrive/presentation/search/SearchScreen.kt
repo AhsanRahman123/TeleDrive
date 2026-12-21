@@ -35,6 +35,9 @@ import androidx.compose.material.icons.filled.StarOutline
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Info
+import com.drdisagree.teledrive.presentation.properties.PropertiesDialog
+import com.drdisagree.teledrive.presentation.properties.SelectionTitleWithSize
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -169,6 +172,7 @@ fun SearchScreen(
     val searchFiltersScrollState = rememberScrollState()
     val lifted by rememberToolbarLift(listState)
     var showSelectionMenu by remember { mutableStateOf(false) }
+    var showProperties by remember { mutableStateOf(false) }
     var showTypeMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
 
@@ -177,6 +181,13 @@ fun SearchScreen(
     }
 
     AppBackHandler(enabled = selectionMode) { viewModel.clearSelection() }
+    if (showProperties && state.selection.isNotEmpty()) {
+        PropertiesDialog(
+            fileIds = state.selection,
+            folderIds = emptySet(),
+            onDismiss = { showProperties = false }
+        )
+    }
 
     val folderStart = if (state.folders.isNotEmpty()) 1 else 0
     val fileStart = if (state.folders.isNotEmpty()) {
@@ -232,7 +243,8 @@ fun SearchScreen(
                     onMenuExpandedChange = { showSelectionMenu = it },
                     viewModel = viewModel,
                     onOpenFolder = onOpenFolder,
-                    onCopyLink = { viewModel.copyLinksSelected() }
+                    onCopyLink = { viewModel.copyLinksSelected() },
+                    onProperties = { showProperties = true }
                 )
             } else {
                 TopAppBar(
@@ -553,7 +565,8 @@ private fun SearchSelectionBar(
     onMenuExpandedChange: (Boolean) -> Unit,
     viewModel: SearchViewModel,
     onOpenFolder: (String, String?) -> Unit,
-    onCopyLink: () -> Unit
+    onCopyLink: () -> Unit,
+    onProperties: () -> Unit
 ) {
     val selectedFile = state.selectedFiles.singleOrNull()
     val folderId = selectedFile?.folderId
@@ -608,6 +621,14 @@ private fun SearchSelectionBar(
                 icon = Icons.Filled.OfflinePin
             ) { viewModel.setSelectedAvailableOffline(!state.allSelectedAvailableOffline) }
         )
+        if (state.selection.isNotEmpty()) {
+            add(
+                MenuAction(
+                    label = "Properties",
+                    icon = Icons.Outlined.Info
+                ) { onProperties() }
+            )
+        }
         add(
             MenuAction(
                 label = stringResource(Res.string.common_move_trash),
@@ -618,7 +639,14 @@ private fun SearchSelectionBar(
 
     TopAppBar(
         colors = liftedTopAppBarColors(lifted),
-        title = { Text(state.selection.size.toString()) },
+        title = {
+            SelectionTitleWithSize(
+                count = state.selection.size,
+                fileIds = state.selection,
+                folderIds = emptySet(),
+                countText = "${state.selection.size} selected"
+            )
+        },
         navigationIcon = {
             TooltipIconButton(tooltip = stringResource(Res.string.common_clear), onClick = viewModel::clearSelection) {
                 Icon(
