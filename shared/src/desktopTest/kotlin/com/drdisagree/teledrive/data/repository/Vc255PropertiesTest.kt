@@ -105,7 +105,7 @@ class Vc255PropertiesTest {
     }
 
     @Test
-    fun `folder selection counts recursively with trash excluded and hidden included`() =
+    fun `folder selection counts recursively with trash excluded and hidden included`(): Unit =
         runBlocking {
             SyncHarness().use { h ->
                 seed(h)
@@ -125,7 +125,7 @@ class Vc255PropertiesTest {
         }
 
     @Test
-    fun `overlaps count once in totals but content lists every selected item`() =
+    fun `overlaps count once in totals but content lists every selected item`(): Unit =
         runBlocking {
             SyncHarness().use { h ->
                 seed(h)
@@ -144,7 +144,7 @@ class Vc255PropertiesTest {
         }
 
     @Test
-    fun `split file logical size counted once and single details honest`() = runBlocking {
+    fun `split file logical size counted once and single details honest`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seed(h)
             val props = repo(h).selectionProperties(setOf("ep2"), emptySet())
@@ -163,7 +163,7 @@ class Vc255PropertiesTest {
     }
 
     @Test
-    fun `mixed drives show multiple locations and per-drive breakdown`() = runBlocking {
+    fun `mixed drives show multiple locations and per-drive breakdown`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seed(h)
             val props = repo(h).selectionProperties(
@@ -181,7 +181,7 @@ class Vc255PropertiesTest {
     }
 
     @Test
-    fun `trashed folder covers its trashed subtree`() = runBlocking {
+    fun `trashed folder covers its trashed subtree`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seed(h)
             h.database.folderDao().upsert(
@@ -198,7 +198,7 @@ class Vc255PropertiesTest {
     }
 
     @Test
-    fun `empty folder and zero byte file are truthful`() = runBlocking {
+    fun `empty folder and zero byte file are truthful`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seed(h)
             val empty = repo(h).selectionProperties(emptySet(), setOf("empty"))
@@ -216,7 +216,7 @@ class Vc255PropertiesTest {
     }
 
     @Test
-    fun `type buckets and top files order`() = runBlocking {
+    fun `type buckets and top files order`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seed(h)
             val props = repo(h).selectionProperties(emptySet(), setOf("movies"))
@@ -236,7 +236,7 @@ class Vc255PropertiesTest {
     }
 
     @Test
-    fun `header total matches properties total for the same selection`() = runBlocking {
+    fun `header total matches properties total for the same selection`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seed(h)
             val repository = repo(h)
@@ -251,7 +251,7 @@ class Vc255PropertiesTest {
     }
 
     @Test
-    fun `missing ids are reported not silently dropped`() = runBlocking {
+    fun `missing ids are reported not silently dropped`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seed(h)
             val props = repo(h).selectionProperties(setOf("ep1", "ghost"), setOf("nope"))
@@ -273,7 +273,7 @@ class Vc255PropertiesTest {
     }
 
     @Test
-    fun `whole drive select all thousands stays aggregate`() = runBlocking {
+    fun `whole drive select all thousands stays aggregate`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seed(h)
             val files = h.database.fileDao()

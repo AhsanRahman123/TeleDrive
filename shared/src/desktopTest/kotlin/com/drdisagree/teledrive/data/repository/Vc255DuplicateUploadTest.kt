@@ -116,7 +116,7 @@ class Vc255DuplicateUploadTest {
     }
 
     @Test
-    fun `duplicate in another folder is found with its exact location`() = runBlocking {
+    fun `duplicate in another folder is found with its exact location`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedDrive(h)
             val content = "episode-bytes".toByteArray()
@@ -137,7 +137,7 @@ class Vc255DuplicateUploadTest {
     }
 
     @Test
-    fun `trashed duplicate is a choice not a silent revive`() = runBlocking {
+    fun `trashed duplicate is a choice not a silent revive`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedDrive(h)
             val content = "trashed-bytes".toByteArray()
@@ -156,7 +156,7 @@ class Vc255DuplicateUploadTest {
     }
 
     @Test
-    fun `upload anyway creates a second copy in the target folder`() = runBlocking {
+    fun `upload anyway creates a second copy in the target folder`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedDrive(h)
             val local = File.createTempFile("ep1", ".mp4")
@@ -179,7 +179,7 @@ class Vc255DuplicateUploadTest {
     }
 
     @Test
-    fun `upload anyway never revives the trashed copy`() = runBlocking {
+    fun `upload anyway never revives the trashed copy`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedDrive(h)
             val local = File.createTempFile("ep2", ".mp4")
@@ -203,7 +203,7 @@ class Vc255DuplicateUploadTest {
     }
 
     @Test
-    fun `batch scan summarises duplicates once including batch repeats`() = runBlocking {
+    fun `batch scan summarises duplicates once including batch repeats`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedDrive(h)
             val dir = Files.createTempDirectory("vc255-dup").toFile()
@@ -241,7 +241,7 @@ class Vc255DuplicateUploadTest {
     }
 
     @Test
-    fun `batch repeat without a drive copy is flagged once`() = runBlocking {
+    fun `batch repeat without a drive copy is flagged once`(): Unit = runBlocking {
         val dir = Files.createTempDirectory("vc255-batch").toFile()
         val a = File(dir, "x.bin").apply { writeBytes("repeat-me".toByteArray()) }
         val b = File(dir, "y.bin").apply { writeBytes("repeat-me".toByteArray()) }
@@ -266,7 +266,7 @@ class Vc255DuplicateUploadTest {
     }
 
     @Test
-    fun `unprobable source never blocks the upload`() = runBlocking {
+    fun `unprobable source never blocks the upload`(): Unit = runBlocking {
         val items = scanUploadDuplicates(
             sources = listOf(ImportSource("content://gone", "")),
             probe = { null },
