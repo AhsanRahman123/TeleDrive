@@ -591,7 +591,7 @@ private fun ContentTab(properties: SelectionProperties) {
                     )
                     Text(
                         text = if (item.isFolder) {
-                            "${propertiesExactBytes(item.fileCount)} files | " +
+                            "${propertiesExactBytes(item.fileCount)} ${if (item.fileCount == 1L) "file" else "files"} | " +
                                 Formatters.bytes(item.sizeBytes)
                         } else {
                             "1 file | ${Formatters.bytes(item.sizeBytes)}"
@@ -641,7 +641,7 @@ private fun FileTypesTab(properties: SelectionProperties) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(slice.bucket.label, style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        "${propertiesExactBytes(slice.fileCount)} files | " +
+                        "${propertiesExactBytes(slice.fileCount)} ${if (slice.fileCount == 1L) "file" else "files"} | " +
                             Formatters.bytes(slice.sizeBytes),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
