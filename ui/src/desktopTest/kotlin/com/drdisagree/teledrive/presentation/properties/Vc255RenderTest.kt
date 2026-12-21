@@ -110,6 +110,63 @@ class Vc255RenderTest {
         )
     }
 
+    private fun render(
+        name: String,
+        width: Int,
+        height: Int,
+        dark: Boolean,
+        content: @Composable () -> Unit
+    ) {
+        val scene = ImageComposeScene(width, height) {
+            TeleDriveTheme(darkTheme = dark, dynamicColor = false) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    contentColor = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        content()
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.align(Alignment.BottomEnd)
+                                .offset(x = (-16).dp, y = (-100).dp)
+                                .size(64.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("0", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(32.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                                .padding(horizontal = 12.dp, vertical = 12.dp)
+                                .fillMaxWidth()
+                                .height(64.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    "Home    Files    Gallery    More",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            val image = scene.render()
+            val data = image.encodeToData(EncodedImageFormat.PNG)
+            assertTrue("render produced no PNG for $name", data != null && data.size > 1000)
+            val dir = File("build/backup-screenshots").apply { mkdirs() }
+            File(dir, "$name.png").writeBytes(data!!.bytes)
+        } finally {
+            scene.close()
+        }
+    }
+
     @Test
     fun propertiesInfoPortraitLight() =
         render("vc255-properties-info-portrait-light", 720, 1600, dark = false) {

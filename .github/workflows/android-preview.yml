@@ -78,7 +78,7 @@ jobs:
           --tests "*BackupDriveVc252Test*"
           --tests "*Vc253HotfixTest*"
           --tests "*MultiFolderImportTest*"
-          --tests "*Vc255DuplicateUploadTest*"
+          --tests "*Vc256NoBlockUploadTest*"
           --tests "*Vc255PropertiesTest*"
           --tests "*PublishOutboxNote1Test*"
 
@@ -92,7 +92,7 @@ jobs:
           done
 
       - name: Render backup drive cards
-        run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*" --tests "*Vc253RenderTest*" --tests "*Vc254RenderTest*" --tests "*Vc255RenderTest*"
+        run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*" --tests "*Vc253RenderTest*" --tests "*Vc254RenderTest*" --tests "*Vc255RenderTest*" --tests "*Vc256ArchivePropertiesTest*"
 
       - name: Upload backup screenshots
         if: always()
