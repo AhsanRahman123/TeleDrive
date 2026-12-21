@@ -42,9 +42,12 @@ class PublishOutboxNote1Test {
         trash().moveFilesToTrash(ids)
         assertEquals(362, files.pendingPublishCount())
 
+        // vc253: capture before restore — restore is what kicks the
+        // scheduler; the drain itself does not. Capturing after restore
+        // made this assertion a race (failed on vc252 code in CI).
+        val kicksBefore = harness.scheduler.kicks
         trash().restoreFiles(ids)
         assertEquals(362, files.pendingPublishCount())
-        val kicksBefore = harness.scheduler.kicks
 
         val drained = drainer().drain(isStopped = { false })
 
