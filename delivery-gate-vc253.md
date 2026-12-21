@@ -2,7 +2,7 @@
 
 Build: vc253 hotfix — list-projection CursorWindow fix, folder move/rename folder-record only, first-open path-only publish quarantine, upload priority over bulk caption publish, guarded trash, trashed-file backup skip, targeted flow catches. Backup feature testing later; today upload-first.
 Version / version code: 1.5.0 / 253
-Artifact file + hash: PENDING-CI
+Artifact file + hash: Pranto.Drive-1.5.0-combined-vc253.apk (arm64, 50,200,613 bytes, sha256 85baad792f9750527daa9b851b147492ab7487427448e6daf21322a751b8f5b7) + Pranto.Drive-1.5.0-combined-vc253-universal.apk (179,931,141 bytes, sha256 c9b7ad7b548b594233fa0db14f9ad5709d11351937ce23f1fad2dca218e5e884) in ~/workspace/your_files/Pranto_Drive_Merged/; package com.drdisagree.teledrive.preview2, versionCode 253, versionName 1.5.0, signer SHA-256 46648f405622ce2099aad5f7af2410a3ab8120f8915d6c59329a24bb8a78f8f0 identical to vc252 (aapt/apksigner verified from files). CI run 50720097263 Android job success (unit tests, desktop tests, renders, APK assembly + signer verify); emulator job still running instrumented tests at handoff. Branch feat/android-vc253-trash-cursorwindow-20261221, code HEAD 451185b8; this gate commit is docs-only after CI.
 Known-good fallback kept untouched: vc252 APK in Pranto_Drive_Merged (install over, never uninstall/clear data; DB schema unchanged in vc253, files/channels on Telegram untouched)
 Builder: Florence vc253 builder subagent
 Independent checker (must not be the builder): build guardian subagent, fresh context, did not build vc253 — verdict pending
@@ -44,24 +44,24 @@ vc253 design:
 
 | Screen | Portrait/landscape or window size | Theme | Content behind it | Clipping / overlap / scroll checked | Status | Screenshot |
 |---|---|---|---|---|---|---|
-| Files root 4,774 items | Portrait 720px | Light | Folder 4,583 count, long folder/file names, selected row, bubble+nav overlay | PENDING-LOOK | held-back | vc253-files-portrait-light.png |
-| Files root 4,774 items | Portrait 720px | Dark | Same | PENDING-LOOK | held-back | vc253-files-portrait-dark.png |
-| Files root 4,774 items | Landscape 1280px | Light | Same | PENDING-LOOK | held-back | vc253-files-landscape-light.png |
-| Trash | Portrait 720px | Light | Trashed pasted image row, bubble+nav | PENDING-LOOK | held-back | vc253-trash-portrait-light.png |
-| Trash | Portrait 720px | Dark | Same | PENDING-LOOK | held-back | vc253-trash-portrait-dark.png |
-| Backup queue Paused 0 pending | Portrait 720px | Light | Queue card, bubble+nav | PENDING-LOOK | held-back | vc253-backup-portrait-light.png |
+| Files root 4,774 items | Portrait 720px | Light | Folder 4,583 count, long folder/file names, selected row, bubble+nav overlay | Looked at: names ellipsize, counts inside rows, selected row clear, bubble clear of nav, no clipping/overlap | pass | vc253-files-portrait-light.png |
+| Files root 4,774 items | Portrait 720px | Dark | Same | Looked at: names ellipsize, counts inside rows, selected row clear, bubble clear of nav, no clipping/overlap | pass | vc253-files-portrait-dark.png |
+| Files root 4,774 items | Landscape 1280px | Light | Same | Looked at: names ellipsize, counts inside rows, selected row clear, bubble clear of nav, no clipping/overlap | pass | vc253-files-landscape-light.png |
+| Trash | Portrait 720px | Light | Trashed pasted image row, bubble+nav | Looked at: names ellipsize, counts inside rows, selected row clear, bubble clear of nav, no clipping/overlap | pass | vc253-trash-portrait-light.png |
+| Trash | Portrait 720px | Dark | Same | Looked at: names ellipsize, counts inside rows, selected row clear, bubble clear of nav, no clipping/overlap | pass | vc253-trash-portrait-dark.png |
+| Backup queue Paused 0 pending | Portrait 720px | Light | Queue card, bubble+nav | Looked at: names ellipsize, counts inside rows, selected row clear, bubble clear of nav, no clipping/overlap | pass | vc253-backup-portrait-light.png |
 | Backup cards vc252 states | Portrait/landscape | Light/dark | Quarantine/checking/caught-up/needs-attention | Rerun render, looked at in vc252 | pass | BackupDrivesRenderTest CI screenshots |
 
 ## 3. Regression sequence — things that passed before
 
 | Previously passed flow | Tried again on this build | Status | Evidence |
 |---|---|---|---|
-| Open the app / home | Android unit tests CI; emulator launch smoke | held-back | PENDING-CI |
+| Open the app / home | Android unit tests CI green; emulator instrumented tests still running at handoff | held-back | CI 50720097263 Android job success; emulator pending |
 | Upload large file, progress, appears in folder | Transfer code untouched; drainer yield fixture; live phone-only | held-back | Vc253HotfixTest bulk publish yields; phone script |
 | Trash and restore, undo, deselect | Guarded trash fixture; PublishOutboxNote1Test 362 restore rerun | pass | Vc253HotfixTest; PublishOutboxNote1Test CI |
-| vc252 quarantine/paused/bounded resume/adopt 12/12 | vc250+vc251+vc252 backup tests rerun CI | held-back | PENDING-CI |
-| All Google Drive true 0 / Caught up 0 of 0 | BackupDriveVc252Test All Google row rerun | held-back | PENDING-CI |
-| Delete per-channel only | BackupDriveTest delete rows rerun | held-back | PENDING-CI |
+| vc252 quarantine/paused/bounded resume/adopt 12/12 | vc250+vc251+vc252 backup tests rerun CI | pass | CI 50720097263 desktop tests green (32 tests) |
+| All Google Drive true 0 / Caught up 0 of 0 | BackupDriveVc252Test All Google row rerun | pass | CI 50720097263 desktop tests green |
+| Delete per-channel only | BackupDriveTest delete rows rerun | pass | CI 50720097263 desktop tests green |
 | Publish poison/dead-letter/park corridors | PublishOutboxNote1Test rerun; bulk defer only above 20 pending | pass | PublishOutboxNote1Test CI |
 | Queue stays inside its own section | Backup render + queue fixtures | pass | BackupDrivesRenderTest, BackupDriveVc252Test |
 
@@ -78,7 +78,7 @@ Cold start checked (fresh, upgrade, force-stop restart, resume, first paint layo
 | Folder move enqueues thousands — impossible | 2,000 descendants fixture | Move + rename enqueue 0 | pass | Vc253HotfixTest folder move |
 | Upload completes while publish backlog exists | 50 genuine pending + RUNNING upload fixture | Yield, preserve, resume 50/50 | pass | Vc253HotfixTest bulk publish yields |
 | Publish pause/resume loses nothing | Durable pendingPublish rows; yield/quarantine fixtures | Force-stop safe by design; manual pause UI held-back | held-back | Fixture + code; phone script stop conditions |
-| Failing-first | Tests committed before fixes, CI run on test-only commit | Red on vc252 code | held-back | PENDING-RED-CI |
+| Failing-first | Tests committed before fixes (252bb41f), CI 50711474788 on test-only commit | 5 of 6 Vc253 tests red on vc252 code (list, quarantine, folder move, trash guard, upload yield); trashed-backup passed weakly then strengthened (wait-for-init) and green after; Note1 bulk also red there (pre-existing kicks race, fixed capture point) | pass | CI 50711474788 log; green CI 50720097263 |
 | Live Telegram caption/folders.json at scale | Real channels/phone not touched | Partially updated captions (301 done) fid-first sync | held-back | Record script; stop conditions named |
 
 ## 5. Independent check
@@ -89,7 +89,7 @@ Cold start checked (fresh, upgrade, force-stop restart, resume, first paint layo
 
 ## 6. Delivery statement
 
-Working (with evidence): list projection on every list/paging/trash path, folder-record-only move/rename, first-open path-only quarantine with genuine rows preserved, upload yield, bulk replace-post defer, guarded trash, trashed backup skip, targeted flow catches — Vc253HotfixTest fixtures; scan_bugs 0 findings on changed .kt with planted calibration red (2 findings incl. 1 high on planted file)
+Working (with evidence): list projection on every list/paging/trash path, folder-record-only move/rename, first-open path-only quarantine with genuine rows preserved, upload yield, bulk replace-post defer, guarded trash, trashed backup skip, targeted flow catches — Vc253HotfixTest fixtures; scan_bugs 0 findings on 13 changed production .kt files (render fixture empty onClick handlers flagged as expected fixture false positives), planted calibration red (2 findings incl. 1 high on planted file); local Gradle unavailable (SSL proxy), CI used for all test/build evidence
 Held back or hidden (user will not meet it broken): manual publish pause/resume UI (force-stop safe, quarantine removes the mass backlog), live large upload, live Telegram at full scale, kindCounts still loads projected rows instead of SQL aggregate (crash-safe, optimisation later), full caption-path redesign audit for vc254 (sync/rebuild readers of "p", migration, tests — interim fid+folders.json authority shipped)
 Still only provable on the user's device, in one short ordered test list: install over vc252 (no uninstall/clear data), open Drive 2 Files root and trash one image, upload one large file to completion, confirm Backup still Paused/0 pending and Saving changes does not resume thousands
 Fallback if this build is bad: vc252 APK kept in Pranto_Drive_Merged; do not clear data or uninstall; force-stop and report; pending publish rows are durable and nothing was deleted
