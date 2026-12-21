@@ -79,6 +79,15 @@ jobs:
           --tests "*Vc253HotfixTest*"
           --tests "*PublishOutboxNote1Test*"
 
+      # vc253: same failure dump for desktop tests (Gradle condenses
+      # coroutine-thrown failures to one frame with no message).
+      - name: Print desktop test failure details
+        if: failure()
+        run: |
+          for f in shared/build/test-results/desktopTest/TEST-*.xml; do
+            if grep -q '<failure' "$f"; then cat "$f"; fi
+          done
+
       - name: Render backup drive cards
         run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*" --tests "*Vc253RenderTest*"
 

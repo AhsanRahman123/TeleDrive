@@ -103,7 +103,9 @@ class Vc253HotfixTest {
         ),
         folderStateSynchronizer = h.folderState,
         tombstoneDao = h.database.folderTombstoneDao(),
-        database = h.database    )
+        database = h.database,
+        transferDao = h.database.transferDao()
+    )
 
     @Test
     fun `list observation of 4774 rows carries no heavy columns and survives trash refresh`() =
@@ -276,7 +278,7 @@ class Vc253HotfixTest {
                 backupDao = h.database.backupDao(),
                 thumbnailDao = h.database.thumbnailDao(),
                 telegramClient = h.telegram,
-                secureFileDeleter = unused<SecureFileDeleter>(),
+                secureFileDeleter = SecureFileDeleter(),
                 publishScheduler = h.scheduler,
                 pendingDeleteDao = h.database.pendingDeleteDao(),
                 filePartDao = h.database.filePartDao(),
