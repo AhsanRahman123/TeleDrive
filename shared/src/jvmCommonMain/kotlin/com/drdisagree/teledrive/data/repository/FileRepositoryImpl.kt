@@ -1499,7 +1499,7 @@ class FileRepositoryImpl(
         val driveName = chatId?.let { id ->
             storageChannelDao?.propertiesDriveTitles(listOf(id))?.firstOrNull()?.title
         } ?: "This drive"
-        val path = folderPathResolver.pathOf(folderId)
+        val path = folderPathResolver.pathOf(folderId).replace("/", " / ")
         val base = if (path.isEmpty()) "$driveName / Drive root" else "$driveName / $path"
         return if (trashed) "$base (in Trash)" else base
     }
