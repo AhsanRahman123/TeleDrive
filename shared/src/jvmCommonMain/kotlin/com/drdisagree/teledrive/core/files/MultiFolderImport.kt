@@ -127,25 +127,6 @@ fun planImportSources(sources: List<ImportSource>): List<ImportSource> {
     }
 }
 
-/**
- * vc254 guardian fix: Keep-both renames must avoid the batch's own top names
- * too, not just existing drive folders — drive Alpha + batch Alpha/Alpha (2)
- * renames the clashing Alpha to Alpha (3), never merging into Alpha (2).
- */
-fun planKeepBothRenames(
-    clashes: List<String>,
-    existingNames: List<String>,
-    batchTopNames: List<String>
-): Map<String, String> {
-    val taken = (existingNames + batchTopNames).mapTo(mutableSetOf()) { it.lowercase() }
-    return clashes.associateWith { name ->
-        generateSequence(2) { it + 1 }
-            .map { "$name ($it)" }
-            .first { it.lowercase() !in taken }
-            .also { taken += it.lowercase() }
-    }
-}
-
 enum class WorkingCopyDecision { READY, WAIT, NO_SPACE }
 
 /**

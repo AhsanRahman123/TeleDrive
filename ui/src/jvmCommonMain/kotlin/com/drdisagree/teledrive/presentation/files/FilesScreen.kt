@@ -1575,70 +1575,11 @@ fun FilesScreen(
         }
     }
 
-    val folderConflict by viewModel.folderConflict.collectAsStateWithLifecycle()
-    folderConflict?.let { conflict ->
-        val single = conflict.names.singleOrNull()
-        AlertDialog(
-            onDismissRequest = viewModel::cancelFolderImport,
-            title = {
-                Text(
-                    if (single != null) {
-                        stringResource(Res.string.files_folder_exists_title, single)
-                    } else {
-                        stringResource(Res.string.files_folders_exist_title)
-                    }
-                )
-            },
-            text = {
-                Text(
-                    if (single != null) {
-                        stringResource(
-                            Res.string.files_folder_exists_message,
-                            conflict.renamed.getValue(single)
-                        )
-                    } else {
-                        stringResource(Res.string.files_folders_exist_message)
-                    }
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = viewModel::mergeIntoExistingFolders,
-                    shapes = ButtonDefaults.shapes()
-                ) { Text(stringResource(Res.string.files_folder_merge)) }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(
-                        onClick = viewModel::cancelFolderImport,
-                        shapes = ButtonDefaults.shapes()
-                    ) { Text(stringResource(Res.string.common_cancel)) }
-                    TextButton(
-                        onClick = viewModel::keepBothFolders,
-                        shapes = ButtonDefaults.shapes()
-                    ) { Text(stringResource(Res.string.files_folder_keep_both)) }
-                }
-            }
-        )
-    }
-
-    // vc255 P0: one duplicate sheet per upload batch. Tapping an existing
-    // location pushes that folder; this screen (and the prompt) stays on
-    // the back stack, so Back returns to the choice with nothing uploaded.
     if (showProperties && selectedCount > 0) {
         PropertiesDialog(
             fileIds = selectedFileIds,
             folderIds = selectedFolderIds,
             onDismiss = { showProperties = false }
-        )
-    }
-    val duplicatePrompt by viewModel.duplicatePrompt.collectAsStateWithLifecycle()
-    duplicatePrompt?.let { prompt ->
-        DuplicateUploadDialog(
-            items = prompt.items,
-            restCount = prompt.restCount,
-            onChoice = viewModel::resolveDuplicatePrompt,
-            onOpenExistingFolder = { folderId -> onOpenFolder(folderId) }
         )
     }
 

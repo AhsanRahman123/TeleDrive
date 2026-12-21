@@ -224,7 +224,9 @@ class PropertiesRepositoryImpl(
             parentLabel = cover.parentLabel(),
             oldestModifiedAt = oldest,
             newestModifiedAt = newest,
-            single = cover.single()
+            single = cover.single(),
+            includesTrashed = cover.selectedFiles.any { it.trashedAt != null } ||
+                cover.selectedFolders.any { it.trashedAt != null }
         )
     }
 

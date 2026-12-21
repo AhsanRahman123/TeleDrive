@@ -122,10 +122,19 @@ fun archiveSelectionProperties(
         missingCount = 0,
         totalBytes = totalBytes,
         recursiveFiles = covered.size.toLong(),
-        recursiveFolders = selectedFolderPaths.sumOf { folder ->
-            val prefix = folder.trimEnd('/') + "/"
-            entries.count { it.isDirectory && it.name.startsWith(prefix) }.toLong() + 1
-        },
+        // vc256: distinct covered folder paths, so selecting a parent
+        // and its child counts each folder once (bytes/files already did).
+        recursiveFolders = buildSet {
+            for (folder in selectedFolderPaths) {
+                add(folder.trimEnd('/'))
+                val prefix = folder.trimEnd('/') + "/"
+                for (entry in entries) {
+                    if (entry.isDirectory && entry.name.startsWith(prefix)) {
+                        add(entry.name.trimEnd('/'))
+                    }
+                }
+            }
+        }.size.toLong(),
         content = content,
         types = types,
         topFiles = topFiles,

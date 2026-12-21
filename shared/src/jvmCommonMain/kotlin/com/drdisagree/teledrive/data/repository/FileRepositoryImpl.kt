@@ -43,7 +43,6 @@ import com.drdisagree.teledrive.data.remote.telegram.ManifestCodec
 import com.drdisagree.teledrive.data.remote.telegram.RemoteFileManifest
 import com.drdisagree.teledrive.domain.model.BackupState
 import com.drdisagree.teledrive.domain.model.DriveFile
-import com.drdisagree.teledrive.domain.model.DuplicateMatch
 import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
@@ -353,9 +352,6 @@ class FileRepositoryImpl(
                 list.map { it.toDomain() }.withDownloadCounts(counts)
             }
         }
-
-    override suspend fun folderNamesIn(parentId: String?): List<String> =
-        folderDao.namesIn(parentId, activeChannel.id())
 
     override suspend fun createFolder(parentId: String?, name: String): AppResult<DriveFolder> {
         val sanitized = FileNameUtils.sanitize(name)
@@ -1438,70 +1434,6 @@ class FileRepositoryImpl(
                 ?.let { return it }
         }
         return Markdown.plain(firstLine).take(NOTE_TITLE_LIMIT)
-    }
-
-    override suspend fun findDuplicate(localPath: String): DriveFile? {
-        val source = File(localPath)
-        if (!source.exists() || !source.isFile) return null
-
-        // Rows without a remote copy do not count, so an interrupted upload can be retried.
-        fileDao.byLocalPath(source.absolutePath, activeChannel.id())
-            ?.takeIf { it.trashedAt == null && it.messageId != null }
-            ?.let { return it.toDomain() }
-
-        val candidates = fileDao.liveMatchesBySize(source.length(), activeChannel.id())
-        if (candidates.isEmpty()) return null
-
-        val localHash = Hashing.sha256(source) ?: return null
-        return candidates.firstOrNull { it.contentHash == localHash }?.toDomain()
-    }
-
-    override suspend fun hasDuplicateSizeCandidate(sizeBytes: Long): Boolean {
-        if (sizeBytes <= 0L) return false
-        if (fileDao.liveMatchesBySize(sizeBytes, activeChannel.id()).isNotEmpty()) return true
-        return fileDao.trashedSizeMatches(sizeBytes, activeChannel.id()).isNotEmpty()
-    }
-
-    override suspend fun findDuplicateMatch(
-        sizeBytes: Long,
-        sha256: String,
-        displayName: String
-    ): DuplicateMatch? {
-        val chatId = activeChannel.id()
-        val live = fileDao.liveMatchesBySize(sizeBytes, chatId)
-            .firstOrNull { it.contentHash == sha256 }
-        if (live != null) {
-            return DuplicateMatch(
-                existing = live.toDomain(),
-                location = duplicateLocationLabel(live.folderId, chatId, trashed = false),
-                trashed = false
-            )
-        }
-        // The trashed copy import used to revive silently: same name, size
-        // and hash in Trash. It is a choice now, never a silent restore.
-        val trashed = fileDao.trashedMatches(displayName, sizeBytes, chatId)
-            .firstOrNull { it.contentHash == sha256 }
-            ?: return null
-        return DuplicateMatch(
-            existing = trashed.toDomain(),
-            location = duplicateLocationLabel(
-                trashed.preTrashFolderId ?: trashed.folderId, chatId, trashed = true
-            ),
-            trashed = true
-        )
-    }
-
-    private suspend fun duplicateLocationLabel(
-        folderId: String?,
-        chatId: Long?,
-        trashed: Boolean
-    ): String {
-        val driveName = chatId?.let { id ->
-            storageChannelDao?.propertiesDriveTitles(listOf(id))?.firstOrNull()?.title
-        } ?: "This drive"
-        val path = folderPathResolver.pathOf(folderId).replace("/", " / ")
-        val base = if (path.isEmpty()) "$driveName / Drive root" else "$driveName / $path"
-        return if (trashed) "$base (in Trash)" else base
     }
 
     override suspend fun reviveTrashedCopy(

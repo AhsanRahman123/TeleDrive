@@ -122,18 +122,6 @@ class MultiFolderImportTest {
         assertEquals(60, sources.count { it.folderOnly })
     }
 
-    @Test
-    fun `keep both with existing Alpha and two batch Alphas gives three distinct folders`() {
-        val renamed = planKeepBothRenames(
-            clashes = listOf("Alpha"),
-            existingNames = listOf("Alpha"),
-            batchTopNames = listOf("Alpha", "Alpha (2)")
-        )
-        assertEquals(mapOf("Alpha" to "Alpha (3)"), renamed)
-        val tops = setOf("Alpha", "Alpha (2)", renamed.getValue("Alpha"))
-        assertEquals(3, tops.size)
-    }
-
     private fun decision(
         copies: Long,
         baseline: Long,

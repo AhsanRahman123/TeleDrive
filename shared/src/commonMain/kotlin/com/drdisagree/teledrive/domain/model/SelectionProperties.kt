@@ -132,11 +132,22 @@ data class SelectionProperties(
     val parentLabel: String?,
     val oldestModifiedAt: Long?,
     val newestModifiedAt: Long?,
-    val single: SingleItemProperties?
+    val single: SingleItemProperties?,
+    /**
+     * vc256: true when the selection covers trashed items. Drive totals
+     * count non-trashed bytes only, so a trashed selection divided by a
+     * live drive total lies (vc255 Trash donut could read 100%, rest 0).
+     * Such selections use the file-type share donut instead.
+     */
+    val includesTrashed: Boolean = false
 ) {
     /** True when the donut can honestly show selection vs rest of one drive. */
     val singleDrive: PropertiesDriveSlice?
-        get() = drives.singleOrNull()?.takeIf { it.driveTotalBytes > 0 }
+        get() = if (includesTrashed) {
+            null
+        } else {
+            drives.singleOrNull()?.takeIf { it.driveTotalBytes > 0 }
+        }
 }
 
 /**
