@@ -58,7 +58,7 @@ Render proof uses the real PropertiesContent composable; duplicate-sheet renders
 | vc253 trash image no crash | Vc253HotfixTest rerun; trash code untouched | pass | CI 50900176890 desktop tests green |
 | Backup Paused / 0 pending, never auto-resume | BackupDriveVc252Test rerun; backup code untouched | pass | CI 50900176890 desktop tests green |
 | vc249 baseline basics (open folder/media, bubble, viewers, audio) | No viewer/player/bubble/Files-list code in diff | held-back | Diff scope (19 files, upload funnel + Properties edges + version + CI list); phone script |
-| Open the app / home | Android unit tests green; emulator smoke still running at gate write | held-back | CI 50900176890 Android job success; emulator result to be added by guardian |
+| Open the app / home | Android unit tests green; emulator smoke 33/34 classes pass, sole red pdf-selection-geometry (2 failures, same known reds as vc254/vc255) | held-back | CI 50900176890 Android job success; emulator 33/34, sole red pdf-selection-geometry known reds |
 | Properties counting (vc255) | Vc255PropertiesTest rerun green | pass | CI 50900176890 desktop tests green |
 
 ## 4. Real-path proof
@@ -90,7 +90,7 @@ Queue and blocking prompt checked (pending before and after resume, pause stops 
 ## 6. Delivery statement
 
 Working (with evidence): uploads never block (sheet/dialog/pre-scan deleted, always importLocalFileAsNew, folder clash merges, Vc256NoBlockUploadTest 7 tests), Properties 4 tabs + header total kept (Vc255PropertiesTest rerun), Trash donut + archive folder-count edges fixed (Vc256 tests), CI 50900176890 Android job success, APK package/versionCode 256/signer verified = vc255
-Held back or hidden (user will not meet it broken): duplicate choice sheet and folder keep-both dialog removed by his rule (merge + keep-both-files is the behaviour, Duplicate Manager cleans later); upload-picker Properties, Duplicate-manager/Transfers Properties, Top 20 thumbnails, checksums tab as vc255; emulator smoke result pending at gate write
+Held back or hidden (user will not meet it broken): duplicate choice sheet and folder keep-both dialog removed by his rule (merge + keep-both-files is the behaviour, Duplicate Manager cleans later); upload-picker Properties, Duplicate-manager/Transfers Properties, Top 20 thumbnails, checksums tab as vc255; emulator smoke 33/34 with known pdf-selection-geometry reds only
 Still only provable on the user's device, in one short ordered test list: install vc256 arm64 over vc254 (no uninstall, no clear data; do not install vc255); upload a folder containing files already in the drive -> no sheet, upload starts, both copies in target; upload a folder whose name already exists -> merges inside, no dialog; select uploaded folders -> header total size -> More -> Properties totals match; Trash select items -> Properties donut is file-type share; confirm Backup still Paused/0; move a folder (instant, Saving changes small); trash one image (no crash); force-stop, reopen normal
 Fallback if this build is bad: vc254 APK kept in Pranto_Drive_Merged; do not clear data or uninstall; force-stop and report; queued transfers durable, originals untouched, duplicates can be cleaned later
 
