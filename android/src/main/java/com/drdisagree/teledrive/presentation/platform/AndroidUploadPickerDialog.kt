@@ -100,7 +100,10 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import com.drdisagree.teledrive.core.files.FolderSelectionCount
+import com.drdisagree.teledrive.core.files.countFolderSelection
 import com.drdisagree.teledrive.core.files.folderSizeBytes
+import com.drdisagree.teledrive.core.files.minimalFolderRoots
 import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControls
 import com.drdisagree.teledrive.presentation.components.rememberDragSelect
 import com.drdisagree.teledrive.resources.Res
@@ -138,7 +141,9 @@ import org.jetbrains.compose.resources.stringResource
 import androidx.exifinterface.media.ExifInterface
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -174,6 +179,8 @@ internal data class UploadPickerEntry(
 fun AndroidUploadPickerDialog(
     context: Context,
     folderMode: Boolean,
+    // vc254: folderMode + multiFolderMode = tick several folders to upload.
+    multiFolderMode: Boolean = false,
     preferredRefreshRate: Float?,
     showHiddenFiles: Boolean,
     onShowHiddenFilesChange: (Boolean) -> Unit,
@@ -182,6 +189,7 @@ fun AndroidUploadPickerDialog(
     onUseAndroidPicker: () -> Unit,
     onFilesSelected: (List<String>) -> Unit,
     onFolderSelected: (String) -> Unit,
+    onFoldersSelected: (List<String>) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -352,7 +360,48 @@ fun AndroidUploadPickerDialog(
         searchingStorage = false
     }
 
-    val allVisibleSelected = entries.isNotEmpty() && entries.all { it.file.absolutePath in selectedPaths }
+    val selectableEntries = if (multiFolderMode) entries.filter { it.isDirectory } else entries
+    val allVisibleSelected = selectableEntries.isNotEmpty() &&
+        selectableEntries.all { it.file.absolutePath in selectedPaths }
+
+    // vc254 preview counting: off the UI thread, cancellable, honest progress.
+    var selectionCount by remember { mutableStateOf<FolderSelectionCount?>(null) }
+    var counting by remember { mutableStateOf(false) }
+    var countCancelled by remember { mutableStateOf(false) }
+    var countJob by remember { mutableStateOf<Job?>(null) }
+    val countScope = rememberCoroutineScope()
+    var countToken by remember { mutableIntStateOf(0) }
+    LaunchedEffect(multiFolderMode, selectedPaths) {
+        val token = ++countToken
+        countJob?.cancel()
+        if (!multiFolderMode || selectedPaths.isEmpty()) {
+            selectionCount = null
+            counting = false
+            countCancelled = false
+            return@LaunchedEffect
+        }
+        countCancelled = false
+        counting = true
+        val paths = selectedPaths.toList()
+        val job = countScope.launch(Dispatchers.IO) {
+            val result = countFolderSelection(
+                paths,
+                isCancelled = { !isActive },
+                onProgress = { progress ->
+                    launch(Dispatchers.Main) {
+                        if (token == countToken) selectionCount = progress
+                    }
+                }
+            )
+            launch(Dispatchers.Main) {
+                if (token == countToken) {
+                    if (result != null) selectionCount = result
+                    counting = false
+                }
+            }
+        }
+        countJob = job
+    }
 
     fun toggleEntry(entry: UploadPickerEntry) {
         val path = entry.file.absolutePath
@@ -361,7 +410,9 @@ fun AndroidUploadPickerDialog(
 
     fun openEntry(entry: UploadPickerEntry) {
         currentPath = entry.file.absolutePath
-        selectedPaths = emptySet()
+        // vc254: multi-folder selection survives navigation (pick a folder,
+        // open another, tick more; parent+child overlap is deduped later).
+        if (!multiFolderMode) selectedPaths = emptySet()
         search = ""
     }
 
@@ -371,6 +422,13 @@ fun AndroidUploadPickerDialog(
     // un-selected without being navigated into. The row's "Open" button always opens
     // (UploadPickerListItem's onOpen), regardless of the selection.
     fun entryTap(entry: UploadPickerEntry) {
+        if (multiFolderMode) {
+            // Tick with the checkbox or long-press; once something is ticked,
+            // tapping a folder toggles it. "Open" always navigates.
+            if (entry.isDirectory && selectedPaths.isNotEmpty()) toggleEntry(entry)
+            else if (entry.isDirectory) openEntry(entry)
+            return
+        }
         if (entry.isDirectory && (folderMode || selectedPaths.isEmpty())) {
             openEntry(entry)
         } else if (!folderMode) {
@@ -418,7 +476,9 @@ fun AndroidUploadPickerDialog(
         },
         onRange = { range, shouldSelect ->
             val base = dragBase ?: selectedPaths
-            val paths = range.mapNotNull { entries.getOrNull(it)?.file?.absolutePath }
+            val paths = range.mapNotNull { entries.getOrNull(it) }
+                .filter { !multiFolderMode || it.isDirectory }
+                .map { it.file.absolutePath }
             selectedPaths = if (shouldSelect) base + paths else base - paths.toSet()
         },
         onEnd = { dragBase = null },
@@ -433,7 +493,9 @@ fun AndroidUploadPickerDialog(
         },
         onRange = { range, shouldSelect ->
             val base = dragBase ?: selectedPaths
-            val paths = range.mapNotNull { entries.getOrNull(it)?.file?.absolutePath }
+            val paths = range.mapNotNull { entries.getOrNull(it) }
+                .filter { !multiFolderMode || it.isDirectory }
+                .map { it.file.absolutePath }
             selectedPaths = if (shouldSelect) base + paths else base - paths.toSet()
         },
         onEnd = { dragBase = null },
@@ -448,7 +510,7 @@ fun AndroidUploadPickerDialog(
     fun navigateBack() {
         if (parentPath != null) {
             currentPath = parentPath
-            selectedPaths = emptySet()
+            if (!multiFolderMode) selectedPaths = emptySet()
             search = ""
         } else {
             onDismiss()
@@ -489,7 +551,8 @@ fun AndroidUploadPickerDialog(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            stringResource(if (folderMode) Res.string.picker_folder_mode_title else Res.string.picker_files_mode_title),
+                            if (multiFolderMode) "Choose folders to upload"
+                            else stringResource(if (folderMode) Res.string.picker_folder_mode_title else Res.string.picker_files_mode_title),
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
@@ -516,7 +579,7 @@ fun AndroidUploadPickerDialog(
                                 selected = currentRoot?.path == root.path,
                                 onClick = {
                                     currentPath = root.path
-                                    selectedPaths = emptySet()
+                                    if (!multiFolderMode) selectedPaths = emptySet()
                                     search = ""
                                 },
                                 label = { Text(root.name, maxLines = 1) },
@@ -623,22 +686,32 @@ fun AndroidUploadPickerDialog(
                         }
                     }
 
-                    if (!folderMode) {
+                    if (!folderMode || multiFolderMode) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                stringResource(Res.string.picker_selected_count, selectedPaths.size),
+                                if (multiFolderMode) {
+                                    if (selectedPaths.size == 1) "1 folder selected"
+                                    else "${selectedPaths.size} folders selected"
+                                } else {
+                                    stringResource(Res.string.picker_selected_count, selectedPaths.size)
+                                },
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (multiFolderMode && selectedPaths.isNotEmpty()) {
+                                TextButton(onClick = { selectedPaths = emptySet() }) {
+                                    Text("Clear")
+                                }
+                            }
                             TextButton(onClick = {
                                 selectedPaths = if (allVisibleSelected) {
-                                    selectedPaths - entries.map { it.file.absolutePath }.toSet()
+                                    selectedPaths - selectableEntries.map { it.file.absolutePath }.toSet()
                                 } else {
-                                    selectedPaths + entries.map { it.file.absolutePath }
+                                    selectedPaths + selectableEntries.map { it.file.absolutePath }
                                 }
                             }) {
                                 Icon(Icons.Filled.Checklist, contentDescription = null, modifier = Modifier.size(17.dp))
@@ -698,7 +771,7 @@ fun AndroidUploadPickerDialog(
                                 state = gridState,
                                 columns = GridCells.Adaptive(minSize = 156.dp),
                                 modifier = Modifier.fillMaxSize()
-                                    .then(if (folderMode) Modifier else gridDragSelect),
+                                    .then(if (folderMode && !multiFolderMode) Modifier else gridDragSelect),
                                 // vc210 Note 9: in search mode the results pill
                                 // floats TopEnd over this grid (same anchor and
                                 // offsets as Files), so the top content padding
@@ -720,7 +793,7 @@ fun AndroidUploadPickerDialog(
                                         entry = entry,
                                         number = index + 1,
                                         selected = entry.file.absolutePath in selectedPaths,
-                                        showSelection = !folderMode,
+                                        showSelection = !folderMode || (multiFolderMode && entry.isDirectory),
                                         onClick = { entryTap(entry) },
                                         onToggle = { toggleEntry(entry) }
                                     )
@@ -738,7 +811,7 @@ fun AndroidUploadPickerDialog(
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.fillMaxSize()
-                                    .then(if (folderMode) Modifier else listDragSelect),
+                                    .then(if (folderMode && !multiFolderMode) Modifier else listDragSelect),
                                 // vc210 Note 9: same top clearance as the grid
                                 // branch above — 64.dp in search mode so the
                                 // first result row rests clear of the pill,
@@ -756,7 +829,7 @@ fun AndroidUploadPickerDialog(
                                         entry = entry,
                                         number = index + 1,
                                         selected = entry.file.absolutePath in selectedPaths,
-                                        showSelection = !folderMode,
+                                        showSelection = !folderMode || (multiFolderMode && entry.isDirectory),
                                         onClick = { entryTap(entry) },
                                         onOpen = { openEntry(entry) },
                                         onToggle = { toggleEntry(entry) }
@@ -773,6 +846,61 @@ fun AndroidUploadPickerDialog(
                         }
                     }
 
+                    if (multiFolderMode && selectedPaths.isEmpty()) {
+                        Text(
+                            "Tick folders to upload several at once, or open one " +
+                                "folder and tap Use this folder.",
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (multiFolderMode && selectedPaths.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (counting) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp))
+                            }
+                            Text(
+                                when {
+                                    countCancelled -> "Counting cancelled — upload still works."
+                                    selectionCount == null -> "Counting files…"
+                                    else -> {
+                                        val c = selectionCount!!
+                                        buildString {
+                                            append(if (counting) "Counting… " else "")
+                                            append("${c.files} files · ${formatUploadBytes(c.bytes)}")
+                                            append(" · ${c.folders} folders")
+                                            if (c.emptyFiles > 0) {
+                                                append(" · ${c.emptyFiles} empty files skipped")
+                                            }
+                                            if (c.unreadable > 0) {
+                                                append(" · ${c.unreadable} unreadable")
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (counting) {
+                                TextButton(onClick = {
+                                    countJob?.cancel()
+                                    counting = false
+                                    countCancelled = true
+                                }) { Text("Stop counting") }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -785,7 +913,9 @@ fun AndroidUploadPickerDialog(
 
                         Button(
                             onClick = {
-                                if (folderMode) {
+                                if (multiFolderMode && selectedPaths.isNotEmpty()) {
+                                    onFoldersSelected(minimalFolderRoots(selectedPaths.toList()))
+                                } else if (folderMode) {
                                     currentPath?.let(onFolderSelected)
                                 } else {
                                     val selected = selectedPaths.toList().sortedBy { it.length }
@@ -803,10 +933,15 @@ fun AndroidUploadPickerDialog(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                stringResource(
-                                    if (folderMode) Res.string.picker_select_current_folder
-                                    else Res.string.picker_choose_files
-                                ),
+                                if (multiFolderMode && selectedPaths.isNotEmpty()) {
+                                    if (selectedPaths.size == 1) "Upload 1 folder"
+                                    else "Upload ${selectedPaths.size} folders"
+                                } else {
+                                    stringResource(
+                                        if (folderMode) Res.string.picker_select_current_folder
+                                        else Res.string.picker_choose_files
+                                    )
+                                },
                                 maxLines = 1
                             )
                         }

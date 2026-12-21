@@ -203,7 +203,6 @@ import com.drdisagree.teledrive.presentation.platform.LocalFileSharer
 import com.drdisagree.teledrive.presentation.platform.LocalFolderPicker
 import com.drdisagree.teledrive.presentation.platform.LocalMultiFilePicker
 import com.drdisagree.teledrive.presentation.platform.LocalPlatformCapabilities
-import com.drdisagree.teledrive.presentation.platform.PickResult
 import com.drdisagree.teledrive.presentation.preview.PreviewSequence
 import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.presentation.transfers.FILES_SELECTION_BAR_LIFT_DP
@@ -546,15 +545,9 @@ fun FilesScreen(
     }
     val folderUploadPicker = LocalFolderPicker.current
     val onPickUploadFolder = {
-        folderUploadPicker.pick { result ->
-            when (result) {
-                is PickResult.Picked -> viewModel.importAndUpload(listOf(result.path))
-                // vc240 item 17: an unreadable folder pick is said.
-                is PickResult.Unreadable -> viewModel.notify(
-                    UiText.Plain("That folder could not be read. Pick another one.")
-                )
-                is PickResult.Canceled -> Unit
-            }
+        // vc254: several folders in one pick, uploaded into this folder.
+        folderUploadPicker.pickMultiple { paths ->
+            if (paths.isNotEmpty()) viewModel.importAndUpload(paths)
         }
     }
 

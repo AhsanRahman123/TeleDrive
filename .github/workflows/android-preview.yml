@@ -77,6 +77,7 @@ jobs:
           --tests "*BackupDriveVc251Test*"
           --tests "*BackupDriveVc252Test*"
           --tests "*Vc253HotfixTest*"
+          --tests "*MultiFolderImportTest*"
           --tests "*PublishOutboxNote1Test*"
 
       # vc253: same failure dump for desktop tests (Gradle condenses
@@ -89,7 +90,7 @@ jobs:
           done
 
       - name: Render backup drive cards
-        run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*" --tests "*Vc253RenderTest*"
+        run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*" --tests "*Vc253RenderTest*" --tests "*Vc254RenderTest*"
 
       - name: Upload backup screenshots
         if: always()

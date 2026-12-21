@@ -91,6 +91,7 @@ fun ProvidePlatformActions(
     val telegramLinkOpener = remember(context) { AndroidTelegramLinkOpener(context) }
 
     var activeFolderPickerCallback by remember { mutableStateOf<((PickResult) -> Unit)?>(null) }
+    var activeMultiFolderPickerCallback by remember { mutableStateOf<((List<String>) -> Unit)?>(null) }
     var activeUploadPickerCallback by remember { mutableStateOf<((List<String>) -> Unit)?>(null) }
     var storageAccessRefreshToken by remember { mutableIntStateOf(0) }
     val storagePermissionLauncher = rememberLauncherForActivityResult(
@@ -111,8 +112,14 @@ fun ProvidePlatformActions(
         )
     }
     val folderPicker = remember {
-        FolderPicker { onPicked ->
-            activeFolderPickerCallback = onPicked
+        object : FolderPicker {
+            override fun pick(onPicked: (PickResult) -> Unit) {
+                activeFolderPickerCallback = onPicked
+            }
+
+            override fun pickMultiple(onPicked: (List<String>) -> Unit) {
+                activeMultiFolderPickerCallback = onPicked
+            }
         }
     }
 
@@ -436,6 +443,61 @@ fun ProvidePlatformActions(
                     onDismiss = {
                         activeFolderPickerCallback = null
                         callback(PickResult.Canceled)
+                    }
+                )
+            }
+        }
+
+        activeMultiFolderPickerCallback?.let { callback ->
+            TeleDriveTheme(
+                darkTheme = darkTheme,
+                dynamicColor = prefs.dynamicColor,
+                accentColor = prefs.accentColor,
+                accentLevel = prefs.accentLevel
+            ) {
+                AndroidUploadPickerDialog(
+                    context = context,
+                    folderMode = true,
+                    multiFolderMode = true,
+                    preferredRefreshRate = displayRefreshRateController?.resolveSupportedRefreshRate(prefs.displayRefreshRate),
+                    showHiddenFiles = prefs.showHiddenFiles,
+                    onShowHiddenFilesChange = { value ->
+                        scope.launch { settingsRepository.update { it.copy(showHiddenFiles = value) } }
+                    },
+                    accessRefreshToken = storageAccessRefreshToken,
+                    onRequestStorageAccess = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            openAllFilesAccess(context)
+                        } else {
+                            storagePermissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+                        }
+                    },
+                    onUseAndroidPicker = {
+                        // Android's own picker grants one folder tree at a
+                        // time; multi-select lives in the custom picker above.
+                        activeMultiFolderPickerCallback = null
+                        folderCallback.arm { result ->
+                            callback(
+                                when (result) {
+                                    is PickResult.Picked -> listOf(result.path)
+                                    else -> emptyList()
+                                }
+                            )
+                        }
+                        folderLauncher.launch(null)
+                    },
+                    onFilesSelected = {},
+                    onFolderSelected = { path ->
+                        activeMultiFolderPickerCallback = null
+                        callback(listOf(path))
+                    },
+                    onFoldersSelected = { paths ->
+                        activeMultiFolderPickerCallback = null
+                        callback(paths)
+                    },
+                    onDismiss = {
+                        activeMultiFolderPickerCallback = null
+                        callback(emptyList())
                     }
                 )
             }

@@ -57,17 +57,34 @@ fun ProvideDesktopPlatformActions(content: @Composable () -> Unit) {
         }
     }
     val folderPicker = remember {
-        FolderPicker { onPicked ->
-            thread {
-                val chooser = JFileChooser().apply {
-                    fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+        object : FolderPicker {
+            override fun pick(onPicked: (PickResult) -> Unit) {
+                thread {
+                    val chooser = JFileChooser().apply {
+                        fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+                    }
+                    val result = if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                        PickResult.Picked(chooser.selectedFile.absolutePath)
+                    } else {
+                        PickResult.Canceled
+                    }
+                    onPicked(result)
                 }
-                val result = if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                    PickResult.Picked(chooser.selectedFile.absolutePath)
-                } else {
-                    PickResult.Canceled
+            }
+
+            override fun pickMultiple(onPicked: (List<String>) -> Unit) {
+                thread {
+                    val chooser = JFileChooser().apply {
+                        fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+                        isMultiSelectionEnabled = true
+                    }
+                    val paths = if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                        chooser.selectedFiles.orEmpty().map { it.absolutePath }
+                    } else {
+                        emptyList()
+                    }
+                    onPicked(paths)
                 }
-                onPicked(result)
             }
         }
     }

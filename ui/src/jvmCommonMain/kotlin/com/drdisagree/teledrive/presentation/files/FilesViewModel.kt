@@ -16,6 +16,8 @@ import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.files.DeleteConsentRequest
 import com.drdisagree.teledrive.core.files.FileImporter
 import com.drdisagree.teledrive.core.files.ImportSource
+import com.drdisagree.teledrive.core.files.minimalFolderRoots
+import com.drdisagree.teledrive.core.files.planImportSources
 import com.drdisagree.teledrive.core.files.BrowsingState
 import com.drdisagree.teledrive.core.files.FileKind
 import com.drdisagree.teledrive.core.files.MimeTypes
@@ -1511,7 +1513,11 @@ class FilesViewModel(
             // Capture before expanding or showing the folder-conflict dialog. Cancel all
             // invalidates this token even if the import has not reached its first upload yet.
             val uploadGeneration = transferRepository.uploadQueueGeneration()
-            val sources = uris.flatMap { uri -> fileImporter.expand(uri) }
+            // vc254: parent + child both picked uploads the child once;
+            // same-named folders from different parents never merge silently.
+            val plainPaths = uris.filter { it.startsWith("/") }
+            val roots = if (plainPaths.size == uris.size) minimalFolderRoots(uris) else uris
+            val sources = planImportSources(roots.flatMap { uri -> fileImporter.expand(uri) })
             val existing = fileRepository.folderNamesIn(target)
             val clashes = sources
                 .mapNotNull { it.relativeFolder.substringBefore('/').takeIf(String::isNotEmpty) }
@@ -1564,12 +1570,50 @@ class FilesViewModel(
         var duplicates = 0
         var copied = 0
         var failed = 0
+        var foldersCreated = 0
+        var spaceWaitingAnnounced = false
         val failedReasons = mutableListOf<String>()
         for (source in sources) {
+            // vc254 cancel mid-batch: Cancel all in Transfers advances the
+            // generation; stop importing instead of queueing behind it.
+            if (transferRepository.uploadQueueGeneration() != uploadGeneration) {
+                uploadsCancelled = true
+                break
+            }
             val destination = fileRepository.resolveImportFolder(
                 source.relativeFolder,
                 target
             )
+            if (source.folderOnly) {
+                foldersCreated++
+                continue
+            }
+            // vc254 low-storage pacing: imports copy into managed storage
+            // before upload, so a big batch must not copy gigabytes ahead of
+            // the queue on a nearly full phone. Wait for uploaded copies to
+            // be cleaned up; originals are never touched.
+            when (awaitWorkingCopyRoom(source, uploadGeneration) {
+                if (!spaceWaitingAnnounced) {
+                    spaceWaitingAnnounced = true
+                    _messages.tryEmit(
+                        UiText.Plain(
+                            "Uploading as space frees up — waiting for finished " +
+                                "uploads to clear their working copies."
+                        )
+                    )
+                }
+            }) {
+                WorkingCopyRoom.CANCELLED -> {
+                    uploadsCancelled = true
+                    break
+                }
+                WorkingCopyRoom.NO_SPACE -> {
+                    failed++
+                    failedReasons += "not enough free space for a working copy"
+                    continue
+                }
+                WorkingCopyRoom.READY -> Unit
+            }
             val file = fileImporter.import(source.reference)
             if (file == null) {
                 failed++
@@ -1632,7 +1676,14 @@ class FilesViewModel(
                 }
             }
         }
-        val summary = if (uploadsCancelled) {
+        val summary = if (!uploadsCancelled && imported == 0 && failed == 0 &&
+            restored == 0 && duplicates == 0 && copied == 0 && foldersCreated > 0
+        ) {
+            UiText.Plain(
+                if (foldersCreated == 1) "Created 1 empty folder."
+                else "Created $foldersCreated folders."
+            )
+        } else if (uploadsCancelled) {
             UiText.Resource(Res.string.files_import_upload_cancelled, localImports)
         } else {
             importSummary(imported, restored, duplicates, copied, failed)
@@ -1649,6 +1700,46 @@ class FilesViewModel(
                 )
             }
         )
+    }
+
+    private enum class WorkingCopyRoom { READY, CANCELLED, NO_SPACE }
+
+    /**
+     * vc254: bounds managed working copies waiting for upload. A single file
+     * larger than the cap still proceeds once earlier copies have cleared.
+     * Only platforms that auto-remove managed copies after upload pace here;
+     * elsewhere copies are user-controlled and behaviour is unchanged.
+     */
+    private suspend fun awaitWorkingCopyRoom(
+        source: ImportSource,
+        uploadGeneration: Long,
+        onWaiting: () -> Unit
+    ): WorkingCopyRoom {
+        if (!storagePaths.autoRemoveManagedCopiesAfterUpload) return WorkingCopyRoom.READY
+        val sourceSize = runCatching { File(source.reference).length() }.getOrDefault(0L)
+        val copiesDir = File(storagePaths.filesDir, "local-copies")
+        while (true) {
+            val copiesBytes = copiesDir.listFiles().orEmpty()
+                .sumOf { if (it.isFile) it.length() else 0L }
+            val usable = runCatching { storagePaths.filesDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+            val overCap = copiesBytes > WORKING_COPY_CAP_BYTES
+            val lowSpace = usable < sourceSize + WORKING_COPY_RESERVE_BYTES
+            if (!overCap && !lowSpace) return WorkingCopyRoom.READY
+            if (copiesBytes == 0L) {
+                // Nothing of ours to clear: proceed if the copy itself fits,
+                // otherwise say so truthfully instead of filling the phone.
+                return if (usable >= sourceSize + WORKING_COPY_MIN_RESERVE_BYTES) {
+                    WorkingCopyRoom.READY
+                } else {
+                    WorkingCopyRoom.NO_SPACE
+                }
+            }
+            onWaiting()
+            delay(1_500)
+            if (transferRepository.uploadQueueGeneration() != uploadGeneration) {
+                return WorkingCopyRoom.CANCELLED
+            }
+        }
     }
 
     private fun importSummary(
@@ -1845,5 +1936,9 @@ class FilesViewModel(
 
         private const val MIN_REFRESH_VISIBLE_MS = 700L
         private const val MAX_BREADCRUMB_DEPTH = 64
+        // vc254 working-copy pacing (see awaitWorkingCopyRoom).
+        private const val WORKING_COPY_CAP_BYTES = 192L * 1024 * 1024
+        private const val WORKING_COPY_RESERVE_BYTES = 96L * 1024 * 1024
+        private const val WORKING_COPY_MIN_RESERVE_BYTES = 16L * 1024 * 1024
     }
 }
