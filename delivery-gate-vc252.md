@@ -5,7 +5,7 @@ Version / version code: 1.5.0 / 252
 Artifact file + hash: Pranto.Drive-1.5.0-combined-vc252.apk 49971237 bytes sha256 a524b571694fa97ce84527fbab0b363af7a88abd5c0d535a244dfad1bce438b0; universal 179292165 bytes sha256 a5e6bd47d487bae321dda0c295375410b976112c22e0e45de0aab1ee7b076bf5; signer SHA-256 46648f405622ce2099aad5f7af2410a3ab8120f8915d6c59329a24bb8a78f8f0 same as vc251; package com.drdisagree.teledrive.preview2 versionCode 252 versionName 1.5.0 verified from APK files; CI 50707767606 Android job success (unit tests, backup desktop tests vc250+vc251+vc252, render, assemble, signer verify), emulator job still running at gate fill
 Known-good fallback kept untouched: vc251 APK in Pranto_Drive_Merged (DB 24; vc252 migrates 24→25 on first run, never clear data/uninstall; files/channels on Telegram untouched by queue state)
 Builder: Florence vc252 builder subagent
-Independent checker (must not be the builder): PENDING-GUARDIAN fresh-context checker, not yet run
+Independent checker (must not be the builder): build guardian subagent, fresh context, did not build vc252 — guardian-vc252-report.md
 
 Root causes (vc251 phone failure 2026-12-21):
 - Resume mass-enqueue: vc251 BackupDriveRepositoryImpl.resumeQueue() called requeuePendingLinks() which inserted one outbox row per remembered PENDING link (all drives) before kickDrain() — pending 70→5505, Waiting, 0 done until enqueue finished. Sync-now enqueueDrive/enqueueAll did the same whole-drive up front.
@@ -76,8 +76,8 @@ Cold start checked (fresh, upgrade, force-stop restart, resume, first paint layo
 ## 5. Independent check
 
 - Checker read the diff and the filled rows above, then re-tried the highest risk rows without trusting the builder's summary.
-- Checker verdict: PENDING-GUARDIAN — builder does not self-pass; separate guardian required before Pranto installs
-- Rows the checker changed from pass to fail/held-back: none yet, guardian pending
+- Checker verdict: DELIVER (upload-first scope) — guardian independently verified APK sha256/size/aapt2 vc252/signer = vc251, CI 50707767606 Android success at code HEAD 69e1f05a (post-CI diff gate+schema only), backup-only diff, quarantine/pause/bounded-scan/chunk/hook code seams, 5 screenshots looked at, scan_bugs 0/19 + planted red, gate PASS; emulator job still running at check, held-back named in guardian-vc252-report.md
+- Rows the checker changed from pass to fail/held-back: none; checker narrowed "duplicate-forward impossible" (probe single-part non-encrypted; multi-part/encrypted rely on scan-link+fingerprint, residual path narrow/pre-existing) and noted render fixture inconsistency (queue 0 pending vs card 70 waiting) — neither blocks upload-first delivery
 
 ## 6. Delivery statement
 
