@@ -5,7 +5,7 @@ Version / version code: 1.5.0 / 255
 Artifact file + hash: Pranto.Drive-1.5.0-combined-vc255.apk (arm64, 50,053,157 B, sha256 a86f57cdef41b7e417c5d8aceaa035833144cf1bb465475d664402e9fe1f1601) + -universal (179,374,085 B, sha256 cfe83bf462358a3dc0ebd39b71c8c3a42b1f694a4d9ba64991dc365bf30b5dc6) in ~/workspace/your_files/Pranto_Drive_Merged/; package com.drdisagree.teledrive.preview2 versionCode 255 (aapt2); signer SHA-256 46648f40...8f8f0 identical to vc254 (apksigner); CI run 50756705199 Android job success
 Known-good fallback kept untouched: vc254 APK in Pranto_Drive_Merged (phone-confirmed multi-folder upload working 2026-12-21 13:18; install over, never uninstall/clear data; DB schema unchanged in vc255, Room version stays 25)
 Builder: Florence vc255 builder subagent
-Independent checker (must not be the builder): build guardian subagent, fresh context, did not build vc255 — verdict pending at builder handover
+Independent checker (must not be the builder): build guardian subagent, fresh context, did not build vc255 — verdict DELIVER (guardian-vc255-report.md), with named fix-next edges disclosed
 
 Solid reference, clean-room: decoded tree ~/workspace/tools/dragselect-re-solid/decoded inspected time-boxed — res/layout/activity_file_properties.xml + properties_fragment_* (main/list/root-props/checksums fragments) seen; smali search found only Dropbox/Graph fileproperties classes, Solid's own classes are obfuscated (inferred: separate activity, one fragment per tab, checksums tab exists). No code, assets or text copied; his recording is the acceptance spec. TeleDrive has no checksums tab: single-file SHA-256 shows in Information details only when truly recorded, else "Not recorded".
 
@@ -109,8 +109,8 @@ Cold start checked (fresh, upgrade, force-stop restart, resume, first paint layo
 ## 5. Independent check
 
 - Checker read the diff and the filled rows above, then re-tried the highest risk rows without trusting the builder's summary.
-- Checker verdict: PENDING guardian (builder does not mark own verdict)
-- Rows the checker changed from pass to fail/held-back: none yet, guardian pending
+- Checker verdict: DELIVER — guardian-vc255-report.md. Verified myself: duplicate scan/import loop line by line (no silent skip/copy/revive for scan-visible duplicates, all routes funnel to startImport, cancel/skip/upload-anyway branches), Properties DAO aggregate/projected only + overlap cover, tests read (7+11), CI 50756705199 via gh (Android success; emulator reds = same 2 pdf-selection-geometry reds as vc254 run 50726136385 + 1 html clipboard flake in untouched viewer code, evidence downloaded and compared), APK hashes/signer/version from files (arm64 a86f57cd…f1601, signer = vc254), all 10 screenshots looked at, scan_bugs re-run 0/27 with planted calibration firing, check_gate.py re-run PASS, Room 25 unchanged, Backup/viewers/audio/bubble/picker untouched in diff.
+- Rows the checker changed from pass to fail/held-back: none flipped; named fix-next edges recorded in guardian report (Trash donut denominator vs non-trashed drive total, archive overlapping-folder count double-count, zero-byte/unprobable scan-miss can still revive trashed copy with truthful "restored" summary, duplicate-prompt overwrite race, scan cost two unindexed size queries per file, batch-repeat sheet title wording). Selection-header two-line title not in render set — added to phone script check.
 
 ## 6. Delivery statement
 
