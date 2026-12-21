@@ -90,13 +90,23 @@ internal class FakeTelegram : TelegramClient by unused() {
 
     override suspend fun ensureStorageChat(knownChatId: Long?): Long = TEST_CHAT
 
+    /** vc252: every history page fetch, as (chatId, fromMessageId). */
+    val fetchCalls = mutableListOf<Pair<Long, Long>>()
+    /** vc252: hook run inside a page fetch (pause-mid-scan plants). */
+    var onFetchChat: suspend (chatId: Long, fromMessageId: Long) -> Unit = { _, _ -> }
+
     override suspend fun fetchDocuments(
         chatId: Long,
         fromMessageId: Long,
         limit: Int
     ): RemoteDocumentPage {
+        fetchCalls += chatId to fromMessageId
         onFetch(fromMessageId)
+        onFetchChat(chatId, fromMessageId)
+        // Per-chat paging, like TDLib SearchChatMessages: a page only
+        // ever contains documents from the requested chat.
         val newestFirst = (documents + listOfNotNull(folderStateDocument) + storedFiles.keys)
+            .filter { it.chatId == chatId }
             .sortedByDescending { it.messageId }
             .filter { fromMessageId == 0L || it.messageId < fromMessageId }
             .take(limit)
@@ -398,12 +408,15 @@ internal class FakeTelegram : TelegramClient by unused() {
 
     /** vc250: cross-chat forward seam; copies land caption-less in dest. */
     val forwardedCalls = mutableListOf<Triple<Long, Long, List<Long>>>()
+    /** vc252: hook run inside a forward (pause-mid-copy plants). */
+    var onForward: suspend () -> Unit = {}
     override suspend fun forwardDocuments(
         fromChatId: Long,
         toChatId: Long,
         messageIds: List<Long>
     ): List<ForwardedMessage?> {
         forwardedCalls += Triple(fromChatId, toChatId, messageIds)
+        onForward()
         return messageIds.map { sourceId ->
             val source = documents.firstOrNull {
                 it.chatId == fromChatId && it.messageId == sourceId

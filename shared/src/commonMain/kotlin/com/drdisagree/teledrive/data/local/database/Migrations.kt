@@ -5,6 +5,29 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 
 /**
+ * vc252 safety round: linking-scan checkpoints plus the one-time
+ * stale-vc251-queue heal marker. No file, channel, copy or queued job
+ * is deleted by this migration; the repository quarantine pauses
+ * before any network work on first launch.
+ */
+val MIGRATION_24_25 = object : Migration(24, 25) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "ALTER TABLE `backup_queue_state` ADD COLUMN `healedVc252At` INTEGER"
+        )
+        connection.execSQL(
+            "CREATE TABLE IF NOT EXISTS `backup_scan_state` (" +
+                "`backupChatId` INTEGER NOT NULL, " +
+                "`cursorMessageId` INTEGER NOT NULL, " +
+                "`scannedCount` INTEGER NOT NULL, " +
+                "`complete` INTEGER NOT NULL, " +
+                "`updatedAt` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`backupChatId`))"
+        )
+    }
+}
+
+/**
  * vc251 backup fix: durable pause/quarantine state, backup access
  * state, non-editable-caption flag, and one outbox row per
  * (file, backup) across job types. The stale vc250 queue is deduped

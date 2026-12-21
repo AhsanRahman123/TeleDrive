@@ -47,7 +47,7 @@ class BackupDrivesViewModel(
 
     val queue: StateFlow<BackupQueueState> =
         backupDriveRepository.observeQueue()
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BackupQueueState())
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BackupQueueState(paused = true))
 
     private val _expandedChatId = MutableStateFlow<Long?>(null)
     val expandedChatId: StateFlow<Long?> = _expandedChatId.asStateFlow()
@@ -118,9 +118,19 @@ class BackupDrivesViewModel(
         backupDriveRepository.syncNow(backupChatId)
     }
 
-    fun pauseQueue() = runAction(KEY_QUEUE) { backupDriveRepository.pauseQueue() }
+    /**
+     * vc252: Pause is never busy-gated. In vc251 it shared the queue
+     * busy key with Resume, whose call suspended for the whole
+     * mass-enqueue — so Pause taps during enqueue were silently
+     * ignored. Pause now lands immediately in every stage.
+     */
+    fun pauseQueue() {
+        viewModelScope.launch {
+            runCatching { backupDriveRepository.pauseQueue() }
+        }
+    }
 
-    fun resumeQueue() = runAction(KEY_QUEUE) { backupDriveRepository.resumeQueue() }
+    fun resumeQueue() = runAction(KEY_RESUME) { backupDriveRepository.resumeQueue() }
 
     fun cancelQueue() = runAction(KEY_QUEUE) {
         backupDriveRepository.cancelQueue()
@@ -159,5 +169,6 @@ class BackupDrivesViewModel(
     companion object {
         const val KEY_ADOPT = "adopt"
         const val KEY_QUEUE = "queue"
+        const val KEY_RESUME = "resume"
     }
 }

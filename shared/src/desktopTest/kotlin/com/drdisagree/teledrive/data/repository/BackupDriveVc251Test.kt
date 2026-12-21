@@ -79,9 +79,13 @@ class BackupDriveVc251Test {
         linkDao = h.database.backupLinkDao(),
         outboxDao = h.database.backupOutboxDao(),
         queueStateDao = h.database.backupQueueStateDao(),
+        scanStateDao = h.database.backupScanStateDao(),
         manifestCodec = h.codec,
         folderPathResolver = h.folderPaths
-    )
+    ).also {
+        it.jobPacingMillis = { 0 }
+        it.scanPagePacingMillis = 0
+    }
 
     private suspend fun awaitQueue(
         repo: BackupDriveRepositoryImpl,
@@ -230,8 +234,16 @@ class BackupDriveVc251Test {
             awaitQueue(repo) { !it.paused }
             repo.syncNow(200L)
             withTimeout(20_000) {
-                while (h.database.backupOutboxDao().count() > 0) delay(100)
+                while (
+                    listOf("file-1", "file-2").any {
+                        h.database.backupLinkDao().byKey(it, 200L)?.state !=
+                            BackupLinkEntity.STATE_DONE
+                    }
+                ) {
+                    delay(100)
+                }
             }
+            assertEquals(0, h.database.backupOutboxDao().count())
             for (id in listOf("file-1", "file-2")) {
                 val link = h.database.backupLinkDao().byKey(id, 200L)
                 assertEquals(BackupLinkEntity.STATE_DONE, link?.state)
@@ -254,26 +266,31 @@ class BackupDriveVc251Test {
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
             for (i in 1..50) h.database.fileDao().upsert(file("f$i", 100L, i.toLong()))
-            // No source documents: drain attempts fail and requeue the
-            // same row, so the pending count is stable while it runs.
+            // No source documents: copies fail terminally after bounded
+            // attempts. vc252 queues proven-missing files in chunks of
+            // 10, so pending can never explode to the whole drive.
             h.telegram.documents = emptyList()
             val repo = repo(h)
             awaitQueue(repo) { !it.paused }
             repo.pauseQueue()
-            // Sync-now is explicit and clears pause; queue then pause
-            // again before drain can run far, and re-sync repeatedly.
-            repo.syncNow(200L)
-            repo.pauseQueue()
-            val pending = h.database.backupOutboxDao().count()
-            assertTrue(pending in 1..50)
-            repo.syncNow(200L)
-            repo.pauseQueue()
-            repo.syncNow(200L)
-            repo.pauseQueue()
-            assertEquals(pending, h.database.backupOutboxDao().count())
-            // Duplicate enqueue of one file is one row.
+            repeat(3) {
+                repo.syncNow(200L)
+                // Sample pending while it runs: bounded by one chunk
+                // plus jobs already kept, never 50 at once.
+                repeat(20) {
+                    val pending = h.database.backupOutboxDao().count()
+                    assertTrue("pending exploded to $pending", pending <= 10)
+                    delay(25)
+                }
+                repo.pauseQueue()
+                val frozen = h.database.backupOutboxDao().count()
+                delay(500)
+                assertEquals(frozen, h.database.backupOutboxDao().count())
+            }
+            // Duplicate enqueue of one file is one row at most.
             repo.enqueueForFile("f1")
-            assertEquals(pending, h.database.backupOutboxDao().count())
+            val jobs = h.database.backupOutboxDao().all()
+            assertEquals(jobs.size, jobs.distinctBy { it.sourceFileId to it.backupChatId }.size)
         }
     }
 

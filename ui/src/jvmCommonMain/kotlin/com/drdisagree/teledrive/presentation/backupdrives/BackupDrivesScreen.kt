@@ -61,12 +61,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.drdisagree.teledrive.domain.repository.BackupDriveInfo
 import com.drdisagree.teledrive.domain.repository.BackupLinkInfo
 import com.drdisagree.teledrive.domain.repository.BackupQueueState
+import com.drdisagree.teledrive.domain.repository.BackupStage
 import com.drdisagree.teledrive.presentation.common.CollectSnackbarMessages
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.components.SwipeDismissSnackbarHost
 import com.drdisagree.teledrive.presentation.components.liftedTopAppBarColors
 import com.drdisagree.teledrive.presentation.components.rememberToolbarLift
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
+import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
 import com.drdisagree.teledrive.presentation.theme.space
 import org.koin.compose.viewmodel.koinViewModel
 
@@ -102,9 +104,10 @@ fun BackupDrivesScreen(
                 Text(
                     "Only the waiting jobs are removed and the queue stays " +
                         "paused. Files, channels and copies already in " +
-                        "backup drives stay exactly as they are, and " +
-                        "nothing in your main drives is touched. " +
-                        "Sync now can queue the work again later."
+                        "backup drives stay exactly as they are, checking " +
+                        "progress is kept, and nothing in your main drives " +
+                        "is touched. Resume or Sync now can queue the " +
+                        "work again later."
                 )
             },
             confirmButton = {
@@ -177,21 +180,26 @@ fun BackupDrivesScreen(
                     .padding(horizontal = space.lg),
                 contentPadding = PaddingValues(
                     top = space.sm,
+                    // vc252: reserve the transfer-bubble dock clearance
+                    // like every other list the bubble floats over, so
+                    // the last card can scroll fully clear of the
+                    // bubble and the nav pill.
                     bottom = space.xl + padding.calculateBottomPadding() +
-                        LocalBottomBarInset.current
+                        LocalBottomBarInset.current +
+                        transferBubbleDockClearanceNow()
                 ),
                 verticalArrangement = Arrangement.spacedBy(space.md)
             ) {
-                item(key = "queue") {
+                item(key = "queue", contentType = "queue") {
                     QueueCard(
                         queue = queue,
-                        busy = BackupDrivesViewModel.KEY_QUEUE in busy,
+                        busy = BackupDrivesViewModel.KEY_RESUME in busy,
                         onPause = viewModel::pauseQueue,
                         onResume = viewModel::resumeQueue,
                         onCancel = { confirmCancelQueue = true }
                     )
                 }
-                item(key = "adopt") {
+                item(key = "adopt", contentType = "adopt") {
                     OutlinedButton(
                         onClick = viewModel::adoptExisting,
                         enabled = BackupDrivesViewModel.KEY_ADOPT !in busy,
@@ -212,7 +220,7 @@ fun BackupDrivesScreen(
                     }
                 }
 
-                item(key = "main-header") { SectionHeader("Main Drives") }
+                item(key = "main-header", contentType = "header") { SectionHeader("Main Drives") }
                 val mains = mainDrives
                 when {
                     mains == null -> item(key = "main-loading") { LoadingRow() }
@@ -225,7 +233,7 @@ fun BackupDrivesScreen(
                                 "backup drive for it."
                         )
                     }
-                    else -> items(mains, key = { "main:${it.chatId}" }) { drive ->
+                    else -> items(mains, key = { "main:${it.chatId}" }, contentType = { "main" }) { drive ->
                         MainDriveCard(
                             drive = drive,
                             backupCount = backupDrives.orEmpty()
@@ -236,7 +244,7 @@ fun BackupDrivesScreen(
                     }
                 }
 
-                item(key = "backup-header") { SectionHeader("Backup Drives") }
+                item(key = "backup-header", contentType = "header") { SectionHeader("Backup Drives") }
                 val backups = backupDrives
                 when {
                     backups == null -> item(key = "backup-loading") { LoadingRow() }
@@ -250,7 +258,7 @@ fun BackupDrivesScreen(
                         )
                     }
                     else -> backups.forEach { drive ->
-                        item(key = "backup:${drive.chatId}") {
+                        item(key = "backup:${drive.chatId}", contentType = "backup") {
                             BackupDriveCard(
                                 drive = drive,
                                 queue = queue,
@@ -277,7 +285,8 @@ fun BackupDrivesScreen(
                                 }
                                 else -> items(
                                     links,
-                                    key = { "link:${drive.chatId}:${it.sourceFileId}" }
+                                    key = { "link:${drive.chatId}:${it.sourceFileId}" },
+                                    contentType = { "link" }
                                 ) { link ->
                                     LinkRow(
                                         link = link,
@@ -372,6 +381,11 @@ internal fun QueueCard(
     val status = when {
         queue.quarantined -> "Paused — old queue cleaned"
         queue.paused -> "Paused"
+        queue.stage == BackupStage.CHECKING_EXISTING ->
+            "Checking existing copies"
+        queue.stage == BackupStage.QUEUEING_MISSING ->
+            "Queueing missing files"
+        queue.stage == BackupStage.COPYING -> "Copying missing files"
         queue.running -> "Syncing"
         queue.pending > 0 -> "Waiting"
         else -> "Idle"
@@ -380,7 +394,15 @@ internal fun QueueCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(space.lg)
+                // vc252: reserve the circular bubble's width on the
+                // right so queue text wraps fully visible instead of
+                // running clipped behind the bubble (vc251 screenshot).
+                .padding(
+                    start = space.lg,
+                    top = space.lg,
+                    bottom = space.lg,
+                    end = space.lg + 76.dp
+                )
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -404,7 +426,7 @@ internal fun QueueCard(
                         status,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -416,13 +438,50 @@ internal fun QueueCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            // vc252 truthful stage line: what is happening, on which
+            // drive, and counts with a total only when it is known.
+            val stageLine = when {
+                queue.paused -> null
+                queue.stage == BackupStage.CHECKING_EXISTING ->
+                    buildString {
+                        append("Checking existing copies")
+                        queue.stageDriveTitle?.let { append(" in $it") }
+                        append(": ${queue.checkedCount} checked")
+                        if (queue.linkedThisRun > 0) {
+                            append(", ${queue.linkedThisRun} linked so far")
+                        }
+                        append(". Nothing is re-copied.")
+                    }
+                queue.stage == BackupStage.QUEUEING_MISSING ||
+                    queue.stage == BackupStage.COPYING ->
+                    buildString {
+                        append("Copying missing files")
+                        queue.stageDriveTitle?.let { append(" to $it") }
+                        val total = queue.copyTotal
+                        if (total != null && total > 0) {
+                            append(": ${queue.copyDone} of $total")
+                        }
+                        append(".")
+                    }
+                else -> null
+            }
+            stageLine?.let { line ->
+                Spacer(Modifier.height(space.xs))
+                Text(
+                    line,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             queue.healMessage?.takeIf { it.isNotBlank() }?.let { heal ->
                 Spacer(Modifier.height(space.xs))
                 Text(
                     heal,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 4,
+                    maxLines = 6,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -442,7 +501,7 @@ internal fun QueueCard(
                     error,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
-                    maxLines = 3,
+                    maxLines = 4,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -458,10 +517,9 @@ internal fun QueueCard(
                         Text("Resume", maxLines = 1)
                     }
                 } else {
-                    FilledTonalButton(
-                        onClick = onPause,
-                        enabled = !busy && (queue.running || queue.pending > 0)
-                    ) {
+                    // vc252: Pause is always tappable while unpaused —
+                    // enqueueing, waiting, checking or copying.
+                    FilledTonalButton(onClick = onPause) {
                         Icon(Icons.Filled.Pause, contentDescription = null)
                         Spacer(Modifier.width(space.xs))
                         Text("Pause", maxLines = 1)
@@ -469,7 +527,7 @@ internal fun QueueCard(
                 }
                 OutlinedButton(
                     onClick = onCancel,
-                    enabled = !busy && (queue.running || queue.paused || queue.pending > 0)
+                    enabled = queue.running || queue.paused || queue.pending > 0
                 ) {
                     Text("Cancel pending jobs", maxLines = 1)
                 }
@@ -557,12 +615,22 @@ internal fun BackupDriveCard(
     onSyncNow: () -> Unit,
     onToggleFiles: () -> Unit
 ) {
+    val checkingThis = !queue.paused &&
+        queue.stage == BackupStage.CHECKING_EXISTING &&
+        queue.stageDriveChatId == drive.chatId
     val status = when {
         drive.needsAttention -> "Needs attention"
+        checkingThis -> "Checking existing copies…"
         drive.pendingJobs > 0 && queue.running && !queue.paused -> "Syncing…"
         drive.pendingJobs > 0 && queue.paused -> "Paused — ${drive.pendingJobs} waiting"
         drive.mainFiles == null -> "Not counted yet"
         drive.caughtUp -> "Caught up"
+        // vc252: Behind is claimed only after the linking scan
+        // proved those files missing. Before that, existing copies
+        // may simply not be linked yet.
+        drive.notCheckedYet && drive.scanChecked > 0 ->
+            "Checking paused — linked so far below"
+        drive.notCheckedYet -> "Not checked yet"
         (drive.behindBy ?: 0) > 0 -> "Behind by ${drive.behindBy}"
         drive.pendingJobs > 0 -> "Waiting to sync"
         drive.failedJobs > 0 -> "Needs attention — ${drive.failedJobs} failed"
@@ -609,10 +677,16 @@ internal fun BackupDriveCard(
             Text(
                 buildString {
                     val mainFiles = drive.mainFiles
-                    if (mainFiles == null) {
-                        append("${drive.linkedFiles} files backed up · main count not known yet")
-                    } else {
-                        append("${drive.linkedFiles} of $mainFiles files backed up")
+                    when {
+                        mainFiles == null ->
+                            append("${drive.linkedFiles} files backed up · main count not known yet")
+                        drive.notCheckedYet ->
+                            append(
+                                "${drive.linkedFiles} of $mainFiles linked so far · " +
+                                    "existing copies not fully checked yet"
+                            )
+                        else ->
+                            append("${drive.linkedFiles} of $mainFiles files backed up")
                     }
                     if (drive.pendingJobs > 0) append(" · ${drive.pendingJobs} pending")
                     if (drive.failedJobs > 0) {

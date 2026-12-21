@@ -36,6 +36,13 @@ interface BackupOutboxDao {
     @Query("SELECT * FROM backup_outbox ORDER BY createdAt ASC, id ASC LIMIT 1")
     suspend fun oldest(): BackupOutboxEntity?
 
+    /** vc252: next queued job for one backup drive, oldest first. */
+    @Query(
+        "SELECT * FROM backup_outbox WHERE backupChatId = :backupChatId " +
+            "ORDER BY createdAt ASC, id ASC LIMIT 1"
+    )
+    suspend fun oldestForBackup(backupChatId: Long): BackupOutboxEntity?
+
     @Query("SELECT * FROM backup_outbox ORDER BY createdAt ASC, id ASC LIMIT :limit")
     suspend fun pending(limit: Int): List<BackupOutboxEntity>
 
@@ -104,6 +111,14 @@ interface BackupOutboxDao {
             "AND backupChatId = :backupChatId"
     )
     suspend fun deleteByFileAndBackup(sourceFileId: String, backupChatId: Long)
+
+    /** vc252: drop queued jobs whose copy the linking scan just proved
+     * already exists. Jobs only — files and copies are never touched. */
+    @Query(
+        "DELETE FROM backup_outbox WHERE backupChatId = :backupChatId " +
+            "AND sourceFileId IN (:sourceFileIds)"
+    )
+    suspend fun deleteByFilesAndBackup(backupChatId: Long, sourceFileIds: List<String>)
 
     @Query("DELETE FROM backup_outbox WHERE backupChatId = :backupChatId")
     suspend fun deleteForBackup(backupChatId: Long)

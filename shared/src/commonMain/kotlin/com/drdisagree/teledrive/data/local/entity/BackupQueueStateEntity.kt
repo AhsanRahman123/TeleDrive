@@ -16,5 +16,9 @@ data class BackupQueueStateEntity(
     val paused: Boolean = false,
     val healedAt: Long? = null,
     val healMessage: String? = null,
+    /** vc252: set once the stale vc251 queue has been quarantined/healed
+     * on first vc252 launch, so reopen never re-heals or re-pauses a
+     * queue the user has since resumed. */
+    val healedVc252At: Long? = null,
     val updatedAt: Long = 0
 )

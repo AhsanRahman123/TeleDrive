@@ -42,6 +42,10 @@ interface BackupLinkDao {
     @Query("SELECT COUNT(*) FROM backup_links")
     suspend fun totalCount(): Int
 
+    /** vc252: pending-link count for the cold-start pause check. */
+    @Query("SELECT COUNT(*) FROM backup_links WHERE state = :state")
+    suspend fun countByStateAll(state: String): Int
+
     @Query("SELECT COUNT(*) FROM backup_links WHERE backupChatId = :backupChatId")
     fun observeCountForBackup(backupChatId: Long): Flow<Int>
 

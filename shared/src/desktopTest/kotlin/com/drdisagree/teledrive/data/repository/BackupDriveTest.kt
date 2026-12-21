@@ -78,9 +78,13 @@ class BackupDriveTest {
             linkDao = db.backupLinkDao(),
             outboxDao = db.backupOutboxDao(),
             queueStateDao = db.backupQueueStateDao(),
+            scanStateDao = db.backupScanStateDao(),
             manifestCodec = h.codec,
             folderPathResolver = h.folderPaths
-        )
+        ).also {
+            it.jobPacingMillis = { 0 }
+            it.scanPagePacingMillis = 0
+        }
         // Wait for durable queue state to load (starts paused).
         withTimeout(15_000) {
             while (repo.observeQueue().first().paused) delay(50)

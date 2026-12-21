@@ -75,6 +75,7 @@ jobs:
           ./gradlew :shared:desktopTest
           --tests "*BackupDriveTest*"
           --tests "*BackupDriveVc251Test*"
+          --tests "*BackupDriveVc252Test*"
 
       - name: Render backup drive cards
         run: ./gradlew :ui:desktopTest --tests "*BackupDrivesRenderTest*"

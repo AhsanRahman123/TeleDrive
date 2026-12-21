@@ -23,7 +23,17 @@ data class BackupDriveInfo(
     val failedJobs: Int,
     /** vc251: "OK" or "NEEDS_ATTENTION" (marked backup this account cannot administer). */
     val accessState: String = "OK",
-    val accessReason: String? = null
+    val accessReason: String? = null,
+    /**
+     * vc252: true only when the existing-copy linking scan provably
+     * finished for this backup (reached channel end, or every main
+     * file linked). Until then [behindBy] is unproven — existing
+     * forwarded copies may simply not be linked yet — and the UI
+     * shows not-checked / linked-so-far instead of Behind-by-full.
+     */
+    val scanComplete: Boolean = false,
+    /** vc252: backup-channel documents the linking scan has checked. */
+    val scanChecked: Int = 0
 ) {
     val needsAttention: Boolean get() = accessState == "NEEDS_ATTENTION"
     val behindBy: Int? get() = mainFiles?.let { (it - linkedFiles).coerceAtLeast(0) }
@@ -33,6 +43,22 @@ data class BackupDriveInfo(
     val caughtUp: Boolean
         get() = !needsAttention && mainFiles != null &&
             linkedFiles >= mainFiles && pendingJobs == 0 && failedJobs == 0
+    /** vc252: existing copies not yet fully checked, so a shortfall
+     * is not proven missing. Proven-empty mains are exempt. */
+    val notCheckedYet: Boolean
+        get() = !needsAttention && !scanComplete && mainFiles != null &&
+            mainFiles > 0 && linkedFiles < mainFiles
+}
+
+/** vc252: what the backup worker is visibly doing right now. */
+enum class BackupStage {
+    IDLE,
+    /** Paging a backup channel, linking copies that already exist. */
+    CHECKING_EXISTING,
+    /** Queueing a bounded chunk of proven-missing files. */
+    QUEUEING_MISSING,
+    /** Copying proven-missing files / draining queued jobs. */
+    COPYING
 }
 
 data class BackupQueueState(
@@ -45,7 +71,22 @@ data class BackupQueueState(
     /** vc251: truthful first-launch quarantine summary, shown until resumed. */
     val healMessage: String? = null,
     /** vc251: true while the stale pre-vc251 queue is quarantined/paused. */
-    val quarantined: Boolean = false
+    val quarantined: Boolean = false,
+    /** vc252: current visible stage; IDLE when nothing is running. */
+    val stage: BackupStage = BackupStage.IDLE,
+    /** vc252: backup drive the stage is working on, for the label. */
+    val stageDriveTitle: String? = null,
+    val stageDriveChatId: Long? = null,
+    /** vc252: documents checked in the current linking scan (this run
+     * plus earlier checkpointed pages for this drive). */
+    val checkedCount: Int = 0,
+    /** vc252: existing copies linked by the scan this run. */
+    val linkedThisRun: Int = 0,
+    /** vc252: proven-missing files to copy in the current drive, when
+     * known (after its scan completes); null while still checking. */
+    val copyTotal: Int? = null,
+    /** vc252: of [copyTotal], how many are done for the current drive. */
+    val copyDone: Int = 0
 )
 
 data class BackupLinkInfo(
@@ -79,12 +120,21 @@ interface BackupDriveRepository {
      */
     suspend fun adoptExisting(): AdoptResult
     suspend fun createBackupDrive(mainChatId: Long): Long?
-    /** Enqueue every backed-up main file missing/stale in this backup, then drain.
-     * Explicit user action: also clears a pause/quarantine. */
+    /**
+     * vc252: check this backup for existing copies (bounded paged
+     * scan), then copy only proven-missing files in bounded chunks.
+     * Scoped to this backup only; clears a pause/quarantine for this
+     * run. Returns once the work is started — progress is on
+     * [observeQueue], Pause halts it at the next page/file.
+     */
     suspend fun syncNow(backupChatId: Long)
     /** Halt queue work and pending growth; persists across reopen. */
     suspend fun pauseQueue()
-    /** Explicit resume: re-queue remembered pending links and drain. */
+    /**
+     * vc252 explicit resume: bounded checking/copying across backups.
+     * Never mass-enqueues: pending can only fall or rise by one small
+     * chunk of proven-missing files at a time. Returns once started.
+     */
     suspend fun resumeQueue()
     /**
      * Cancel pending backup jobs only: queued rows are removed and the

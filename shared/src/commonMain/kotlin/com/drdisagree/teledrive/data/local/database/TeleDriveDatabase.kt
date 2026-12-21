@@ -7,6 +7,7 @@ import com.drdisagree.teledrive.data.local.dao.BackupDao
 import com.drdisagree.teledrive.data.local.dao.BackupLinkDao
 import com.drdisagree.teledrive.data.local.dao.BackupOutboxDao
 import com.drdisagree.teledrive.data.local.dao.BackupQueueStateDao
+import com.drdisagree.teledrive.data.local.dao.BackupScanStateDao
 import com.drdisagree.teledrive.data.local.dao.CacheDao
 import com.drdisagree.teledrive.data.local.dao.ExclusionDao
 import com.drdisagree.teledrive.data.local.dao.FileDao
@@ -25,6 +26,7 @@ import com.drdisagree.teledrive.data.local.entity.BackupLinkEntity
 import com.drdisagree.teledrive.data.local.entity.BackupLinkPartEntity
 import com.drdisagree.teledrive.data.local.entity.BackupOutboxEntity
 import com.drdisagree.teledrive.data.local.entity.BackupQueueStateEntity
+import com.drdisagree.teledrive.data.local.entity.BackupScanStateEntity
 import com.drdisagree.teledrive.data.local.entity.BackupRecordEntity
 import com.drdisagree.teledrive.data.local.entity.BackupSessionEntity
 import com.drdisagree.teledrive.data.local.entity.CacheEntryEntity
@@ -63,9 +65,10 @@ import com.drdisagree.teledrive.data.local.entity.TransferEntity
         BackupLinkEntity::class,
         BackupLinkPartEntity::class,
         BackupOutboxEntity::class,
-        BackupQueueStateEntity::class
+        BackupQueueStateEntity::class,
+        BackupScanStateEntity::class
     ],
-    version = 24,
+    version = 25,
     exportSchema = true
 )
 @ConstructedBy(TeleDriveDatabaseConstructor::class)
@@ -88,6 +91,7 @@ abstract class TeleDriveDatabase : RoomDatabase() {
     abstract fun backupLinkDao(): BackupLinkDao
     abstract fun backupOutboxDao(): BackupOutboxDao
     abstract fun backupQueueStateDao(): BackupQueueStateDao
+    abstract fun backupScanStateDao(): BackupScanStateDao
 
     companion object {
         const val NAME = "teledrive.db"
