@@ -1,6 +1,6 @@
 # Build guardian — Pranto Drive vc254
 
-Verdict: **SEND BACK** (fix in round, re-check, then deliver; vc253 stays his app meanwhile)
+Verdict: **DELIVER** (re-check after fix round; first verdict SEND BACK below, kept for record)
 Guardian: fresh context, did not build vc254. Code HEAD checked: 0d6b38b7, gate commit f14cd9bd.
 Nothing installed, phone/Telegram untouched.
 
@@ -87,3 +87,67 @@ pause/resume once -> folders/structure/empty folder present -> Backup still Paus
 move a folder (instant, Saving changes small) -> trash one image (no crash).
 Stop and report if: import waits with no queue movement, count never finishes,
 anything crashes, Backup leaves Paused/0.
+
+## Re-check 2026-12-21 ~11:20 Dhaka — fresh guardian, did not build vc254
+
+Code HEAD 1f664ee5, gate commit 8306b549, branch feat/android-vc254-multi-folder-upload-20261221.
+Nothing installed, phone/Telegram untouched, Pranto not messaged. vc253 stays fallback.
+
+Both send-back defects truly fixed, judged from the diff (169454a9..1f664ee5, 3 files):
+1. Pacing: pure `workingCopyDecision` caps growth above the batch-start baseline
+   (`managedCopiesBytes()` at runImport start). Retained >192 MB + small import:
+   growth 0 -> READY when it fits with 16 MB min reserve, else truthful NO_SPACE.
+   Single large file: growth 0, proceeds when it fits. Waiting growth over cap:
+   WAIT while copies shrink (progress resets the timer); 120 s no-progress escape
+   -> READY if fits else NO_SPACE. The wait is always bounded; Cancel all still
+   breaks it via the generation check. Residual, accepted: if baseline copies
+   clear mid-batch, growth room rises by that amount — still bounded by the
+   usable-space reserve check on every file.
+2. Keep-both: `planKeepBothRenames` seeds taken with existing + batch top names
+   (lowercase, updated per rename). Drive Alpha + batch Alpha/Alpha (2) -> Alpha (3);
+   case variants and a literal batch "Alpha (2)" also land on Alpha (3). Batch tops
+   come from the planned sources, so renamed tops are included.
+3. Gate corrections present: rotation, process-death mid-selection/mid-upload and
+   select-all-then-untick rows (held-back, phone-only); queue visual rows corrected.
+
+Evidence re-verified from files, not claims:
+- APK arm64 50,200,613 B sha256 1bf95536804230d2fbe1d863348fcab00827c6e8f69dbf47b6f093e671645b45;
+  universal 179,931,141 B sha256 4f5220bfa09319410a1c4da5dcfb37d426aff64474efc1c7ff85e91a464c3a32.
+  aapt: com.drdisagree.teledrive.preview2, versionCode 254, versionName 1.5.0.
+  apksigner SHA-256 46648f40...f8f0 identical to vc253 checked the same way.
+  ABIs arm64-only / universal 4-ABI. Hashes/sizes equal the gate exactly.
+- check_gate.py re-run by guardian: GATE PASS (before and after checker rows filled).
+- CI 50726136385 headSha 1f664ee5: Android job success (unit + desktop tests incl.
+  MultiFolderImportTest 11 tests with the 4 new guardian-fix tests, vc250-vc253
+  regression rows, renders, APK + signer). Emulator job finished after the gate
+  refill: launch/share probes success; instrumented class-results 33/34 green,
+  sole red pdf-selection-geometry — known pre-existing (red in vc253 run
+  50720097263 too, where pdf-switch-integrity was also red; it is green here).
+  No new emulator failure from vc254.
+- vc253 wins: diff 8c45a74a..1f664ee5 touches picker/import/planning, versionCode,
+  CI filters, renders only — folder-move, trash/list projection, publish
+  quarantine, backup code untouched; no DB schema change. Regression tests rerun
+  green in CI. Live large upload stays phone-only held-back.
+- Screenshots: all 6 looked at (picker portrait/landscape light/dark, queue
+  portrait light/dark): checkboxes/Open/count/preview/buttons aligned, long name
+  ellipsizes in portrait, queue overall/per-file/failed+Retry/Pause/Cancel clear,
+  no clipping. Fixture bubble overlaps the Upload button edge; real picker is a
+  full-screen dialog (usePlatformDefaultWidth=false, fillMaxSize) above bubble/nav.
+- scan_bugs on 9 changed production .kt: 0 findings; planted dead-handler fired
+  1 high (calibration valid).
+
+Held-backs (named, none blocks delivery): live large/multi-folder upload at scale
+on his phone; live cancel/pause/rotation/process-death/SAF/grid-navigate gestures;
+low-storage live proof at 1.05 GB free; SAF single-tree; batch controls are global
+Transfers controls; process-death not-yet-imported files need re-pick (dedupe
+protects); zero-byte files skipped with preview count; pdf-selection-geometry
+instrumented red pre-existing; no separate red failing-first CI this round.
+
+Phone script: install vc254 arm64 over vc253 (no uninstall, no clear data) ->
+Files -> Upload folder -> tick 2-3 folders incl. one empty -> check preview
+count/size -> Upload N folders -> Transfers: progress moving, Pause all once,
+Resume -> folders/structure/empty folder present in drive -> Backup still
+Paused/0 -> move a folder (instant, Saving changes small) -> trash one image
+(no crash). Stop, force-stop (safe) and report if: import waits with no queue
+movement over ~2 minutes, count never finishes, crash, Backup leaves Paused/0,
+storage dropping fast, anything disappears or merges that should not.

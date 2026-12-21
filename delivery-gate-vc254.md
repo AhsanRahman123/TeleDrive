@@ -2,10 +2,10 @@
 
 Build: vc254 — tick several folders in the custom upload picker, preview count/size, upload all preserving names/structure; empty folders created, parent+child overlap deduped, same-name folders never merge silently, working-copy pacing for low storage. vc253 wins preserved untouched (instant folder move, trash no crash, Backup Paused/0, upload priority).
 Version / version code: 1.5.0 / 254
-Artifact file + hash: Pranto.Drive-1.5.0-combined-vc254.apk (arm64, 50,200,613 bytes, sha256 1bf95536804230d2fbe1d863348fcab00827c6e8f69dbf47b6f093e671645b45) + Pranto.Drive-1.5.0-combined-vc254-universal.apk (179,931,141 bytes, sha256 4f5220bfa09319410a1c4da5dcfb37d426aff64474efc1c7ff85e91a464c3a32) in ~/workspace/your_files/Pranto_Drive_Merged/; package com.drdisagree.teledrive.preview2, versionCode 254, versionName 1.5.0, signer SHA-256 46648f405622ce2099aad5f7af2410a3ab8120f8915d6c59329a24bb8a78f8f0 identical to vc253 (aapt/apksigner verified from files). Guardian send-back fixes at code HEAD 1f664ee5; CI run 50726136385 Android job success (unit tests, desktop tests incl. MultiFolderImportTest 11 tests + vc250-vc253 rows, renders, APK assembly + signer verify); emulator job still running at handoff (previous run emulator cancelled by concurrency). Branch feat/android-vc254-multi-folder-upload-20261221; gate commit docs-only after CI. Sizes coincidentally equal vc253 byte counts; sha256 and versionCode differ, verified from files.
+Artifact file + hash: Pranto.Drive-1.5.0-combined-vc254.apk (arm64, 50,200,613 bytes, sha256 1bf95536804230d2fbe1d863348fcab00827c6e8f69dbf47b6f093e671645b45) + Pranto.Drive-1.5.0-combined-vc254-universal.apk (179,931,141 bytes, sha256 4f5220bfa09319410a1c4da5dcfb37d426aff64474efc1c7ff85e91a464c3a32) in ~/workspace/your_files/Pranto_Drive_Merged/; package com.drdisagree.teledrive.preview2, versionCode 254, versionName 1.5.0, signer SHA-256 46648f405622ce2099aad5f7af2410a3ab8120f8915d6c59329a24bb8a78f8f0 identical to vc253 (aapt/apksigner verified from files). Guardian send-back fixes at code HEAD 1f664ee5; CI run 50726136385 Android job success (unit tests, desktop tests incl. MultiFolderImportTest 11 tests + vc250-vc253 rows, renders, APK assembly + signer verify); emulator job finished 2026-12-21 10:34 Dhaka: launch/share probes success, instrumented 33/34 green, sole red pdf-selection-geometry (known pre-existing, also red in vc253 run 50720097263 where pdf-switch-integrity was also red and is green here) — guardian re-check verified from class-results artifacts of both runs. Branch feat/android-vc254-multi-folder-upload-20261221; gate commit docs-only after CI. Sizes coincidentally equal vc253 byte counts; sha256 and versionCode differ, verified from files.
 Known-good fallback kept untouched: vc253 APK in Pranto_Drive_Merged (install over, never uninstall/clear data; DB schema unchanged in vc254, files/channels on Telegram untouched)
 Builder: Florence vc254 builder subagent
-Independent checker (must not be the builder): build guardian subagent, fresh context, did not build vc254 — verdict pending
+Independent checker (must not be the builder): build guardian subagents, fresh context, did not build vc254 — first guardian SEND BACK 169454a9, builder fixes 1f664ee5, fresh guardian re-check DELIVER (see guardian-vc254-report.md)
 
 Picker route found: Files → Upload folder opened the custom AndroidUploadPickerDialog in single-folder mode (no checkboxes; "Use this folder" only). Android SAF OpenDocumentTree grants one tree at a time and stays the single-folder fallback behind "Use Android picker". Route he uses now: Files (root or inside a folder) → Upload folder → tick folder checkboxes (or long-press/drag, Select all) → preview line counts files/size → "Upload N folders". Selection survives opening other folders and switching internal/SD storage roots. Open button navigates; tapping a folder toggles once something is ticked; Clear unticks all; back goes up one level keeping the selection, back at a storage root closes and cancels; X cancels.
 
@@ -71,7 +71,7 @@ Render fixtures mirror the Android dialog strings/layout (the dialog cannot rend
 | First-open quarantine behaviour | Vc253HotfixTest first-open row rerun | pass | CI 50726136385 Android job success |
 | Single file / multi-file upload pick | File-mode picker untouched except shared select-all entries list | pass | Diff scope; Android unit tests CI 50726136385 Android job success |
 | Settings/exclusions/download folder pick (single) | pick() path unchanged | pass | Diff scope |
-| Open the app / home | Android unit tests + emulator smoke | held-back | CI 50726136385 Android job success |
+| Open the app / home | Android unit tests + emulator smoke | pass | CI 50726136385 Android job success; emulator launch/share probes success, instrumented 33/34, sole red pdf-selection-geometry known pre-existing (vc253 run same red) |
 
 ## 4. Real-path proof
 
@@ -95,12 +95,12 @@ Cold start checked (fresh, upgrade, force-stop restart, resume, first paint layo
 ## 5. Independent check
 
 - Checker read the diff and the filled rows above, then re-tried the highest risk rows without trusting the builder's summary.
-- Checker verdict: pending guardian (builder does not mark this)
-- Rows the checker changed from pass to fail/held-back: pending
+- Checker verdict: DELIVER — fresh guardian re-check 2026-12-21 (did not build vc254; re-ran check_gate.py GATE PASS, verified APK hash/package/versionCode/signer vs vc253 from files, read fix diff 169454a9..1f664ee5, looked at all 6 screenshots, scan_bugs 0 findings on 9 changed production .kt with planted calibration firing, CI 50726136385 headSha=1f664ee5 Android success + emulator 33/34 sole known red)
+- Rows the checker changed from pass to fail/held-back: none changed to fail; open-app row moved held-back -> pass on finished emulator evidence; live rows stay held-back as marked (large upload, cancel/pause live, rotation/process-death gestures, SAF, grid navigate, low-storage live)
 
 ## 6. Delivery statement
 
-Working (with evidence): CI 50726136385 Android job success
+Working (with evidence): CI 50726136385 Android job success on code HEAD 1f664ee5; emulator launch/share success, instrumented 33/34 (sole red pdf-selection-geometry, known pre-existing); guardian re-check DELIVER
 Held back or hidden (user will not meet it broken): SAF multi-tree (Android grants one tree; custom picker is the multi route), batch-specific pause/cancel (global Transfers controls), process-death auto-resume of not-yet-imported batch files (re-pick, dedupe protects), grid-view navigate-while-ticked (list view Open button), zero-byte files skipped with preview count
 Still only provable on the user's device, in one short ordered test list: install over vc253 (no uninstall/clear data); Files → Upload folder → tick 2-3 folders incl. one empty → check preview count → Upload; watch Transfers progress, pause/resume once; confirm folders/structure/empty folder in drive; confirm Backup still Paused/0; move a folder (instant, Saving changes small); trash one image (no crash)
 Fallback if this build is bad: vc253 APK kept in Pranto_Drive_Merged; do not clear data or uninstall; force-stop and report; queued transfers and pending publish rows are durable, originals untouched
