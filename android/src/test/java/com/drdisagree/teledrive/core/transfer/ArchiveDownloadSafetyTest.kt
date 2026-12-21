@@ -219,6 +219,12 @@ private class FakeTransferDao : TransferDao {
     override suspend fun runningTransferCount(): Int =
         rows.values.count { it.state == TransferState.RUNNING }
 
+    override suspend fun activeUploadCount(): Int =
+        rows.values.count {
+            it.type == TransferType.UPLOAD &&
+                it.state in setOf(TransferState.QUEUED, TransferState.RUNNING)
+        }
+
     override suspend fun incomingQueueOrder(): List<TransferEntity> = queueOrder(
         rows.values.filter {
             it.type in setOf(TransferType.DOWNLOAD, TransferType.RESTORE) &&
