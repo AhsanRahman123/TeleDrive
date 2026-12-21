@@ -20,6 +20,7 @@ import com.drdisagree.teledrive.domain.model.BackupState
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.testing.unused
 import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -205,7 +206,7 @@ class Vc255DuplicateUploadTest {
     fun `batch scan summarises duplicates once including batch repeats`() = runBlocking {
         SyncHarness().use { h ->
             seedDrive(h)
-            val dir = createTempDir("vc255-dup")
+            val dir = Files.createTempDirectory("vc255-dup").toFile()
             val a = File(dir, "a.mp4").apply { writeBytes("same-content".toByteArray()) }
             val b = File(dir, "b.mp4").apply { writeBytes("same-content".toByteArray()) }
             val c = File(dir, "c.mp4").apply { writeBytes("fresh-content!".toByteArray()) }
@@ -241,7 +242,7 @@ class Vc255DuplicateUploadTest {
 
     @Test
     fun `batch repeat without a drive copy is flagged once`() = runBlocking {
-        val dir = createTempDir("vc255-batch")
+        val dir = Files.createTempDirectory("vc255-batch").toFile()
         val a = File(dir, "x.bin").apply { writeBytes("repeat-me".toByteArray()) }
         val b = File(dir, "y.bin").apply { writeBytes("repeat-me".toByteArray()) }
         val items = scanUploadDuplicates(

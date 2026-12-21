@@ -379,7 +379,8 @@ class PropertiesRepositoryImpl(
                 cursorId = row.parentId ?: row.preTrashParentId
             }
             segments.reverse()
-            return (listOf(driveName(chatId, titles)) + segments).joinToString(" / ")
+            val place = segments.ifEmpty { listOf("Drive root") }
+            return (listOf(driveName(chatId, titles)) + place).joinToString(" / ")
         }
 
         suspend fun parentLabel(): String? {
