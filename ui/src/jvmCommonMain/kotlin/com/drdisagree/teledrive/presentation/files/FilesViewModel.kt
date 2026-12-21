@@ -20,6 +20,9 @@ import com.drdisagree.teledrive.core.files.minimalFolderRoots
 import com.drdisagree.teledrive.core.files.WorkingCopyDecision
 import com.drdisagree.teledrive.core.files.planImportSources
 import com.drdisagree.teledrive.core.files.planKeepBothRenames
+import com.drdisagree.teledrive.core.files.scanUploadDuplicates
+import com.drdisagree.teledrive.domain.model.DuplicateUploadChoice
+import com.drdisagree.teledrive.domain.model.DuplicateUploadItem
 import com.drdisagree.teledrive.core.files.workingCopyDecision
 import com.drdisagree.teledrive.core.files.BrowsingState
 import com.drdisagree.teledrive.core.files.FileKind
@@ -67,16 +70,8 @@ import com.drdisagree.teledrive.resources.info_sync_replace_failed
 import com.drdisagree.teledrive.resources.info_sync_replaced
 import com.drdisagree.teledrive.resources.info_sync_retry_started
 import com.drdisagree.teledrive.resources.files_cut_count
-import com.drdisagree.teledrive.resources.files_import_copied
-import com.drdisagree.teledrive.resources.files_import_duplicates
 import com.drdisagree.teledrive.resources.files_import_failed
 import com.drdisagree.teledrive.resources.files_import_preparing
-import com.drdisagree.teledrive.resources.files_import_restored
-import com.drdisagree.teledrive.resources.files_import_uploading
-import com.drdisagree.teledrive.resources.files_import_uploading_copied
-import com.drdisagree.teledrive.resources.files_import_uploading_duplicates
-import com.drdisagree.teledrive.resources.files_import_uploading_failed
-import com.drdisagree.teledrive.resources.files_import_uploading_restored
 import com.drdisagree.teledrive.resources.files_import_upload_cancelled
 import com.drdisagree.teledrive.resources.files_moving_to_trash
 import com.drdisagree.teledrive.resources.files_kept_offline_copies
@@ -1510,6 +1505,75 @@ class FilesViewModel(
     private val _folderConflict = MutableStateFlow<FolderConflict?>(null)
     val folderConflict: StateFlow<FolderConflict?> = _folderConflict.asStateFlow()
 
+    /**
+     * vc255 P0: duplicates found by the pre-scan, waiting for his one
+     * choice for the whole batch. Nothing from the batch is imported or
+     * uploaded while this is showing; process death here means nothing
+     * half-uploaded and a clean re-pick.
+     */
+    data class DuplicateUploadPrompt(
+        val items: List<DuplicateUploadItem>,
+        val restCount: Int,
+        val sources: List<ImportSource>,
+        val target: String?,
+        val uploadGeneration: Long
+    )
+
+    private val _duplicatePrompt = MutableStateFlow<DuplicateUploadPrompt?>(null)
+    val duplicatePrompt: StateFlow<DuplicateUploadPrompt?> = _duplicatePrompt.asStateFlow()
+
+    fun resolveDuplicatePrompt(choice: DuplicateUploadChoice) {
+        val prompt = _duplicatePrompt.getAndUpdate { null } ?: return
+        if (choice == DuplicateUploadChoice.CANCEL) {
+            _messages.tryEmit(
+                UiText.Plain("Upload cancelled — nothing from this batch was uploaded.")
+            )
+            return
+        }
+        importScope.launch {
+            runImport(
+                prompt.sources,
+                prompt.target,
+                prompt.uploadGeneration,
+                duplicateIndices = prompt.items.mapTo(mutableSetOf()) { it.sourceIndex },
+                duplicateChoice = choice
+            )
+        }
+    }
+
+    /**
+     * Duplicate pre-scan before any import copy is made. No duplicates:
+     * the batch runs exactly as before. Duplicates: one sheet for the
+     * whole batch with every existing location, then his choice.
+     */
+    private suspend fun startImport(
+        sources: List<ImportSource>,
+        target: String?,
+        uploadGeneration: Long
+    ) {
+        val duplicates = runCatching {
+            scanUploadDuplicates(
+                sources = sources,
+                probe = { source -> fileImporter.probe(source.reference) },
+                sha256 = { source -> fileImporter.sha256(source.reference) },
+                hasSizeCandidate = { size -> fileRepository.hasDuplicateSizeCandidate(size) },
+                match = { size, hash, name -> fileRepository.findDuplicateMatch(size, hash, name) }
+            )
+        }.getOrDefault(emptyList())
+        if (duplicates.isEmpty()) {
+            runImport(sources, target, uploadGeneration)
+            return
+        }
+        val fileCount = sources.count { !it.folderOnly }
+        _duplicatePrompt.value = DuplicateUploadPrompt(
+            items = duplicates,
+            restCount = (fileCount - duplicates.size).coerceAtLeast(0),
+            sources = sources,
+            target = target,
+            uploadGeneration = uploadGeneration
+        )
+    }
+
     fun importAndUpload(uris: List<String>, target: String? = folderId) {
         if (uris.isEmpty()) return
         importScope.launch {
@@ -1527,7 +1591,7 @@ class FilesViewModel(
                 .distinct()
                 .filter { name -> existing.any { it.equals(name, ignoreCase = true) } }
             if (clashes.isEmpty()) {
-                runImport(sources, target, uploadGeneration)
+                startImport(sources, target, uploadGeneration)
                 return@launch
             }
             // Guardian fix: seed with batch tops too, so Keep both can never
@@ -1542,7 +1606,7 @@ class FilesViewModel(
 
     fun mergeIntoExistingFolders() {
         val conflict = _folderConflict.getAndUpdate { null } ?: return
-        importScope.launch { runImport(conflict.sources, conflict.target, conflict.uploadGeneration) }
+        importScope.launch { startImport(conflict.sources, conflict.target, conflict.uploadGeneration) }
     }
 
     fun keepBothFolders() {
@@ -1552,7 +1616,7 @@ class FilesViewModel(
             val replacement = conflict.renamed[top] ?: return@map source
             source.copy(relativeFolder = replacement + source.relativeFolder.removePrefix(top))
         }
-        importScope.launch { runImport(sources, conflict.target, conflict.uploadGeneration) }
+        importScope.launch { startImport(sources, conflict.target, conflict.uploadGeneration) }
     }
 
     fun cancelFolderImport() {
@@ -1562,14 +1626,16 @@ class FilesViewModel(
     private suspend fun runImport(
         sources: List<ImportSource>,
         target: String?,
-        uploadGeneration: Long
+        uploadGeneration: Long,
+        duplicateIndices: Set<Int> = emptySet(),
+        duplicateChoice: DuplicateUploadChoice = DuplicateUploadChoice.UPLOAD_ANYWAY
     ) {
         _messages.tryEmit(UiText.Resource(Res.string.files_import_preparing))
         var imported = 0
         var localImports = 0
         var uploadsCancelled = false
         var restored = 0
-        var duplicates = 0
+        var skippedDuplicates = 0
         var copied = 0
         var failed = 0
         var foldersCreated = 0
@@ -1578,7 +1644,7 @@ class FilesViewModel(
         // copies already on the phone never stall the batch.
         val workingCopyBaseline = managedCopiesBytes()
         val failedReasons = mutableListOf<String>()
-        for (source in sources) {
+        for ((sourceIndex, source) in sources.withIndex()) {
             // vc254 cancel mid-batch: Cancel all in Transfers advances the
             // generation; stop importing instead of queueing behind it.
             if (transferRepository.uploadQueueGeneration() != uploadGeneration) {
@@ -1591,6 +1657,14 @@ class FilesViewModel(
             )
             if (source.folderOnly) {
                 foldersCreated++
+                continue
+            }
+            // vc255: only ever skipped because he chose Skip duplicates
+            // on the sheet that named every one of them.
+            if (sourceIndex in duplicateIndices &&
+                duplicateChoice == DuplicateUploadChoice.SKIP_DUPLICATES
+            ) {
+                skippedDuplicates++
                 continue
             }
             // vc254 low-storage pacing: imports copy into managed storage
@@ -1625,29 +1699,17 @@ class FilesViewModel(
                 failedReasons += "could not be read"
                 continue
             }
-            val existing = fileRepository.findDuplicate(file.path)
-            if (existing != null) {
-                if (existing.folderId == destination) {
-                    duplicates++
-                } else {
-                    when (val copyResult =
-                        fileRepository.copyFiles(listOf(existing.id), destination)) {
-                        is AppResult.Success ->
-                            if (copyResult.value > 0) copied++ else {
-                                failed++
-                                failedReasons += "could not be copied"
-                            }
-                        is AppResult.Failure -> {
-                            failed++
-                            failedReasons += batchSkipReasonText(copyResult.error)
-                        }
-                    }
-                }
-                fileImporter.discard(file)
-                continue
+            // vc255: no silent duplicate handling in the loop any more.
+            // The pre-scan named every duplicate and he chose; Upload
+            // anyway imports a brand-new file (never the existing row,
+            // never a revived trashed copy, never a server copy instead).
+            val importResult = if (sourceIndex in duplicateIndices) {
+                fileRepository.importLocalFileAsNew(file.path, destination, file.name)
+            } else {
+                fileRepository.importLocalFile(file.path, destination, file.name)
             }
             when (
-                val result = fileRepository.importLocalFile(file.path, destination, file.name)
+                val result = importResult
             ) {
                 is AppResult.Success -> {
                     val drive = result.value
@@ -1682,7 +1744,7 @@ class FilesViewModel(
             }
         }
         val summary = if (!uploadsCancelled && imported == 0 && failed == 0 &&
-            restored == 0 && duplicates == 0 && copied == 0 && foldersCreated > 0
+            restored == 0 && skippedDuplicates == 0 && copied == 0 && foldersCreated > 0
         ) {
             UiText.Plain(
                 if (foldersCreated == 1) "Created 1 empty folder."
@@ -1691,7 +1753,7 @@ class FilesViewModel(
         } else if (uploadsCancelled) {
             UiText.Resource(Res.string.files_import_upload_cancelled, localImports)
         } else {
-            importSummary(imported, restored, duplicates, copied, failed)
+            importSummary(imported, restored, skippedDuplicates, copied, failed)
         }
         // vc241: one message — the summary plus the grouped skip reasons.
         // (Two emits would replace each other on the snackbar host, so the
@@ -1763,36 +1825,34 @@ class FilesViewModel(
         }
     }
 
+    /**
+     * vc255 truthful completion: what is uploading, what he chose to skip,
+     * what failed — never a bare "already in your drive". View opens
+     * Transfers (opensTransfers) so locations are one tap away.
+     */
     private fun importSummary(
         imported: Int,
         restored: Int,
-        duplicates: Int,
+        skippedDuplicates: Int,
         copied: Int,
         failed: Int
-    ): UiText = when {
-        imported == 0 && restored == 0 && duplicates == 0 && copied > 0 ->
-            UiText.Resource(Res.string.files_import_copied, copied)
-
-        imported > 0 && copied > 0 ->
-            UiText.Resource(Res.string.files_import_uploading_copied, imported, copied)
-
-        imported == 0 && restored == 0 && duplicates > 0 ->
-            UiText.Resource(Res.string.files_import_duplicates, duplicates)
-
-        imported > 0 && duplicates > 0 ->
-            UiText.Resource(Res.string.files_import_uploading_duplicates, imported, duplicates)
-
-        imported == 0 && restored > 0 && failed == 0 ->
-            UiText.Resource(Res.string.files_import_restored, restored)
-
-        imported == 0 && restored == 0 ->
-            UiText.Resource(Res.string.files_import_failed)
-
-        restored > 0 && failed == 0 ->
-            UiText.Resource(Res.string.files_import_uploading_restored, imported, restored)
-
-        failed == 0 -> UiText.Resource(Res.string.files_import_uploading, imported)
-        else -> UiText.Resource(Res.string.files_import_uploading_failed, imported, failed)
+    ): UiText {
+        val parts = mutableListOf<String>()
+        if (imported > 0) parts += "Uploading $imported"
+        if (restored > 0) parts += "restored $restored from Trash"
+        if (copied > 0) parts += "copied $copied already in Telegram"
+        if (skippedDuplicates > 0) {
+            parts += "skipped $skippedDuplicates duplicate" +
+                (if (skippedDuplicates == 1) "" else "s") + " you chose to skip"
+        }
+        if (failed > 0) parts += "$failed failed"
+        if (parts.isEmpty()) return UiText.Resource(Res.string.files_import_failed)
+        val text = parts.joinToString(", ").replaceFirstChar { it.uppercase() } + "."
+        return UiText.Plain(
+            text,
+            opensTransfers = imported > 0,
+            dismissible = skippedDuplicates > 0 || failed > 0
+        )
     }
 
     fun editSelectedNote() {

@@ -4,6 +4,7 @@ import androidx.paging.PagingData
 import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.core.files.LocalCleanup
 import com.drdisagree.teledrive.domain.model.DriveFile
+import com.drdisagree.teledrive.domain.model.DuplicateMatch
 import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
@@ -161,6 +162,35 @@ interface FileRepository {
     suspend fun linkPreview(url: String): LinkMetadata?
 
     suspend fun findDuplicate(localPath: String): DriveFile?
+
+    /**
+     * vc255: true when a live indexed file in the target drive has this
+     * exact size, so the duplicate pre-scan only hashes colliding files.
+     */
+    suspend fun hasDuplicateSizeCandidate(sizeBytes: Long): Boolean = false
+
+    /**
+     * vc255: exact duplicate lookup by size + SHA-256 in the target drive,
+     * including a trashed copy with the same name (which import used to
+     * revive silently). Null means no duplicate; the upload proceeds.
+     */
+    suspend fun findDuplicateMatch(
+        sizeBytes: Long,
+        sha256: String,
+        displayName: String
+    ): DuplicateMatch? = null
+
+    /**
+     * vc255 "Upload anyway": import as a brand-new file even when an
+     * identical copy exists — never returns the existing row, never
+     * revives a trashed copy. Same name in the same folder stays as a
+     * separate file; the data model allows it, so no rename is forced.
+     */
+    suspend fun importLocalFileAsNew(
+        localPath: String,
+        folderId: String?,
+        displayName: String? = null
+    ): AppResult<DriveFile> = importLocalFile(localPath, folderId, displayName)
 
     suspend fun sweepImportOrphans()
 

@@ -13,6 +13,7 @@ import com.drdisagree.teledrive.domain.repository.ExclusionRepository
 import com.drdisagree.teledrive.domain.repository.DuplicateManagerRepository
 import com.drdisagree.teledrive.domain.repository.FileRepository
 import com.drdisagree.teledrive.domain.repository.KeyBackupRepository
+import com.drdisagree.teledrive.domain.repository.PropertiesRepository
 import com.drdisagree.teledrive.domain.repository.ProxyRepository
 import com.drdisagree.teledrive.domain.repository.RecentHistoryRepository
 import com.drdisagree.teledrive.domain.repository.SettingsBackupRepository
@@ -48,6 +49,7 @@ val repositoryModule = module {
     singleOf(::RecentHistoryRepositoryImpl) bind RecentHistoryRepository::class
     singleOf(::FileRepositoryImpl) bind FileRepository::class
     singleOf(::TrashRepositoryImpl) bind TrashRepository::class
+    singleOf(::PropertiesRepositoryImpl) bind PropertiesRepository::class
     singleOf(::TransferRepositoryImpl) bind TransferRepository::class
     singleOf(::BackupRepositoryImpl) bind BackupRepository::class
     singleOf(::BackupDriveRepositoryImpl) bind BackupDriveRepository::class

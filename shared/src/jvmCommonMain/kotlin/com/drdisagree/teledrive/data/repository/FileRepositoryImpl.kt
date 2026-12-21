@@ -34,6 +34,7 @@ import com.drdisagree.teledrive.data.local.OffsetRefreshPagingSource
 import com.drdisagree.teledrive.data.local.dao.FileDao
 import com.drdisagree.teledrive.data.local.dao.FilePartDao
 import com.drdisagree.teledrive.data.local.dao.FolderDao
+import com.drdisagree.teledrive.data.local.dao.StorageChannelDao
 import com.drdisagree.teledrive.data.local.entity.FileEntity
 import com.drdisagree.teledrive.data.local.entity.FilePartEntity
 import com.drdisagree.teledrive.data.local.entity.FolderEntity
@@ -42,6 +43,7 @@ import com.drdisagree.teledrive.data.remote.telegram.ManifestCodec
 import com.drdisagree.teledrive.data.remote.telegram.RemoteFileManifest
 import com.drdisagree.teledrive.domain.model.BackupState
 import com.drdisagree.teledrive.domain.model.DriveFile
+import com.drdisagree.teledrive.domain.model.DuplicateMatch
 import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
@@ -96,7 +98,8 @@ class FileRepositoryImpl(
     private val fileImporter: FileImporter,
     private val storagePaths: AppStoragePaths,
     private val mediaMetadataExtractor: MediaMetadataExtractor,
-    private val backupDrives: com.drdisagree.teledrive.domain.repository.BackupDriveRepository? = null
+    private val backupDrives: com.drdisagree.teledrive.domain.repository.BackupDriveRepository? = null,
+    private val storageChannelDao: StorageChannelDao? = null
 ) : FileRepository {
 
     /**
@@ -1265,13 +1268,28 @@ class FileRepositoryImpl(
         localPath: String,
         folderId: String?,
         displayName: String?
+    ): AppResult<DriveFile> = importLocalFileInternal(localPath, folderId, displayName, forceNew = false)
+
+    override suspend fun importLocalFileAsNew(
+        localPath: String,
+        folderId: String?,
+        displayName: String?
+    ): AppResult<DriveFile> = importLocalFileInternal(localPath, folderId, displayName, forceNew = true)
+
+    private suspend fun importLocalFileInternal(
+        localPath: String,
+        folderId: String?,
+        displayName: String?,
+        forceNew: Boolean
     ): AppResult<DriveFile> {
         val source = File(localPath)
         if (!source.exists() || !source.isFile) return AppResult.Failure(AppError.NotFound)
-        fileDao.byLocalPath(localPath, activeChannel.id())?.takeIf { it.trashedAt == null }?.let {
-            return AppResult.Success(it.toDomain())
+        if (!forceNew) {
+            fileDao.byLocalPath(localPath, activeChannel.id())?.takeIf { it.trashedAt == null }?.let {
+                return AppResult.Success(it.toDomain())
+            }
+            reviveTrashedCopy(localPath) { folderId }?.let { return AppResult.Success(it) }
         }
-        reviveTrashedCopy(localPath) { folderId }?.let { return AppResult.Success(it) }
 
         val name = displayName ?: source.name
         val mime = MimeTypes.fromFileName(name)
@@ -1436,6 +1454,54 @@ class FileRepositoryImpl(
 
         val localHash = Hashing.sha256(source) ?: return null
         return candidates.firstOrNull { it.contentHash == localHash }?.toDomain()
+    }
+
+    override suspend fun hasDuplicateSizeCandidate(sizeBytes: Long): Boolean {
+        if (sizeBytes <= 0L) return false
+        if (fileDao.liveMatchesBySize(sizeBytes, activeChannel.id()).isNotEmpty()) return true
+        return fileDao.trashedSizeMatches(sizeBytes, activeChannel.id()).isNotEmpty()
+    }
+
+    override suspend fun findDuplicateMatch(
+        sizeBytes: Long,
+        sha256: String,
+        displayName: String
+    ): DuplicateMatch? {
+        val chatId = activeChannel.id()
+        val live = fileDao.liveMatchesBySize(sizeBytes, chatId)
+            .firstOrNull { it.contentHash == sha256 }
+        if (live != null) {
+            return DuplicateMatch(
+                existing = live.toDomain(),
+                location = duplicateLocationLabel(live.folderId, chatId, trashed = false),
+                trashed = false
+            )
+        }
+        // The trashed copy import used to revive silently: same name, size
+        // and hash in Trash. It is a choice now, never a silent restore.
+        val trashed = fileDao.trashedMatches(displayName, sizeBytes, chatId)
+            .firstOrNull { it.contentHash == sha256 }
+            ?: return null
+        return DuplicateMatch(
+            existing = trashed.toDomain(),
+            location = duplicateLocationLabel(
+                trashed.preTrashFolderId ?: trashed.folderId, chatId, trashed = true
+            ),
+            trashed = true
+        )
+    }
+
+    private suspend fun duplicateLocationLabel(
+        folderId: String?,
+        chatId: Long?,
+        trashed: Boolean
+    ): String {
+        val driveName = chatId?.let { id ->
+            storageChannelDao?.propertiesDriveTitles(listOf(id))?.firstOrNull()?.title
+        } ?: "This drive"
+        val path = folderPathResolver.pathOf(folderId)
+        val base = if (path.isEmpty()) "$driveName / Drive root" else "$driveName / $path"
+        return if (trashed) "$base (in Trash)" else base
     }
 
     override suspend fun reviveTrashedCopy(

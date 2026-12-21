@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.core.net.toUri
 import com.drdisagree.teledrive.core.common.SafeLog
+import com.drdisagree.teledrive.core.files.Hashing
 import java.io.File
 
 /**
@@ -77,6 +78,46 @@ class AndroidFileImporter(
         val existingNames = directory.list()?.toSet().orEmpty()
         val name = FileNameUtils.uniqueName(displayName) { it in existingNames }
         return File(directory, name)
+    }
+
+    override fun probe(reference: String): ImportedFile? {
+        val direct = runCatching { File(reference) }.getOrNull()?.takeIf { it.isFile }
+        if (direct != null) {
+            return ImportedFile(
+                reference,
+                FileNameUtils.sanitize(direct.name),
+                direct.length()
+            )
+        }
+        val uri = runCatching { reference.toUri() }.getOrNull() ?: return null
+        if (uri.scheme == ContentResolver.SCHEME_FILE) {
+            val file = uri.path?.let(::File)?.takeIf { it.isFile } ?: return null
+            return ImportedFile(reference, FileNameUtils.sanitize(file.name), file.length())
+        }
+        readablePath(uri)?.let { source ->
+            return ImportedFile(
+                reference,
+                FileNameUtils.sanitize(source.name),
+                source.length()
+            )
+        }
+        val metadata = queryMetadata(uri) ?: return null
+        if (metadata.second <= 0L) return null
+        return ImportedFile(reference, FileNameUtils.sanitize(metadata.first), metadata.second)
+    }
+
+    override fun sha256(reference: String): String? {
+        val direct = runCatching { File(reference) }.getOrNull()?.takeIf { it.isFile }
+        if (direct != null) return Hashing.sha256(direct)
+        val uri = runCatching { reference.toUri() }.getOrNull() ?: return null
+        if (uri.scheme == ContentResolver.SCHEME_FILE) {
+            val file = uri.path?.let(::File)?.takeIf { it.isFile } ?: return null
+            return Hashing.sha256(file)
+        }
+        readablePath(uri)?.let { return Hashing.sha256(it) }
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.let { Hashing.sha256(it) }
+        }.getOrNull()
     }
 
     override fun discard(imported: ImportedFile) {

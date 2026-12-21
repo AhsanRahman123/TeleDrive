@@ -1610,6 +1610,19 @@ fun FilesScreen(
         )
     }
 
+    // vc255 P0: one duplicate sheet per upload batch. Tapping an existing
+    // location pushes that folder; this screen (and the prompt) stays on
+    // the back stack, so Back returns to the choice with nothing uploaded.
+    val duplicatePrompt by viewModel.duplicatePrompt.collectAsStateWithLifecycle()
+    duplicatePrompt?.let { prompt ->
+        DuplicateUploadDialog(
+            items = prompt.items,
+            restCount = prompt.restCount,
+            onChoice = viewModel::resolveDuplicatePrompt,
+            onOpenExistingFolder = { folderId -> onOpenFolder(folderId) }
+        )
+    }
+
     if (showMovePicker || showCopyPicker) {
         val moving = showMovePicker
         FolderPickerHost(

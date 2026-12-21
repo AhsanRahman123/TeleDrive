@@ -5,6 +5,7 @@ import com.drdisagree.teledrive.core.files.ImportSource
 import com.drdisagree.teledrive.core.files.expandDirectory
 import com.drdisagree.teledrive.core.files.FileImporter
 import com.drdisagree.teledrive.core.files.FileNameUtils
+import com.drdisagree.teledrive.core.files.Hashing
 import com.drdisagree.teledrive.core.files.ImportedFile
 import java.io.File
 
@@ -47,6 +48,22 @@ class DesktopFileImporter(
             target.delete()
             null
         }
+    }
+
+    override fun probe(reference: String): ImportedFile? {
+        val source = File(reference)
+        if (!source.isFile || !source.canRead()) return null
+        return ImportedFile(
+            path = reference,
+            name = FileNameUtils.sanitize(source.name),
+            sizeBytes = source.length()
+        )
+    }
+
+    override fun sha256(reference: String): String? {
+        val source = File(reference)
+        if (!source.isFile || !source.canRead()) return null
+        return Hashing.sha256(source)
     }
 
     override fun discard(imported: ImportedFile) {

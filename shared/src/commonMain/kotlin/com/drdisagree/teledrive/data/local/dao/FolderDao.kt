@@ -391,4 +391,113 @@ interface FolderDao {
             GROUP BY folder_tree.rootId"""
     )
     suspend fun folderDownloadCounts(chatId: Long?): List<FolderDownloadCounts>
+
+    // ---- vc255 Properties: aggregate/projected only, never full rows ----
+
+    @Query(
+        """SELECT id, parentId, preTrashParentId, substr(name, 1, 512) AS name,
+                  chatId, trashedAt, isHidden, isArchived, isFavorite,
+                  isAvailableOffline, createdAt, modifiedAt
+             FROM folders WHERE id IN (:ids)"""
+    )
+    suspend fun propertiesFoldersByIds(ids: List<String>): List<FolderPropertiesRow>
+
+    /**
+     * Recursive aggregate per selected root. A live root's tree stops at
+     * trashed child folders and excludes trashed files (they are in Trash,
+     * matching the Files folder size); a trashed root covers its whole
+     * trashed subtree. UNION keeps a parent cycle from recursing forever.
+     * Callers pass disjoint minimal roots for totals, or every selected
+     * folder for the Content tab (each root grouped separately).
+     */
+    @Query(
+        """WITH RECURSIVE tree(rootId, id, rootTrashed) AS (
+               SELECT id, id, (trashedAt IS NOT NULL) FROM folders
+                WHERE id IN (:rootIds)
+               UNION
+               SELECT tree.rootId, child.id, tree.rootTrashed
+                 FROM folders AS child
+                 JOIN tree ON child.parentId = tree.id
+                           OR child.preTrashParentId = tree.id
+                WHERE tree.rootTrashed = 1 OR child.trashedAt IS NULL
+           )
+           SELECT tree.rootId AS rootId,
+                  COUNT(DISTINCT files.id) AS fileCount,
+                  COUNT(DISTINCT tree.id) AS folderCount,
+                  COALESCE(SUM(files.sizeBytes), 0) AS totalBytes,
+                  MIN(files.modifiedAt) AS oldestModifiedAt,
+                  MAX(files.modifiedAt) AS newestModifiedAt
+             FROM tree
+             LEFT JOIN files ON files.folderId = tree.id
+               AND (tree.rootTrashed = 1 OR files.trashedAt IS NULL)
+            GROUP BY tree.rootId"""
+    )
+    suspend fun propertiesTreeAggregates(rootIds: List<String>): List<FolderTreeAggregate>
+
+    @Query(
+        """WITH RECURSIVE tree(rootId, id, rootTrashed) AS (
+               SELECT id, id, (trashedAt IS NOT NULL) FROM folders
+                WHERE id IN (:rootIds)
+               UNION
+               SELECT tree.rootId, child.id, tree.rootTrashed
+                 FROM folders AS child
+                 JOIN tree ON child.parentId = tree.id
+                           OR child.preTrashParentId = tree.id
+                WHERE tree.rootTrashed = 1 OR child.trashedAt IS NULL
+           )
+           SELECT files.category AS category,
+                  COUNT(*) AS fileCount,
+                  COALESCE(SUM(files.sizeBytes), 0) AS totalBytes
+             FROM tree
+             JOIN files ON files.folderId = tree.id
+               AND (tree.rootTrashed = 1 OR files.trashedAt IS NULL)
+            GROUP BY files.category"""
+    )
+    suspend fun propertiesTreeCategories(rootIds: List<String>): List<PropertiesCategoryRow>
+
+    @Query(
+        """WITH RECURSIVE tree(rootId, id, rootTrashed) AS (
+               SELECT id, id, (trashedAt IS NOT NULL) FROM folders
+                WHERE id IN (:rootIds)
+               UNION
+               SELECT tree.rootId, child.id, tree.rootTrashed
+                 FROM folders AS child
+                 JOIN tree ON child.parentId = tree.id
+                           OR child.preTrashParentId = tree.id
+                WHERE tree.rootTrashed = 1 OR child.trashedAt IS NULL
+           )
+           SELECT files.chatId AS chatId,
+                  COUNT(*) AS fileCount,
+                  COALESCE(SUM(files.sizeBytes), 0) AS totalBytes
+             FROM tree
+             JOIN files ON files.folderId = tree.id
+               AND (tree.rootTrashed = 1 OR files.trashedAt IS NULL)
+            GROUP BY files.chatId"""
+    )
+    suspend fun propertiesTreeDrives(rootIds: List<String>): List<PropertiesDriveRow>
+
+    @Query(
+        """WITH RECURSIVE tree(rootId, id, rootTrashed) AS (
+               SELECT id, id, (trashedAt IS NOT NULL) FROM folders
+                WHERE id IN (:rootIds)
+               UNION
+               SELECT tree.rootId, child.id, tree.rootTrashed
+                 FROM folders AS child
+                 JOIN tree ON child.parentId = tree.id
+                           OR child.preTrashParentId = tree.id
+                WHERE tree.rootTrashed = 1 OR child.trashedAt IS NULL
+           )
+           SELECT files.id AS id, substr(files.name, 1, 512) AS name,
+                  files.sizeBytes AS sizeBytes, files.category AS category,
+                  files.folderId AS folderId, files.chatId AS chatId
+             FROM tree
+             JOIN files ON files.folderId = tree.id
+               AND (tree.rootTrashed = 1 OR files.trashedAt IS NULL)
+            ORDER BY files.sizeBytes DESC, files.name COLLATE NOCASE ASC
+            LIMIT :limit"""
+    )
+    suspend fun propertiesTreeTopFiles(
+        rootIds: List<String>,
+        limit: Int
+    ): List<PropertiesTopFileRow>
 }

@@ -308,6 +308,15 @@ interface FileDao {
         chatId: Long?
     ): List<FileEntity>
 
+    /** vc255: any trashed copy of this size (duplicate pre-scan gate). */
+    @Query(
+        """SELECT id FROM files
+           WHERE trashedAt IS NOT NULL AND sizeBytes = :sizeBytes
+             AND chatId IS :chatId AND contentHash IS NOT NULL
+           LIMIT 1"""
+    )
+    suspend fun trashedSizeMatches(sizeBytes: Long, chatId: Long?): List<String>
+
     @RawQuery(observedEntities = [FileEntity::class, FolderEntity::class])
     fun pagingSource(query: RoomRawQuery): PagingSource<Int, FileEntity>
 
@@ -945,4 +954,50 @@ interface FileDao {
            WHERE folderId IS :folderId AND trashedAt IS NULL AND id != :excludeId"""
     )
     suspend fun namesInFolderExcluding(folderId: String?, excludeId: String): List<String>
+
+    // ---- vc255 Properties: aggregate/projected only, never full rows ----
+
+    @Query(
+        """SELECT id, folderId, substr(name, 1, 512) AS name, sizeBytes,
+                  substr(mimeType, 1, 256) AS mimeType, category, chatId,
+                  trashedAt, substr(contentHash, 1, 512) AS contentHash,
+                  partCount, width, height, durationMs, createdAt,
+                  modifiedAt, addedAt, isHidden, isArchived, isFavorite,
+                  isAvailableOffline, isEncrypted,
+                  (localPath IS NOT NULL) AS hasLocalCopy
+             FROM files WHERE id IN (:ids)"""
+    )
+    suspend fun propertiesFilesByIds(ids: List<String>): List<FilePropertiesRow>
+
+    @Query(
+        """SELECT category AS category, COUNT(*) AS fileCount,
+                  COALESCE(SUM(sizeBytes), 0) AS totalBytes
+             FROM files WHERE id IN (:ids) GROUP BY category"""
+    )
+    suspend fun propertiesDirectCategories(ids: List<String>): List<PropertiesCategoryRow>
+
+    @Query(
+        """SELECT chatId AS chatId, COUNT(*) AS fileCount,
+                  COALESCE(SUM(sizeBytes), 0) AS totalBytes
+             FROM files WHERE id IN (:ids) GROUP BY chatId"""
+    )
+    suspend fun propertiesDirectDrives(ids: List<String>): List<PropertiesDriveRow>
+
+    /** Whole-drive indexed totals (non-trashed) for the Properties donut. */
+    @Query(
+        """SELECT chatId AS chatId, COUNT(*) AS fileCount,
+                  COALESCE(SUM(sizeBytes), 0) AS totalBytes
+             FROM files
+            WHERE chatId IN (:chatIds) AND trashedAt IS NULL
+            GROUP BY chatId"""
+    )
+    suspend fun propertiesDriveTotals(chatIds: List<Long>): List<PropertiesDriveRow>
+
+    /** Files in no drive yet (chatId NULL), whole-index total. */
+    @Query(
+        """SELECT NULL AS chatId, COUNT(*) AS fileCount,
+                  COALESCE(SUM(sizeBytes), 0) AS totalBytes
+             FROM files WHERE chatId IS NULL AND trashedAt IS NULL"""
+    )
+    suspend fun propertiesNoDriveTotal(): PropertiesDriveRow
 }

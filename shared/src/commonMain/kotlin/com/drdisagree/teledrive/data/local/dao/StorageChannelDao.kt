@@ -91,4 +91,11 @@ interface StorageChannelDao {
            WHERE chatId = :chatId AND trashedAt IS NULL AND messageId IS NOT NULL"""
     )
     suspend fun storedBytes(chatId: Long): Long
+
+    /** vc255 Properties: drive names for a selection, projected. */
+    @Query(
+        "SELECT chatId AS chatId, substr(title, 1, 512) AS title " +
+            "FROM storage_channels WHERE chatId IN (:chatIds)"
+    )
+    suspend fun propertiesDriveTitles(chatIds: List<Long>): List<DriveTitleRow>
 }
