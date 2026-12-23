@@ -68,7 +68,11 @@ class TransferQueueWorker(
                 ).also { progress.cancel() }
             }
             return when (result) {
-                TransferDrainResult.COMPLETED -> Result.success()
+                // vc259: a drain that ends while runnable rows remain
+                // (slot exit races, hold flips) must not strand the
+                // queue at 0 active — ask WorkManager to run again.
+                TransferDrainResult.COMPLETED ->
+                    if (drainer.hasRunnableWork()) Result.retry() else Result.success()
                 TransferDrainResult.INTERRUPTED -> Result.retry()
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {

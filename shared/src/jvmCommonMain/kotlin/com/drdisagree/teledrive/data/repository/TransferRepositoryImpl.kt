@@ -653,25 +653,25 @@ class TransferRepositoryImpl(
             }
             return@withLock
         }
-        if (transfer.state == TransferState.PAUSED || transfer.state == TransferState.FAILED) {
-            transferDao.setState(id, TransferState.QUEUED, System.currentTimeMillis())
-            val prefs = settingsRepository.preferences.first()
-            // vc240 item 12: one row's Resume must not disarm Pause
-            // all — while held it re-queues and waits, exactly like
-            // resumeExistingDownload; only Resume all releases.
-            if (transferScheduler.isPauseHeld() || prefs.transfersPauseHeld) {
-                kickWorker()
-            } else {
-                transferScheduler.resume(prefs.allowMeteredTransfers)
+        if (transfer.state == TransferState.PAUSED || transfer.state == TransferState.FAILED ||
+            transfer.state == TransferState.QUEUED
+        ) {
+            if (transfer.state != TransferState.QUEUED) {
+                transferDao.setState(id, TransferState.QUEUED, System.currentTimeMillis())
             }
+            // vc259: tapping Play is an explicit order to run — it must
+            // resume visibly, never sit dead. The old path kicked, and
+            // kicks are dropped while the Pause-all hold is set, so a
+            // queued row under a stale hold had a dead Play button
+            // (4 queued, max 6, tap did nothing). An explicit per-file
+            // Play now releases the hold and restarts the worker with
+            // REPLACE, exactly like Resume all. This supersedes the
+            // vc240 item-12 keep-the-hold behaviour for a direct tap;
+            // background enqueues still cannot disarm Pause all.
+            settingsRepository.update { it.copy(transfersPauseHeld = false) }
+            val prefs = settingsRepository.preferences.first()
+            transferScheduler.resume(prefs.allowMeteredTransfers)
             backupSessionTracker.refresh(transfer.backupSessionId)
-        } else if (transfer.state == TransferState.QUEUED) {
-            // vc189 Note 17 §5.2.1 (L6): a QUEUED row whose worker died gets a
-            // real kick — previously resume() fell through and did literally
-            // nothing for exactly the state a stuck queue sits in. Mirrors
-            // existingDownloadAction's KICK case. Kicks are dropped while the
-            // pause-all hold is set (L11), so this cannot break Pause all.
-            kickWorker()
         }
     }
 
