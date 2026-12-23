@@ -371,7 +371,7 @@ class TransferNote17RegressionTest {
         }
 
     @Test
-    fun `resume on a queued row kicks the worker exactly once`() = runBlocking {
+    fun `vc259 resume on a queued row restarts the worker exactly once`() = runBlocking {
         val dao = FakeTransferDao()
         dao.upsert(
             TransferEntity(
@@ -419,8 +419,11 @@ class TransferNote17RegressionTest {
 
         repository.resume("q1")
 
-        assertEquals("QUEUED resume must kick the worker", 1, kicks)
-        assertEquals(0, resumes)
+        // vc259: explicit Play releases any stale hold and restarts
+        // the worker (resume), it does not drop a kick that a hold
+        // would swallow.
+        assertEquals(0, kicks)
+        assertEquals("QUEUED resume must restart the worker", 1, resumes)
         assertEquals(TransferState.QUEUED, dao.byId("q1")!!.state)
         Unit
     }
