@@ -891,6 +891,14 @@ class BackupDriveRepositoryImpl(
         // old-generation enqueue lands after the snapshot remove
         // themselves by id in enqueue's generation recheck.
         val epoch = ++actionEpoch
+        // Capture the caller's job BEFORE withContext(NonCancellable):
+        // NonCancellable replaces the Job element in the context, so
+        // reading currentCoroutineContext()[Job] inside that block
+        // never equals the coordinator job and a Cancel issued from
+        // inside the coordinator took the cancelAndJoin branch —
+        // joining itself inside NonCancellable, a permanent deadlock
+        // (vc257 CI: cancel-during-copy timeout).
+        val callerJob = currentCoroutineContext()[Job]
         generation++
         paused = true
         userPauseOverride = true
@@ -908,7 +916,13 @@ class BackupDriveRepositoryImpl(
             workJob = null
             synchronized(pendingScope) { pendingScope.clear() }
             if (job != null) {
-                if (currentCoroutineContext()[Job] == job) {
+                // Self (or a child of the coordinator): cancel only,
+                // never join — the coordinator cannot complete while
+                // it is the one waiting in this call. It unwinds via
+                // the paused/generation checks and cancellation.
+                val fromCoordinator = generateSequence(callerJob) { it?.parent }
+                    .any { it == job }
+                if (fromCoordinator) {
                     job.cancel()
                 } else {
                     job.cancelAndJoin()
@@ -2309,34 +2323,41 @@ class BackupDriveRepositoryImpl(
                 // Complete set landed before Pause: record its ids
                 // on the link (still PENDING) so Resume mirrors
                 // captions instead of forwarding a duplicate.
-                linkDao.upsert(
-                    BackupLinkEntity(
-                        sourceFileId = file.id,
-                        backupChatId = backupChatId,
-                        sourceChatId = file.chatId ?: 0,
-                        cloneFileId = cloneFileId,
-                        cloneMessageId = landedSet.first().first,
-                        cloneRemoteUniqueId = landedSet.first().second,
-                        name = file.name,
-                        folderPath = folderPath,
-                        sizeBytes = file.sizeBytes,
-                        contentHash = file.contentHash,
-                        state = BackupLinkEntity.STATE_PENDING,
-                        updatedAt = System.currentTimeMillis()
+                // NonCancellable: when Cancel (not Pause) stopped the
+                // copy, the coordinator job is already cancelled and
+                // a plain Room upsert would throw CancellationException
+                // before writing — losing the only proof of the
+                // unlabelled landed copy and duplicating it on Resume.
+                withContext(NonCancellable) {
+                    linkDao.upsert(
+                        BackupLinkEntity(
+                            sourceFileId = file.id,
+                            backupChatId = backupChatId,
+                            sourceChatId = file.chatId ?: 0,
+                            cloneFileId = cloneFileId,
+                            cloneMessageId = landedSet.first().first,
+                            cloneRemoteUniqueId = landedSet.first().second,
+                            name = file.name,
+                            folderPath = folderPath,
+                            sizeBytes = file.sizeBytes,
+                            contentHash = file.contentHash,
+                            state = BackupLinkEntity.STATE_PENDING,
+                            updatedAt = System.currentTimeMillis()
+                        )
                     )
-                )
-                if (landedSet.size > 1) {
-                    linkDao.upsertParts(
-                        landedSet.mapIndexed { index, (messageId, uniqueId) ->
-                            BackupLinkPartEntity(
-                                sourceFileId = file.id,
-                                backupChatId = backupChatId,
-                                partIndex = index,
-                                cloneMessageId = messageId,
-                                cloneRemoteUniqueId = uniqueId
-                            )
-                        }
-                    )
+                    if (landedSet.size > 1) {
+                        linkDao.upsertParts(
+                            landedSet.mapIndexed { index, (messageId, uniqueId) ->
+                                BackupLinkPartEntity(
+                                    sourceFileId = file.id,
+                                    backupChatId = backupChatId,
+                                    partIndex = index,
+                                    cloneMessageId = messageId,
+                                    cloneRemoteUniqueId = uniqueId
+                                )
+                            }
+                        )
+                    }
                 }
             } else if (landedSet.isNotEmpty()) {
                 // Replacement copy landed but the superseded clone

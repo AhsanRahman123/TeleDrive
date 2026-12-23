@@ -544,17 +544,14 @@ class BackupDriveVc257Test {
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
             seedFiles(h, 100L, 2)
             seedScanComplete(h, 200L)
-            // f1 trashed after its job was queued; f2 moved to another
-            // drive after its job was queued.
-            h.database.fileDao().upsert(file("f1", 100L, 1L, trashedAt = 123L))
-            h.telegram.documents = h.telegram.documents.map {
-                if (it.chatId == 100L && it.messageId == 1L) {
-                    it.copy(caption = h.caption(manifest("f1", trashedAt = 123L)))
-                } else {
-                    it
-                }
-            }
-            h.database.fileDao().upsert(file("f2", 999L, 2L))
+            // Repository first, jobs after: jobs/links seeded before
+            // the repository exists on a fresh DB are the vc252
+            // first-launch quarantine shape — heal deletes the jobs
+            // and pauses, so awaitQueue { !paused } never settles
+            // (vc257 CI timeout). That shape is covered by the vc252
+            // quarantine rows; this row is the run-time recheck.
+            val repo = repo(h)
+            awaitQueue(repo) { !it.paused }
             for (id in listOf("f1", "f2")) {
                 h.database.backupLinkDao().upsert(
                     BackupLinkEntity(
@@ -577,10 +574,26 @@ class BackupDriveVc257Test {
                     )
                 )
             }
-            val repo = repo(h)
-            awaitQueue(repo) { !it.paused }
+            // f1 trashed after its job was queued; f2 moved to
+            // another drive after its job was queued (row re-pointed
+            // and its main-channel document gone, as a real move
+            // leaves it — keeping the document would let main sync
+            // delete the foreign row and the moved recheck in
+            // runJob would never be exercised).
+            h.database.fileDao().upsert(file("f1", 100L, 1L, trashedAt = 123L))
+            h.telegram.documents = h.telegram.documents.mapNotNull {
+                when {
+                    it.chatId == 100L && it.messageId == 1L ->
+                        it.copy(caption = h.caption(manifest("f1", trashedAt = 123L)))
+                    it.chatId == 100L && it.messageId == 2L -> null
+                    else -> it
+                }
+            }
+            h.database.fileDao().upsert(file("f2", 999L, 2L))
             repo.resumeQueue()
-            awaitQueue(repo) { !it.running }
+            // pending starts at 2, so this only settles once both
+            // jobs were actually dropped and the coordinator ended.
+            awaitQueue(repo) { !it.running && it.pending == 0 }
             delay(500)
             assertTrue(h.telegram.forwardedCalls.isEmpty())
             assertEquals(0, h.database.backupOutboxDao().count())
@@ -719,7 +732,12 @@ class BackupDriveVc257Test {
                 // counted linked yet; its ids are on the link and
                 // Resume mirrors it instead of re-forwarding.
                 assertEquals(3, info.linkedFiles)
-                assertEquals(1, info.pendingJobs)
+                // Both missing files (f4, f5) were queued as one
+                // chunk before the first copy ran; Pause kept f4's
+                // in-flight job and f5's untouched job, so 2 pending
+                // is the truthful count (was asserted 1 — that
+                // predated chunk queueing and never matched it).
+                assertEquals(2, info.pendingJobs)
                 assertFalse(info.caughtUp)
                 delay(1000)
                 assertEquals(1, h.telegram.forwardedCalls.size)
