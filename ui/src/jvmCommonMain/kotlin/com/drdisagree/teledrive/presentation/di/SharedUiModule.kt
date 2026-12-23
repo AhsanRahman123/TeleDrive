@@ -3,7 +3,9 @@ package com.drdisagree.teledrive.presentation.di
 import com.drdisagree.teledrive.core.archive.LocalArchiveService
 import com.drdisagree.teledrive.core.archive.RemoteArchiveService
 import com.drdisagree.teledrive.core.files.AppStoragePaths
+import com.drdisagree.teledrive.core.media.FileLyricsChoiceStore
 import com.drdisagree.teledrive.core.media.FileOnlineLyricsCache
+import com.drdisagree.teledrive.core.media.LyricsChoiceStore
 import com.drdisagree.teledrive.core.media.LrcLibSource
 import com.drdisagree.teledrive.core.media.OnlineLyricsCache
 import com.drdisagree.teledrive.core.media.OnlineLyricsLookup
@@ -44,6 +46,8 @@ val sharedUiModule = module {
     // verify (AppModulesTest) because the Lookup's constructor fields had
     // no definitions of their own.
     single<OnlineLyricsCache> { FileOnlineLyricsCache(get<AppStoragePaths>()) }
+    // vc258: per-song lyrics choice/rejections in app files (not cache).
+    single<LyricsChoiceStore> { FileLyricsChoiceStore(get<AppStoragePaths>()) }
     single<OnlineLyricsSource> { LrcLibSource() }
     // vc194 Item 1: OnlineLyricsLookup's constructor takes
     // List<OnlineLyricsSource>; Koin does NOT synthesise a List definition

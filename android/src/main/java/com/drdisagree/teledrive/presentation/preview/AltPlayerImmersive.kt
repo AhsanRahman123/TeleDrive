@@ -97,6 +97,8 @@ internal fun AltPlayerImmersive(
     var showTimerSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showMoreSheet by remember { mutableStateOf(false) }
+    // vc258: More-sheet lyrics-source open signal.
+    var lyricsPickerSignal by remember { mutableStateOf(0) }
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
     val white = Color.White
     val whiteSecondary = Color.White.copy(alpha = 0.88f)
@@ -215,7 +217,8 @@ internal fun AltPlayerImmersive(
                             secondaryColor = whiteSecondary,
                             sideInset = 16.dp,
                             surfaceColor = darkTokens.surface,
-                            accentColor = state.accent
+                            accentColor = state.accent,
+                            pickerOpenSignal = lyricsPickerSignal
                         )
                     }
 
@@ -501,7 +504,14 @@ internal fun AltPlayerImmersive(
             AltSpeedSheet(state, actions) { showSpeedSheet = false }
         }
         if (showMoreSheet) {
-            AltMoreSheet(state, actions) { showMoreSheet = false }
+            AltMoreSheet(
+                state, actions,
+                onDismiss = { showMoreSheet = false },
+                onOpenLyricsSource = {
+                    view = AltView.Lyrics
+                    lyricsPickerSignal++
+                }
+            )
         }
     }
 }

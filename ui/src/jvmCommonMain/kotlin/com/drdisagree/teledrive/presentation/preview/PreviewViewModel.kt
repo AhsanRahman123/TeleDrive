@@ -45,8 +45,18 @@ import com.drdisagree.teledrive.core.media.LocalFileByteSource
 import com.drdisagree.teledrive.core.media.LyricsContent
 import com.drdisagree.teledrive.core.media.LyricsQuery
 import com.drdisagree.teledrive.core.media.MediaMetadataExtractor
+import com.drdisagree.teledrive.core.media.InMemoryLyricsChoiceStore
+import com.drdisagree.teledrive.core.media.LYRICS_SOURCE_FILE
+import com.drdisagree.teledrive.core.media.LyricsCandidateOption
+import com.drdisagree.teledrive.core.media.LyricsChoiceRecord
+import com.drdisagree.teledrive.core.media.LyricsChoiceSnapshot
+import com.drdisagree.teledrive.core.media.LyricsChoiceStore
+import com.drdisagree.teledrive.core.media.LyricsJunkFilter
+import com.drdisagree.teledrive.core.media.LyricsQualityAssessment
 import com.drdisagree.teledrive.core.media.OnlineLyricsLookup
 import com.drdisagree.teledrive.core.media.OnlineLyricsOutcome
+import com.drdisagree.teledrive.core.media.lyricsFingerprint
+import com.drdisagree.teledrive.core.media.lyricsSongKey
 import com.drdisagree.teledrive.core.media.MediaByteSource
 import java.io.File
 import kotlinx.coroutines.withContext
@@ -136,7 +146,11 @@ class PreviewViewModel(
     // in production Koin injects the platform extractor already bound
     // for ingest (AndroidMediaMetadataExtractor /
     // DesktopMediaMetadataExtractor).
-    private val mediaMetadataExtractor: MediaMetadataExtractor? = null
+    private val mediaMetadataExtractor: MediaMetadataExtractor? = null,
+    // vc258: per-song lyrics choice/rejection record (app files in
+    // production via Koin; in-memory default keeps direct test
+    // constructions working exactly as before).
+    private val lyricsChoiceStore: LyricsChoiceStore = InMemoryLyricsChoiceStore()
 ) : ViewModel() {
 
     private val route: Route.Preview = savedStateHandle.toRoute()
@@ -407,14 +421,67 @@ class PreviewViewModel(
     private var lyricsJob: Job? = null
 
     /**
-     * vc211: the effective (tag-identity-applied) query the CURRENT
-     * song's online fallthrough used, captured in [onlineLyricsOrNone].
-     * The lyrics view's manual source pick re-runs exactly this query
-     * against one chosen source; it is null whenever the current song
-     * never reached the online path (embedded lyrics won), which is
-     * exactly when no source label/picker is shown either.
+     * vc258: retained per-song lyrics session. Before vc258 the online
+     * query was captured ONLY when the online fallthrough ran, so a
+     * song whose embedded/sidecar lyrics won had no query, no source
+     * label and no picker at all (the SHEESH bug). Now the base query
+     * and the embedded candidate are retained in every outcome, the
+     * remembered choice/rejections load with the song, and the picker
+     * is reachable from every state.
      */
-    private var lyricsOnlineQuery: LyricsQuery? = null
+    private var lyricsBaseQuery: LyricsQuery? = null
+    private var lyricsEmbeddedAssessment: LyricsQualityAssessment? = null
+    private var lyricsSongKeyValue: String? = null
+    private var lyricsChoiceRecord: LyricsChoiceRecord? = null
+    private var lyricsCurrentSource: String? = null
+    private var lyricsCurrentFingerprint: String? = null
+    private var lyricsCandidatesJob: Job? = null
+    private var lyricsPickerTrack: String = ""
+    private var lyricsPickerArtist: String = ""
+    private var lyricsLastSearchQuery: LyricsQuery? = null
+
+    private val _lyricsPickerState = MutableStateFlow(LyricsPickerUiState())
+    val lyricsPickerState: StateFlow<LyricsPickerUiState> =
+        _lyricsPickerState.asStateFlow()
+
+    /** Publish a lyrics state and refresh the picker around it. */
+    private fun publishLyricsState(state: LyricsState) {
+        _lyricsState.value = state
+        refreshLyricsPicker()
+    }
+
+    private fun refreshLyricsPicker() {
+        val state = _lyricsState.value
+        val options = lyricsSourceOptions.value
+        _lyricsPickerState.value = _lyricsPickerState.value.copy(
+            originLabel = lyricsSourceEntryLabel(state),
+            hasFileLyrics = lyricsEmbeddedAssessment?.usable == true,
+            fileLyricsIsCurrent = lyricsCurrentSource == LYRICS_SOURCE_FILE,
+            sourceOptions = options,
+            allSourcesDisabled = options.isEmpty(),
+            queryTrack = lyricsPickerTrack,
+            queryArtist = lyricsPickerArtist,
+            canUndo = lyricsChoiceRecord?.previous != null,
+            hasCurrentLyrics = state is LyricsState.Found
+        )
+    }
+
+    private fun resetLyricsSession() {
+        lyricsBaseQuery = null
+        lyricsEmbeddedAssessment = null
+        lyricsSongKeyValue = null
+        lyricsChoiceRecord = null
+        lyricsCurrentSource = null
+        lyricsCurrentFingerprint = null
+        lyricsCandidatesJob?.cancel()
+        lyricsPickerTrack = ""
+        lyricsPickerArtist = ""
+        lyricsLastSearchQuery = null
+        _lyricsPickerState.value = LyricsPickerUiState(
+            sourceOptions = lyricsSourceOptions.value,
+            allSourcesDisabled = lyricsSourceOptions.value.isEmpty()
+        )
+    }
 
     /** Lyrics for a library audio file (Files / Gallery / Search playback). */
     fun loadLyrics(file: DriveFile) {
@@ -491,52 +558,50 @@ class PreviewViewModel(
      * The seam for S13's in-zip tag read (Note 36/37): lyrics text delivered
      * with an archive entry's cached metadata enters the same state the
      * local reads produce, so the lyrics view needs no second path.
+     * vc258: it settles through the same session flow as every route —
+     * remembered choice first, junk-filtered embedded next, picker
+     * always available — instead of settling embedded-or-none with no
+     * query retained.
      */
     fun loadLyricsFromText(key: String, text: String?) {
-        lyricsJob?.cancel()
-        lyricsKey = key
-        // vc211: this seam settles from embedded text alone — no online
-        // query exists for the manual source pick to re-run.
-        lyricsOnlineQuery = null
-        _lyricsState.value = text?.let { LyricsContent.fromText(it) }
-            ?.let { LyricsState.Found(it) }
-            ?: LyricsState.None
+        startLyricsLoad(key) {
+            settleLyrics(text?.let { LyricsContent.fromText(it) }, query = null)
+        }
     }
 
     /**
      * vc191 S8: the in-zip tag-read seam WITH a lookup identity — when the
      * in-zip tag read finds no embedded lyrics ([text] null/unparseable),
      * the same online fallthrough as the local paths runs instead of
-     * settling straight into None.
+     * settling straight into None. vc258: embedded text no longer
+     * short-circuits the session either; the query is retained so the
+     * source can always be changed.
      */
     fun loadLyricsFromText(key: String, text: String?, query: LyricsQuery) {
-        val parsed = text?.let { LyricsContent.fromText(it) }
-        if (parsed != null) {
-            loadLyricsFromText(key, text)
-            return
+        startLyricsLoad(key) {
+            settleLyrics(text?.let { LyricsContent.fromText(it) }, query = query)
         }
-        startLyricsLoad(key) { onlineLyricsOrNone(query) }
     }
 
     fun clearLyrics() {
         lyricsJob?.cancel()
         lyricsKey = null
-        lyricsOnlineQuery = null
-        _lyricsState.value = LyricsState.Idle
+        resetLyricsSession()
+        publishLyricsState(LyricsState.Idle)
     }
 
     private fun startLyricsLoad(key: String, loader: suspend () -> LyricsState) {
         if (lyricsKey == key && _lyricsState.value !is LyricsState.Idle) return
         lyricsKey = key
-        // vc211: a fresh load starts with no online query; the fallthrough
-        // captures the new song's query before it settles the state, so a
-        // manual pick can never re-run the PREVIOUS song's query.
-        lyricsOnlineQuery = null
+        // vc258: a fresh song starts with a fresh session — no query,
+        // embedded candidate, choice record or candidates can leak
+        // from the previous song into this one's picker.
+        resetLyricsSession()
         lyricsJob?.cancel()
-        _lyricsState.value = LyricsState.Loading
+        publishLyricsState(LyricsState.Loading)
         lyricsJob = viewModelScope.launch {
             val result = runCatching { loader() }.getOrElse { LyricsState.None }
-            if (lyricsKey == key) _lyricsState.value = result
+            if (lyricsKey == key) publishLyricsState(result)
         }
     }
 
@@ -613,17 +678,80 @@ class PreviewViewModel(
             sidecar != null -> sidecar
             else -> embedded
         }
-        // Embedded (or sidecar/companion) lyrics always win: the online
-        // lookup below is reachable only when this file yielded nothing.
-        if (best != null) return LyricsState.Found(best)
         // vc200 Item 3: the lookup identity prefers the file's own tags
         // (read from the same head bytes above) over the filename-derived
         // query — his files are tagged, their names often are not
         // "Artist - Title".
-        var effectiveQuery = query?.withTagIdentity(tagIdentity)
-        // vc257: fill a missing duration from the temp-file probe so
-        // the archive/local lookup gets LRCLIB's exact get and the
-        // duration ranking/rejection the Files route already had.
+        val effectiveQuery = query?.withTagIdentity(tagIdentity)
+        return settleLyrics(best, effectiveQuery, durationProbe)
+    }
+
+    /**
+     * vc258 session settle, in load order:
+     * 1. remembered manual choice for this song (file or online text);
+     * 2. embedded/sidecar/companion lyrics, junk-cleaned — unless they
+     *    are filler-dominated or the user rejected them, in which case
+     *    the online sources get their turn automatically ("From file"
+     *    stays in the picker either way);
+     * 3. online cache, then automatic sources (inside the lookup),
+     *    excluding rejected fingerprints;
+     * 4. usable embedded text as the last resort, else honest None.
+     * The base query + embedded candidate are retained throughout, so
+     * the picker works from every settled state.
+     */
+    private suspend fun settleLyrics(
+        embeddedRaw: LyricsContent?,
+        query: LyricsQuery?,
+        durationProbe: (suspend () -> Long?)? = null,
+        extraRejected: Set<String> = emptySet()
+    ): LyricsState {
+        val assessment = embeddedRaw?.let { LyricsJunkFilter.assess(it) }
+        lyricsEmbeddedAssessment = assessment
+        var effectiveQuery = query
+        lyricsBaseQuery = effectiveQuery
+        val songKey = lyricsSongKey(
+            lyricsKey,
+            effectiveQuery ?: LyricsQuery(track = "")
+        )
+        lyricsSongKeyValue = songKey
+        val record = runCatching { lyricsChoiceStore.get(songKey) }.getOrNull()
+        lyricsChoiceRecord = record
+        val rejected = (record?.rejectedFingerprints?.toSet() ?: emptySet()) +
+            extraRejected
+        lyricsPickerTrack = record?.editedTrack ?: effectiveQuery?.track ?: ""
+        lyricsPickerArtist = record?.editedArtist ?: effectiveQuery?.artist ?: ""
+
+        val embeddedCleaned = assessment?.cleanedContent
+        val embeddedFingerprint = embeddedCleaned?.let { lyricsFingerprint(it) }
+
+        // 1. Remembered manual choice.
+        if (record?.sourceLabel == LYRICS_SOURCE_FILE && embeddedCleaned != null) {
+            return foundFromFile(embeddedCleaned)
+        }
+        val remembered = record?.rememberedContent()
+        if (record?.sourceLabel != null && remembered != null &&
+            record.fingerprint !in rejected
+        ) {
+            lyricsCurrentSource = record.sourceLabel
+            lyricsCurrentFingerprint = record.fingerprint
+                ?: lyricsFingerprint(remembered)
+            return LyricsState.Found(
+                content = remembered,
+                origin = LyricsOrigin.ONLINE,
+                sourceLabel = "Lyrics from ${record.sourceLabel}"
+            )
+        }
+
+        // 2. Embedded, unless junk-dominated or rejected.
+        if (embeddedCleaned != null && assessment?.fillerDominated != true &&
+            embeddedFingerprint !in rejected
+        ) {
+            return foundFromFile(embeddedCleaned)
+        }
+
+        // 3. Online. vc257: fill a missing duration from the temp-file
+        // probe so the archive/local lookup gets LRCLIB's exact get
+        // and the duration ranking/rejection the Files route had.
         if (effectiveQuery != null && effectiveQuery.durationSeconds == null &&
             durationProbe != null
         ) {
@@ -631,9 +759,33 @@ class PreviewViewModel(
                 ?.let { (it / 1000).toInt() }?.takeIf { it > 0 }
             if (probedSeconds != null) {
                 effectiveQuery = effectiveQuery.copy(durationSeconds = probedSeconds)
+                lyricsBaseQuery = effectiveQuery
             }
         }
-        return effectiveQuery?.let { onlineLyricsOrNone(it) } ?: LyricsState.None
+        if (effectiveQuery != null && !effectiveQuery.isBlank) {
+            val online = onlineLyricsOrNone(effectiveQuery, rejected)
+            if (online is LyricsState.Found) return online
+        }
+
+        // 4. Last resort: usable embedded text the user has not
+        // rejected (junk-dominated but real lines beat nothing, and
+        // the picker can still change it).
+        if (embeddedCleaned != null && embeddedFingerprint !in rejected) {
+            return foundFromFile(embeddedCleaned)
+        }
+        lyricsCurrentSource = null
+        lyricsCurrentFingerprint = null
+        return LyricsState.None
+    }
+
+    private fun foundFromFile(content: LyricsContent): LyricsState {
+        lyricsCurrentSource = LYRICS_SOURCE_FILE
+        lyricsCurrentFingerprint = lyricsFingerprint(content)
+        return LyricsState.Found(
+            content = content,
+            origin = LyricsOrigin.EMBEDDED,
+            sourceLabel = "From file"
+        )
     }
 
     /**
@@ -668,10 +820,10 @@ class PreviewViewModel(
      * source error all settle into the same honest [LyricsState.None] the
      * embedded-only build showed — never a substitute.
      */
-    private suspend fun onlineLyricsOrNone(query: LyricsQuery): LyricsState {
-        // vc211: remember the query this song's online lookup ran with —
-        // the lyrics view's manual source pick re-runs it verbatim.
-        lyricsOnlineQuery = query
+    private suspend fun onlineLyricsOrNone(
+        query: LyricsQuery,
+        rejectedFingerprints: Set<String> = emptySet()
+    ): LyricsState {
         // vc210: the user's Settings source control (order + disabled
         // set) is read fresh for every lookup, so a change in Settings
         // applies to the next song without an app restart.
@@ -680,13 +832,19 @@ class PreviewViewModel(
             query,
             sourceOrder = com.drdisagree.teledrive.core.media.LyricsSourcePrefs
                 .parseOrder(prefs.lyricsSourceOrder),
-            disabledSources = prefs.lyricsDisabledSources
+            disabledSources = prefs.lyricsDisabledSources,
+            rejectedFingerprints = rejectedFingerprints
         )) {
-            is OnlineLyricsOutcome.Found -> LyricsState.Found(
-                content = outcome.content,
-                origin = LyricsOrigin.ONLINE,
-                sourceLabel = "Lyrics from ${outcome.sourceLabel}"
-            )
+            is OnlineLyricsOutcome.Found -> {
+                lyricsCurrentSource = outcome.sourceLabel
+                lyricsCurrentFingerprint = outcome.fingerprint
+                    ?: lyricsFingerprint(outcome.content)
+                LyricsState.Found(
+                    content = outcome.content,
+                    origin = LyricsOrigin.ONLINE,
+                    sourceLabel = "Lyrics from ${outcome.sourceLabel}"
+                )
+            }
             OnlineLyricsOutcome.NoMatch, OnlineLyricsOutcome.Failed -> LyricsState.None
         }
     }
@@ -695,6 +853,8 @@ class PreviewViewModel(
      * vc211: the source labels the lyrics view's picker may offer — the
      * Settings → Playback → "Online lyrics sources" control's enabled
      * set, in the user's saved order (vc210 prefs, read live).
+     * vc258: Eagerly, because the picker state derives from it even
+     * before any UI collects this flow directly.
      */
     val lyricsSourceOptions: StateFlow<List<String>> = settingsRepository.preferences
         .map { prefs ->
@@ -704,25 +864,63 @@ class PreviewViewModel(
                 disabled = prefs.lyricsDisabledSources
             )
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** The edited manual-search query: edited identity, song duration. */
+    private fun editedLyricsQuery(track: String, artist: String): LyricsQuery =
+        LyricsQuery(
+            track = track.trim(),
+            artist = artist.trim(),
+            durationSeconds = lyricsBaseQuery?.durationSeconds
+        )
+
+    private fun currentLyricsSnapshot(): LyricsChoiceSnapshot {
+        val state = _lyricsState.value as? LyricsState.Found
+        val content = state?.content
+        return LyricsChoiceSnapshot(
+            sourceLabel = lyricsCurrentSource,
+            editedTrack = lyricsPickerTrack.takeIf { it.isNotBlank() },
+            editedArtist = lyricsPickerArtist.takeIf { it.isNotBlank() },
+            fingerprint = lyricsCurrentFingerprint,
+            syncedText = content?.takeIf { it.synced }
+                ?.let { LyricsContent.enhancedLrcText(it.lines) },
+            plainText = content?.takeIf { !it.synced }?.plainText,
+            credit = content?.credit
+        )
+    }
+
+    /** Persist [record] as this song's choice and refresh the picker. */
+    private suspend fun saveLyricsChoice(record: LyricsChoiceRecord) {
+        lyricsChoiceRecord = record
+        runCatching { lyricsChoiceStore.put(record) }
+        refreshLyricsPicker()
+    }
 
     /**
-     * vc211: the lyrics view's manual per-song source pick. Refetches
-     * the CURRENT song from [sourceLabel] only (see
-     * [OnlineLyricsLookup.lookupFromSource]: no fallback, no cache
-     * read) and settles the lyrics state with that source's own result
-     * — a miss is the honest [LyricsState.NotFoundOnSource], never
-     * another source's lyrics. The pick is per-song only: it reads the
-     * enabled set fresh (a label Settings has since disabled is
-     * refused) and NEVER writes the persisted order/disabled prefs.
-     * No-ops when no song's online query is live (embedded lyrics won,
-     * or nothing is loaded).
+     * vc211/vc258: manual per-song source pick. Refetches the CURRENT
+     * song from [sourceLabel] only with the (possibly edited)
+     * identity — including when embedded lyrics are showing, which
+     * vc257 could not do at all. A miss is the honest
+     * [LyricsState.NotFoundOnSource]; a disabled source is refused and
+     * the current lyrics stand. A found pick is remembered per song
+     * with the previous choice kept for undo. The persisted Settings
+     * order/disabled prefs are never written.
      */
-    fun fetchLyricsFromSource(sourceLabel: String) {
+    fun fetchLyricsFromSource(
+        sourceLabel: String,
+        track: String = lyricsPickerTrack,
+        artist: String = lyricsPickerArtist
+    ) {
         val key = lyricsKey ?: return
-        val query = lyricsOnlineQuery ?: return
+        if (lyricsBaseQuery == null && track.isBlank()) return
+        lyricsPickerTrack = track
+        lyricsPickerArtist = artist
+        val query = editedLyricsQuery(track, artist)
+        val previous = currentLyricsSnapshot()
+        val rejected = lyricsChoiceRecord?.rejectedFingerprints?.toSet()
+            ?: emptySet()
         lyricsJob?.cancel()
-        _lyricsState.value = LyricsState.Loading
+        publishLyricsState(LyricsState.Loading)
         lyricsJob = viewModelScope.launch {
             val prefs = settingsRepository.preferences.first()
             val enabled = com.drdisagree.teledrive.core.media.LyricsSourcePrefs.enabledLabels(
@@ -731,26 +929,294 @@ class PreviewViewModel(
                 disabled = prefs.lyricsDisabledSources
             )
             if (sourceLabel !in enabled) {
-                // The picker only lists enabled sources; a stale tap for
-                // a since-disabled source restores the automatic result
-                // instead of fetching from a source the user turned off.
-                val restored = runCatching { onlineLyricsOrNone(query) }
-                    .getOrElse { LyricsState.None }
-                if (lyricsKey == key) _lyricsState.value = restored
+                // Refused: restore what was showing (re-settle), never
+                // fetch from a source the user turned off.
+                val restored = runCatching {
+                    settleLyrics(
+                        lyricsEmbeddedAssessment?.cleanedContent,
+                        lyricsBaseQuery
+                    )
+                }.getOrElse { LyricsState.None }
+                if (lyricsKey == key) publishLyricsState(restored)
                 return@launch
             }
             val outcome = try {
-                onlineLyricsLookup.lookupFromSource(query, sourceLabel)
+                onlineLyricsLookup.lookupFromSource(query, sourceLabel, rejected)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 OnlineLyricsOutcome.Failed
             }
-            if (lyricsKey == key) {
-                _lyricsState.value = lyricsStateForManualOutcome(outcome, sourceLabel)
+            if (lyricsKey != key) return@launch
+            if (outcome is OnlineLyricsOutcome.Found) {
+                lyricsCurrentSource = outcome.sourceLabel
+                lyricsCurrentFingerprint = outcome.fingerprint
+                    ?: lyricsFingerprint(outcome.content)
+                val songKey = lyricsSongKeyValue ?: return@launch
+                saveLyricsChoice(
+                    LyricsChoiceRecord(
+                        songKey = songKey,
+                        sourceLabel = outcome.sourceLabel,
+                        editedTrack = track.trim().takeIf { it.isNotBlank() },
+                        editedArtist = artist.trim().takeIf { it.isNotBlank() },
+                        fingerprint = lyricsCurrentFingerprint,
+                        syncedText = outcome.content.takeIf { it.synced }
+                            ?.let { LyricsContent.enhancedLrcText(it.lines) },
+                        plainText = outcome.content.takeIf { !it.synced }?.plainText,
+                        credit = outcome.content.credit,
+                        rejectedFingerprints = rejected.toList(),
+                        previous = previous
+                    )
+                )
             }
+            publishLyricsState(lyricsStateForManualOutcome(outcome, sourceLabel))
         }
     }
+
+    /**
+     * vc258: candidate list for the picker — one source, or every
+     * enabled source merged and ranked when [sourceLabel] is null.
+     * Nothing is applied or cached; picking a row does that.
+     */
+    fun searchLyricsCandidates(
+        sourceLabel: String?,
+        track: String,
+        artist: String
+    ) {
+        val key = lyricsKey ?: return
+        lyricsPickerTrack = track
+        lyricsPickerArtist = artist
+        val query = editedLyricsQuery(track, artist)
+        lyricsLastSearchQuery = query
+        val rejected = lyricsChoiceRecord?.rejectedFingerprints?.toSet()
+            ?: emptySet()
+        lyricsCandidatesJob?.cancel()
+        _lyricsPickerState.value = _lyricsPickerState.value.copy(
+            candidatesLoading = true,
+            candidates = emptyList(),
+            candidatesSourceLabel = sourceLabel ?: "All sources",
+            queryTrack = track,
+            queryArtist = artist
+        )
+        lyricsCandidatesJob = viewModelScope.launch {
+            val labels = if (sourceLabel != null) {
+                listOf(sourceLabel)
+            } else {
+                val prefs = settingsRepository.preferences.first()
+                com.drdisagree.teledrive.core.media.LyricsSourcePrefs.enabledLabels(
+                    order = com.drdisagree.teledrive.core.media.LyricsSourcePrefs
+                        .parseOrder(prefs.lyricsSourceOrder),
+                    disabled = prefs.lyricsDisabledSources
+                )
+            }
+            val merged = mutableListOf<LyricsCandidateOption>()
+            for (label in labels) {
+                if (lyricsKey != key) return@launch
+                merged += runCatching {
+                    onlineLyricsLookup.searchCandidates(query, label, rejected)
+                }.getOrDefault(emptyList())
+            }
+            if (lyricsKey != key) return@launch
+            val ranked = merged
+                .distinctBy { it.fingerprint }
+                .sortedWith(
+                    compareByDescending<LyricsCandidateOption> { it.acceptable }
+                        .thenByDescending { it.score }
+                )
+                .take(30)
+            _lyricsPickerState.value = _lyricsPickerState.value.copy(
+                candidatesLoading = false,
+                candidates = ranked
+            )
+            refreshLyricsPicker()
+        }
+    }
+
+    /** vc258: apply a picked candidate immediately and remember it. */
+    fun pickLyricsCandidate(option: LyricsCandidateOption) {
+        val key = lyricsKey ?: return
+        val songKey = lyricsSongKeyValue ?: return
+        val previous = currentLyricsSnapshot()
+        val rejected = lyricsChoiceRecord?.rejectedFingerprints?.toSet()
+            ?: emptySet()
+        lyricsCurrentSource = option.sourceLabel
+        lyricsCurrentFingerprint = option.fingerprint
+        publishLyricsState(
+            LyricsState.Found(
+                content = option.content,
+                origin = LyricsOrigin.ONLINE,
+                sourceLabel = "Lyrics from ${option.sourceLabel}"
+            )
+        )
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            saveLyricsChoice(
+                LyricsChoiceRecord(
+                    songKey = songKey,
+                    sourceLabel = option.sourceLabel,
+                    editedTrack = lyricsPickerTrack.takeIf { it.isNotBlank() },
+                    editedArtist = lyricsPickerArtist.takeIf { it.isNotBlank() },
+                    fingerprint = option.fingerprint,
+                    syncedText = option.syncedText
+                        ?: option.content.takeIf { it.synced }
+                            ?.let { LyricsContent.enhancedLrcText(it.lines) },
+                    plainText = option.plainText
+                        ?: option.content.takeIf { !it.synced }?.plainText,
+                    credit = option.credit,
+                    rejectedFingerprints = (rejected - option.fingerprint).toList(),
+                    previous = previous
+                )
+            )
+            val cacheQuery = lyricsLastSearchQuery ?: lyricsBaseQuery
+            if (cacheQuery != null && lyricsKey == key) {
+                runCatching { onlineLyricsLookup.cacheCandidate(cacheQuery, option) }
+            }
+            refreshLyricsPicker()
+        }
+    }
+
+    /** vc258: pick the file's own lyrics explicitly (un-rejects them). */
+    fun pickFileLyrics() {
+        val cleaned = lyricsEmbeddedAssessment?.cleanedContent ?: return
+        val songKey = lyricsSongKeyValue ?: return
+        val previous = currentLyricsSnapshot()
+        val fingerprint = lyricsFingerprint(cleaned)
+        val rejected = (lyricsChoiceRecord?.rejectedFingerprints?.toSet()
+            ?: emptySet()) - fingerprint
+        publishLyricsState(foundFromFile(cleaned))
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            saveLyricsChoice(
+                LyricsChoiceRecord(
+                    songKey = songKey,
+                    sourceLabel = LYRICS_SOURCE_FILE,
+                    editedTrack = lyricsPickerTrack.takeIf { it.isNotBlank() },
+                    editedArtist = lyricsPickerArtist.takeIf { it.isNotBlank() },
+                    fingerprint = fingerprint,
+                    rejectedFingerprints = rejected.toList(),
+                    previous = previous
+                )
+            )
+            refreshLyricsPicker()
+        }
+    }
+
+    /**
+     * vc258 "Wrong lyrics": reject what is showing for this song,
+     * delete its cache entry, and refetch excluding it — the rejected
+     * text is never served again for this song. Undo restores it.
+     */
+    fun rejectCurrentLyrics() {
+        val key = lyricsKey ?: return
+        val songKey = lyricsSongKeyValue ?: return
+        val fingerprint = lyricsCurrentFingerprint ?: return
+        val previous = currentLyricsSnapshot()
+        val rejected = (lyricsChoiceRecord?.rejectedFingerprints?.toSet()
+            ?: emptySet()) + fingerprint
+        lyricsJob?.cancel()
+        publishLyricsState(LyricsState.Loading)
+        lyricsJob = viewModelScope.launch {
+            saveLyricsChoice(
+                LyricsChoiceRecord(
+                    songKey = songKey,
+                    sourceLabel = null,
+                    editedTrack = lyricsPickerTrack.takeIf { it.isNotBlank() },
+                    editedArtist = lyricsPickerArtist.takeIf { it.isNotBlank() },
+                    rejectedFingerprints = rejected.toList(),
+                    previous = previous
+                )
+            )
+            lyricsBaseQuery?.let { base ->
+                runCatching { onlineLyricsLookup.removeCached(base) }
+            }
+            val result = runCatching {
+                settleLyrics(
+                    lyricsEmbeddedAssessment?.cleanedContent,
+                    lyricsBaseQuery
+                )
+            }.getOrElse { LyricsState.None }
+            if (lyricsKey == key) publishLyricsState(result)
+        }
+    }
+
+    /**
+     * vc258 "Search again": fresh automatic search — cache cleared,
+     * current lyrics excluded for this run only (not a rejection).
+     */
+    fun searchAgainLyrics() {
+        val key = lyricsKey ?: return
+        val currentFingerprint = lyricsCurrentFingerprint
+        lyricsJob?.cancel()
+        publishLyricsState(LyricsState.Loading)
+        lyricsJob = viewModelScope.launch {
+            lyricsBaseQuery?.let { base ->
+                runCatching { onlineLyricsLookup.removeCached(base) }
+            }
+            // A remembered manual choice would win the re-settle; clear
+            // it for this run by settling with the current excluded and
+            // no manual source, keeping rejections + undo intact.
+            val record = lyricsChoiceRecord
+            if (record?.sourceLabel != null) {
+                saveLyricsChoice(
+                    record.copy(
+                        sourceLabel = null,
+                        fingerprint = null,
+                        syncedText = null,
+                        plainText = null,
+                        previous = currentLyricsSnapshot()
+                    )
+                )
+            }
+            val result = runCatching {
+                settleLyrics(
+                    lyricsEmbeddedAssessment?.cleanedContent,
+                    lyricsBaseQuery,
+                    extraRejected = setOfNotNull(currentFingerprint)
+                )
+            }.getOrElse { LyricsState.None }
+            if (lyricsKey == key) publishLyricsState(result)
+        }
+    }
+
+    /** vc258: undo the last lyrics change (two-way: undo again redoes). */
+    fun undoLyricsChoice() {
+        val key = lyricsKey ?: return
+        val record = lyricsChoiceRecord ?: return
+        val previous = record.previous ?: return
+        val current = currentLyricsSnapshot()
+        val rejected = (record.rejectedFingerprints.toSet() -
+            setOfNotNull(previous.fingerprint))
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
+            val restored = previous.toRecord(
+                songKey = record.songKey,
+                rejectedFingerprints = rejected.toList()
+            ).copy(previous = current)
+            saveLyricsChoice(restored)
+            val result = runCatching {
+                settleLyrics(
+                    lyricsEmbeddedAssessment?.cleanedContent,
+                    lyricsBaseQuery
+                )
+            }.getOrElse { LyricsState.None }
+            if (lyricsKey == key) publishLyricsState(result)
+        }
+    }
+
+    /** vc258: the picker action bundle every player surface wires. */
+    val lyricsPickerActions: LyricsPickerActions = LyricsPickerActions(
+        onPickFileLyrics = { pickFileLyrics() },
+        onPickSource = { label, track, artist ->
+            fetchLyricsFromSource(label, track, artist)
+        },
+        onSearchCandidates = { label, track, artist ->
+            searchLyricsCandidates(label, track, artist)
+        },
+        onPickCandidate = { option -> pickLyricsCandidate(option) },
+        onRejectCurrent = { rejectCurrentLyrics() },
+        onSearchAgain = { searchAgainLyrics() },
+        onUndo = { undoLyricsChoice() }
+    )
 
     /** The declared end of an ID3v2 tag in [head], or null when there is none. */
     private fun id3TagEnd(head: ByteArray): Int? {

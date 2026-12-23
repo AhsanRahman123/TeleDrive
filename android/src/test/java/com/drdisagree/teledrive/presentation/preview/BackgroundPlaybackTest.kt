@@ -174,4 +174,116 @@ class BackgroundPlaybackTest {
         assertEquals("file-a", controller.parked?.fileId)
         assertFalse(handle.released)
     }
+
+    // ---- vc258: foreground-service decisions ----
+
+    private class FakeStarter : PlaybackServiceStarter {
+        var starts = 0
+        var stops = 0
+        override fun start(title: String, isAudio: Boolean) { starts++ }
+        override fun stop() { stops++ }
+    }
+
+    private fun activePlayback(
+        fileId: String = "file-a"
+    ): BackgroundPlaybackController.ActivePlayback =
+        BackgroundPlaybackController.ActivePlayback(
+            fileId = fileId,
+            title = fileId,
+            isAudio = true,
+            player = Any(),
+            isPlaying = { true },
+            playWhenReady = { true },
+            play = {},
+            pause = {}
+        )
+
+    @Test
+    fun playbackServicePolicyMatrix() {
+        // Parked session always keeps the service (notification resume).
+        assertTrue(
+            BackgroundPlaybackPolicy.playbackServiceShouldRun(
+                hasActivePlayer = false, hasParkedPlayback = true,
+                playWhenReady = false, isPlaying = false, isBuffering = false
+            )
+        )
+        // Full player wanting to play keeps it (app-switch stall case).
+        assertTrue(
+            BackgroundPlaybackPolicy.playbackServiceShouldRun(
+                hasActivePlayer = true, hasParkedPlayback = false,
+                playWhenReady = true, isPlaying = false, isBuffering = true
+            )
+        )
+        // Paused full player only: nothing to protect, service stops.
+        assertFalse(
+            BackgroundPlaybackPolicy.playbackServiceShouldRun(
+                hasActivePlayer = true, hasParkedPlayback = false,
+                playWhenReady = false, isPlaying = false, isBuffering = false
+            )
+        )
+        // Nothing at all: stops.
+        assertFalse(
+            BackgroundPlaybackPolicy.playbackServiceShouldRun(
+                hasActivePlayer = false, hasParkedPlayback = false,
+                playWhenReady = true, isPlaying = true, isBuffering = false
+            )
+        )
+    }
+
+    @Test
+    fun serviceStartsOnRegisterWithToggleOnAndStopsOnUnregister() {
+        val starter = FakeStarter()
+        val controller = BackgroundPlaybackController(serviceStarter = starter)
+        val active = activePlayback()
+        controller.registerActive(active, toggleOn = true)
+        assertEquals(1, starter.starts)
+        controller.unregisterActive(active)
+        assertEquals(1, starter.stops)
+    }
+
+    @Test
+    fun serviceDoesNotStartWithToggleOff() {
+        val starter = FakeStarter()
+        val controller = BackgroundPlaybackController(serviceStarter = starter)
+        controller.registerActive(activePlayback(), toggleOn = false)
+        assertEquals(0, starter.starts)
+    }
+
+    @Test
+    fun parkStartsServiceAndStopParkedStopsIt() {
+        val starter = FakeStarter()
+        val controller = BackgroundPlaybackController(serviceStarter = starter)
+        val handle = FakeHandle()
+        controller.park(handle.parked("file-a"))
+        assertEquals(1, starter.starts)
+        controller.stopParked()
+        assertEquals(1, starter.stops)
+    }
+
+    @Test
+    fun unregisterWhileParkedKeepsService() {
+        val starter = FakeStarter()
+        val controller = BackgroundPlaybackController(serviceStarter = starter)
+        val handle = FakeHandle()
+        val active = activePlayback()
+        controller.registerActive(active, toggleOn = true)
+        controller.park(handle.parked("file-a"))
+        controller.unregisterActive(active)
+        assertEquals("parked session still needs the service", 0, starter.stops)
+        controller.stopParked()
+        assertEquals(1, starter.stops)
+    }
+
+    @Test
+    fun staleUnregisterDoesNotDropNewerPlayer() {
+        val starter = FakeStarter()
+        val controller = BackgroundPlaybackController(serviceStarter = starter)
+        val first = activePlayback("file-a")
+        val second = activePlayback("file-b")
+        controller.registerActive(first, toggleOn = true)
+        controller.registerActive(second, toggleOn = true)
+        controller.unregisterActive(first)
+        assertEquals(second, controller.active)
+        assertEquals(0, starter.stops)
+    }
 }

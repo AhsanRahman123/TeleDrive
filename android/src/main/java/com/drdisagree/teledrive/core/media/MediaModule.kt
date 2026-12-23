@@ -67,5 +67,12 @@ val mediaModule = module {
     // read by MainActivity's mini-player bar.
     // vc241: explicit lambda — the controller's constructor carries
     // defaulted test seams (scope/clock) Koin must not try to resolve.
-    single { BackgroundPlaybackController() }
+    single {
+        BackgroundPlaybackController(
+            serviceStarter =
+                com.drdisagree.teledrive.presentation.preview.AndroidPlaybackServiceStarter(
+                    androidContext()
+                )
+        )
+    }
 }

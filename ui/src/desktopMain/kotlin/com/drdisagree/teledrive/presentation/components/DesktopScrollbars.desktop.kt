@@ -13,7 +13,8 @@ import androidx.compose.ui.Modifier
 @Composable
 actual fun DesktopVerticalScrollbar(
     state: ScrollableState,
-    modifier: Modifier
+    modifier: Modifier,
+    onUserDragStart: (() -> Unit)?
 ) {
     VerticalScrollbar(
         adapter = remember(state) { ScrollableStateScrollbarAdapter(state) },
@@ -25,7 +26,8 @@ actual fun DesktopVerticalScrollbar(
 @Composable
 actual fun DesktopHorizontalScrollbar(
     state: ScrollableState,
-    modifier: Modifier
+    modifier: Modifier,
+    onUserDragStart: (() -> Unit)?
 ) {
     HorizontalScrollbar(
         adapter = remember(state) { ScrollableStateScrollbarAdapter(state) },

@@ -1,10 +1,12 @@
 package com.drdisagree.teledrive.presentation.settings
 
+import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -603,9 +605,10 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                 )
             }
 
-            else -> LazyColumn(
+            else -> Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
                 state = entryListState,
-                modifier = Modifier.weight(1f).fillMaxWidth().then(entryDragSelect),
+                modifier = Modifier.fillMaxSize().then(entryDragSelect),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 itemsIndexed(filteredEntries, key = { _, it -> it.path }) { index, entry ->
@@ -646,6 +649,12 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                         }
                     )
                 }
+                }
+                // vc258: draggable scrollbar on the storage entries.
+                DesktopVerticalScrollbar(
+                    state = entryListState,
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+                )
             }
         }
     }

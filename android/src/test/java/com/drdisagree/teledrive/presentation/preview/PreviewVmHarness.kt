@@ -240,7 +240,10 @@ internal fun buildPreviewViewModel(
     // vc257: the temp-file duration probe for archive/local lyrics
     // queries; null (the default) keeps every existing test's
     // durationless query exactly as before.
-    mediaMetadataExtractor: com.drdisagree.teledrive.core.media.MediaMetadataExtractor? = null
+    mediaMetadataExtractor: com.drdisagree.teledrive.core.media.MediaMetadataExtractor? = null,
+    // vc258: per-song lyrics choice store (remembered/rejected picks).
+    lyricsChoiceStore: com.drdisagree.teledrive.core.media.LyricsChoiceStore =
+        com.drdisagree.teledrive.core.media.InMemoryLyricsChoiceStore()
 ): PreviewViewModel {
     val paths = object : AppStoragePaths {
         override val filesDir: File = rootDir
@@ -286,7 +289,8 @@ internal fun buildPreviewViewModel(
         localArchiveService = LocalArchiveService(downloadWriter, folderPathResolver),
         archiveDownloadReporter = NoOpArchiveDownloadReporter,
         onlineLyricsLookup = onlineLyricsLookup,
-        mediaMetadataExtractor = mediaMetadataExtractor
+        mediaMetadataExtractor = mediaMetadataExtractor,
+        lyricsChoiceStore = lyricsChoiceStore
     )
 }
 

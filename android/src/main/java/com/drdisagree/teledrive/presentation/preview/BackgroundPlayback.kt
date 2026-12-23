@@ -77,6 +77,36 @@ object BackgroundPlaybackPolicy {
         hasParkedPlayback: Boolean,
         fullPlayerOnScreen: Boolean
     ): Boolean = toggleOn && hasParkedPlayback && !fullPlayerOnScreen
+
+    /**
+     * vc258: when the media foreground service must stay up. A parked
+     * session always keeps it (the notification is how a paused
+     * parked track resumes, and its presence is the visible
+     * fail-safe if the app is frozen/restricted). A full player keeps
+     * it only while it wants to play — paused full-player-only means
+     * nothing needs background protection, so the service stops and
+     * no stale notification lingers.
+     */
+    fun playbackServiceShouldRun(
+        hasActivePlayer: Boolean,
+        hasParkedPlayback: Boolean,
+        playWhenReady: Boolean,
+        isPlaying: Boolean,
+        isBuffering: Boolean
+    ): Boolean =
+        hasParkedPlayback ||
+            (hasActivePlayer && (playWhenReady || isPlaying || isBuffering))
+}
+
+/**
+ * vc258: seam between the controller (host-testable) and the Android
+ * media foreground service. Production is
+ * [AndroidPlaybackServiceStarter]; tests use a fake and assert the
+ * start/stop decisions without an Android service.
+ */
+interface PlaybackServiceStarter {
+    fun start(title: String, isAudio: Boolean)
+    fun stop()
 }
 
 /**
@@ -103,8 +133,52 @@ object BackgroundPlaybackPolicy {
  */
 class BackgroundPlaybackController(
     private val scope: CoroutineScope? = null,
-    private val nowMillis: () -> Long = { System.currentTimeMillis() }
+    private val nowMillis: () -> Long = { System.currentTimeMillis() },
+    /** vc258: foreground-service starter; null in host tests/fakes. */
+    private val serviceStarter: PlaybackServiceStarter? = null
 ) {
+
+    /**
+     * vc258: the full player currently on screen, registered so the
+     * foreground service can protect it when the user switches apps
+     * WITHOUT leaving the player (the exact vc257 stall: full player
+     * composed, app backgrounded, cached process throttled, buffer
+     * drained). Live lambdas only — the service polls them, so no
+     * state-update plumbing can go stale.
+     */
+    class ActivePlayback(
+        val fileId: String,
+        val title: String,
+        val isAudio: Boolean,
+        val player: Any,
+        val isPlaying: () -> Boolean,
+        val playWhenReady: () -> Boolean,
+        val isBuffering: () -> Boolean = { false },
+        val play: () -> Unit,
+        val pause: () -> Unit
+    )
+
+    var active: ActivePlayback? by mutableStateOf(null)
+        private set
+
+    /**
+     * A full player appeared. With the background toggle ON the
+     * foreground service starts NOW, while the app is foreground —
+     * Android 12+ forbids starting it after backgrounding.
+     */
+    fun registerActive(playback: ActivePlayback, toggleOn: Boolean) {
+        active = playback
+        if (toggleOn) serviceStarter?.start(playback.title, playback.isAudio)
+    }
+
+    /** The full player left; stop the service unless a parked
+     * session still needs it. Identity-checked so a pager swipe's
+     * old player cannot unregister the new one. */
+    fun unregisterActive(playback: ActivePlayback) {
+        if (active !== playback) return
+        active = null
+        if (parked == null) serviceStarter?.stop()
+    }
 
     class ParkedPlayback(
         val fileId: String,
@@ -268,6 +342,9 @@ class BackgroundPlaybackController(
         if (old != null && old !== playback) old.release()
         parked = playback
         startGuard(playback)
+        // vc258: parking implies the toggle was ON; make sure the
+        // foreground service protects the parked session.
+        serviceStarter?.start(playback.title, playback.isAudio)
     }
 
     /**
@@ -292,6 +369,7 @@ class BackgroundPlaybackController(
         stopGuard()
         parked?.release()
         parked = null
+        if (active == null) serviceStarter?.stop()
         // vc238: closing the floating window / mini bar ends the
         // session — the next parked video starts at the default
         // size and spot again.

@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ClipData
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -303,6 +305,7 @@ fun PreviewScreen(
     val showLyrics by viewModel.showLyrics.collectAsStateWithLifecycle()
     val lyricsSyncOffsetMs by viewModel.lyricsSyncOffsetMs.collectAsStateWithLifecycle()
     val lyricsSourceOptions by viewModel.lyricsSourceOptions.collectAsStateWithLifecycle()
+    val lyricsPickerState by viewModel.lyricsPickerState.collectAsStateWithLifecycle()
     val lyricsRomanizationLanguages by viewModel.lyricsRomanizationLanguages.collectAsStateWithLifecycle()
     val infoTarget by viewModel.infoTarget.collectAsStateWithLifecycle()
     val infoFolderPath by viewModel.infoFolderPath.collectAsStateWithLifecycle()
@@ -819,6 +822,8 @@ fun PreviewScreen(
                     onLyricsSyncOffsetChange = viewModel::setLyricsSyncOffsetMs,
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = viewModel::fetchLyricsFromSource,
+                    lyricsPickerState = lyricsPickerState,
+                    lyricsPickerActions = viewModel.lyricsPickerActions,
                     lyricsRomanizationLanguages = lyricsRomanizationLanguages
                 )
             }
@@ -1023,6 +1028,8 @@ fun PreviewScreen(
                     onLyricsSyncOffsetChange = viewModel::setLyricsSyncOffsetMs,
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = viewModel::fetchLyricsFromSource,
+                    lyricsPickerState = lyricsPickerState,
+                    lyricsPickerActions = viewModel.lyricsPickerActions,
                     lyricsRomanizationLanguages = lyricsRomanizationLanguages,
                     // vc219: the player style reaches the overlay, with
                     // the pager's entry names (the archive listing read
@@ -1573,6 +1580,8 @@ private fun PreviewPage(
     /** vc211: the lyrics view's manual source picker (enabled labels + pick). */
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
+    lyricsPickerState: LyricsPickerUiState = LyricsPickerUiState(),
+    lyricsPickerActions: LyricsPickerActions = LyricsPickerActions(),
     /** vc215: romanization language toggles, threaded to the player. */
     lyricsRomanizationLanguages: Set<String> = emptySet()
 ) {
@@ -1737,6 +1746,8 @@ private fun PreviewPage(
                     lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = onLyricsSourcePick,
+                    lyricsPickerState = lyricsPickerState,
+                    lyricsPickerActions = lyricsPickerActions,
                     lyricsRomanizationLanguages = lyricsRomanizationLanguages
                 )
             } else {
@@ -1796,6 +1807,8 @@ private fun PreviewPage(
                     onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = onLyricsSourcePick,
+                    lyricsPickerState = lyricsPickerState,
+                    lyricsPickerActions = lyricsPickerActions,
                     lyricsRomanizationLanguages = lyricsRomanizationLanguages
                 )
             }
@@ -2158,6 +2171,8 @@ internal fun ArchiveEntryPreviewOverlay(
     /** vc211: the lyrics view's manual source picker (enabled labels + pick). */
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
+    lyricsPickerState: LyricsPickerUiState = LyricsPickerUiState(),
+    lyricsPickerActions: LyricsPickerActions = LyricsPickerActions(),
     /** vc215: romanization language toggles, threaded to the player. */
     lyricsRomanizationLanguages: Set<String> = emptySet(),
     /** Note 37: lyrics state for the in-zip audio branch (null hides the chip). */
@@ -2460,6 +2475,8 @@ internal fun ArchiveEntryPreviewOverlay(
                                 lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                                 lyricsSourceOptions = lyricsSourceOptions,
                                 onLyricsSourcePick = onLyricsSourcePick,
+                                lyricsPickerState = lyricsPickerState,
+                                lyricsPickerActions = lyricsPickerActions,
                                 lyricsRomanizationLanguages = lyricsRomanizationLanguages
                             )
                         } else {
@@ -2507,6 +2524,8 @@ internal fun ArchiveEntryPreviewOverlay(
                             onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                             lyricsSourceOptions = lyricsSourceOptions,
                             onLyricsSourcePick = onLyricsSourcePick,
+                            lyricsPickerState = lyricsPickerState,
+                            lyricsPickerActions = lyricsPickerActions,
                             lyricsRomanizationLanguages = lyricsRomanizationLanguages
                         )
                         }
@@ -4091,6 +4110,14 @@ internal fun ArchiveList(
         DesktopScrollEdgeControls(
             state = listState,
             modifier = Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 8.dp)
+        )
+
+        // vc258: draggable scrollbar for archive/zip listings. The
+        // thumb lives in the rightmost 6 dp; the chevron pill ends
+        // 14 dp from the edge, so they never overlap visually.
+        DesktopVerticalScrollbar(
+            state = listState,
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
         )
 
         // The touch selection action bar, mirroring the main browser's: a floating

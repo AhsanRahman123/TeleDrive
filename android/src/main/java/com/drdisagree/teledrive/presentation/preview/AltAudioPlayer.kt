@@ -1,5 +1,8 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.runtime.Composable
@@ -22,11 +25,15 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
 import com.drdisagree.teledrive.domain.model.PlayerBackingStrength
@@ -133,6 +140,9 @@ internal data class AltPlayerActions(
     val onSelectQueueItem: (Int) -> Unit,
     val onLyricsSourcePick: (String) -> Unit,
     val lyricsSourceOptions: List<String>,
+    /** vc258: picker state/actions shared by every alt look. */
+    val lyricsPickerState: LyricsPickerUiState = LyricsPickerUiState(),
+    val lyricsPickerActions: LyricsPickerActions = LyricsPickerActions(),
     /** vc215 (merged): the user's romanization toggles, fed to the shared
      * LyricsLines exactly as the stock player's sheet feeds them. */
     val lyricsRomanizationLanguages: Set<String>,
@@ -194,6 +204,8 @@ internal fun AltAudioPlayer(
     lyricsSyncOffsetMs: Long = 0L,
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
+    lyricsPickerState: LyricsPickerUiState = LyricsPickerUiState(),
+    lyricsPickerActions: LyricsPickerActions = LyricsPickerActions(),
     lyricsRomanizationLanguages: Set<String> = emptySet(),
     modifier: Modifier = Modifier,
     /** vc235 Arc host file actions (see [AltPlayerActions]); the
@@ -215,6 +227,47 @@ internal fun AltAudioPlayer(
     val resumeReadyForListener by rememberUpdatedState(resumeReady)
     val backgroundController = koinInject<BackgroundPlaybackController>()
 
+    // vc258: register the on-screen player so the media foreground
+    // service protects it when the app is backgrounded with the
+    // player still open (the vc257 stall). Toggle-gated start.
+    DisposableEffect(player) {
+        val activePlayer = player
+        if (activePlayer == null) {
+            onDispose { }
+        } else {
+            val registration = BackgroundPlaybackController.ActivePlayback(
+                fileId = fileId,
+                title = title,
+                isAudio = true,
+                player = activePlayer,
+                isPlaying = { activePlayer.isPlaying },
+                playWhenReady = { activePlayer.playWhenReady },
+                isBuffering = {
+                    activePlayer.playbackState == Player.STATE_BUFFERING
+                },
+                play = { activePlayer.play() },
+                pause = { activePlayer.pause() }
+            )
+            backgroundController.registerActive(registration, backgroundAllowed)
+            onDispose { backgroundController.unregisterActive(registration) }
+        }
+    }
+
+    // vc258: the alt looks had NO lifecycle observer — with the
+    // background toggle OFF, switching apps left audio playing in a
+    // throttled cached process (stalling on loading) instead of
+    // pausing like the stock player. Same rule as MediaPlayer now.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && !backgroundAllowed) {
+                holder.value?.pause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(holder, isActivePage) {
         if (!isActivePage || holder.value != null) return@LaunchedEffect
         backgroundController.reclaim(fileId)?.let { parked ->
@@ -227,10 +280,38 @@ internal fun AltAudioPlayer(
             return@LaunchedEffect
         }
         backgroundController.noteFullPlayerStarted(fileId)
-        holder.value = ExoPlayer.Builder(context, nextLibRenderersFactory(context, preferExtension = false)).build().apply {
+        holder.value = ExoPlayer.Builder(
+            context,
+            nextLibRenderersFactory(context, preferExtension = false)
+        )
+            .apply {
+                // vc258 background-stall hardening (see MediaPlayer):
+                // wake mode, audio focus, deep audio buffer.
+                setWakeMode(C.WAKE_MODE_NETWORK)
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                        .build(),
+                    true
+                )
+                setLoadControl(
+                    DefaultLoadControl.Builder()
+                        .setBufferDurationsMs(60_000, 120_000, 2_500, 5_000)
+                        .build()
+                )
+            }
+            .build().apply {
             when (content) {
                 is PreviewContent.LocalMedia ->
-                    setMediaItem(MediaItem.fromUri(Uri.fromFile(File(content.path))))
+                    setMediaItem(
+                        MediaItem.Builder()
+                            .setUri(Uri.fromFile(File(content.path)))
+                            .setMediaMetadata(
+                                MediaMetadata.Builder().setTitle(title).build()
+                            )
+                            .build()
+                    )
 
                 is PreviewContent.StreamedMedia -> {
                     val factory = if (content.parts.isNotEmpty()) {
@@ -247,7 +328,20 @@ internal fun AltAudioPlayer(
                     }
                     setMediaSource(
                         ProgressiveMediaSource.Factory(factory)
-                            .createMediaSource(MediaItem.fromUri("telegram://stream"))
+                            // vc258: ride through router restarts.
+                            .setLoadErrorHandlingPolicy(
+                                DefaultLoadErrorHandlingPolicy(6)
+                            )
+                            .createMediaSource(
+                                MediaItem.Builder()
+                                    .setUri("telegram://stream")
+                                    .setMediaMetadata(
+                                        MediaMetadata.Builder()
+                                            .setTitle(title)
+                                            .build()
+                                    )
+                                    .build()
+                            )
                     )
                 }
 
@@ -692,6 +786,8 @@ internal fun AltAudioPlayer(
         onSelectQueueItem = onSelectQueueItem,
         onLyricsSourcePick = onLyricsSourcePick,
         lyricsSourceOptions = lyricsSourceOptions,
+        lyricsPickerState = lyricsPickerState,
+        lyricsPickerActions = lyricsPickerActions,
         lyricsRomanizationLanguages = lyricsRomanizationLanguages,
         playerTheme = playerTheme,
         tokens = tokens,

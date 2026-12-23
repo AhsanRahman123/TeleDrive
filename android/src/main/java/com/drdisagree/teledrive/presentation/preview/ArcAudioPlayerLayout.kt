@@ -225,6 +225,8 @@ internal fun ArcAudioPlayerLayout(
     var showAddSheet by remember { mutableStateOf(false) }
     var showOverflowSheet by remember { mutableStateOf(false) }
     var showLyricsSheet by remember { mutableStateOf(false) }
+    // vc258: overflow-sheet lyrics-source open signal.
+    var lyricsPickerSignal by remember { mutableStateOf(0) }
     var showSyncOffset by remember { mutableStateOf(false) }
 
     // vc238 item 10: re-attach an enabled equalizer when the audio
@@ -551,7 +553,8 @@ internal fun ArcAudioPlayerLayout(
                         arcLyricsSheetHeightDp(
                             LocalConfiguration.current.screenHeightDp
                         ).dp
-                    )
+                    ),
+                    pickerOpenSignal = lyricsPickerSignal
                 )
             }
         }
@@ -723,7 +726,29 @@ internal fun ArcAudioPlayerLayout(
                                     .padding(horizontal = 27.dp)
                             ) { Text("Reset offset", color = sheetContent) }
                         }
-                    }                }
+                    }
+                    // vc258: lyrics source from the overflow sheet,
+                    // every state — opens the lyrics sheet picker.
+                    ArcSheetRow(
+                        tokens = tokens,
+                        icon = Icons.Filled.Lyrics,
+                        label = "Lyrics source · Wrong lyrics?",
+                        testTag = "arc-overflow-lyrics-source",
+                        onClick = {
+                            showOverflowSheet = false
+                            lyricsPickerSignal++
+                            showLyricsSheet = true
+                        },
+                        trailing = {
+                            Text(
+                                text = actions.lyricsPickerState.originLabel,
+                                fontSize = 14.sp,
+                                color = sheetSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    )
+                }
                 ArcSheetRow(
                     tokens = tokens,
                     icon = null,

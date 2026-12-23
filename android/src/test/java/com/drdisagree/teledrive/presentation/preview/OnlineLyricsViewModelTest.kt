@@ -183,7 +183,10 @@ class OnlineLyricsViewModelTest {
         viewModel.loadLyricsForPath("online-1", audio.absolutePath)
         val found = awaitLyrics(viewModel) as LyricsState.Found
         assertEquals(LyricsOrigin.EMBEDDED, found.origin)
-        assertNull(found.sourceLabel)
+        // vc258: embedded Found now carries its origin label so the
+        // always-visible source entry can say "From file" (before
+        // vc258 it was null and no source option existed at all).
+        assertEquals("From file", found.sourceLabel)
         assertEquals("Embedded synced", found.content.plainText)
         assertEquals(0, source.calls.get())
     }

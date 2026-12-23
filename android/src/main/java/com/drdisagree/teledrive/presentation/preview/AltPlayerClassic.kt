@@ -95,6 +95,8 @@ internal fun AltPlayerClassic(
     var showTimerSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showMoreSheet by remember { mutableStateOf(false) }
+    // vc258: More-sheet lyrics-source open signal.
+    var lyricsPickerSignal by remember { mutableStateOf(0) }
     var scrubMs by remember { mutableStateOf<Long?>(null) }
     val scheme = MaterialTheme.colorScheme
     val contentColor = scheme.onSurface
@@ -215,7 +217,8 @@ internal fun AltPlayerClassic(
                             contentColor = contentColor,
                             secondaryColor = secondaryColor,
                             surfaceColor = scheme.surfaceContainer,
-                            accentColor = state.accent
+                            accentColor = state.accent,
+                            pickerOpenSignal = lyricsPickerSignal
                         )
                     }
 
@@ -505,7 +508,14 @@ internal fun AltPlayerClassic(
             AltSpeedSheet(state, actions) { showSpeedSheet = false }
         }
         if (showMoreSheet) {
-            AltMoreSheet(state, actions) { showMoreSheet = false }
+            AltMoreSheet(
+                state, actions,
+                onDismiss = { showMoreSheet = false },
+                onOpenLyricsSource = {
+                    view = AltView.Lyrics
+                    lyricsPickerSignal++
+                }
+            )
         }
     }
 }

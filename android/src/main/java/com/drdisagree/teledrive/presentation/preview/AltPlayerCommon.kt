@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -777,7 +779,9 @@ internal fun AltSpeedSheet(
 internal fun AltMoreSheet(
     state: AltPlayerState,
     actions: AltPlayerActions,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    /** vc258: open the lyrics view with the source picker open. */
+    onOpenLyricsSource: () -> Unit = {}
 ) {
     var showSpeed by remember { mutableStateOf(false) }
     var showSleep by remember { mutableStateOf(false) }
@@ -785,10 +789,12 @@ internal fun AltMoreSheet(
     var showSeekSteps by remember { mutableStateOf(false) }
     var showSyncOffset by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss) {
+        val moreScrollState = rememberScrollState()
+        Box(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(moreScrollState)
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp)
                 .padding(bottom = 16.dp)
@@ -903,6 +909,14 @@ internal fun AltMoreSheet(
                 "Lyrics sync offset",
                 lyricsSyncOffsetLabel(state.lyricsSyncOffsetMs)
             ) { showSyncOffset = !showSyncOffset }
+            // vc258: lyrics source from More, every state.
+            AltMoreRow(
+                "Lyrics source · Wrong lyrics?",
+                actions.lyricsPickerState.originLabel
+            ) {
+                onDismiss()
+                onOpenLyricsSource()
+            }
             if (showSyncOffset) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -946,6 +960,12 @@ internal fun AltMoreSheet(
                     ) { Text("Reset offset") }
                 }
             }
+        }
+        // vc258: draggable scrollbar on the More sheet.
+        DesktopVerticalScrollbar(
+            state = moreScrollState,
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+        )
         }
     }
     if (showSpeed) {
@@ -1096,25 +1116,37 @@ internal fun AltLyricsBody(
     /** vc235 item 11: the surface these lyrics sit on, so the active-line
      * accent is guarded against it instead of assumed. */
     surfaceColor: Color = Color.Unspecified,
-    accentColor: Color = Color.Unspecified
+    accentColor: Color = Color.Unspecified,
+    /** vc258: More-sheet open signal for the source picker. */
+    pickerOpenSignal: Int = 0
 ) {
     val lyricsState = state.lyricsState
-    var showSourcePicker by remember(lyricsState) { mutableStateOf(false) }
-    val pickerAvailable = actions.lyricsSourceOptions.isNotEmpty()
-    val currentSourceLabel = when (lyricsState) {
-        is LyricsState.Found -> lyricsState.sourceLabel?.removePrefix("Lyrics from ")
-        is LyricsState.NotFoundOnSource -> lyricsState.sourceLabel
-        else -> null
+    // vc258: picker mode, opened from the always-visible entry row
+    // (or the More row via signal); not keyed on state, so settling
+    // never yanks it away mid-search.
+    var showSourcePicker by remember { mutableStateOf(false) }
+    LaunchedEffect(pickerOpenSignal) {
+        if (pickerOpenSignal > 0) showSourcePicker = true
     }
     Column(modifier = modifier.fillMaxSize().padding(horizontal = sideInset)) {
-        if (showSourcePicker && pickerAvailable) {
-            Text(
-                text = stringResource(Res.string.player_lyrics_source_picker_title),
-                style = MaterialTheme.typography.titleMedium,
-                color = contentColor,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
+        if (showSourcePicker) {
+            LyricsSourcePicker(
+                picker = actions.lyricsPickerState,
+                actions = actions.lyricsPickerActions,
+                contentColor = contentColor,
+                secondaryColor = secondaryColor,
+                onClose = { showSourcePicker = false },
+                modifier = Modifier.weight(1f).fillMaxWidth()
             )
+            return@Column
         }
+        // vc258: ALWAYS-visible source entry, every state incl. null.
+        LyricsSourceEntryRow(
+            picker = actions.lyricsPickerState,
+            contentColor = contentColor,
+            secondaryColor = secondaryColor,
+            onOpen = { showSourcePicker = true }
+        )
         if (lyricsState == null) {
             Text(
                 text = stringResource(Res.string.player_lyrics_unavailable),
@@ -1124,31 +1156,7 @@ internal fun AltLyricsBody(
             )
             return@Column
         }
-        if (showSourcePicker && pickerAvailable) {
-            LazyColumn {
-                itemsIndexed(actions.lyricsSourceOptions) { _, label ->
-                    TextButton(
-                        onClick = {
-                            showSourcePicker = false
-                            actions.onLyricsSourcePick(label)
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = if (label == currentSourceLabel) "▶  $label" else label,
-                            modifier = Modifier.fillMaxWidth(),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = if (label == currentSourceLabel) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                contentColor
-                            }
-                        )
-                    }
-                }
-            }
-        } else when (lyricsState) {
+        when (lyricsState) {
             LyricsState.Idle, LyricsState.Loading -> Text(
                 text = stringResource(Res.string.player_lyrics_loading),
                 style = MaterialTheme.typography.bodyMedium,
@@ -1156,20 +1164,12 @@ internal fun AltLyricsBody(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
             )
 
-            LyricsState.None -> Column {
-                Text(
-                    text = stringResource(Res.string.player_lyrics_none),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = secondaryColor,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
-                )
-                if (pickerAvailable) {
-                    TextButton(
-                        onClick = { showSourcePicker = true },
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    ) { Text(text = stringResource(Res.string.player_lyrics_try_source)) }
-                }
-            }
+            LyricsState.None -> Text(
+                text = stringResource(Res.string.player_lyrics_none),
+                style = MaterialTheme.typography.bodyMedium,
+                color = secondaryColor,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+            )
 
             LyricsState.Unavailable -> Text(
                 text = stringResource(Res.string.player_lyrics_unavailable),
@@ -1178,43 +1178,32 @@ internal fun AltLyricsBody(
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
             )
 
-            is LyricsState.NotFoundOnSource -> Column {
-                Text(
-                    text = stringResource(
-                        if (lyricsState.failed) {
-                            Res.string.player_lyrics_source_unreachable
-                        } else {
-                            Res.string.player_lyrics_not_found_on_source
-                        },
-                        lyricsState.sourceLabel
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = secondaryColor,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
-                )
-                if (pickerAvailable) {
-                    TextButton(
-                        onClick = { showSourcePicker = true },
-                        modifier = Modifier.padding(horizontal = 16.dp)
-                    ) { Text(text = stringResource(Res.string.player_lyrics_try_another_source)) }
-                }
-            }
+            is LyricsState.NotFoundOnSource -> Text(
+                text = stringResource(
+                    if (lyricsState.failed) {
+                        Res.string.player_lyrics_source_unreachable
+                    } else {
+                        Res.string.player_lyrics_not_found_on_source
+                    },
+                    lyricsState.sourceLabel
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = secondaryColor,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+            )
 
             is LyricsState.Found -> LyricsLines(
                 content = lyricsState.content,
                 positionMs = state.lyricsPositionMs,
                 tokens = actions.tokens,
                 playerTheme = actions.playerTheme,
-                sourceLabel = lyricsState.sourceLabel,
+                // vc258: origin lives in the entry row above.
+                sourceLabel = null,
                 modifier = Modifier.weight(1f),
                 onSeekToLine = { lineMs ->
                     actions.onSeekTo(lyricsSeekPositionMs(lineMs, state.lyricsSyncOffsetMs))
                 },
-                onSourceLabelClick = if (pickerAvailable) {
-                    { showSourcePicker = true }
-                } else {
-                    null
-                },
+                onSourceLabelClick = null,
                 romanizationLanguages = actions.lyricsRomanizationLanguages,
                 contentColorOverride = contentColor,
                 secondaryColorOverride = secondaryColor,
@@ -1263,11 +1252,13 @@ internal fun AltQueueBody(
             }
         }
         // vc240 item 14: open at the current track.
+        val queueListState = rememberLazyListState(
+            initialFirstVisibleItemIndex =
+                queueSheetInitialIndex(state.currentQueueIndex, state.queueItems.size)
+        )
+        Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
-            state = rememberLazyListState(
-                initialFirstVisibleItemIndex =
-                    queueSheetInitialIndex(state.currentQueueIndex, state.queueItems.size)
-            ),
+            state = queueListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(vertical = 8.dp)
         ) {
@@ -1307,6 +1298,12 @@ internal fun AltQueueBody(
                     )
                 }
             }
+        }
+        // vc258: draggable scrollbar on the queue list.
+        DesktopVerticalScrollbar(
+            state = queueListState,
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+        )
         }
     }
 }

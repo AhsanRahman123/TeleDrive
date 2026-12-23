@@ -288,12 +288,23 @@ object LyricsSourcePrefs {
     }
 }
 
-/** Normalised comparison form: lowercase, punctuation collapsed to spaces. */
-internal fun normalizeLyricsText(value: String): String =
-    value.lowercase()
-        .replace(Regex("""[^a-z0-9]+"""), " ")
-        .trim()
-        .replace(Regex("""\s+"""), " ")
+// vc258: normalizeLyricsText lives in LyricsQuality.kt — unicode-aware
+// (the old [^a-z0-9] form erased Hangul titles entirely).
+
+/**
+ * vc258: order a source's raw hits by identity similarity BEFORE the
+ * bounded lyric-fetch truncation, so the first-3 window holds the
+ * likeliest songs instead of whatever the source listed first.
+ */
+internal fun <T> List<T>.rankedByIdentity(
+    query: LyricsQuery,
+    identity: (T) -> Pair<String, String>
+): List<T> = sortedByDescending { item ->
+    val (title, artist) = identity(item)
+    lyricsTextSimilarity(title, query.track) * 2.0 +
+        if (query.artist.isBlank() || artist.isBlank()) 0.5
+        else lyricsTextSimilarity(artist, query.artist)
+}
 
 /** One candidate from an online source; either text may be absent. */
 data class OnlineLyricsCandidate(
@@ -308,7 +319,14 @@ data class OnlineLyricsCandidate(
      * into [LyricsContent.credit]. Null for every source that asks for
      * nothing beyond the source label itself.
      */
-    val credit: String? = null
+    val credit: String? = null,
+    /**
+     * vc258: false when [trackName]/[artistName] were copied from the
+     * query instead of read from the source (Lyrics.ovh, Limusic) —
+     * such identity proves nothing and must never score as an exact
+     * match. Duration is likewise unproven for those candidates.
+     */
+    val identityVerified: Boolean = true
 ) {
     /**
      * The candidate's lyrics as display content: SYNCED text first (the
@@ -494,31 +512,24 @@ object LrcLibMatch {
      */
     const val MAX_DURATION_GAP_SECONDS = 10.0
 
-    fun select(candidates: List<OnlineLyricsCandidate>, query: LyricsQuery): OnlineLyricsCandidate? {
-        val usable = candidates.filter { it.toContent() != null }
-        if (usable.isEmpty()) return null
-        val queryTrack = normalizeLyricsText(query.track)
-        val queryArtist = normalizeLyricsText(query.artist)
-        // Null gap = unproven (query or candidate duration unknown),
-        // never 0.0: unknown must not read as a perfect match.
-        fun durationGap(candidate: OnlineLyricsCandidate): Double? {
-            val queryDuration = query.durationSeconds ?: return null
-            val candidateDuration = candidate.durationSeconds ?: return null
-            return kotlin.math.abs(candidateDuration - queryDuration.toDouble())
-        }
-        val acceptable = usable.filter { candidate ->
-            val gap = durationGap(candidate)
-            gap == null || gap <= MAX_DURATION_GAP_SECONDS
-        }
-        if (acceptable.isEmpty()) return null
-        return acceptable.sortedWith(
-            compareByDescending<OnlineLyricsCandidate> {
-                normalizeLyricsText(it.trackName) == queryTrack
-            }.thenByDescending {
-                queryArtist.isEmpty() || normalizeLyricsText(it.artistName) == queryArtist
-            }.thenBy { durationGap(it) ?: Double.MAX_VALUE }
-        ).first()
-    }
+    /**
+     * vc258: selection is [LyricsCandidateScorer] — title identity is
+     * required, a known dissimilar artist rejects, filler-dominated
+     * content rejects, and the vc257 duration rules stand (known gap
+     * over [MAX_DURATION_GAP_SECONDS] rejected, unknown duration ranks
+     * below known). [rejectedFingerprints] are the user's per-song
+     * "wrong lyrics" rejections: never re-served.
+     */
+    fun select(
+        candidates: List<OnlineLyricsCandidate>,
+        query: LyricsQuery,
+        rejectedFingerprints: Set<String> = emptySet()
+    ): OnlineLyricsCandidate? =
+        LyricsCandidateScorer.rank(candidates, query)
+            .firstOrNull {
+                it.acceptable && it.fingerprint !in rejectedFingerprints
+            }
+            ?.candidate
 }
 
 /** LRCLIB source: `/api/get` (exact, duration-aware) then `/api/search`. */
@@ -636,7 +647,7 @@ class NetEaseSource(
         val body = fetcher.get(searchUrl, HEADERS) ?: return emptyList()
         val hits = NetEaseLyricsParser.parseSearchResponse(body)
         val candidates = mutableListOf<OnlineLyricsCandidate>()
-        for (hit in hits.take(MAX_LYRIC_FETCHES)) {
+        for (hit in hits.rankedByIdentity(query) { it.name to it.artistName }.take(MAX_LYRIC_FETCHES)) {
             val lyricUrl = "$BASE_URL/api/song/lyric?id=${hit.id}&lv=-1&kv=-1&tv=-1"
             val lyricBody = fetcher.get(lyricUrl, HEADERS) ?: continue
             val lyric = NetEaseLyricsParser.parseLyricResponse(lyricBody) ?: continue
@@ -746,7 +757,7 @@ class KuGouSource(
         val body = fetcher.get(searchUrl) ?: return emptyList()
         val refs = KuGouLyricsParser.parseSearchResponse(body)
         val candidates = mutableListOf<OnlineLyricsCandidate>()
-        for (ref in refs.take(MAX_DOWNLOADS)) {
+        for (ref in refs.rankedByIdentity(query) { it.song to it.singer }.take(MAX_DOWNLOADS)) {
             val downloadUrl = "$BASE_URL/download?ver=1&client=pc&id=${encode(ref.id)}" +
                 "&accesskey=${encode(ref.accessKey)}&fmt=lrc&charset=utf8"
             val downloadBody = fetcher.get(downloadUrl) ?: continue
@@ -846,7 +857,7 @@ class QQMusicSource(
         val body = fetcher.get(searchUrl, SEARCH_HEADERS) ?: return emptyList()
         val hits = QQMusicLyricsParser.parseSearchResponse(body)
         val candidates = mutableListOf<OnlineLyricsCandidate>()
-        for (hit in hits.take(MAX_LYRIC_FETCHES)) {
+        for (hit in hits.rankedByIdentity(query) { it.name to it.singer }.take(MAX_LYRIC_FETCHES)) {
             val lyricUrl = "$BASE_URL/lyric/fcgi-bin/fcg_query_lyric_new.fcg" +
                 "?songmid=${encode(hit.mid)}&format=json&nobase64=1"
             val lyricBody = fetcher.get(lyricUrl, LYRIC_HEADERS) ?: continue
@@ -922,7 +933,8 @@ class LyricsOvhSource(
             OnlineLyricsCandidate(
                 trackName = query.track,
                 artistName = query.artist,
-                plainLyrics = lyrics
+                plainLyrics = lyrics,
+                identityVerified = false
             )
         )
     }
@@ -1156,7 +1168,8 @@ class LimusicSource(
                 trackName = query.track,
                 artistName = query.artist,
                 durationSeconds = duration.toDouble(),
-                syncedLyrics = synced
+                syncedLyrics = synced,
+                identityVerified = false
             )
         )
     }
@@ -1458,19 +1471,25 @@ class LrcRedSource(
             .filter { it.isNotBlank() }.joinToString(" ")
         val searchBody = fetcher.get("$BASE_URL/search.json?q=${encode(keyword)}", HEADERS)
             ?: return emptyList()
-        val hit = LrcRedLyricsParser.pickHit(
-            LrcRedLyricsParser.parseSearchResponse(searchBody),
-            query.durationSeconds
-        ) ?: return emptyList()
-        val lrc = fetcher.get("$BASE_URL/s/${hit.isrc}.lrc", HEADERS) ?: return emptyList()
-        return listOf(
-            OnlineLyricsCandidate(
+        // vc258: not duration-only any more — the best-identity hits
+        // (up to MAX_LYRIC_FETCHES) become candidates and the scorer
+        // decides; a hit with no title/artist of its own is marked
+        // identity-unverified instead of borrowing the query's.
+        val hits = LrcRedLyricsParser.parseSearchResponse(searchBody)
+            .rankedByIdentity(query) { it.title to it.artist }
+            .take(MAX_LYRIC_FETCHES)
+        val candidates = mutableListOf<OnlineLyricsCandidate>()
+        for (hit in hits) {
+            val lrc = fetcher.get("$BASE_URL/s/${hit.isrc}.lrc", HEADERS) ?: continue
+            candidates += OnlineLyricsCandidate(
                 trackName = hit.title.ifBlank { query.track },
                 artistName = hit.artist.ifBlank { query.artist },
                 durationSeconds = hit.durationSeconds,
-                syncedLyrics = lrc
+                syncedLyrics = lrc,
+                identityVerified = hit.title.isNotBlank()
             )
-        )
+        }
+        return candidates
     }
 
     private fun encode(value: String): String =
@@ -1478,6 +1497,7 @@ class LrcRedSource(
 
     companion object {
         const val BASE_URL = "https://lrc.red"
+        const val MAX_LYRIC_FETCHES = 3
 
         /** Lrc.Red's terms: a User-Agent naming the app, with a link. */
         val HEADERS: Map<String, String> = mapOf(
@@ -1648,7 +1668,7 @@ class YouTubeMusicSource(
         ) ?: return emptyList()
         val hits = YouTubeLyricsParser.parseSearchResponse(searchBody)
         val candidates = mutableListOf<OnlineLyricsCandidate>()
-        for (hit in hits.take(MAX_LYRIC_FETCHES)) {
+        for (hit in hits.rankedByIdentity(query) { it.title to it.artist }.take(MAX_LYRIC_FETCHES)) {
             val nextBody = fetcher.post(
                 "$BASE_URL/next?prettyPrint=false",
                 requestBody(WEB_REMIX_CONTEXT) {
@@ -1751,8 +1771,14 @@ class YouTubeMusicSource(
  */
 object OnlineLyricsCacheKey {
 
-    /** vc257: see the class doc. v1 was the unversioned key. */
-    const val VERSION = 2
+    /**
+     * vc258: v3. vc257's v2 orphaned pre-vc257 entries; v3 orphans
+     * vc257 entries the same way, because vc258 selection (identity
+     * threshold + junk filtering + unicode normalisation) can return
+     * different lyrics for the same query — including for SHEESH,
+     * whose junk may sit in a v2 entry. Each song refetches once.
+     */
+    const val VERSION = 3
 
     fun of(query: LyricsQuery): String {
         val raw = buildString {
@@ -1783,19 +1809,34 @@ data class CachedOnlineLyrics(
      *  ride inside [syncedText] as enhanced-LRC word tags. */
     val credit: String? = null
 ) {
-    fun toContent(): LyricsContent? =
-        OnlineLyricsCandidate(
+    /**
+     * vc258: junk filtering applies on cache READ too — boilerplate /
+     * caption filler is stripped, and a filler-dominated entry reads
+     * as a miss (null) so the lookup refetches instead of re-serving
+     * junk forever.
+     */
+    fun toContent(): LyricsContent? {
+        val raw = OnlineLyricsCandidate(
             trackName = "",
             artistName = "",
             plainLyrics = plainText,
             syncedLyrics = syncedText,
             credit = credit
-        ).toContent()
+        ).toContent() ?: return null
+        val assessment = LyricsJunkFilter.assess(raw)
+        return if (assessment.fillerDominated) null else assessment.cleanedContent
+    }
+
+    /** Fingerprint of the cleaned content, or null when unusable. */
+    fun fingerprint(): String? = toContent()?.let { lyricsFingerprint(it) }
 }
 
 interface OnlineLyricsCache {
     suspend fun get(key: String): CachedOnlineLyrics?
     suspend fun put(key: String, entry: CachedOnlineLyrics)
+
+    /** vc258: delete one entry (wrong-lyrics rejection / search again). */
+    suspend fun remove(key: String)
 }
 
 /** Test / disabled-lookup cache: process memory only. */
@@ -1808,6 +1849,10 @@ class InMemoryOnlineLyricsCache : OnlineLyricsCache {
 
     override suspend fun put(key: String, entry: CachedOnlineLyrics) {
         mutex.withLock { entries[key] = entry }
+    }
+
+    override suspend fun remove(key: String) {
+        mutex.withLock { entries.remove(key) }
     }
 }
 
@@ -1850,6 +1895,14 @@ class FileOnlineLyricsCache(private val dir: File) : OnlineLyricsCache {
         }
     }
 
+    override suspend fun remove(key: String) {
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                runCatching { File(dir, "$key.json").delete() }
+            }
+        }
+    }
+
     companion object {
         const val TAG = "OnlineLyricsCache"
         const val DIR_NAME = "lyrics"
@@ -1860,7 +1913,15 @@ class FileOnlineLyricsCache(private val dir: File) : OnlineLyricsCache {
 
 /** Terminal outcomes of an online lookup — every lookup settles into one. */
 sealed interface OnlineLyricsOutcome {
-    data class Found(val content: LyricsContent, val sourceLabel: String) : OnlineLyricsOutcome
+    data class Found(
+        val content: LyricsContent,
+        val sourceLabel: String,
+        /** vc258: fingerprint of [content] for wrong-lyrics rejection. */
+        val fingerprint: String? = null,
+        /** vc258: the matched candidate's own title/artist, when known. */
+        val matchedTrack: String? = null,
+        val matchedArtist: String? = null
+    ) : OnlineLyricsOutcome
     data object NoMatch : OnlineLyricsOutcome
     data object Failed : OnlineLyricsOutcome
 }
@@ -1894,7 +1955,10 @@ class OnlineLyricsLookup(
     suspend fun lookup(
         query: LyricsQuery,
         sourceOrder: List<String> = LyricsSourcePrefs.DEFAULT_ORDER,
-        disabledSources: Set<String> = emptySet()
+        disabledSources: Set<String> = emptySet(),
+        /** vc258: per-song wrong-lyrics rejections — never re-served,
+         *  from cache or from any source. */
+        rejectedFingerprints: Set<String> = emptySet()
     ): OnlineLyricsOutcome {
         // vc210: the query is sanitised before anything else uses it —
         // cache key included — so the raw and cleaned forms of the same
@@ -1930,9 +1994,19 @@ class OnlineLyricsLookup(
         }
         val key = OnlineLyricsCacheKey.of(cleanQuery)
         cache.get(key)?.let { cached ->
-            cached.toContent()?.let {
+            val cachedContent = cached.toContent()
+            val cachedFingerprint = cachedContent?.let { lyricsFingerprint(it) }
+            if (cachedContent != null && cachedFingerprint !in rejectedFingerprints) {
                 SafeLog.w(TAG, "lookup outcome=Found source=${cached.sourceLabel} via=cache")
-                return OnlineLyricsOutcome.Found(it, cached.sourceLabel)
+                return OnlineLyricsOutcome.Found(
+                    cachedContent, cached.sourceLabel,
+                    fingerprint = cachedFingerprint
+                )
+            }
+            if (cachedContent == null || cachedFingerprint in rejectedFingerprints) {
+                // Junk-dominated or user-rejected cache entry: delete
+                // it so it can never be served again, then refetch.
+                cache.remove(key)
             }
         }
         if (effectiveSources.isEmpty()) {
@@ -1951,8 +2025,11 @@ class OnlineLyricsLookup(
                 continue
             }
             SafeLog.w(TAG, "source ${source.label} candidates=${candidates.size}")
-            val match = LrcLibMatch.select(candidates, cleanQuery) ?: continue
-            val content = match.toContent() ?: continue
+            val match = LrcLibMatch.select(candidates, cleanQuery, rejectedFingerprints)
+                ?: continue
+            // vc258: serve the junk-cleaned content, never raw filler.
+            val content = LyricsCandidateScorer.assess(match, cleanQuery).content
+                ?: continue
             cache.put(
                 key,
                 CachedOnlineLyrics(
@@ -1967,7 +2044,12 @@ class OnlineLyricsLookup(
                 "lookup outcome=Found source=${source.label} " +
                     "matched='${match.trackName}' by '${match.artistName}' synced=${content.synced}"
             )
-            return OnlineLyricsOutcome.Found(content, source.label)
+            return OnlineLyricsOutcome.Found(
+                content, source.label,
+                fingerprint = lyricsFingerprint(content),
+                matchedTrack = match.trackName,
+                matchedArtist = match.artistName
+            )
         }
         val outcome = if (anyError) OnlineLyricsOutcome.Failed else OnlineLyricsOutcome.NoMatch
         SafeLog.w(TAG, "lookup outcome=$outcome")
@@ -2000,7 +2082,8 @@ class OnlineLyricsLookup(
      */
     suspend fun lookupFromSource(
         query: LyricsQuery,
-        sourceLabel: String
+        sourceLabel: String,
+        rejectedFingerprints: Set<String> = emptySet()
     ): OnlineLyricsOutcome {
         val cleanQuery = LyricsQuerySanitizer.sanitize(query)
         SafeLog.w(
@@ -2026,8 +2109,10 @@ class OnlineLyricsLookup(
             return OnlineLyricsOutcome.Failed
         }
         SafeLog.w(TAG, "manual source ${source.label} candidates=${candidates.size}")
-        val match = LrcLibMatch.select(candidates, cleanQuery)
-        val content = match?.toContent()
+        val match = LrcLibMatch.select(candidates, cleanQuery, rejectedFingerprints)
+        val content = match?.let {
+            LyricsCandidateScorer.assess(it, cleanQuery).content
+        }
         if (match == null || content == null) {
             SafeLog.w(TAG, "manual lookup outcome=NoMatch source=${source.label}")
             return OnlineLyricsOutcome.NoMatch
@@ -2046,7 +2131,63 @@ class OnlineLyricsLookup(
             "manual lookup outcome=Found source=${source.label} " +
                 "matched='${match.trackName}' by '${match.artistName}' synced=${content.synced}"
         )
-        return OnlineLyricsOutcome.Found(content, source.label)
+        return OnlineLyricsOutcome.Found(
+            content, source.label,
+            fingerprint = lyricsFingerprint(content),
+            matchedTrack = match.trackName,
+            matchedArtist = match.artistName
+        )
+    }
+
+    /**
+     * vc258: ranked candidates from ONE source for the picker's
+     * candidate list (manual search with an edited title/artist).
+     * Unlike [lookupFromSource] nothing is auto-applied and nothing is
+     * cached: the user sees every candidate with its identity/quality
+     * flags and picks. Unacceptable candidates (wrong title, filler…)
+     * are included, flagged, below the acceptable ones — a manual
+     * search exists exactly for when automatic identity is wrong.
+     * Rejected fingerprints are excluded entirely.
+     */
+    suspend fun searchCandidates(
+        query: LyricsQuery,
+        sourceLabel: String,
+        rejectedFingerprints: Set<String> = emptySet()
+    ): List<LyricsCandidateOption> {
+        val cleanQuery = LyricsQuerySanitizer.sanitize(query)
+        if (cleanQuery.isBlank) return emptyList()
+        val source = sources.firstOrNull { it.label == sourceLabel } ?: return emptyList()
+        val candidates = try {
+            searchWithBudget(source, cleanQuery)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            SafeLog.w(TAG, "Lyrics source ${source.label} failed (candidate search)", failure)
+            return emptyList()
+        }
+        return LyricsCandidateScorer.rank(candidates, cleanQuery)
+            .filter { it.content != null && it.fingerprint !in rejectedFingerprints }
+            .take(MAX_CANDIDATE_OPTIONS)
+            .map { assessment -> assessment.toOption(source.label) }
+    }
+
+    /** vc258: remember a manually picked candidate in the shared cache. */
+    suspend fun cacheCandidate(query: LyricsQuery, option: LyricsCandidateOption) {
+        val cleanQuery = LyricsQuerySanitizer.sanitize(query)
+        cache.put(
+            OnlineLyricsCacheKey.of(cleanQuery),
+            CachedOnlineLyrics(
+                sourceLabel = option.sourceLabel,
+                syncedText = option.syncedText,
+                plainText = option.plainText,
+                credit = option.credit
+            )
+        )
+    }
+
+    /** vc258: delete the cached entry for [query] (reject / search again). */
+    suspend fun removeCached(query: LyricsQuery) {
+        cache.remove(OnlineLyricsCacheKey.of(LyricsQuerySanitizer.sanitize(query)))
     }
 
     /** A source that used up its whole per-source budget in one lookup. */
@@ -2075,6 +2216,9 @@ class OnlineLyricsLookup(
 
         /** vc215: see the [OnlineLyricsLookup] constructor doc. */
         const val DEFAULT_PER_SOURCE_BUDGET_MS = 20_000L
+
+        /** vc258: candidate-list cap per source in the picker. */
+        const val MAX_CANDIDATE_OPTIONS = 20
 
         /** No sources, no disk: every lookup is an honest NoMatch, no network. */
         fun disabled(): OnlineLyricsLookup =

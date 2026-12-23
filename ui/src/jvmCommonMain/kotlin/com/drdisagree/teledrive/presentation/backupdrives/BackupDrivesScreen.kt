@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.backupdrives
 
+import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -300,6 +301,11 @@ fun BackupDrivesScreen(
                     }
                 }
             }
+            // vc258: draggable scrollbar (Backup lists).
+            DesktopVerticalScrollbar(
+                state = listState,
+                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+            )
         }
     }
 }

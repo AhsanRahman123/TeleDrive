@@ -111,9 +111,28 @@ fun LocalPreviewScreen(
     // doubleTapSeekSeconds — it called MediaPlayer with the DARK/10s defaults.
     // Wire the same persisted preferences the main route consumes.
     val settingsRepository = koinInject<SettingsRepository>()
+    // vc258: local-route lyrics session (this route previously passed
+    // no lyrics state at all — no lyrics, no source option).
+    val onlineLyricsLookup =
+        koinInject<com.drdisagree.teledrive.core.media.OnlineLyricsLookup>()
+    val lyricsChoiceStore =
+        koinInject<com.drdisagree.teledrive.core.media.LyricsChoiceStore>()
+    val mediaMetadataExtractor =
+        koinInject<com.drdisagree.teledrive.core.media.MediaMetadataExtractor>()
     val localPrefs by settingsRepository.preferences
         .collectAsStateWithLifecycle(initialValue = UserPreferences())
     val localScope = rememberCoroutineScope()
+    val localLyrics = remember {
+        LocalLyricsController(
+            scope = localScope,
+            lookup = onlineLyricsLookup,
+            choiceStore = lyricsChoiceStore,
+            settingsRepository = settingsRepository,
+            mediaMetadataExtractor = mediaMetadataExtractor
+        )
+    }
+    val localLyricsState by localLyrics.lyricsState.collectAsStateWithLifecycle()
+    val localLyricsPicker by localLyrics.pickerState.collectAsStateWithLifecycle()
     // vc231: this route had no message surface at all — its "Link
     // copied" / "Open with…" failure confirmations were Toasts. It now
     // owns the same swipe-dismissable snackbar host as PreviewScreen.
@@ -142,6 +161,12 @@ fun LocalPreviewScreen(
     val content by remember(localPath, displayName, resolveGeneration) {
         resolver.resolveLocalPath(localPath, displayName)
     }.collectAsStateWithLifecycle(initialValue = PreviewContent.Loading(name = displayName))
+    LaunchedEffect(content) {
+        val current = content
+        if (current is PreviewContent.LocalMedia && current.isAudio) {
+            localLyrics.load(current.path, displayName)
+        }
+    }
     // vc241: archive entry preview open -> host header stands down (the
     // overlay has its own); header back steps inside the archive first.
     var archiveEntryOpen by remember(localPath) { mutableStateOf(false) }
@@ -296,6 +321,19 @@ fun LocalPreviewScreen(
                         },
                         lyricsVisible = localPrefs.showLyrics,
                         lyricsSyncOffsetMs = localPrefs.lyricsSyncOffsetMs,
+                        lyricsState = localLyricsState,
+                        lyricsSourceOptions = localLyricsPicker.sourceOptions,
+                        onLyricsSourcePick = { label ->
+                            localLyrics.actions.onPickSource(
+                                label,
+                                localLyricsPicker.queryTrack,
+                                localLyricsPicker.queryArtist
+                            )
+                        },
+                        lyricsPickerState = localLyricsPicker,
+                        lyricsPickerActions = localLyrics.actions,
+                        lyricsRomanizationLanguages =
+                            localPrefs.lyricsRomanizationLanguages,
                         session = playerSession
                     )
                 } else MediaPlayer(
@@ -375,6 +413,19 @@ fun LocalPreviewScreen(
                             }
                         }
                     },
+                    lyricsState = localLyricsState,
+                    lyricsSourceOptions = localLyricsPicker.sourceOptions,
+                    onLyricsSourcePick = { label ->
+                        localLyrics.actions.onPickSource(
+                            label,
+                            localLyricsPicker.queryTrack,
+                            localLyricsPicker.queryArtist
+                        )
+                    },
+                    lyricsPickerState = localLyricsPicker,
+                    lyricsPickerActions = localLyrics.actions,
+                    lyricsRomanizationLanguages =
+                        localPrefs.lyricsRomanizationLanguages,
                     // vc235 Arc video theme; host file actions stay
                     // null on this route (no DriveFile record), back
                     // is this screen's own close action.

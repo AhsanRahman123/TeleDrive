@@ -98,6 +98,8 @@ internal fun AltPlayerExpressive(
     var showTimerSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showMoreSheet by remember { mutableStateOf(false) }
+    // vc258: More-sheet lyrics-source open signal.
+    var lyricsPickerSignal by remember { mutableStateOf(0) }
     var scrubMs by remember { mutableStateOf<Long?>(null) }
     val sleepRemaining = rememberSleepRemainingText(state.sleepDeadlineMs)
     val playCorner by animateDpAsState(
@@ -474,7 +476,8 @@ internal fun AltPlayerExpressive(
                                 contentColor = contentColor,
                                 secondaryColor = secondaryColor,
                                 surfaceColor = scheme.surfaceContainer,
-                                accentColor = state.accent
+                                accentColor = state.accent,
+                                pickerOpenSignal = lyricsPickerSignal
                             )
 
                             AltView.Queue -> AltQueueBody(
@@ -500,7 +503,14 @@ internal fun AltPlayerExpressive(
             AltSpeedSheet(state, actions) { showSpeedSheet = false }
         }
         if (showMoreSheet) {
-            AltMoreSheet(state, actions) { showMoreSheet = false }
+            AltMoreSheet(
+                state, actions,
+                onDismiss = { showMoreSheet = false },
+                onOpenLyricsSource = {
+                    card = AltView.Lyrics
+                    lyricsPickerSignal++
+                }
+            )
         }
     }
 }

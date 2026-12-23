@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import com.drdisagree.teledrive.core.media.LyricsCandidateOption
 import com.drdisagree.teledrive.core.media.LyricsContent
 import com.drdisagree.teledrive.core.media.OnlineLyricsOutcome
 
@@ -241,3 +242,65 @@ fun lyricsRomanizations(
             ?.takeIf { it.isNotEmpty() && it != line.text.trim() }
     }
 }
+
+/**
+ * vc258: everything the lyrics-source picker renders, in one value the
+ * ViewModel (or the local-route controller) publishes. The picker is
+ * reachable in EVERY lyrics state — embedded, online, cached, none,
+ * loading, unavailable, no-candidates — and when every online source
+ * is disabled in Settings it still opens and says so plainly.
+ */
+data class LyricsPickerUiState(
+    /** "From file" / "Lyrics from LRCLIB" / "None yet" / "Loading…". */
+    val originLabel: String = "None yet",
+    val hasFileLyrics: Boolean = false,
+    val fileLyricsIsCurrent: Boolean = false,
+    /** Enabled online source labels, Settings order. */
+    val sourceOptions: List<String> = emptyList(),
+    val allSourcesDisabled: Boolean = false,
+    /** Editable manual-search identity, prefilled from the song. */
+    val queryTrack: String = "",
+    val queryArtist: String = "",
+    val candidates: List<LyricsCandidateOption> = emptyList(),
+    val candidatesLoading: Boolean = false,
+    /** Source the candidate list came from; null = not searched yet. */
+    val candidatesSourceLabel: String? = null,
+    val canUndo: Boolean = false,
+    val hasCurrentLyrics: Boolean = false
+)
+
+/** vc258: picker callbacks; every audio route wires the real ones. */
+data class LyricsPickerActions(
+    val onPickFileLyrics: () -> Unit = {},
+    /** Refetch from one source with the (possibly edited) identity. */
+    val onPickSource: (sourceLabel: String, track: String, artist: String) -> Unit =
+        { _, _, _ -> },
+    /** List candidates from one source, or all enabled when null. */
+    val onSearchCandidates: (sourceLabel: String?, track: String, artist: String) -> Unit =
+        { _, _, _ -> },
+    val onPickCandidate: (LyricsCandidateOption) -> Unit = {},
+    /** Wrong lyrics: reject current, refetch excluding it. */
+    val onRejectCurrent: () -> Unit = {},
+    /** Fresh automatic search (cache cleared, current excluded once). */
+    val onSearchAgain: () -> Unit = {},
+    val onUndo: () -> Unit = {}
+)
+
+/**
+ * vc258: the always-visible source entry's label for any state. Pure
+ * decision, host-tested across the full state x origin matrix: there
+ * is no state in which the entry is absent or unlabelled.
+ */
+fun lyricsSourceEntryLabel(state: LyricsState?): String = when (state) {
+    null -> "None yet"
+    LyricsState.Idle -> "None yet"
+    LyricsState.Loading -> "Loading…"
+    LyricsState.None -> "None yet"
+    LyricsState.Unavailable -> "None yet"
+    is LyricsState.NotFoundOnSource -> "None yet"
+    is LyricsState.Found -> state.sourceLabel
+        ?: if (state.origin == LyricsOrigin.ONLINE) "Lyrics from online" else "From file"
+}
+
+/** vc258: the entry exists in every state, including null-route audio. */
+fun lyricsSourceEntryVisible(state: LyricsState?): Boolean = true

@@ -82,6 +82,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -90,11 +91,13 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecDecoderException
 import androidx.media3.exoplayer.mediacodec.MediaCodecRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.source.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -198,6 +201,8 @@ fun MediaPlayer(
      * labels + pick callback, threaded to the controls unchanged. */
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
+    lyricsPickerState: LyricsPickerUiState = LyricsPickerUiState(),
+    lyricsPickerActions: LyricsPickerActions = LyricsPickerActions(),
     /** vc215: romanization language toggles for the lyrics sheet. */
     lyricsRomanizationLanguages: Set<String> = emptySet(),
     /** vc235 Arc video player: "ARC" selects the Arc chrome for video;
@@ -248,6 +253,37 @@ fun MediaPlayer(
     // when the user leaves with background playback ON (see the dispose
     // effect below), and hand it back when this file's player reopens.
     val backgroundController = koinInject<BackgroundPlaybackController>()
+
+    // vc258: register the on-screen player with the controller so the
+    // media foreground service protects it when the app is
+    // backgrounded with the player still open (the vc257 stall).
+    // Starts the service only under the background toggle.
+    DisposableEffect(player) {
+        val activePlayer = player
+        if (activePlayer == null) {
+            onDispose { }
+        } else {
+            val registration = BackgroundPlaybackController.ActivePlayback(
+                fileId = fileId,
+                title = title,
+                isAudio = when (content) {
+                    is PreviewContent.LocalMedia -> content.isAudio
+                    is PreviewContent.StreamedMedia -> content.isAudio
+                    else -> false
+                },
+                player = activePlayer,
+                isPlaying = { activePlayer.isPlaying },
+                playWhenReady = { activePlayer.playWhenReady },
+                isBuffering = {
+                    activePlayer.playbackState == Player.STATE_BUFFERING
+                },
+                play = { activePlayer.play() },
+                pause = { activePlayer.pause() }
+            )
+            backgroundController.registerActive(registration, backgroundAllowed)
+            onDispose { backgroundController.unregisterActive(registration) }
+        }
+    }
 
     LaunchedEffect(holder, isActivePage, rebuildTick) {
         if (!isActivePage || holder.value != null) return@LaunchedEffect
@@ -370,7 +406,36 @@ fun MediaPlayer(
                     infos
                 }
             }
-        holder.value = ExoPlayer.Builder(context, renderers).build().apply {
+        holder.value = ExoPlayer.Builder(context, renderers)
+            .apply {
+                // vc258 background-stall hardening: wake mode holds
+                // CPU/Wi-Fi locks while playing, audio attributes
+                // enable audio-focus handling, and audio gets a
+                // deep buffer so a network hiccup (router restart)
+                // rides through instead of stalling on loading.
+                // Video keeps the default load control (locked path).
+                setWakeMode(C.WAKE_MODE_NETWORK)
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(C.USAGE_MEDIA)
+                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                        .build(),
+                    true
+                )
+                val audioContent = when (content) {
+                    is PreviewContent.LocalMedia -> content.isAudio
+                    is PreviewContent.StreamedMedia -> content.isAudio
+                    else -> false
+                }
+                if (audioContent) {
+                    setLoadControl(
+                        DefaultLoadControl.Builder()
+                            .setBufferDurationsMs(60_000, 120_000, 2_500, 5_000)
+                            .build()
+                    )
+                }
+            }
+            .build().apply {
             trackSelectionParameters = trackSelectionParameters.buildUpon()
                 .setPreferredAudioLanguage(audioLanguage.ifEmpty { null })
                 .setPreferredTextLanguage(subtitleLanguage.ifEmpty { null })
@@ -378,7 +443,14 @@ fun MediaPlayer(
                 .build()
             when (content) {
                 is PreviewContent.LocalMedia -> {
-                    setMediaItem(MediaItem.fromUri(Uri.fromFile(File(content.path))))
+                    setMediaItem(
+                        MediaItem.Builder()
+                            .setUri(Uri.fromFile(File(content.path)))
+                            .setMediaMetadata(
+                                MediaMetadata.Builder().setTitle(title).build()
+                            )
+                            .build()
+                    )
                 }
 
                 is PreviewContent.StreamedMedia -> {
@@ -395,7 +467,17 @@ fun MediaPlayer(
                         )
                     }
                     val source = ProgressiveMediaSource.Factory(factory)
-                        .createMediaSource(MediaItem.fromUri("telegram://stream"))
+                        // vc258: ride through router restarts / IP
+                        // changes with more load retries.
+                        .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
+                        .createMediaSource(
+                            MediaItem.Builder()
+                                .setUri("telegram://stream")
+                                .setMediaMetadata(
+                                    MediaMetadata.Builder().setTitle(title).build()
+                                )
+                                .build()
+                        )
                     setMediaSource(source)
                 }
 
@@ -1790,6 +1872,8 @@ fun MediaPlayer(
                 onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                 lyricsSourceOptions = lyricsSourceOptions,
                 onLyricsSourcePick = onLyricsSourcePick,
+                lyricsPickerState = lyricsPickerState,
+                lyricsPickerActions = lyricsPickerActions,
                 lyricsRomanizationLanguages = lyricsRomanizationLanguages,
                 onAudioControlsBandChanged = { audioControlsBand = it }
             )
