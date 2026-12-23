@@ -108,7 +108,26 @@ class TelegramMediaByteSource(
             telegramClient.requestFileRange(fileId, readPosition, 0)
         }
         withTimeout(BUFFER_TIMEOUT_MS.milliseconds) {
-            while (!covers(telegramClient.getFileInfo(fileId), readPosition, count)) {
+            while (true) {
+                val current = telegramClient.getFileInfo(fileId)
+                if (covers(current, readPosition, count)) break
+                // vc259 self-heal: TDLib downloads are per-file with no
+                // ownership, so another reader of the same file closing
+                // (the lyrics head reader after its 1 MiB) cancels the
+                // download this read is waiting on. The pre-loop request
+                // check cannot see a cancel that lands after entry, and
+                // without this the read blocks the full buffer timeout
+                // (~24 s into a 320 kbps song = the 1 MiB lyrics head).
+                // If the bytes are still missing and nothing is
+                // downloading, ask again; a healthy active download is
+                // never re-requested, and intentional cancels still win
+                // once no read is waiting (poster budget / archive abort
+                // fire after their read settles, not during this wait).
+                if (!current.isDownloadingActive &&
+                    (!current.isDownloadingCompleted || completedClaimBroken)
+                ) {
+                    telegramClient.requestFileRange(fileId, readPosition, 0)
+                }
                 withTimeoutOrNull(RECHECK_INTERVAL_MS.milliseconds) {
                     telegramClient.fileUpdates(fileId).first { covers(it, readPosition, count) }
                 }
