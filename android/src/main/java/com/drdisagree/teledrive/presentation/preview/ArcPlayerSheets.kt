@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -815,11 +816,13 @@ internal fun ArcQueueSheet(
             )
         }
         // vc240 item 14: open at the current track, not the top.
+        val queueListState = rememberLazyListState(
+            initialFirstVisibleItemIndex =
+                queueSheetInitialIndex(currentIndex, items.size)
+        )
+        Box(modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
         LazyColumn(
-            state = rememberLazyListState(
-                initialFirstVisibleItemIndex =
-                    queueSheetInitialIndex(currentIndex, items.size)
-            ),
+            state = queueListState,
             modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)
         ) {
             itemsIndexed(items) { index, name ->
@@ -875,6 +878,12 @@ internal fun ArcQueueSheet(
                     }
                 }
             }
+        }
+        // vc258: draggable scrollbar on the Arc queue list.
+        DesktopVerticalScrollbar(
+            state = queueListState,
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+        )
         }
     }
 }

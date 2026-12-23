@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.platform
 
+import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import android.content.Context
 import android.os.Build
 import android.os.Environment
@@ -20,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -806,6 +808,12 @@ fun AndroidUploadPickerDialog(
                                         .padding(end = 14.dp, top = 8.dp)
                                 )
                             }
+                            // vc258: draggable scrollbar (upload picker grid).
+                            DesktopVerticalScrollbar(
+                                state = gridState,
+                                modifier = Modifier.align(Alignment.CenterEnd)
+                                    .fillMaxHeight()
+                            )
                         }
                         else -> Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             LazyColumn(
@@ -843,6 +851,12 @@ fun AndroidUploadPickerDialog(
                                         .padding(end = 14.dp, top = 8.dp)
                                 )
                             }
+                            // vc258: draggable scrollbar (upload picker list).
+                            DesktopVerticalScrollbar(
+                                state = listState,
+                                modifier = Modifier.align(Alignment.CenterEnd)
+                                    .fillMaxHeight()
+                            )
                         }
                     }
 
