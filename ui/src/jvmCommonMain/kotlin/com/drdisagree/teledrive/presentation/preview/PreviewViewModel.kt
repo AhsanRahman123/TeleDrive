@@ -3028,8 +3028,8 @@ class PreviewViewModel(
             showArchived = true
         ).first()
 
-    suspend fun createFolderIn(parentId: String?, name: String): Boolean =
-        fileRepository.createFolder(parentId, name) is AppResult.Success
+    suspend fun createFolderIn(parentId: String?, name: String): DriveFolder? =
+        (fileRepository.createFolder(parentId, name) as? AppResult.Success)?.value
 
     fun copyTo(file: DriveFile, targetFolderId: String?) {
         viewModelScope.launch {

@@ -2270,7 +2270,7 @@ fun FolderPickerHost(
     title: String,
     confirmLabel: String,
     loadChildren: suspend (String?) -> List<DriveFolder>,
-    createFolder: suspend (String?, String) -> Boolean,
+    createFolder: suspend (String?, String) -> DriveFolder?,
     onConfirm: (String?) -> Unit,
     onDismiss: () -> Unit,
     excludedFolderIds: Set<String> = emptySet()
@@ -2307,13 +2307,14 @@ fun FolderPickerHost(
         parentOf = { parentsCache[it] },
         excludedFolderIds = excludedFolderIds,
         onCreateFolder = { parentId, name ->
-            scope.launch {
-                if (createFolder(parentId, name)) {
-                    childrenCache.remove(parentId ?: ROOT_KEY)
-                    requestedLevel = parentId ?: ROOT_KEY
-                    reloadToken++
-                }
+            val created = createFolder(parentId, name)
+            if (created != null) {
+                namesCache[created.id] = created.name
+                parentsCache[created.id] = parentId
+                childrenCache[created.id] = emptyList()
+                childrenCache.remove(parentId ?: ROOT_KEY)
             }
+            created
         },
         onConfirm = onConfirm,
         onDismiss = onDismiss

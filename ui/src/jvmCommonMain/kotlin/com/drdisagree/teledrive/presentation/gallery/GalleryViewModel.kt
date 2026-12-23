@@ -1026,12 +1026,12 @@ class GalleryViewModel(
     suspend fun childFolders(parentId: String?): List<DriveFolder> =
         fileRepository.observeFolders(parentId, showHidden = true, showArchived = true).first()
 
-    suspend fun createFolderIn(parentId: String?, name: String): Boolean =
+    suspend fun createFolderIn(parentId: String?, name: String): DriveFolder? =
         when (val result = fileRepository.createFolder(parentId, name)) {
-            is AppResult.Success -> true
+            is AppResult.Success -> result.value
             is AppResult.Failure -> {
                 report(result.error)
-                false
+                null
             }
         }
 

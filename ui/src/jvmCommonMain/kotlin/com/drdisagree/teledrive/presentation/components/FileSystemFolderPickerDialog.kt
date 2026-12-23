@@ -368,7 +368,8 @@ fun FileSystemFolderPickerDialog(
                         scope.launch {
                             val ok = createSubfolder(currentPath, name.trim())
                             if (ok) {
-                                resultState = listSubfolders(currentPath)
+                                // vc259: land inside the new folder.
+                                currentPath = currentPath.trimEnd('/') + "/" + name.trim()
                                 naming = false
                             } else {
                                 createError = true

@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.components
 
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.clickable
@@ -62,7 +63,7 @@ fun FolderPickerDialog(
     nameOf: (String) -> String,
     parentOf: (String) -> String?,
     excludedFolderIds: Set<String> = emptySet(),
-    onCreateFolder: ((parentId: String?, name: String) -> Unit)? = null,
+    onCreateFolder: (suspend (parentId: String?, name: String) -> DriveFolder?)? = null,
     onConfirm: (String?) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -207,6 +208,7 @@ fun FolderPickerDialog(
 
     if (naming && onCreateFolder != null) {
         var name by remember { mutableStateOf("") }
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
         AlertDialog(
             onDismissRequest = { naming = false },
             title = { Text(stringResource(Res.string.files_new_folder)) },
@@ -222,8 +224,17 @@ fun FolderPickerDialog(
             confirmButton = {
                 Button(
                     onClick = {
-                        onCreateFolder(currentId, name.trim())
-                        naming = false
+                        scope.launch {
+                            // vc259: land inside the new folder, ready
+                            // for Move here / Copy here. Failure stays
+                            // put (message from the caller), no phantom
+                            // navigation.
+                            val created = onCreateFolder(currentId, name.trim())
+                            if (created != null) {
+                                currentId = created.id
+                                naming = false
+                            }
+                        }
                     },
                     enabled = name.isNotBlank(),
                     shapes = ButtonDefaults.shapes()

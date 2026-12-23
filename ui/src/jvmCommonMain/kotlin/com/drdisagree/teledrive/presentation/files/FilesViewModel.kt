@@ -788,12 +788,13 @@ class FilesViewModel(
     fun setSort(field: FileSortField, direction: SortDirection) =
         updatePrefs { it.copy(sortField = field, sortDirection = direction) }
 
-    suspend fun createFolderIn(parentId: String?, name: String): Boolean =
+    /** vc259: returns the created folder so pickers can navigate into it. */
+    suspend fun createFolderIn(parentId: String?, name: String): DriveFolder? =
         when (val result = fileRepository.createFolder(parentId, name)) {
-            is AppResult.Success -> true
+            is AppResult.Success -> result.value
             is AppResult.Failure -> {
                 _messages.tryEmit(result.error.toUiText())
-                false
+                null
             }
         }
 
