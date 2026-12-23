@@ -469,7 +469,9 @@ internal fun ArcAudioPlayerLayout(
                     actions.onSetEndOfSongTimer(false)
                 },
                 onDismiss = { showTimerSheet = false },
-                armedPresetMinutes = state.sleepTimerPresetMinutes
+                armedPresetMinutes = state.sleepTimerPresetMinutes,
+                volume = state.volume,
+                onSetVolume = { actions.onSetVolume(it) }
             )
         }
         if (showSpeedSheet) {
@@ -477,14 +479,18 @@ internal fun ArcAudioPlayerLayout(
                 tokens = tokens,
                 speed = state.speed,
                 onSetSpeed = { actions.onSetSpeed(it) },
-                onDismiss = { showSpeedSheet = false }
+                onDismiss = { showSpeedSheet = false },
+                volume = state.volume,
+                onSetVolume = { actions.onSetVolume(it) }
             )
         }
         if (showEqualizerSheet) {
             ArcEqualizerSheet(
                 tokens = tokens,
                 audioSessionId = state.audioSessionId,
-                onDismiss = { showEqualizerSheet = false }
+                onDismiss = { showEqualizerSheet = false },
+                volume = state.volume,
+                onSetVolume = { actions.onSetVolume(it) }
             )
         }
         if (showAddSheet) {
@@ -492,7 +498,9 @@ internal fun ArcAudioPlayerLayout(
                 tokens = tokens,
                 isFavourite = state.isFavourite,
                 onToggleFavourite = actions.onToggleFavourite,
-                onDismiss = { showAddSheet = false }
+                onDismiss = { showAddSheet = false },
+                volume = state.volume,
+                onSetVolume = { actions.onSetVolume(it) }
             )
         }
         if (showLyricsSheet) {

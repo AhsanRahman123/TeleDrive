@@ -97,6 +97,12 @@ interface BackupOutboxDao {
     @Query("DELETE FROM backup_outbox WHERE id = :id")
     suspend fun deleteById(id: Long)
 
+    /** vc257: delete exactly these rows (Cancel's own generation).
+     * Ids are AUTOINCREMENT, never reused, so a row queued by a
+     * Resume that raced the Cancel can never match a captured id. */
+    @Query("DELETE FROM backup_outbox WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
     @Query(
         "DELETE FROM backup_outbox WHERE sourceFileId = :sourceFileId " +
             "AND backupChatId = :backupChatId AND jobType = :jobType"

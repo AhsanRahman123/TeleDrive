@@ -1905,6 +1905,25 @@ class TdLibTelegramClient(
         ).messages.mapNotNull { it.toRemoteDocument() }
     }.getOrDefault(emptyList())
 
+    /** vc257: same search, but failure throws (see TelegramClient):
+     * the backup probe must never read a flood/transient error as
+     * "no copy exists" and forward a duplicate. */
+    override suspend fun searchDocumentsByCaptionOrThrow(
+        chatId: Long,
+        query: String
+    ): List<RemoteDocument> = send<TdApi.FoundChatMessages>(
+        TdApi.SearchChatMessages(
+            chatId,
+            null,
+            query,
+            null,
+            0,
+            0,
+            CAPTION_SEARCH_LIMIT,
+            null
+        )
+    ).messages.mapNotNull { it.toRemoteDocument() }
+
     override suspend fun isMessageSettled(chatId: Long, messageId: Long): Boolean =
         runCatching { send(TdApi.GetMessage(chatId, messageId)) }
             .getOrNull()

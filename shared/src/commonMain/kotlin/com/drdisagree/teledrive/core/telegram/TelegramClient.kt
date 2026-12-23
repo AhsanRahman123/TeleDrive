@@ -336,6 +336,21 @@ interface TelegramClient {
         emptyList()
 
     /**
+     * vc257: caption search that THROWS on failure instead of
+     * returning empty. The backup clone probe must distinguish
+     * "searched, no copy exists" (safe to forward) from "search
+     * failed" (a copy may exist — forwarding would duplicate it).
+     * The default delegates to [searchDocumentsByCaption]; the
+     * TDLib clients override it with the raw send, while their
+     * [searchDocumentsByCaption] keeps the empty-on-error shape
+     * the publish self-heal relies on.
+     */
+    suspend fun searchDocumentsByCaptionOrThrow(
+        chatId: Long,
+        query: String
+    ): List<RemoteDocument> = searchDocumentsByCaption(chatId, query)
+
+    /**
      * Existence probe for ANY media/document post at an exact address,
      * regardless of its caption (vc194 widened replace-post): the vc192 heal
      * rejects a post whose caption does not decode to the row's manifest,

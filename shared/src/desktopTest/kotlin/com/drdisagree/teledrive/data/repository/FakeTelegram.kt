@@ -218,16 +218,27 @@ internal class FakeTelegram : TelegramClient by unused() {
     /** vc192: every caption search, as (chatId, query), so heal tests can bound searching. */
     val captionSearchCalls = mutableListOf<Pair<Long, String>>()
 
+    /** vc257: when set, caption searches fail with this error
+     * (flood/transient probe-failure plants). */
+    var captionSearchFailure: TelegramException? = null
+
     override suspend fun searchDocumentsByCaption(
         chatId: Long,
         query: String
     ): List<RemoteDocument> {
         captionSearchCalls += chatId to query
+        captionSearchFailure?.let { throw it }
         // Text match only, like TDLib caption search: a document is a hit
         // when its caption TEXT contains the query, whatever it decodes to.
         return (documents + listOfNotNull(folderStateDocument) + storedFiles.keys)
             .filter { it.chatId == chatId && it.caption.contains(query) }
     }
+
+    // Interface defaults are not reached through the unused() proxy.
+    override suspend fun searchDocumentsByCaptionOrThrow(
+        chatId: Long,
+        query: String
+    ): List<RemoteDocument> = searchDocumentsByCaption(chatId, query)
 
     override fun messageChanges(chatId: Long): Flow<MessageChange> = changes
 

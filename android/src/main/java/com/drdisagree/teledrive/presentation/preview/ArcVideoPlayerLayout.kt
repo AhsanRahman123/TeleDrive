@@ -1478,7 +1478,14 @@ fun ArcVideoControls(
                 onInteraction()
                 speedCommitter.commit(value)
             },
-            onDismiss = { showSpeeds = false }
+            onDismiss = { showSpeeds = false },
+            volume = volume,
+            onSetVolume = { value ->
+                onInteraction()
+                volume = value.coerceIn(0f, 1f)
+                muted = volume <= 0.001f
+                player.volume = volume
+            }
         )
     }
 
@@ -1513,7 +1520,14 @@ fun ArcVideoControls(
                 endOfVideoTimer = false
             },
             onDismiss = { showTimer = false },
-            armedPresetMinutes = session.sleepTimerPresetMinutes
+            armedPresetMinutes = session.sleepTimerPresetMinutes,
+            volume = volume,
+            onSetVolume = { value ->
+                onInteraction()
+                volume = value.coerceIn(0f, 1f)
+                muted = volume <= 0.001f
+                player.volume = volume
+            }
         )
     }
 
@@ -1521,7 +1535,14 @@ fun ArcVideoControls(
         ArcEqualizerSheet(
             tokens = tokens,
             audioSessionId = (player as? ExoPlayer)?.audioSessionId ?: 0,
-            onDismiss = { showEqualizer = false }
+            onDismiss = { showEqualizer = false },
+            volume = volume,
+            onSetVolume = { value ->
+                onInteraction()
+                volume = value.coerceIn(0f, 1f)
+                muted = volume <= 0.001f
+                player.volume = volume
+            }
         )
     }
 
@@ -1530,7 +1551,14 @@ fun ArcVideoControls(
             tokens = tokens,
             isFavourite = isFavourite,
             onToggleFavourite = onToggleFavourite,
-            onDismiss = { showAddToPlaylist = false }
+            onDismiss = { showAddToPlaylist = false },
+            volume = volume,
+            onSetVolume = { value ->
+                onInteraction()
+                volume = value.coerceIn(0f, 1f)
+                muted = volume <= 0.001f
+                player.volume = volume
+            }
         )
     }
 }

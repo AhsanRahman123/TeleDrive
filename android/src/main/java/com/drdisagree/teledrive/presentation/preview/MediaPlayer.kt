@@ -1908,7 +1908,7 @@ internal fun AudioStage(
         // vc257: the band grew by the VOLUME region (256dp), which
         // makes landscape (~360dp tall) claim more than the height:
         // top reserve + band alone fill it. The artwork region is
-        // now the flexible claim (audioArtworkRegionDp): full 300dp
+        // now the flexible claim (audioArtworkRegionDp): full 320dp
         // region / 176dp card whenever the height allows (every
         // portrait phone, byte-identical), shrinking — card first,
         // then compact text, then nothing — only where the fixed

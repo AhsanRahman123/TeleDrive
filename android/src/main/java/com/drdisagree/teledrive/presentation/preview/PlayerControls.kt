@@ -1562,7 +1562,11 @@ fun PlayerControls(
     if (showSleepTimer) {
         ModalBottomSheet(onDismissRequest = { showSleepTimer = false }, containerColor = tokens.sheetContainer) {
             Column(
-                modifier = Modifier.fillMaxWidth().navigationBarsPadding()
+                modifier = Modifier.fillMaxWidth()
+                    // vc257: scrollable so every preset and the
+                    // volume footer stay reachable in landscape.
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
                     .padding(bottom = 12.dp)
             ) {
                 Text(
@@ -1636,6 +1640,19 @@ fun PlayerControls(
                         Text("Turn off timer")
                     }
                 }
+                // vc257: volume stays reachable while this modal
+                // sheet covers the band slider — same row/state.
+                StockVolumeRow(
+                    volume = volume,
+                    onSetVolume = { applyVolume(it) },
+                    tokens = tokens,
+                    playerTheme = playerTheme,
+                    onSheet = true,
+                    modifier = Modifier
+                        .height(AUDIO_VOLUME_REGION_DP.dp)
+                        .padding(horizontal = 24.dp)
+                        .testTag(AUDIO_SHEET_VOLUME_TAG)
+                )
             }
         }
     }
@@ -1825,6 +1842,18 @@ fun PlayerControls(
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Reset offset") }
                 }
+                // vc257: volume route inside this modal sheet too.
+                StockVolumeRow(
+                    volume = volume,
+                    onSetVolume = { applyVolume(it) },
+                    tokens = tokens,
+                    playerTheme = playerTheme,
+                    onSheet = true,
+                    modifier = Modifier
+                        .height(AUDIO_VOLUME_REGION_DP.dp)
+                        .padding(horizontal = 24.dp)
+                        .testTag(AUDIO_SHEET_VOLUME_TAG)
+                )
             }
         }
     }
@@ -1942,6 +1971,18 @@ fun PlayerControls(
                         modifier = Modifier.padding(top = 4.dp)
                     )
                 }
+                // vc257: volume route inside this modal sheet too
+                // (scrolls with the sheet body in landscape).
+                StockVolumeRow(
+                    volume = volume,
+                    onSetVolume = { applyVolume(it) },
+                    tokens = tokens,
+                    playerTheme = playerTheme,
+                    onSheet = true,
+                    modifier = Modifier
+                        .height(AUDIO_VOLUME_REGION_DP.dp)
+                        .testTag(AUDIO_SHEET_VOLUME_TAG)
+                )
                 Spacer(Modifier.navigationBarsPadding().height(8.dp))
             }
         }
@@ -2093,7 +2134,21 @@ fun PlayerControls(
                     .build()
                 onPreferredAudioLanguage(track.language)
             },
-            onDismiss = { showAudioTracks = false }
+            onDismiss = { showAudioTracks = false },
+            // vc257: volume route inside the audio-track sheet.
+            footer = {
+                StockVolumeRow(
+                    volume = volume,
+                    onSetVolume = { applyVolume(it) },
+                    tokens = tokens,
+                    playerTheme = playerTheme,
+                    onSheet = true,
+                    modifier = Modifier
+                        .height(AUDIO_VOLUME_REGION_DP.dp)
+                        .padding(horizontal = 24.dp)
+                        .testTag(AUDIO_SHEET_VOLUME_TAG)
+                )
+            }
         )
     }
 

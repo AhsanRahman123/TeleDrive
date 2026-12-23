@@ -79,6 +79,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -447,6 +449,14 @@ internal fun MiniPlayerBar(
     // but never while the finger is on the slider.
     var volume by remember(parked) { mutableFloatStateOf(parked.volume()) }
     var volumeDragging by remember(parked) { mutableStateOf(false) }
+    // vc257: never let a cancelled gesture (or this bar leaving
+    // composition mid-drag) strand volumeDragging=true — the poll
+    // below would stop tracking the parked player's volume for
+    // good. The slider's pointer observer clears it on release/
+    // cancel; disposal clears it here.
+    DisposableEffect(parked) {
+        onDispose { volumeDragging = false }
+    }
     LaunchedEffect(parked) {
         while (true) {
             playing = parked.isPlaying()
@@ -597,6 +607,24 @@ internal fun MiniPlayerBar(
                     .weight(1f)
                     .padding(horizontal = 8.dp)
                     .semantics { contentDescription = "Volume" }
+                    // Observe only (Final pass, nothing consumed):
+                    // a gesture the slider never finishes — cancel,
+                    // parent intercept — still clears the drag flag
+                    // so the volume poll resumes.
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(
+                                    PointerEventPass.Final
+                                )
+                                if (event.type == PointerEventType.Release ||
+                                    event.changes.none { it.pressed }
+                                ) {
+                                    volumeDragging = false
+                                }
+                            }
+                        }
+                    }
             )
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.VolumeUp,

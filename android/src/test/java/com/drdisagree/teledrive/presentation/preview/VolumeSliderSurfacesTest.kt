@@ -77,14 +77,38 @@ class VolumeSliderSurfacesTest {
         assertTrue(sheets.contains("ARC_VOLUME_ROW_TAG"))
         // The queue sheet renders the row when volume is wired.
         assertTrue(sheets.contains("if (volume != null && onSetVolume != null)"))
+        // vc257 hunter fix: Timer / Speed / Favorites / Equalizer
+        // modal sheets carry the same pinned volume header row —
+        // queue + those four = five rows in the sheets file
+        // (+ the composable's own definition), and both Arc
+        // layouts (audio + video) wire every one.
+        assertEquals(6, occurrences(sheets, "ArcVolumeRow(\n"))
+        for (name in listOf(
+            "ArcTimerSheet", "ArcSpeedSheet",
+            "ArcAddToPlaylistSheet", "ArcEqualizerSheet"
+        )) {
+            assertTrue(name, sheets.contains("internal fun $name("))
+        }
+        // Portrait + landscape stacks, queue, lyrics header, and
+        // the four modal sheets above.
+        assertEquals(
+            8,
+            occurrences(layout, "volume = state.volume,")
+        )
+        val video = preview("ArcVideoPlayerLayout.kt")
+        assertEquals(4, occurrences(video, "volume = volume,"))
     }
 
     @Test
     fun stockBandAndModalSheetsRenderVolumeRow() {
         val controls = preview("PlayerControls.kt")
-        // Band VOLUME region + queue footer + lyrics footer
-        // (+ the composable's own definition).
-        assertEquals(4, occurrences(controls, "StockVolumeRow(\n"))
+        // Band VOLUME region + queue/lyrics footers + Sleep /
+        // lyrics-offset / Speed / audio-track modal sheets
+        // (+ the composable's own definition) = 8.
+        assertEquals(8, occurrences(controls, "StockVolumeRow(\n"))
+        // The audio-track sheet gets its row through TrackPicker's
+        // footer slot; the subtitle sheet keeps no footer.
+        assertTrue(preview("TrackPicker.kt").contains("footer?.invoke()"))
         assertTrue(controls.contains("AUDIO_VOLUME_REGION_TAG"))
         assertTrue(controls.contains("AUDIO_SHEET_VOLUME_TAG"))
         // The Volume chip stays (protected layout) and still opens
@@ -101,6 +125,11 @@ class VolumeSliderSurfacesTest {
         val main = source("com/drdisagree/teledrive/presentation/MainActivity.kt")
         assertTrue(main.contains("mini-player-volume"))
         assertTrue(main.contains("parked.setVolume(volume)"))
+        // vc257 hunter fix: a cancelled mini-slider gesture (or
+        // disposal mid-drag) clears the drag flag so the volume
+        // poll resumes instead of stranding on a stale value.
+        assertTrue(main.contains("onDispose { volumeDragging = false }"))
+        assertTrue(main.contains("PointerEventType.Release"))
         assertTrue(main.contains("MiniPlayerVolumeRowHeight"))
         // Both production park sites wire the real player's volume.
         for (name in listOf("MediaPlayer.kt", "AltAudioPlayer.kt")) {

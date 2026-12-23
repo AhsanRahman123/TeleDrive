@@ -133,25 +133,11 @@ class BackupDrivesViewModel(
     }
 
     fun syncNow(backupChatId: Long) = runAction("sync:$backupChatId") {
-        // vc257: a needs-attention or unmatched drive explains itself
-        // on tap instead of silently doing nothing.
-        val drive = backupDrives.value?.firstOrNull { it.chatId == backupChatId }
-        when {
-            drive?.unmatched == true -> _messages.tryEmit(
-                UiText.Plain(
-                    "${drive.title} could not be matched to a main drive, " +
-                        "so there is nothing to sync. Adopt existing " +
-                        "backups again, or create a new backup drive."
-                )
-            )
-            drive?.needsAttention == true -> _messages.tryEmit(
-                UiText.Plain(
-                    "${drive.title} needs attention: " +
-                        (drive.accessReason ?: "this account cannot administer it") +
-                        ". Sync cannot run until access is fixed."
-                )
-            )
-        }
+        // vc257: a needs-attention or unmatched drive explains
+        // itself on tap instead of silently doing nothing. The
+        // repository posts that explanation as the queue lastError
+        // (shown on the queue card); emitting it here too showed
+        // the same message twice, so this layer stays silent.
         backupDriveRepository.syncNow(backupChatId)
     }
 

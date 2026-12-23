@@ -666,6 +666,13 @@ internal fun BackupDriveCard(
         drive.needsAttention -> "Needs attention"
         syncingMainThis -> "Checking main drive for new files…"
         checkingThis -> "Checking existing copies…"
+        // vc257: an unchecked main outranks the pending labels —
+        // the card must say not-checked, never imply Behind (or a
+        // plain paused/syncing state) while PC uploads may be
+        // missing from the index. Pending counts stay in the
+        // detail line below.
+        drive.mainUnchecked ->
+            "Not checked yet — main drive may have new files"
         drive.pendingJobs > 0 && queue.running && !queue.paused -> "Syncing…"
         drive.pendingJobs > 0 && queue.paused -> "Paused — ${drive.pendingJobs} waiting"
         drive.mainFiles == null -> "Not counted yet"
@@ -673,8 +680,6 @@ internal fun BackupDriveCard(
         // vc252: Behind is claimed only after the linking scan
         // proved those files missing. Before that, existing copies
         // may simply not be linked yet.
-        drive.mainUnchecked ->
-            "Not checked yet — main drive may have new files"
         drive.notCheckedYet && drive.scanChecked > 0 ->
             "Checking paused — linked so far below"
         drive.notCheckedYet -> "Not checked yet"

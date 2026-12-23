@@ -16,7 +16,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -652,7 +655,11 @@ class BackupDriveVc257Test {
             repo.syncNow(200L)
             awaitQueue(repo) { it.paused && !it.running }
             val pending = h.database.backupOutboxDao().count()
-            assertTrue("pending grew past one chunk: $pending", pending <= 9)
+            // vc257 hunter fix: Pause stops the in-flight copy in
+            // its settle stage and its job stays queued, so the
+            // whole first chunk (10) is still pending — and
+            // nothing beyond the chunk was ever queued.
+            assertTrue("pending grew past one chunk: $pending", pending <= 10)
             assertEquals(1, h.telegram.forwardedCalls.size)
             delay(1000)
             assertEquals(pending, h.database.backupOutboxDao().count())
@@ -707,7 +714,11 @@ class BackupDriveVc257Test {
                 assertTrue(state.paused)
                 val info = reopened.observeBackupDrives().first().single()
                 assertEquals(5, info.mainFiles)
-                assertEquals(4, info.linkedFiles)
+                // vc257 hunter fix: the copy forwarded before Pause
+                // landed but was never labelled, so it is not
+                // counted linked yet; its ids are on the link and
+                // Resume mirrors it instead of re-forwarding.
+                assertEquals(3, info.linkedFiles)
                 assertEquals(1, info.pendingJobs)
                 assertFalse(info.caughtUp)
                 delay(1000)
@@ -789,6 +800,184 @@ class BackupDriveVc257Test {
                 assertTrue(unmatched.unmatched)
                 assertFalse(unmatched.caughtUp)
                 assertTrue(h.telegram.forwardedCalls.isEmpty())
+                assertEquals(0, h.database.backupOutboxDao().count())
+            }
+        }
+
+    @Test
+    fun `start work in coordinator finish window runs and notice names it`() =
+        runBlocking {
+            SyncHarness().use { h ->
+                seedMain(h, 100L, "TeleDrive Pranto Drive 1")
+                seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
+                seedBackup(h, 201L, "TeleDrive Pranto Drive 1 Backup 2", 100L)
+                seedFiles(h, 100L, 1)
+                seedScanComplete(h, 200L)
+                seedScanComplete(h, 201L)
+                val repo = repo(h)
+                awaitQueue(repo) { !it.paused }
+                repo.pauseQueue()
+                // Plant a Sync-now for the other drive in the exact
+                // finish window: after the restricted run's
+                // restart/re-pause decision, before its job ends.
+                // Before the fix this scope stranded and the queue
+                // re-paused claiming only Backup 1 had synced.
+                var planted = false
+                repo.onCoordinatorFinishing = {
+                    if (!planted) {
+                        planted = true
+                        runBlocking { repo.syncNow(201L) }
+                    }
+                }
+                repo.syncNow(200L)
+                val state = awaitQueue(repo) {
+                    it.paused && !it.running &&
+                        it.notice?.contains("Backup 2") == true
+                }
+                assertTrue(state.notice!!.contains("Synced only"))
+                assertTrue(
+                    repo.observeBackupDrives().first()
+                        .single { it.chatId == 200L }.caughtUp
+                )
+                assertTrue(
+                    repo.observeBackupDrives().first()
+                        .single { it.chatId == 201L }.caughtUp
+                )
+                assertEquals(
+                    listOf(200L, 201L),
+                    h.telegram.forwardedCalls.map { it.second }
+                )
+            }
+        }
+
+    @Test
+    fun `cancel racing resume keeps new generation rows`() = runBlocking {
+        SyncHarness().use { h ->
+            seedMain(h, 100L, "TeleDrive Pranto Drive 1")
+            seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
+            seedBackup(h, 201L, "TeleDrive Pranto Drive 1 Backup 2", 100L)
+            seedFiles(h, 100L, 1)
+            seedScanComplete(h, 200L)
+            seedScanComplete(h, 201L)
+            val repo = repo(h)
+            awaitQueue(repo) { !it.paused }
+            var firstForward = true
+            h.telegram.onForward = {
+                if (firstForward) {
+                    firstForward = false
+                    // Hold the coordinator inside the forward so the
+                    // Cancel join is still waiting when Resume lands.
+                    withContext(NonCancellable) { delay(1_500) }
+                } else {
+                    delay(300)
+                }
+            }
+            repo.syncNow(200L)
+            withTimeout(10_000) {
+                while (h.telegram.forwardedCalls.isEmpty()) delay(25)
+            }
+            val cancelJob = async { repo.cancelQueue() }
+            delay(400)
+            // Resume + an upload hook land during the Cancel join:
+            // the Backup 2 row is new-generation and must survive.
+            repo.resumeQueue()
+            repo.enqueueForFile("f1")
+            assertEquals(
+                1,
+                h.database.backupOutboxDao().countForBackup(201L)
+            )
+            cancelJob.await()
+            assertEquals(
+                "cancel wiped the new run's row",
+                1,
+                h.database.backupOutboxDao().countForBackup(201L)
+            )
+            awaitBackup(repo, 200L) { it.caughtUp }
+            awaitBackup(repo, 201L) { it.caughtUp }
+            assertEquals(
+                1,
+                h.telegram.forwardedCalls.count { it.second == 201L }
+            )
+            assertEquals(0, h.database.backupOutboxDao().count())
+        }
+    }
+
+    @Test
+    fun `caption probe failure parks job and forwards nothing`() = runBlocking {
+        SyncHarness().use { h ->
+            seedMain(h, 100L, "TeleDrive Pranto Drive 1")
+            seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
+            seedFiles(h, 100L, 1)
+            seedScanComplete(h, 200L)
+            // A copy may already exist; the probe search failing
+            // must never be read as "no copy" and forwarded over.
+            h.telegram.captionSearchFailure =
+                TelegramException(500, "search boom")
+            val repo = repo(h)
+            awaitQueue(repo) { !it.paused }
+            repo.syncNow(200L)
+            val state = awaitQueue(repo) {
+                !it.running && it.lastError != null
+            }
+            assertTrue(state.lastError!!.contains("attempt", ignoreCase = true))
+            assertTrue(
+                "probe failure forwarded a possible duplicate",
+                h.telegram.forwardedCalls.isEmpty()
+            )
+            // Bounded retries: one failed probe per attempt.
+            assertEquals(3, h.telegram.captionSearchCalls.size)
+            val parked = h.database.backupLinkDao().byKey("f1", 200L)!!
+            assertEquals(BackupLinkEntity.STATE_PENDING, parked.state)
+            assertTrue(parked.lastError != null)
+            assertEquals(0, h.database.backupOutboxDao().count())
+
+            // Search healthy again: Resume copies exactly once.
+            h.telegram.captionSearchFailure = null
+            repo.resumeQueue()
+            awaitBackup(repo, 200L) { it.caughtUp }
+            assertEquals(1, h.telegram.forwardedCalls.size)
+        }
+    }
+
+    @Test
+    fun `pause during settle keeps landed copy resume mirrors no duplicate`() =
+        runBlocking {
+            SyncHarness().use { h ->
+                seedMain(h, 100L, "TeleDrive Pranto Drive 1")
+                seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
+                seedFiles(h, 100L, 1)
+                seedScanComplete(h, 200L)
+                val repo = repo(h)
+                awaitQueue(repo) { !it.paused }
+                var forwards = 0
+                h.telegram.onForward = {
+                    if (++forwards == 1) repo.pauseQueue()
+                }
+                repo.syncNow(200L)
+                awaitQueue(repo) { it.paused && !it.running }
+                // Forward landed, settle stopped at Pause: no caption
+                // edit yet, landed copy kept (not deleted), job and
+                // link ids recorded for Resume.
+                assertEquals(1, h.telegram.forwardedCalls.size)
+                assertTrue(h.telegram.editedCaptionTargets.isEmpty())
+                assertTrue(h.telegram.deletedMessages.isEmpty())
+                assertEquals(1, h.database.backupOutboxDao().count())
+                val held = h.database.backupLinkDao().byKey("f1", 200L)!!
+                assertEquals(BackupLinkEntity.STATE_PENDING, held.state)
+                assertTrue(held.cloneMessageId != null)
+                delay(500)
+                assertEquals(1, h.telegram.forwardedCalls.size)
+
+                repo.resumeQueue()
+                awaitBackup(repo, 200L) { it.caughtUp }
+                // Resume only labelled the landed copy: still one
+                // forward ever, exactly one caption edit.
+                assertEquals(1, h.telegram.forwardedCalls.size)
+                assertEquals(1, h.telegram.editedCaptionTargets.size)
+                assertEquals(
+                    BackupLinkEntity.STATE_DONE,
+                    h.database.backupLinkDao().byKey("f1", 200L)?.state
+                )
                 assertEquals(0, h.database.backupOutboxDao().count())
             }
         }

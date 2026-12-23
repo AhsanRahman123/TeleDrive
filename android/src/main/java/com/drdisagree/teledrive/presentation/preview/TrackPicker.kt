@@ -1,6 +1,8 @@
 package com.drdisagree.teledrive.presentation.preview
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -102,11 +104,18 @@ fun TrackPickerSheet(
     onSelect: (PlayerTrack) -> Unit,
     onDismiss: () -> Unit,
     customizeLabel: String? = null,
-    onCustomize: (() -> Unit)? = null
+    onCustomize: (() -> Unit)? = null,
+    /** vc257: footer under the track list (the audio-track
+     * sheet's volume row); null keeps the sheet exactly as before. */
+    footer: @Composable (() -> Unit)? = null
 ) {
     val unsupported = stringResource(Res.string.player_track_unsupported)
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
+        // vc257: scrollable body so a long track list can never
+        // push the footer (audio sheet's volume row) off-screen
+        // in landscape.
+        Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
@@ -146,11 +155,13 @@ fun TrackPickerSheet(
                 Text(customizeLabel)
             }
         }
+        footer?.invoke()
         Box(
             modifier = Modifier
                 .navigationBarsPadding()
                 .height(8.dp)
         )
+        }
     }
 }
 

@@ -85,6 +85,14 @@ class BackupDriveRepositoryImpl(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val queueState = MutableStateFlow(BackupQueueState(paused = true))
     private val drainMutex = Mutex()
+    /** vc257: serialises queue-state persists so a finishing run's
+     * re-pause write can never land after a racing Resume's write
+     * with a stale paused value (fields are read inside the lock). */
+    private val persistMutex = Mutex()
+    /** vc257: bumped by every Pause/Resume/Sync/Cancel tap, so a
+     * slow Cancel finishing after a newer tap cannot clobber the
+     * newer action's queue state. */
+    @Volatile private var actionEpoch = 0L
     @Volatile private var workJob: Job? = null
     // vc251: start paused until durable state is read, so a stale queue
     // can never drain (or edit a caption) before quarantine/heal runs.
@@ -172,6 +180,10 @@ class BackupDriveRepositoryImpl(
     }
     /** Test seam: linking-scan batch bound (auto-continues past it). */
     internal var scanRunBoundOverride: Int? = null
+    /** Test seam: run in runWork's finally after the atomic
+     * restart/re-pause decision, planting a startWork in the exact
+     * finish window the hunter found stranding scope. */
+    internal var onCoordinatorFinishing: () -> Unit = {}
 
     init {
         // vc257: files a main-drive sync discovers (PC uploads) reach
@@ -373,7 +385,7 @@ class BackupDriveRepositoryImpl(
         )
     }
 
-    private suspend fun persistQueueState() {
+    private suspend fun persistQueueState() = persistMutex.withLock {
         queueStateDao.upsert(
             BackupQueueStateEntity(
                 paused = paused,
@@ -622,6 +634,7 @@ class BackupDriveRepositoryImpl(
     }
 
     override suspend fun syncNow(backupChatId: Long) {
+        actionEpoch++
         initDone.await()
         val backup = channelDao.byId(backupChatId)
         if (backup == null) {
@@ -788,8 +801,9 @@ class BackupDriveRepositoryImpl(
             BackupOutboxEntity.JOB_CLONE
         }
         val existingJob = outboxDao.byFileAndBackup(file.id, backupChatId)
+        var insertedId = -1L
         if (existingJob == null) {
-            outboxDao.enqueue(
+            insertedId = outboxDao.enqueue(
                 BackupOutboxEntity(
                     sourceFileId = file.id,
                     backupChatId = backupChatId,
@@ -800,14 +814,17 @@ class BackupDriveRepositoryImpl(
         } else if (existingJob.jobType != type) {
             outboxDao.setJobType(existingJob.id, type)
         }
-        if (expectedGeneration != generation) {
-            // Cancel raced this enqueue and its deleteAll already ran:
-            // remove the row this call just landed. Jobs only.
-            outboxDao.deleteByFileAndBackup(file.id, backupChatId)
+        if (expectedGeneration != generation && insertedId > 0) {
+            // Cancel raced this enqueue: remove only the row THIS
+            // call inserted, by its own id. A row a post-Cancel
+            // Resume/hook queued for the same file is a different
+            // row and must survive (vc257 hunter finding).
+            outboxDao.deleteById(insertedId)
         }
     }
 
     override suspend fun pauseQueue() {
+        actionEpoch++
         // vc252: Pause lands immediately, in every stage, even while
         // initialize() or a Resume/Sync call is still in flight. The
         // coordinator checks this flag before every scan page, queue
@@ -818,6 +835,9 @@ class BackupDriveRepositoryImpl(
         userPauseOverride = true
         onlyDriveChatId = null
         onlyDriveTitle = null
+        // vc257: a restricted-run notice must not outlive the Pause
+        // that superseded the run it described.
+        notice = null
         floodWaitSeconds = null
         floodWaitReason = null
         stage = BackupStage.IDLE
@@ -827,6 +847,7 @@ class BackupDriveRepositoryImpl(
     }
 
     override suspend fun resumeQueue() {
+        actionEpoch++
         initDone.await()
         explicitlyStarted = true
         paused = false
@@ -863,17 +884,26 @@ class BackupDriveRepositoryImpl(
         // rows — the old order let a chunk enqueue land after
         // deleteAll and survive the Cancel. NonCancellable so a
         // Cancel issued from inside the coordinator still completes.
+        // Hunter fix: delete only the row ids captured at Cancel
+        // start (this generation's queue). A Resume/upload hook
+        // that lands while the coordinator is joining queues
+        // NEW-generation rows; deleteAll wiped those too. Rows an
+        // old-generation enqueue lands after the snapshot remove
+        // themselves by id in enqueue's generation recheck.
+        val epoch = ++actionEpoch
         generation++
         paused = true
         userPauseOverride = true
         onlyDriveChatId = null
         onlyDriveTitle = null
+        notice = null
         floodWaitSeconds = null
         floodWaitReason = null
         stage = BackupStage.IDLE
         publishQueueState()
         withContext(NonCancellable) {
             if (initialized) persistQueueState()
+            val ownRowIds = outboxDao.all().map { it.id }
             val job = workJob
             workJob = null
             synchronized(pendingScope) { pendingScope.clear() }
@@ -884,16 +914,21 @@ class BackupDriveRepositoryImpl(
                     job.cancelAndJoin()
                 }
             }
-            outboxDao.deleteAll()
+            // Chunked: a stale queue can hold thousands of rows.
+            ownRowIds.chunked(500).forEach { outboxDao.deleteByIds(it) }
             transientCounts.clear()
             floodCounts.clear()
         }
-        queueState.value = queueState.value.copy(
-            running = false,
-            currentLabel = null,
-            lastError = null
-        )
-        publishQueueState()
+        // A newer Pause/Resume/Sync tap during the join owns the
+        // visible state now; this Cancel must not clear it.
+        if (actionEpoch == epoch) {
+            queueState.value = queueState.value.copy(
+                running = false,
+                currentLabel = null,
+                lastError = null
+            )
+            publishQueueState()
+        }
         SafeLog.w(TAG, "vc257 queue cancelled pendingJobsRemoved=true paused=true")
     }
 
@@ -933,6 +968,7 @@ class BackupDriveRepositoryImpl(
 
     private suspend fun runWork(): Unit = drainMutex.withLock {
         val gen = generation
+        val ranDrives = HashSet<Long>()
         doneThisRun = 0
         linkedThisRun = 0
         transientCounts.clear()
@@ -954,7 +990,9 @@ class BackupDriveRepositoryImpl(
                 for ((backupChatId, full) in batch) {
                     if (paused || gen != generation) break
                     try {
-                        workBackup(backupChatId, full, gen)
+                        workBackup(backupChatId, full, gen) {
+                            ranDrives += backupChatId
+                        }
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
@@ -973,38 +1011,59 @@ class BackupDriveRepositoryImpl(
             stageDriveChatId = null
             floodWaitSeconds = null
             floodWaitReason = null
-            // vc257: scope merged after the last batch check must not
-            // strand — restart the coordinator for it. A restricted
-            // Sync-now run that finished returns the queue to Paused,
-            // exactly as it was before the tap.
-            val restart = synchronized(pendingScope) {
-                val only = onlyDriveChatId
-                pendingScope.keys.any { only == null || it == only }
-            } && !paused && gen == generation
-            if (!restart) {
+            // vc257 hunter fix: the restart/re-pause decision and
+            // the workJob handover happen atomically under the same
+            // lock startWork merges scope under. Before, a startWork
+            // landing after the restart check but before this job
+            // completed saw workJob still active, launched nothing,
+            // and its scope stranded while the queue re-paused with
+            // a false "Synced only" notice. Now: pending scope that
+            // can run restarts the coordinator (workJob swapped in
+            // the lock); otherwise workJob is cleared in the lock,
+            // so a startWork a moment later launches a fresh
+            // coordinator instead of merging into a dead one. A
+            // newer coordinator (Resume racing a Cancel) is never
+            // clobbered: only this job may hand over its own slot.
+            // The restricted notice is posted only when the
+            // restricted drive actually ran in this run.
+            val selfJob = currentCoroutineContext()[Job]
+            var repause = false
+            synchronized(pendingScope) {
+                if (workJob == selfJob) {
+                    val only = onlyDriveChatId
+                    val runnablePending = pendingScope.keys.any {
+                        only == null || it == only
+                    }
+                    if (runnablePending && !paused && gen == generation) {
+                        workJob = scope.launch { runWork() }
+                    } else {
+                        workJob = null
+                        if (only != null && !paused && gen == generation &&
+                            only in ranDrives
+                        ) {
+                            notice = "Synced only " +
+                                "${onlyDriveTitle ?: "one backup drive"}. " +
+                                "Other backups stayed paused — press " +
+                                "Resume to run all backups."
+                            onlyDriveChatId = null
+                            onlyDriveTitle = null
+                            paused = true
+                            repause = true
+                        }
+                    }
+                }
+            }
+            onCoordinatorFinishing()
+            if (workJob == null) {
                 queueState.value = queueState.value.copy(
                     running = false,
                     currentLabel = null
                 )
-                if (onlyDriveChatId != null && !paused && gen == generation) {
-                    notice = "Synced only ${onlyDriveTitle ?: "one backup drive"}. " +
-                        "Other backups stayed paused — press Resume to " +
-                        "run all backups."
-                    onlyDriveChatId = null
-                    onlyDriveTitle = null
-                    paused = true
-                    withContext(NonCancellable) {
-                        runCatching { persistQueueState() }
-                    }
-                }
             }
             publishQueueState()
-            if (restart) {
-                val selfJob = currentCoroutineContext()[Job]
-                synchronized(pendingScope) {
-                    if (workJob?.isActive != true || selfJob == workJob) {
-                        workJob = scope.launch { runWork() }
-                    }
+            if (repause) {
+                withContext(NonCancellable) {
+                    runCatching { persistQueueState() }
                 }
             }
         }
@@ -1013,12 +1072,16 @@ class BackupDriveRepositoryImpl(
     private suspend fun workBackup(
         backupChatId: Long,
         fullCheck: Boolean,
-        gen: Long
+        gen: Long,
+        onStarted: () -> Unit = {}
     ) {
         val backup = channelDao.byId(backupChatId) ?: return
         if (backup.kind != StorageChannelEntity.KIND_BACKUP) return
         if (backup.backupAccess == StorageChannelEntity.ACCESS_NEEDS_ATTENTION) return
         val mainChatId = backup.backupOfChatId ?: return
+        // Past validation: this drive actually ran (the restricted
+        // "Synced only" notice is gated on it).
+        onStarted()
         stageDriveTitle = backup.title
         stageDriveChatId = backupChatId
 
@@ -1635,7 +1698,12 @@ class BackupDriveRepositoryImpl(
         }
         queueState.value = queueState.value.copy(currentLabel = file.name)
         return try {
-            process(file, job.backupChatId, job.jobType)
+            if (!process(file, job.backupChatId, job.jobType)) {
+                // Paused mid-copy: job row stays queued, link state
+                // is consistent for Resume, nothing counts as done.
+                publishQueueState()
+                return false
+            }
             outboxDao.deleteById(job.id)
             transientCounts.remove(job.sourceFileId to job.backupChatId)
             floodCounts.remove(job.sourceFileId to job.backupChatId)
@@ -1733,15 +1801,17 @@ class BackupDriveRepositoryImpl(
             return true
         }
         if (gen == generation && !paused) {
-            outboxDao.enqueue(
+            val requeuedId = outboxDao.enqueue(
                 job.copy(
                     id = 0,
                     attempts = job.attempts + 1,
                     createdAt = System.currentTimeMillis()
                 )
             )
-            if (gen != generation) {
-                outboxDao.deleteByFileAndBackup(job.sourceFileId, job.backupChatId)
+            if (gen != generation && requeuedId > 0) {
+                // Cancel raced the requeue: drop only this row, by
+                // id — never a post-Cancel row for the same file.
+                outboxDao.deleteById(requeuedId)
                 return true
             }
         }
@@ -1776,11 +1846,15 @@ class BackupDriveRepositoryImpl(
             // vc257: never requeue across a Cancel generation.
             outboxDao.deleteById(job.id)
             if (gen == generation) {
-                outboxDao.enqueue(job.copy(id = 0, attempts = job.attempts + 1, createdAt = System.currentTimeMillis()))
-                if (gen != generation) {
-                    outboxDao.deleteByFileAndBackup(
-                        job.sourceFileId, job.backupChatId
+                val requeuedId = outboxDao.enqueue(
+                    job.copy(
+                        id = 0,
+                        attempts = job.attempts + 1,
+                        createdAt = System.currentTimeMillis()
                     )
+                )
+                if (gen != generation && requeuedId > 0) {
+                    outboxDao.deleteById(requeuedId)
                 }
             }
         }
@@ -1822,7 +1896,13 @@ class BackupDriveRepositoryImpl(
             file.sizeBytes + "|" + file.messageId + "|" +
             folderPathResolver.pathOf(file.folderId)
 
-    private suspend fun process(file: FileEntity, backupChatId: Long, jobType: String) {
+    /** True when the job completed; false when Pause stopped it
+     * mid-copy and the job must stay queued for Resume. */
+    private suspend fun process(
+        file: FileEntity,
+        backupChatId: Long,
+        jobType: String
+    ): Boolean {
         val link = linkDao.byKey(file.id, backupChatId)
         val print = fingerprint(file)
         if (link?.mirroredBase == print && link.cloneMessageId != null) {
@@ -1838,17 +1918,16 @@ class BackupDriveRepositoryImpl(
                     )
                 )
             }
-            return
+            return true
         }
         val contentMismatch = link != null &&
             (link.contentHash != file.contentHash || link.sizeBytes != file.sizeBytes)
         if (link?.cloneMessageId != null && !contentMismatch) {
             // A copy is already known: mirror it, never forward a
             // duplicate — whatever the job type says.
-            mirrorCaption(file, link)
-            return
+            return mirrorCaption(file, link)
         }
-        clone(file, backupChatId, link, folderPathOverride = null)
+        return clone(file, backupChatId, link, folderPathOverride = null)
     }
 
     private suspend fun manifestFor(
@@ -1899,7 +1978,11 @@ class BackupDriveRepositoryImpl(
         }
     }
 
-    private suspend fun mirrorCaption(file: FileEntity, link: BackupLinkEntity) {
+    private suspend fun mirrorCaption(
+        file: FileEntity,
+        link: BackupLinkEntity
+    ): Boolean {
+        if (paused) return false
         val cloneFileId = link.cloneFileId ?: return clone(
             file, link.backupChatId, link, folderPathOverride = null
         )
@@ -1912,7 +1995,11 @@ class BackupDriveRepositoryImpl(
                 .sortedBy { it.partIndex }
             try {
                 if (linkParts.isNotEmpty() && linkParts.size == manifests.size) {
-                    linkParts.forEachIndexed { index, part ->
+                    for ((index, part) in linkParts.withIndex()) {
+                        // Pause between split-part caption edits:
+                        // edits so far are idempotent, Resume
+                        // re-mirrors the whole set.
+                        if (paused) return false
                         part.cloneMessageId?.let { messageId ->
                             telegramClient.editCaption(
                                 link.backupChatId,
@@ -1922,6 +2009,7 @@ class BackupDriveRepositoryImpl(
                         }
                     }
                 } else {
+                    if (paused) return false
                     link.cloneMessageId?.let { messageId ->
                         telegramClient.editCaption(
                             link.backupChatId,
@@ -1951,6 +2039,7 @@ class BackupDriveRepositoryImpl(
                 updatedAt = System.currentTimeMillis()
             )
         )
+        return true
     }
 
     /**
@@ -1963,7 +2052,10 @@ class BackupDriveRepositoryImpl(
         cloneFileId: String,
         folderPath: String,
         folderIdOverride: String? = null,
-        useFolderIdOverride: Boolean = false
+        useFolderIdOverride: Boolean = false,
+        /** Backup copies honour Pause mid-copy; a manual
+         * copy-to-drive the user just tapped does not. */
+        respectPause: Boolean = false
     ): List<Pair<Long, String?>>? {
         val sourceChatId = file.chatId ?: return null
         val parts = filePartDao.partsOf(file.id).sortedBy { it.partIndex }
@@ -1977,6 +2069,15 @@ class BackupDriveRepositoryImpl(
         try {
             val answers = mutableMapOf<Long, Long>()
             for (chunk in sourceIds.distinct().sorted().chunked(100)) {
+                if (respectPause && paused) {
+                    // Between split-part forward chunks: a partial
+                    // set is cleaned up whole, so Resume forwards
+                    // the complete set once — never a duplicate
+                    // partial plus a second complete set.
+                    cleanup(destChatId, landed)
+                    landed.clear()
+                    throw PausedMidCopy(emptyList())
+                }
                 val forwarded = telegramClient.forwardDocuments(sourceChatId, destChatId, chunk)
                 chunk.forEachIndexed { index, sourceId ->
                     forwarded.getOrNull(index)?.let {
@@ -1997,6 +2098,12 @@ class BackupDriveRepositoryImpl(
             var attempts = 0
             val docs = HashMap<Long, String?>()
             while (docs.size < finalIds.size && attempts++ < 40) {
+                if (respectPause && paused) {
+                    // Every part landed; keep the set and hand its
+                    // ids back so the link records them and Resume
+                    // only labels/mirrors — no re-forward.
+                    throw PausedMidCopy(finalIds.map { it to docs[it] })
+                }
                 for (id in finalIds) {
                     if (id in docs) continue
                     val doc = telegramClient.getDocument(destChatId, id)
@@ -2010,7 +2117,10 @@ class BackupDriveRepositoryImpl(
                 cleanup(destChatId, landed)
                 return null
             }
-            finalIds.forEachIndexed { index, messageId ->
+            for ((index, messageId) in finalIds.withIndex()) {
+                if (respectPause && paused) {
+                    throw PausedMidCopy(finalIds.map { it to docs[it] })
+                }
                 telegramClient.editCaption(
                     destChatId,
                     messageId,
@@ -2018,6 +2128,10 @@ class BackupDriveRepositoryImpl(
                 )
             }
             return finalIds.map { it to docs[it] }
+        } catch (error: PausedMidCopy) {
+            // Landed set is either complete (kept for Resume) or
+            // already cleaned up above; never delete it here.
+            throw error
         } catch (error: CancellationException) {
             withContext(NonCancellable) { cleanup(destChatId, landed) }
             throw error
@@ -2032,12 +2146,17 @@ class BackupDriveRepositoryImpl(
         runCatching { telegramClient.deleteMessages(chatId, messageIds.distinct()) }
     }
 
+    /** True when the clone completed (or an existing copy was
+     * adopted); false when Pause stopped it mid-copy with the link
+     * left consistent for Resume. */
     private suspend fun clone(
         file: FileEntity,
         backupChatId: Long,
         existing: BackupLinkEntity?,
-        folderPathOverride: String?
-    ) {
+        folderPathOverride: String?,
+        respectPause: Boolean = true
+    ): Boolean {
+        if (respectPause && paused) return false
         // Adopt an already-forwarded copy (external mirror kept the source td1):
         // find by caption probe, retag to a fresh clone id, never re-copy bytes.
         if (!file.isEncrypted && existing?.cloneMessageId == null &&
@@ -2046,7 +2165,15 @@ class BackupDriveRepositoryImpl(
             // the source id nor the unique id, so probing by source
             // id alone could never find it. Probe also by the link
             // intent clone id, the content hash and the name (all in
-            // the caption), then let identity checks decide.
+            // the caption), then let identity checks decide. The
+            // name query stays: when the content hash is unknown it
+            // is the only searchable caption field that can surface
+            // a fresh-id copy for the unique-id identity check.
+            // Hunter fix: a probe SEARCH FAILURE (flood, transient)
+            // is not "no copy exists". OrThrow propagates it to
+            // runJob, which flood-waits / parks the job bounded
+            // with a visible lastError — forwarding on a failed
+            // probe is exactly how duplicates are made.
             val queries = listOfNotNull(
                 file.id,
                 existing?.cloneFileId,
@@ -2054,9 +2181,7 @@ class BackupDriveRepositoryImpl(
                 file.name.takeIf { it.isNotBlank() }
             ).distinct()
             val found = queries.flatMap { query ->
-                runCatching {
-                    telegramClient.searchDocumentsByCaption(backupChatId, query)
-                }.getOrDefault(emptyList())
+                telegramClient.searchDocumentsByCaptionOrThrow(backupChatId, query)
             }.distinctBy { it.messageId }
             fun decodedOf(doc: com.drdisagree.teledrive.core.telegram.RemoteDocument) =
                 manifestCodec.decode(doc.caption)
@@ -2095,6 +2220,7 @@ class BackupDriveRepositoryImpl(
                 // forwarded by another account refuse caption edits
                 // ("Message can't be edited", the vc250 loop). On a
                 // refused edit the copy is kept exactly as found.
+                if (respectPause && paused) return false
                 var cloneFileId = existing?.cloneFileId
                     ?: UUID.randomUUID().toString()
                 var captionEditable = true
@@ -2135,7 +2261,7 @@ class BackupDriveRepositoryImpl(
                         updatedAt = System.currentTimeMillis()
                     )
                 )
-                return
+                return true
             }
         }
         val supersededIds = if (existing?.cloneMessageId != null) {
@@ -2171,8 +2297,56 @@ class BackupDriveRepositoryImpl(
                 updatedAt = System.currentTimeMillis()
             )
         )
-        val landed = forwardAndLabel(file, backupChatId, cloneFileId, folderPath)
-            ?: throw IllegalStateException("Forward into backup did not land")
+        if (respectPause && paused) return false
+        val landed = try {
+            forwardAndLabel(
+                file, backupChatId, cloneFileId, folderPath,
+                respectPause = respectPause
+            )
+        } catch (pausedMidCopy: PausedMidCopy) {
+            val landedSet = pausedMidCopy.landed
+            if (landedSet.isNotEmpty() && supersededIds.isEmpty()) {
+                // Complete set landed before Pause: record its ids
+                // on the link (still PENDING) so Resume mirrors
+                // captions instead of forwarding a duplicate.
+                linkDao.upsert(
+                    BackupLinkEntity(
+                        sourceFileId = file.id,
+                        backupChatId = backupChatId,
+                        sourceChatId = file.chatId ?: 0,
+                        cloneFileId = cloneFileId,
+                        cloneMessageId = landedSet.first().first,
+                        cloneRemoteUniqueId = landedSet.first().second,
+                        name = file.name,
+                        folderPath = folderPath,
+                        sizeBytes = file.sizeBytes,
+                        contentHash = file.contentHash,
+                        state = BackupLinkEntity.STATE_PENDING,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                if (landedSet.size > 1) {
+                    linkDao.upsertParts(
+                        landedSet.mapIndexed { index, (messageId, uniqueId) ->
+                            BackupLinkPartEntity(
+                                sourceFileId = file.id,
+                                backupChatId = backupChatId,
+                                partIndex = index,
+                                cloneMessageId = messageId,
+                                cloneRemoteUniqueId = uniqueId
+                            )
+                        }
+                    )
+                }
+            } else if (landedSet.isNotEmpty()) {
+                // Replacement copy landed but the superseded clone
+                // is still the linked one: clean the replacement
+                // up and let Resume redo the replacement whole,
+                // rather than orphaning the old clone unlinked.
+                cleanup(backupChatId, landedSet.map { it.first })
+            }
+            return false
+        } ?: throw IllegalStateException("Forward into backup did not land")
         // Replacement verified landed; only now delete superseded clone.
         cleanup(backupChatId, supersededIds - landed.map { it.first }.toSet())
         if (supersededIds.isNotEmpty()) linkDao.deleteParts(file.id, backupChatId)
@@ -2206,6 +2380,7 @@ class BackupDriveRepositoryImpl(
                 }
             )
         }
+        return true
     }
 
     override suspend fun deleteClone(backupChatId: Long, sourceFileId: String): Boolean {
@@ -2234,7 +2409,10 @@ class BackupDriveRepositoryImpl(
             if (file.chatId == null || file.messageId == null) continue
             if (file.chatId == destChatId) continue
             if (dest.kind == StorageChannelEntity.KIND_BACKUP) {
-                clone(file, destChatId, linkDao.byKey(file.id, destChatId), destFolderPath)
+                clone(
+                    file, destChatId, linkDao.byKey(file.id, destChatId),
+                    destFolderPath, respectPause = false
+                )
                 copied++
                 continue
             }
@@ -2342,6 +2520,18 @@ class BackupDriveRepositoryImpl(
             }
         }
     }
+
+    /**
+     * vc257: Pause landed mid-copy. [landed] holds the complete
+     * forwarded set when every part already landed (settle/label
+     * stage — keep it, persist its ids, Resume mirrors captions);
+     * empty when Pause stopped between forward chunks (the partial
+     * set was cleaned up, Resume re-forwards whole). Never a
+     * failure: the job row stays queued.
+     */
+    private class PausedMidCopy(
+        val landed: List<Pair<Long, String?>>
+    ) : Exception()
 
     private companion object {
         const val TAG = "BackupDrives"

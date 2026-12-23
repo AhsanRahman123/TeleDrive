@@ -436,7 +436,11 @@ internal fun ArcTimerSheet(
     onDismiss: () -> Unit,
     // vc238 item 10: the preset last armed (session-remembered), so its
     // radio stays selected while the timer runs. 0 = none/custom.
-    armedPresetMinutes: Int = 0
+    armedPresetMinutes: Int = 0,
+    /** vc257: live volume for the pinned header row; null = no
+     * row (callers that do not wire volume keep the old sheet). */
+    volume: Float? = null,
+    onSetVolume: ((Float) -> Unit)? = null
 ) {
     val tokens = arcSheetTokens(tokens)
     val accent = arcSheetAccent(tokens)
@@ -444,7 +448,28 @@ internal fun ArcTimerSheet(
     val remainingText = rememberSleepRemainingText(deadlineMs)
     var customText by remember { mutableStateOf("") }
     var customError by remember { mutableStateOf(false) }
-    ArcSheetScaffold(tokens, "Timer", onDismiss, ARC_TIMER_SHEET_TAG) {
+    // vc257: volume stays reachable while this modal sheet
+    // covers the player's slider — pinned header row, same
+    // state/write path as the surface row.
+    val volumeHeader: @Composable (() -> Unit)? =
+        volume?.let { wiredVolume ->
+            onSetVolume?.let { wiredSetter ->
+                {
+                    ArcVolumeRow(
+                        volume = wiredVolume,
+                        onSetVolume = wiredSetter,
+                        accent = accent,
+                        content = tokens.content,
+                        secondary = tokens.secondary,
+                        modifier = Modifier.padding(start = 27.dp, end = 16.dp)
+                    )
+                }
+            }
+        }
+    ArcSheetScaffold(
+        tokens, "Timer", onDismiss, ARC_TIMER_SHEET_TAG,
+        header = volumeHeader
+    ) {
         if (remainingText != null) {
             Text(
                 text = "Time remaining: $remainingText",
@@ -548,7 +573,11 @@ internal fun ArcSpeedSheet(
     tokens: PlayerTokens,
     speed: Float,
     onSetSpeed: (Float) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    /** vc257: live volume for the pinned header row; null = no
+     * row (callers that do not wire volume keep the old sheet). */
+    volume: Float? = null,
+    onSetVolume: ((Float) -> Unit)? = null
 ) {
     val tokens = arcSheetTokens(tokens)
     val accent = arcSheetAccent(tokens)
@@ -559,7 +588,29 @@ internal fun ArcSpeedSheet(
     // vc238 item 11: no scroll of its own — with the custom-speed
     // editor open it outgrows a 360 dp landscape window, so the
     // scaffold scrolls the body under the pinned title.
-    ArcSheetScaffold(tokens, "Speed", onDismiss, ARC_SPEED_SHEET_TAG, bodyScrollable = true) {
+    // vc257: volume stays reachable while this modal sheet
+    // covers the player's slider — pinned header row, same
+    // state/write path as the surface row.
+    val volumeHeader: @Composable (() -> Unit)? =
+        volume?.let { wiredVolume ->
+            onSetVolume?.let { wiredSetter ->
+                {
+                    ArcVolumeRow(
+                        volume = wiredVolume,
+                        onSetVolume = wiredSetter,
+                        accent = accent,
+                        content = tokens.content,
+                        secondary = tokens.secondary,
+                        modifier = Modifier.padding(start = 27.dp, end = 16.dp)
+                    )
+                }
+            }
+        }
+    ArcSheetScaffold(
+        tokens, "Speed", onDismiss, ARC_SPEED_SHEET_TAG,
+        bodyScrollable = true,
+        header = volumeHeader
+    ) {
         Column(modifier = Modifier.padding(horizontal = 27.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -831,11 +882,36 @@ internal fun ArcAddToPlaylistSheet(
     tokens: PlayerTokens,
     isFavourite: Boolean?,
     onToggleFavourite: (() -> Unit)?,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    /** vc257: live volume for the pinned header row; null = no
+     * row (callers that do not wire volume keep the old sheet). */
+    volume: Float? = null,
+    onSetVolume: ((Float) -> Unit)? = null
 ) {
     val tokens = arcSheetTokens(tokens)
     val accent = arcSheetAccent(tokens)
-    ArcSheetScaffold(tokens, "Favorites", onDismiss) {
+    // vc257: volume stays reachable while this modal sheet
+    // covers the player's slider — pinned header row, same
+    // state/write path as the surface row.
+    val volumeHeader: @Composable (() -> Unit)? =
+        volume?.let { wiredVolume ->
+            onSetVolume?.let { wiredSetter ->
+                {
+                    ArcVolumeRow(
+                        volume = wiredVolume,
+                        onSetVolume = wiredSetter,
+                        accent = accent,
+                        content = tokens.content,
+                        secondary = tokens.secondary,
+                        modifier = Modifier.padding(start = 27.dp, end = 16.dp)
+                    )
+                }
+            }
+        }
+    ArcSheetScaffold(
+        tokens, "Favorites", onDismiss,
+        header = volumeHeader
+    ) {
         if (onToggleFavourite != null) {
             Row(
                 modifier = Modifier
@@ -898,7 +974,11 @@ internal fun ArcAddToPlaylistSheet(
 internal fun ArcEqualizerSheet(
     tokens: PlayerTokens,
     audioSessionId: Int,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    /** vc257: live volume for the pinned header row; null = no
+     * row (callers that do not wire volume keep the old sheet). */
+    volume: Float? = null,
+    onSetVolume: ((Float) -> Unit)? = null
 ) {
     val tokens = arcSheetTokens(tokens)
     val accent = arcSheetAccent(tokens)
@@ -911,7 +991,28 @@ internal fun ArcEqualizerSheet(
             }
         )
     }
-    ArcSheetScaffold(tokens, "Equalizer", onDismiss, ARC_EQ_SHEET_TAG) {
+    // vc257: volume stays reachable while this modal sheet
+    // covers the player's slider — pinned header row, same
+    // state/write path as the surface row.
+    val volumeHeader: @Composable (() -> Unit)? =
+        volume?.let { wiredVolume ->
+            onSetVolume?.let { wiredSetter ->
+                {
+                    ArcVolumeRow(
+                        volume = wiredVolume,
+                        onSetVolume = wiredSetter,
+                        accent = accent,
+                        content = tokens.content,
+                        secondary = tokens.secondary,
+                        modifier = Modifier.padding(start = 27.dp, end = 16.dp)
+                    )
+                }
+            }
+        }
+    ArcSheetScaffold(
+        tokens, "Equalizer", onDismiss, ARC_EQ_SHEET_TAG,
+        header = volumeHeader
+    ) {
         if (!snapshot.available) {
             Text(
                 text = if (snapshot.unavailable ==

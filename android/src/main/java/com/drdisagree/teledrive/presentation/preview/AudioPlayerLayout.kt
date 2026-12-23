@@ -107,13 +107,18 @@ fun audioTopReserveDp(landscape: Boolean): Int =
 
 /**
  * Height (dp) of the artwork region: the artwork edge + the
- * title/artist/album lines at their capped line counts. Fixed so the
+ * title/artist/album lines at their capped line counts (vc257
+ * hunter fix: the text block measures ~140dp — 24 top pad + two
+ * headlineSmall lines + artist + album — so the old 300dp region
+ * reserved only 124dp for it and the block could paint past the
+ * region into the band on short panes; 320dp reserves 144dp and
+ * the 176dp card is unchanged). Fixed so the
  * artwork card's position is calculated, never measured. The artwork
  * card is anchored to the region's TOP (vc204), so the block's exact
  * height (title line count, artist/album presence) can never move
  * the card itself.
  */
-const val AUDIO_ARTWORK_REGION_DP = 300
+const val AUDIO_ARTWORK_REGION_DP = 320
 
 /**
  * vc257: the title/artist/album text block's share of the artwork
@@ -126,7 +131,7 @@ const val AUDIO_ARTWORK_TEXT_RESERVE_DP = AUDIO_ARTWORK_REGION_DP - AUDIO_ARTWOR
 /**
  * vc257: the artwork region's height for [availableDp] of vertical
  * space between the top reserve and the controls band. At and above
- * [AUDIO_ARTWORK_REGION_DP] this is the fixed 300dp region, exactly
+ * [AUDIO_ARTWORK_REGION_DP] this is the fixed 320dp region, exactly
  * as before (every real portrait phone). Below it — landscape
  * (~360dp tall: top reserve + the 256dp band already claim the whole
  * height) or a short split-screen pane — the ARTWORK region shrinks

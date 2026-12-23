@@ -71,7 +71,7 @@ class AudioPlayerLayoutTest {
             AUDIO_TOP_RESERVE_DP + AUDIO_ARTWORK_REGION_DP + AUDIO_CONTROLS_BAND_DP,
             AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP
         )
-        assertEquals(684, AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP)
+        assertEquals(704, AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP)
         // At exactly floor + inset, the artwork region's bottom touches
         // the band's top (zero empty space) and nothing overlaps.
         val exact = AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP + 24
@@ -334,13 +334,17 @@ class AudioPlayerLayoutTest {
     @Test
     fun artworkShrinksOnlyBelowTheFullFitHeight() {
         // Full region/card whenever the height allows (portrait).
-        assertEquals(AUDIO_ARTWORK_REGION_DP, audioArtworkRegionDp(300))
+        assertEquals(AUDIO_ARTWORK_REGION_DP, audioArtworkRegionDp(320))
         assertEquals(AUDIO_ARTWORK_REGION_DP, audioArtworkRegionDp(900))
-        assertEquals(AUDIO_ARTWORK_DP, audioArtworkCardDp(300))
+        assertEquals(AUDIO_ARTWORK_DP, audioArtworkCardDp(320))
+        // vc257 hunter fix: the text reserve is 144dp (the real
+        // title/artist/album block), not the old under-counted
+        // 124dp; the card is still the full 176dp at full region.
+        assertEquals(144, AUDIO_ARTWORK_TEXT_RESERVE_DP)
         // Card gives up height first; text reserve is kept.
         assertEquals(250, audioArtworkRegionDp(250))
-        assertEquals(126, audioArtworkCardDp(250))
-        assertEquals(0, audioArtworkCardDp(124))
+        assertEquals(106, audioArtworkCardDp(250))
+        assertEquals(0, audioArtworkCardDp(144))
         assertEquals(0, audioArtworkRegionDp(-40))
         assertEquals(0, audioArtworkCardDp(0))
         // Compact text below 200, hidden below the minimum region.
