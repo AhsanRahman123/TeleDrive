@@ -66,6 +66,44 @@ class FolderDownloadCountsTest {
         assertEquals(1 to 1, counts["root"])
     }
 
+    @Test
+    fun `vc259 folder row counts are recursive and uploading files are counted`() = runBlocking {
+        // His .24bijoy shape: 3 subfolders (24 + 9 + 0 files) + 7 direct.
+        folders.upsert(folder("bijoy"))
+        folders.upsert(folder("sub24", "bijoy")); folders.upsert(folder("sub9", "bijoy"))
+        folders.upsert(folder("sub0", "bijoy"))
+        repeat(24) { files.upsert(file("a$it", "sub24", local = false)) }
+        repeat(9) { files.upsert(file("b$it", "sub9", local = false)) }
+        repeat(7) { files.upsert(file("c$it", "bijoy", local = false)) }
+
+        val rows = folders.observeChildrenWithCountsScoped(
+            parentId = null, chatId = TEST_CHAT, showHidden = false, showArchived = false
+        ).first()
+        val bijoy = rows.single { it.folder.id == "bijoy" }
+        assertEquals(40, bijoy.fileCount)
+        assertEquals(3, bijoy.folderCount)
+
+        // Mid-upload: 5 files still uploading into the subtree.
+        val transfers = harness.database.transferDao()
+        repeat(5) {
+            transfers.upsert(
+                com.drdisagree.teledrive.data.local.entity.TransferEntity(
+                    id = "t$it",
+                    type = com.drdisagree.teledrive.domain.model.TransferType.UPLOAD,
+                    fileId = "a$it", displayName = "a$it", localPath = null,
+                    chatId = TEST_CHAT, messageId = null, remoteFileId = null,
+                    sizeBytes = 10,
+                    state = com.drdisagree.teledrive.domain.model.TransferState.RUNNING,
+                    createdAt = 1_000, updatedAt = 1_000
+                )
+            )
+        }
+        val uploading = folders.observeFolderUploadingCounts(TEST_CHAT).first()
+            .associate { it.folderId to it.uploadingFiles }
+        assertEquals(5, uploading["bijoy"])
+        assertEquals(5, uploading["sub24"])
+    }
+
     private fun folder(id: String, parentId: String? = null) = FolderEntity(
         id = id, chatId = TEST_CHAT, parentId = parentId, name = id,
         createdAt = 1_000, modifiedAt = 1_000, changedAt = 1_000

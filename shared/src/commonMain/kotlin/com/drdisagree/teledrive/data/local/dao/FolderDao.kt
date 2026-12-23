@@ -49,16 +49,32 @@ interface FolderDao {
 
     @Query(
         """SELECT folders.*,
-                  (SELECT COUNT(*) FROM files
-                    WHERE files.folderId = folders.id AND files.trashedAt IS NULL
+                  -- vc259: full recursive totals like PC Properties.
+                  -- Direct-children counts made a nested folder read
+                  -- "6 files" while its tree held far more.
+                  (WITH RECURSIVE tree(id) AS (
+                     SELECT folders.id
+                     UNION
+                     SELECT child.id FROM folders AS child
+                     JOIN tree ON child.parentId = tree.id
+                     WHERE child.trashedAt IS NULL AND child.chatId IS :chatId
+                       AND (:showHidden = 1 OR child.isHidden = 0)
+                       AND (:showArchived = 1 OR child.isArchived = 0))
+                   SELECT COUNT(*) FROM files
+                    WHERE files.folderId IN (SELECT id FROM tree)
+                      AND files.trashedAt IS NULL
                       AND files.chatId IS :chatId
                       AND (:showHidden = 1 OR files.isHidden = 0)
                       AND (:showArchived = 1 OR files.isArchived = 0)) AS fileCount,
-                  (SELECT COUNT(*) FROM folders AS child
-                    WHERE child.parentId = folders.id AND child.trashedAt IS NULL
-                      AND child.chatId IS :chatId
-                      AND (:showHidden = 1 OR child.isHidden = 0)
-                      AND (:showArchived = 1 OR child.isArchived = 0)) AS folderCount
+                  (WITH RECURSIVE tree(id) AS (
+                     SELECT folders.id
+                     UNION
+                     SELECT child.id FROM folders AS child
+                     JOIN tree ON child.parentId = tree.id
+                     WHERE child.trashedAt IS NULL AND child.chatId IS :chatId
+                       AND (:showHidden = 1 OR child.isHidden = 0)
+                       AND (:showArchived = 1 OR child.isArchived = 0))
+                   SELECT COUNT(*) - 1 FROM tree) AS folderCount
              FROM folders
             WHERE parentId IS :parentId AND chatId IS :chatId AND trashedAt IS NULL
               AND (:showHidden = 1 OR isHidden = 0)
@@ -74,16 +90,32 @@ interface FolderDao {
 
     @Query(
         """SELECT folders.*,
-                  (SELECT COUNT(*) FROM files
-                    WHERE files.folderId = folders.id AND files.trashedAt IS NULL
+                  -- vc259: full recursive totals like PC Properties.
+                  -- Direct-children counts made a nested folder read
+                  -- "6 files" while its tree held far more.
+                  (WITH RECURSIVE tree(id) AS (
+                     SELECT folders.id
+                     UNION
+                     SELECT child.id FROM folders AS child
+                     JOIN tree ON child.parentId = tree.id
+                     WHERE child.trashedAt IS NULL AND child.chatId IS :chatId
+                       AND (:showHidden = 1 OR child.isHidden = 0)
+                       AND (:showArchived = 1 OR child.isArchived = 0))
+                   SELECT COUNT(*) FROM files
+                    WHERE files.folderId IN (SELECT id FROM tree)
+                      AND files.trashedAt IS NULL
                       AND files.chatId IS :chatId
                       AND (:showHidden = 1 OR files.isHidden = 0)
                       AND (:showArchived = 1 OR files.isArchived = 0)) AS fileCount,
-                  (SELECT COUNT(*) FROM folders AS child
-                    WHERE child.parentId = folders.id AND child.trashedAt IS NULL
-                      AND child.chatId IS :chatId
-                      AND (:showHidden = 1 OR child.isHidden = 0)
-                      AND (:showArchived = 1 OR child.isArchived = 0)) AS folderCount
+                  (WITH RECURSIVE tree(id) AS (
+                     SELECT folders.id
+                     UNION
+                     SELECT child.id FROM folders AS child
+                     JOIN tree ON child.parentId = tree.id
+                     WHERE child.trashedAt IS NULL AND child.chatId IS :chatId
+                       AND (:showHidden = 1 OR child.isHidden = 0)
+                       AND (:showArchived = 1 OR child.isArchived = 0))
+                   SELECT COUNT(*) - 1 FROM tree) AS folderCount
              FROM folders
             WHERE chatId IS :chatId AND trashedAt IS NULL
               AND name LIKE :pattern ESCAPE '\'
@@ -117,11 +149,23 @@ interface FolderDao {
                JOIN covering_folders ON folders.parentId = covering_folders.id
            )
            SELECT folders.*,
-                  (SELECT COUNT(*) FROM files
-                    WHERE files.folderId = folders.id AND files.trashedAt IS NULL
+                  (WITH RECURSIVE tree(id) AS (
+                     SELECT folders.id
+                     UNION
+                     SELECT child.id FROM folders AS child
+                     JOIN tree ON child.parentId = tree.id
+                     WHERE child.trashedAt IS NULL)
+                   SELECT COUNT(*) FROM files
+                    WHERE files.folderId IN (SELECT id FROM tree)
+                      AND files.trashedAt IS NULL
                       AND files.isHidden = 0 AND files.isArchived = 0) AS fileCount,
-                  (SELECT COUNT(*) FROM folders AS child
-                    WHERE child.parentId = folders.id AND child.trashedAt IS NULL) AS folderCount
+                  (WITH RECURSIVE tree(id) AS (
+                     SELECT folders.id
+                     UNION
+                     SELECT child.id FROM folders AS child
+                     JOIN tree ON child.parentId = tree.id
+                     WHERE child.trashedAt IS NULL)
+                   SELECT COUNT(*) - 1 FROM tree) AS folderCount
              FROM folders
             WHERE trashedAt IS NULL AND isFavorite = 1 AND chatId IS :chatId
               AND (parentId IS NULL OR parentId NOT IN (SELECT id FROM covering_folders))
@@ -391,6 +435,31 @@ interface FolderDao {
             GROUP BY folder_tree.rootId"""
     )
     suspend fun folderDownloadCounts(chatId: Long?): List<FolderDownloadCounts>
+
+    /**
+     * vc259: files still uploading into each folder's subtree, so a
+     * folder row can say "uploading N" instead of presenting a
+     * partial landed count as the final truth mid-upload.
+     */
+    @Query(
+        """WITH RECURSIVE folder_tree(rootId, id) AS (
+               SELECT id, id FROM folders WHERE chatId IS :chatId AND trashedAt IS NULL
+               UNION
+               SELECT folder_tree.rootId, child.id FROM folders AS child
+               JOIN folder_tree ON child.parentId = folder_tree.id
+               WHERE child.trashedAt IS NULL
+           )
+           SELECT folder_tree.rootId AS folderId,
+                  COUNT(DISTINCT transfers.id) AS uploadingFiles
+             FROM folder_tree
+             JOIN files ON files.folderId = folder_tree.id
+               AND files.trashedAt IS NULL AND files.chatId IS :chatId
+             JOIN transfers ON transfers.fileId = files.id
+               AND transfers.type IN ('UPLOAD', 'BACKUP')
+               AND transfers.state IN ('QUEUED', 'RUNNING', 'PAUSED')
+            GROUP BY folder_tree.rootId"""
+    )
+    fun observeFolderUploadingCounts(chatId: Long?): Flow<List<FolderUploadingCounts>>
 
     // ---- vc255 Properties: aggregate/projected only, never full rows ----
 

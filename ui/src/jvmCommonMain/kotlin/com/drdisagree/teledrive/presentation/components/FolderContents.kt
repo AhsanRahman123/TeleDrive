@@ -6,6 +6,7 @@ import org.jetbrains.compose.resources.stringResource
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_empty
 import com.drdisagree.teledrive.resources.file_count
+import com.drdisagree.teledrive.resources.files_uploading_count
 import com.drdisagree.teledrive.resources.folder_count
 import com.drdisagree.teledrive.domain.model.DriveFolder
 
@@ -17,6 +18,9 @@ fun DriveFolder.contentsLabel(): String {
         }
         if (fileCount > 0) {
             add(pluralStringResource(Res.plurals.file_count, fileCount, fileCount))
+        }
+        if (uploadingCount > 0) {
+            add(stringResource(Res.string.files_uploading_count, uploadingCount))
         }
         if (totalSizeBytes > 0) {
             add(com.drdisagree.teledrive.presentation.common.Formatters.bytes(totalSizeBytes))

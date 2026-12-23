@@ -236,6 +236,14 @@ class FileRepositoryImpl(
 
 
     /** vc224: attach recursive download state from the single counts flow. */
+    private fun List<DriveFolder>.withUploadingCounts(
+        counts: List<com.drdisagree.teledrive.data.local.dao.FolderUploadingCounts>
+    ): List<DriveFolder> {
+        if (counts.isEmpty()) return this
+        val byId = counts.associate { it.folderId to it.uploadingFiles }
+        return map { it.copy(uploadingCount = byId[it.id] ?: 0) }
+    }
+
     private fun List<DriveFolder>.withDownloadCounts(
         counts: List<FolderDownloadCounts>
     ): List<DriveFolder> {
@@ -254,11 +262,13 @@ class FileRepositoryImpl(
             combine(
                 folderDao.observeChildrenWithCountsScoped(parentId, chatId, showHidden, showArchived),
                 folderDao.observeFolderTotalSizes(chatId).onStart { emit(emptyList()) },
-                folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) }
-            ) { list, sizes, counts ->
+                folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) },
+                folderDao.observeFolderUploadingCounts(chatId).onStart { emit(emptyList()) }
+            ) { list, sizes, counts, uploading ->
                 val totals = sizes.associate { it.folderId to it.totalBytes }
                 list.map { it.toDomain().copy(totalSizeBytes = totals[it.folder.id] ?: 0L) }
                     .withDownloadCounts(counts)
+                    .withUploadingCounts(uploading)
             }
                 .distinctUntilChanged()
                 .map { list -> list.sortedFolders(sortField, sortDirection) }
@@ -281,11 +291,13 @@ class FileRepositoryImpl(
                     limit = FOLDER_SEARCH_LIMIT
                 ),
                 folderDao.observeFolderTotalSizes(chatId).onStart { emit(emptyList()) },
-                folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) }
-            ) { list, sizes, counts ->
+                folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) },
+                folderDao.observeFolderUploadingCounts(chatId).onStart { emit(emptyList()) }
+            ) { list, sizes, counts, uploading ->
                 val totals = sizes.associate { it.folderId to it.totalBytes }
                 list.map { it.toDomain().copy(totalSizeBytes = totals[it.folder.id] ?: 0L) }
                     .withDownloadCounts(counts)
+                    .withUploadingCounts(uploading)
             }.map { list -> list.sortedFolders(sortField, sortDirection) }
         }
 

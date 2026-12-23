@@ -16,7 +16,9 @@ data class DriveFolder(
     /** Recursive total of files.sizeBytes over this folder and all descendants. */
     val totalSizeBytes: Long = 0,
     /** vc224: recursive downloaded-presence over the whole subtree (FolderDao counts). */
-    val downloadState: FolderDownloadState = FolderDownloadState.NONE
+    val downloadState: FolderDownloadState = FolderDownloadState.NONE,
+    /** vc259: files still uploading into this subtree (0 when settled). */
+    val uploadingCount: Int = 0
 ) {
     val isTrashed: Boolean get() = trashedAt != null
 }

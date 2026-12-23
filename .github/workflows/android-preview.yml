@@ -84,7 +84,7 @@ jobs:
           --tests "*BackupDriveVc257Test*"
           --tests "*OnlineLyricsTest*"
           --tests "*EmbeddedLyricsTest*"
-          --tests "*TelegramMediaByteSourceVc259Test*" --tests "*LiveSyncTest*"
+          --tests "*TelegramMediaByteSourceVc259Test*" --tests "*LiveSyncTest*" --tests "*FolderDownloadCountsTest*"
 
       # vc253: same failure dump for desktop tests (Gradle condenses
       # coroutine-thrown failures to one frame with no message).
