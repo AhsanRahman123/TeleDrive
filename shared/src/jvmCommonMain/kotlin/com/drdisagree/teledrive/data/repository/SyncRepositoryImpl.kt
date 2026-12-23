@@ -82,6 +82,35 @@ class SyncRepositoryImpl(
     @Volatile
     private var lastFullSyncAt = 0L
 
+    /** vc257: backup hook for files that arrived from another device. */
+    @Volatile
+    private var syncedFilesListener:
+        (suspend (chatId: Long, fileIds: List<String>) -> Unit)? = null
+
+    override fun setSyncedFilesListener(
+        listener: (suspend (chatId: Long, fileIds: List<String>) -> Unit)?
+    ) {
+        syncedFilesListener = listener
+    }
+
+    private data class SyncOutcome(
+        val result: AppResult<SyncStats>,
+        val chatId: Long,
+        val changedFileIds: List<String>
+    )
+
+    private suspend fun notifySyncedFiles(outcome: SyncOutcome) {
+        val listener = syncedFilesListener ?: return
+        if (outcome.changedFileIds.isEmpty()) return
+        try {
+            listener(outcome.chatId, outcome.changedFileIds)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SafeLog.w(TAG, "Synced-files listener failed", e)
+        }
+    }
+
     override suspend fun fullResync(): AppResult<SyncStats> =
         runSync(incremental = false)
 
@@ -103,14 +132,17 @@ class SyncRepositoryImpl(
     private suspend fun runSync(
         incremental: Boolean,
         quiet: Boolean = false
-    ): AppResult<SyncStats> =
-        syncMutex.withLock {
+    ): AppResult<SyncStats> {
+        var outcome: SyncOutcome? = null
+        val result = syncMutex.withLock {
             if (!quiet) {
                 _syncing.value = true
                 _indexedSoFar.value = 0
             }
             try {
-                doSync(incremental, quiet).also { result ->
+                val syncOutcome = doSync(incremental, quiet)
+                outcome = syncOutcome
+                syncOutcome.result.also { result ->
                     if (!incremental && result is AppResult.Success) {
                         lastFullSyncAt = System.currentTimeMillis()
                     }
@@ -132,6 +164,55 @@ class SyncRepositoryImpl(
                 if (!quiet) _syncing.value = false
             }
         }
+        // Outside the sync lock: the listener may enqueue backup work.
+        outcome?.let { notifySyncedFiles(it) }
+        return result
+    }
+
+    /**
+     * vc257: full scan of one named main drive for Backup, reusing the
+     * reconcile path. Never switches the active drive, never pulls
+     * folder state or snapshots (no download-to-cache), and stops at
+     * the next page boundary when [shouldContinue] goes false (Backup
+     * Pause), reporting a partial result instead of a false proof.
+     */
+    override suspend fun syncChat(
+        chatId: Long,
+        shouldContinue: () -> Boolean
+    ): AppResult<SyncStats> {
+        // Wait for a foreground sync in slices so Backup Pause stays
+        // fast instead of wedging behind a long active-drive scan.
+        while (!syncMutex.tryLock()) {
+            if (!shouldContinue()) {
+                return AppResult.Success(
+                    SyncStats(0, 0, 0, complete = false)
+                )
+            }
+            delay(250.milliseconds)
+        }
+        var outcome: SyncOutcome? = null
+        val result = try {
+            try {
+                val syncOutcome = doSync(
+                    incremental = false,
+                    quiet = true,
+                    namedChatId = chatId,
+                    shouldContinue = shouldContinue
+                )
+                outcome = syncOutcome
+                syncOutcome.result
+            } catch (e: TelegramException) {
+                AppResult.Failure(
+                    if (e.isRateLimit) AppError.RateLimited(e.retryAfterSeconds ?: 0)
+                    else AppError.TelegramError(e.code, e.message)
+                )
+            }
+        } finally {
+            syncMutex.unlock()
+        }
+        outcome?.let { notifySyncedFiles(it) }
+        return result
+    }
 
     private suspend fun forgetChat(chatId: Long) {
         val removed = fileDao.deleteRemoteOnlyInChat(chatId)
@@ -141,26 +222,42 @@ class SyncRepositoryImpl(
 
     private suspend fun doSync(
         incremental: Boolean,
-        quiet: Boolean
-    ): AppResult<SyncStats> {
-        val prefs = settingsRepository.preferences.first()
-        val chatId = telegramClient.ensureStorageChat(prefs.storageChatId)
-        channelOwnership.claimUnowned(chatId)
-        if (chatId != prefs.storageChatId) {
-            prefs.storageChatId?.let { previous -> forgetChat(previous) }
-            settingsRepository.update { it.copy(storageChatId = chatId) }
+        quiet: Boolean,
+        namedChatId: Long? = null,
+        shouldContinue: () -> Boolean = { true }
+    ): SyncOutcome {
+        val chatId: Long
+        if (namedChatId != null) {
+            // vc257 named main-drive scan: no active-drive switch, no
+            // claiming unowned rows (they belong to the active drive),
+            // no folder-state pull or snapshot download.
+            chatId = namedChatId
+        } else {
+            val prefs = settingsRepository.preferences.first()
+            chatId = telegramClient.ensureStorageChat(prefs.storageChatId)
+            channelOwnership.claimUnowned(chatId)
+            if (chatId != prefs.storageChatId) {
+                prefs.storageChatId?.let { previous -> forgetChat(previous) }
+                settingsRepository.update { it.copy(storageChatId = chatId) }
+            }
         }
 
         var fromSnapshot = 0
         if (!incremental) {
-            if (folderDao.pendingPublishCount() > 0) publishScheduler.kick()
-            runCatching { folderStateSynchronizer.pull() }
-                .onFailure { SafeLog.w(TAG, "Folder state pull failed", it) }
+            if (namedChatId == null) {
+                if (folderDao.pendingPublishCount() > 0) publishScheduler.kick()
+                runCatching { folderStateSynchronizer.pull() }
+                    .onFailure { SafeLog.w(TAG, "Folder state pull failed", it) }
+            }
             folderMerger.mergeDuplicates(chatId)
             runCatching { mergeDuplicateMessageRows(chatId) }
                 .onFailure { SafeLog.w(TAG, "Message-row merge failed", it) }
-            if (folderDao.pendingPublishCount() > 0) publishScheduler.kick()
-            if (fileDao.fileCount(chatId) == 0) fromSnapshot = applySnapshot(chatId, quiet)
+            if (namedChatId == null) {
+                if (folderDao.pendingPublishCount() > 0) publishScheduler.kick()
+                if (fileDao.fileCount(chatId) == 0) {
+                    fromSnapshot = applySnapshot(chatId, quiet)
+                }
+            }
         }
 
         val pendingDeletes = pendingDeleteDao.messageIdsIn(chatId).toSet()
@@ -174,6 +271,7 @@ class SyncRepositoryImpl(
         var inserted = fromSnapshot
         var updated = 0
         var locked = 0
+        val changedFileIds = LinkedHashSet<String>()
         val seenMessageIds = mutableSetOf<Long>()
         val channelDocuments = mutableListOf<RemoteDocument>()
         val snapshots = mutableListOf<RemoteDocument>()
@@ -185,12 +283,29 @@ class SyncRepositoryImpl(
         // and still prune every unseen row.
         var scanComplete = false
 
+        var stoppedByCaller = false
         while (pages++ < MAX_PAGES) {
+            // vc257: Backup Pause stops a named main scan at the next
+            // page boundary; the result stays partial, never proof.
+            if (!shouldContinue()) {
+                stoppedByCaller = true
+                break
+            }
             val page = try {
                 telegramClient.fetchDocuments(chatId, fromMessageId, PAGE_SIZE)
             } catch (e: TelegramException) {
                 if (e.isRateLimit) {
-                    delay((((e.retryAfterSeconds ?: 5) + 1) * 1000L).milliseconds)
+                    // Flood wait in slices so Pause interrupts it fast.
+                    var remainingMs = ((e.retryAfterSeconds ?: 5) + 1) * 1000L
+                    while (remainingMs > 0 && shouldContinue()) {
+                        val slice = minOf(250L, remainingMs)
+                        delay(slice.milliseconds)
+                        remainingMs -= slice
+                    }
+                    if (!shouldContinue()) {
+                        stoppedByCaller = true
+                        break
+                    }
                     // A flood-wait retry is not a fetched page; it must
                     // not eat the page budget (vc240 item 7).
                     pages--
@@ -226,21 +341,38 @@ class SyncRepositoryImpl(
                         ReconcileResult.INSERTED -> {
                             inserted++
                             if (!quiet) _indexedSoFar.value = inserted
+                            known.manifests[document]?.fileId
+                                ?.let { changedFileIds += it }
                         }
 
-                        ReconcileResult.UPDATED -> updated++
+                        ReconcileResult.UPDATED -> {
+                            updated++
+                            known.manifests[document]?.fileId
+                                ?.let { changedFileIds += it }
+                        }
+
                         ReconcileResult.UNCHANGED -> Unit
                     }
                 }
             }
             if (reachedKnown) {
-                return finishSync(
-                    chatId, seenMessageIds, mappedBeforeScan, inserted, updated, locked,
-                    partial = true
+                return SyncOutcome(
+                    finishSync(
+                        chatId, seenMessageIds, mappedBeforeScan,
+                        inserted, updated, locked,
+                        partial = true, complete = false
+                    ),
+                    chatId,
+                    changedFileIds.toList()
                 )
             }
             if (page.nextFromMessageId == 0L) {
                 scanComplete = true
+                break
+            }
+            if (page.nextFromMessageId == fromMessageId && fromMessageId != 0L) {
+                // Paging made no progress; stop partial rather than spin.
+                SafeLog.w(TAG, "Sync scan paging made no progress at $fromMessageId")
                 break
             }
             fromMessageId = page.nextFromMessageId
@@ -249,18 +381,21 @@ class SyncRepositoryImpl(
         if (!scanComplete) {
             SafeLog.w(
                 TAG,
-                "Sync scan incomplete after $pages pages; skipping prune and snapshot refresh"
+                "Sync scan incomplete after $pages pages " +
+                    "stoppedByCaller=$stoppedByCaller; " +
+                    "skipping prune and snapshot refresh"
             )
         }
         val result = finishSync(
             chatId, seenMessageIds, mappedBeforeScan, inserted, updated, locked,
-            partial = syncIsPartial(incremental, scanComplete)
+            partial = syncIsPartial(incremental, scanComplete),
+            complete = scanComplete
         )
-        if (!incremental && scanComplete) {
+        if (namedChatId == null && !incremental && scanComplete) {
             runCatching { indexSnapshot.refresh(chatId, channelDocuments, snapshots) }
                 .onFailure { SafeLog.w(TAG, "Index snapshot refresh failed", it) }
         }
-        return result
+        return SyncOutcome(result, chatId, changedFileIds.toList())
     }
 
     private suspend fun applySnapshot(chatId: Long, quiet: Boolean): Int {
@@ -294,7 +429,8 @@ class SyncRepositoryImpl(
         inserted: Int,
         updated: Int,
         locked: Int,
-        partial: Boolean
+        partial: Boolean,
+        complete: Boolean = !partial
     ): AppResult<SyncStats> {
         var detached = 0
         // Locked files count as seen, so pruning needs no restored key. Uploads that finish
@@ -309,7 +445,7 @@ class SyncRepositoryImpl(
         }
         SafeLog.d(TAG, "Sync done: +$inserted ~$updated -$detached, $locked locked")
         return AppResult.Success(
-            SyncStats(inserted, updated, detached, locked)
+            SyncStats(inserted, updated, detached, locked, complete = complete)
         )
     }
 
@@ -384,7 +520,9 @@ class SyncRepositoryImpl(
         chatId: Long,
         updated: Set<Long>,
         deleted: Set<Long>
-    ) = syncMutex.withLock {
+    ) {
+        val changedFileIds = LinkedHashSet<String>()
+        syncMutex.withLock {
         try {
             val pendingDeletes = pendingDeleteDao.messageIdsIn(chatId).toSet()
             val documents = updated.sortedDescending()
@@ -405,7 +543,14 @@ class SyncRepositoryImpl(
                 val known = existingForPage(files)
                 val folderCache = mutableMapOf<String, String?>()
                 database.inImmediateTransaction {
-                    files.forEach { reconcile(it, folderCache, known) }
+                    files.forEach { document ->
+                        if (reconcile(document, folderCache, known) !=
+                            ReconcileResult.UNCHANGED
+                        ) {
+                            known.manifests[document]?.fileId
+                                ?.let { changedFileIds += it }
+                        }
+                    }
                 }
                 if (
                     captionRepairsQueued.size > repairsBefore ||
@@ -421,6 +566,18 @@ class SyncRepositoryImpl(
             }
         } catch (e: TelegramException) {
             SafeLog.w(TAG, "Applying remote changes failed: ${e.code}")
+        }
+        }
+        // vc257: files arriving live from another device reach backup
+        // through the same bounded, pause-aware listener as scans.
+        if (changedFileIds.isNotEmpty()) {
+            notifySyncedFiles(
+                SyncOutcome(
+                    AppResult.Success(SyncStats(0, 0, 0)),
+                    chatId,
+                    changedFileIds.toList()
+                )
+            )
         }
     }
 

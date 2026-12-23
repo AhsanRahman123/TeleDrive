@@ -64,7 +64,16 @@ enum class AudioLayoutRegion {
     TRANSPORT,
 
     /** Mute · elapsed time · seek slider · total time. */
-    SEEK
+    SEEK,
+
+    /**
+     * vc257: volume-down · live volume slider · volume-up · percent.
+     * Pranto's ruling: a visible volume slider on EVERY audio player
+     * surface — the stock band gains this fixed region under the seek
+     * row (the Volume chip stays and opens the same adjustments sheet;
+     * chip, slider, sheet and mute all write one volume state).
+     */
+    VOLUME
 }
 
 /** Stage artwork edge (dp): ONE size for the whole layout, lyrics or not. */
@@ -84,6 +93,19 @@ const val AUDIO_ARTWORK_DP = 176
 const val AUDIO_TOP_RESERVE_DP = 128
 
 /**
+ * vc257: the LANDSCAPE top reserve (dp). In landscape the audio top
+ * scrim zone is 36dp under the 64dp TopAppBar (PlayerControls'
+ * `audioOnly && isLandscape` height) and the tray is the compact
+ * one-row form, so the stage only has to clear 64 + 36 + a small
+ * breathing gap. Portrait keeps [AUDIO_TOP_RESERVE_DP] exactly.
+ */
+const val AUDIO_TOP_RESERVE_LANDSCAPE_DP = 108
+
+/** The top reserve for an orientation (see the two constants above). */
+fun audioTopReserveDp(landscape: Boolean): Int =
+    if (landscape) AUDIO_TOP_RESERVE_LANDSCAPE_DP else AUDIO_TOP_RESERVE_DP
+
+/**
  * Height (dp) of the artwork region: the artwork edge + the
  * title/artist/album lines at their capped line counts. Fixed so the
  * artwork card's position is calculated, never measured. The artwork
@@ -93,6 +115,54 @@ const val AUDIO_TOP_RESERVE_DP = 128
  */
 const val AUDIO_ARTWORK_REGION_DP = 300
 
+/**
+ * vc257: the title/artist/album text block's share of the artwork
+ * region (region − card). When the region must shrink (below), the
+ * card gives up height first and the text keeps its share, so the
+ * title never collides with the band.
+ */
+const val AUDIO_ARTWORK_TEXT_RESERVE_DP = AUDIO_ARTWORK_REGION_DP - AUDIO_ARTWORK_DP
+
+/**
+ * vc257: the artwork region's height for [availableDp] of vertical
+ * space between the top reserve and the controls band. At and above
+ * [AUDIO_ARTWORK_REGION_DP] this is the fixed 300dp region, exactly
+ * as before (every real portrait phone). Below it — landscape
+ * (~360dp tall: top reserve + the 256dp band already claim the whole
+ * height) or a short split-screen pane — the ARTWORK region shrinks
+ * to what is actually there instead of drawing over the controls:
+ * the band and every control in it keep their fixed heights and stay
+ * reachable, and no span ever overlaps another. This is the one
+ * amendment to vc203's "nothing compacted": compaction only where
+ * the fixed sizes physically cannot fit, artwork first, controls
+ * never.
+ */
+fun audioArtworkRegionDp(availableDp: Int): Int =
+    availableDp.coerceIn(0, AUDIO_ARTWORK_REGION_DP)
+
+/**
+ * vc257: the artwork card's edge inside a (possibly shrunken)
+ * [regionDp]: full [AUDIO_ARTWORK_DP] at the full region, shrinking
+ * 1:1 with the region below it (the text reserve is kept), floored
+ * at zero — at phone-landscape height the card yields entirely and
+ * the title lives in the TopAppBar, rather than the card painting
+ * over the chips/transport rows as it did before.
+ */
+fun audioArtworkCardDp(regionDp: Int): Int =
+    (regionDp - AUDIO_ARTWORK_TEXT_RESERVE_DP).coerceIn(0, AUDIO_ARTWORK_DP)
+
+/**
+ * vc257: below this region height the artwork block renders its
+ * compact text form (one title line, no artist/album) so the block
+ * always fits inside its region; below [AUDIO_ARTWORK_MIN_REGION_DP]
+ * the block is not rendered at all.
+ */
+const val AUDIO_ARTWORK_COMPACT_REGION_DP = 200
+const val AUDIO_ARTWORK_MIN_REGION_DP = 48
+
+fun audioArtworkCompact(regionDp: Int): Boolean =
+    regionDp < AUDIO_ARTWORK_COMPACT_REGION_DP
+
 /** Fixed height (dp) of the scrollable chips row region. */
 const val AUDIO_CHIPS_REGION_DP = 52
 
@@ -101,6 +171,13 @@ const val AUDIO_TRANSPORT_REGION_DP = 80
 
 /** Fixed height (dp) of the seek row region. */
 const val AUDIO_SEEK_REGION_DP = 56
+
+/**
+ * vc257: fixed height (dp) of the volume row region — a 48dp touch
+ * row (Material slider + icons + percent readout) inside the band's
+ * glass surface language, same height class as the seek region.
+ */
+const val AUDIO_VOLUME_REGION_DP = 48
 
 /** Vertical padding (dp) inside the controls band, top + bottom combined. */
 const val AUDIO_BAND_PADDING_DP = 20
@@ -113,7 +190,8 @@ const val AUDIO_BAND_PADDING_DP = 20
  * apart (the vc202 flicker/overlap mechanism).
  */
 const val AUDIO_CONTROLS_BAND_DP =
-    AUDIO_CHIPS_REGION_DP + AUDIO_TRANSPORT_REGION_DP + AUDIO_SEEK_REGION_DP + AUDIO_BAND_PADDING_DP
+    AUDIO_CHIPS_REGION_DP + AUDIO_TRANSPORT_REGION_DP + AUDIO_SEEK_REGION_DP +
+        AUDIO_VOLUME_REGION_DP + AUDIO_BAND_PADDING_DP
 
 /**
  * vc205: the audio More sheet's scrolling list is capped at this
@@ -163,27 +241,43 @@ data class AudioRegionSpan(val region: AudioLayoutRegion, val topDp: Int, val he
  * — never hardcoded).
  *
  * Top-to-bottom: the artwork region at its FIXED top position
- * (status-bar inset + [AUDIO_TOP_RESERVE_DP]), then plain space (no
- * span — vc204: no lyrics region on the main screen), then the
- * controls band's three fixed regions. The band always ends exactly
- * at the screen's bottom edge.
+ * (status-bar inset + the orientation's top reserve), then plain
+ * space (no span — vc204: no lyrics region on the main screen), then
+ * the controls band's four fixed regions (vc257: chips, transport,
+ * seek, volume). The band always ends exactly at the screen's bottom
+ * edge and its regions NEVER shrink; vc257: the artwork region is
+ * the one flexible claim — full [AUDIO_ARTWORK_REGION_DP] whenever
+ * the height allows it, shrinking to the available space below that
+ * (landscape, split-screen) so no span overlaps at ANY height.
  */
-fun audioLayoutPlan(screenHeightDp: Int, statusBarInsetDp: Int = 0): List<AudioRegionSpan> {
+fun audioLayoutPlan(
+    screenHeightDp: Int,
+    statusBarInsetDp: Int = 0,
+    landscape: Boolean = false
+): List<AudioRegionSpan> {
     val bandTop = screenHeightDp - AUDIO_CONTROLS_BAND_DP
+    val topReserve = audioTopReserveDp(landscape)
+    val artworkAvailable = bandTop - (statusBarInsetDp + topReserve)
     val spans = mutableListOf<AudioRegionSpan>()
     spans += AudioRegionSpan(
         AudioLayoutRegion.ARTWORK,
-        statusBarInsetDp + AUDIO_TOP_RESERVE_DP,
-        AUDIO_ARTWORK_REGION_DP
+        // Clamped to the band top: when even the top reserve + band
+        // exceed the height (very short landscape), the zero-height
+        // artwork span sits at the band edge instead of inside it,
+        // so the spans stay sequential at every height.
+        minOf(statusBarInsetDp + topReserve, bandTop),
+        audioArtworkRegionDp(artworkAvailable)
     )
     // The band's own vertical padding splits half above the chips row
-    // and half below the seek row, inside the band's fixed total.
+    // and half below the volume row, inside the band's fixed total.
     var top = bandTop + AUDIO_BAND_PADDING_DP / 2
     spans += AudioRegionSpan(AudioLayoutRegion.CHIPS, top, AUDIO_CHIPS_REGION_DP)
     top += AUDIO_CHIPS_REGION_DP
     spans += AudioRegionSpan(AudioLayoutRegion.TRANSPORT, top, AUDIO_TRANSPORT_REGION_DP)
     top += AUDIO_TRANSPORT_REGION_DP
     spans += AudioRegionSpan(AudioLayoutRegion.SEEK, top, AUDIO_SEEK_REGION_DP)
+    top += AUDIO_SEEK_REGION_DP
+    spans += AudioRegionSpan(AudioLayoutRegion.VOLUME, top, AUDIO_VOLUME_REGION_DP)
     return spans
 }
 
@@ -303,3 +397,23 @@ fun lyricsSyncOffsetLabel(offsetMs: Long): String {
     val abs = kotlin.math.abs(tenths)
     return "$sign${abs / 10}.${abs % 10}s"
 }
+
+/**
+ * vc257 volume companions, shared by every surface's slider/mute so
+ * they cannot disagree: the percent readout, and what unmute
+ * restores. Unmute returns to the volume from BEFORE the mute (the
+ * last non-zero volume), never a forced 100% — the old stock toggle
+ * reset to 1f, which blasted a track the user had set quiet. A
+ * missing/invalid previous volume (muted from the start) falls back
+ * to full, the pre-existing behaviour for that case only.
+ */
+fun volumePercent(volume: Float): Int =
+    (volume.coerceIn(0f, 1f) * 100f).let { kotlin.math.round(it).toInt() }
+
+fun volumePercentLabel(volume: Float): String = "${volumePercent(volume)}%"
+
+fun unmutedVolume(previousNonZeroVolume: Float): Float =
+    if (previousNonZeroVolume > 0.001f) previousNonZeroVolume.coerceIn(0f, 1f) else 1f
+
+/** True when [volume] reads as muted on every surface (slider at 0). */
+fun volumeIsMuted(volume: Float): Boolean = volume <= 0.001f

@@ -236,7 +236,11 @@ internal fun buildPreviewViewModel(
         com.drdisagree.teledrive.core.media.OnlineLyricsLookup.disabled(),
     // vc211: exposed so a test can prove a flow did NOT write prefs.
     settings: PreviewFakeSettings = PreviewFakeSettings(prefs),
-    downloadWriter: PreviewFakeDownloadWriter = PreviewFakeDownloadWriter()
+    downloadWriter: PreviewFakeDownloadWriter = PreviewFakeDownloadWriter(),
+    // vc257: the temp-file duration probe for archive/local lyrics
+    // queries; null (the default) keeps every existing test's
+    // durationless query exactly as before.
+    mediaMetadataExtractor: com.drdisagree.teledrive.core.media.MediaMetadataExtractor? = null
 ): PreviewViewModel {
     val paths = object : AppStoragePaths {
         override val filesDir: File = rootDir
@@ -281,7 +285,8 @@ internal fun buildPreviewViewModel(
         remoteArchiveService = remoteArchiveService,
         localArchiveService = LocalArchiveService(downloadWriter, folderPathResolver),
         archiveDownloadReporter = NoOpArchiveDownloadReporter,
-        onlineLyricsLookup = onlineLyricsLookup
+        onlineLyricsLookup = onlineLyricsLookup,
+        mediaMetadataExtractor = mediaMetadataExtractor
     )
 }
 

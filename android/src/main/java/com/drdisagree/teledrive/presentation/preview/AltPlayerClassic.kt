@@ -315,6 +315,18 @@ internal fun AltPlayerClassic(
                         color = secondaryColor
                     )
                 }
+                // vc257: visible volume slider in the fixed cluster
+                // (every view — Player/Lyrics/Queue share this
+                // cluster), live while dragging, same state as the
+                // More sheet's row. The artwork body above is the
+                // flexible region and absorbs its height.
+                AltVolumeRow(
+                    volume = state.volume,
+                    onSetVolume = { actions.onSetVolume(it) },
+                    contentColor = contentColor,
+                    secondaryColor = secondaryColor,
+                    accentColor = state.accent
+                )
                 Spacer(Modifier.height(8.dp))
                 // Transport: three filled pills in the cover's colour —
                 // equal weight, as the benchmark's are (D20).
@@ -376,7 +388,9 @@ internal fun AltPlayerClassic(
                         modifier = Modifier.size(42.dp)
                     )
                 }
-                Spacer(Modifier.height(20.dp))
+                // vc257: 20 -> 12dp, part of the volume row's height
+                // reclaimed from air so the cluster grows by 36dp net.
+                Spacer(Modifier.height(12.dp))
                 // vc240: Timer | Loop (merged 3-state) | Speed (second
                 // loop position) | Lyrics | Shuffle | Queue. The whole
                 // row is visible without scrolling at 360dp portrait

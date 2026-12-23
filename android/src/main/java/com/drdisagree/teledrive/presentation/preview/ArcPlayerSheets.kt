@@ -23,6 +23,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
@@ -61,6 +64,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -170,6 +176,71 @@ internal fun ArcSheetSlider(
         },
         modifier = modifier
     )
+}
+
+internal const val ARC_VOLUME_ROW_TAG = "arc-volume-row"
+
+/**
+ * vc257: Arc's visible volume row — the portrait AND landscape
+ * stacks and the queue/lyrics sheet headers all render this one row
+ * (live [ArcSheetSlider] geometry, 44dp touch row, percent readout
+ * in a fixed-width slot), writing the same `state.volume` /
+ * `actions.onSetVolume` as the overflow sheet's slider, so surface
+ * and sheet can never disagree. Colours are the caller's tokens
+ * (player chrome ink on the surface, sheet ink in a sheet).
+ */
+@Composable
+internal fun ArcVolumeRow(
+    volume: Float,
+    onSetVolume: (Float) -> Unit,
+    accent: Color,
+    content: Color,
+    secondary: Color,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .testTag(ARC_VOLUME_ROW_TAG),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (volumeIsMuted(volume)) {
+                Icons.AutoMirrored.Filled.VolumeOff
+            } else {
+                Icons.AutoMirrored.Filled.VolumeDown
+            },
+            contentDescription = null,
+            tint = secondary,
+            modifier = Modifier.size(20.dp)
+        )
+        ArcSheetSlider(
+            value = volume.coerceIn(0f, 1f),
+            onValueChange = { onSetVolume(it.coerceIn(0f, 1f)) },
+            valueRange = 0f..1f,
+            accent = accent,
+            inactive = secondary.copy(alpha = 0.35f),
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp)
+                .semantics { contentDescription = "Volume" }
+        )
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+            contentDescription = null,
+            tint = secondary,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = volumePercentLabel(volume),
+            fontSize = 13.sp,
+            color = content,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            modifier = Modifier.width(40.dp)
+        )
+    }
 }
 
 internal const val ARC_TIMER_SHEET_TAG = "arc-timer-sheet"
@@ -635,7 +706,14 @@ internal fun ArcQueueSheet(
     onToggleShuffle: () -> Unit,
     onToggleRepeatAll: () -> Unit,
     onSelect: (Int) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    /**
+     * vc257: live volume for the sheet header row (the sheet covers
+     * the player's slider while open). Null = no row (callers that
+     * do not wire volume keep the exact previous sheet).
+     */
+    volume: Float? = null,
+    onSetVolume: ((Float) -> Unit)? = null
 ) {
     val tokens = arcSheetTokens(tokens)
     val accent = arcSheetAccent(tokens)
@@ -666,6 +744,19 @@ internal fun ArcQueueSheet(
                     )
                 }
             }
+        }
+        // vc257: volume stays reachable while the queue sheet covers
+        // the player's slider — pinned under the header, above the
+        // scrolling list, same state as the surface row.
+        if (volume != null && onSetVolume != null) {
+            ArcVolumeRow(
+                volume = volume,
+                onSetVolume = onSetVolume,
+                accent = accent,
+                content = tokens.content,
+                secondary = tokens.secondary,
+                modifier = Modifier.padding(start = 27.dp, end = 16.dp)
+            )
         }
         // vc240 item 14: open at the current track, not the top.
         LazyColumn(

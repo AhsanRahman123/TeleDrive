@@ -212,11 +212,11 @@ class TransferBubbleFitTest {
             TransferBubbleFit.dockClearanceDp(0f, bubblePresent = true),
             0.001f
         )
-        // Nav-hidden + mini: inset 88 but bubble lifts 72 more.
+        // Nav-hidden + mini: inset 128 but bubble lifts 112 more (vc257).
         assertEquals(
             240f,
             TransferBubbleFit.dockClearanceDp(
-                88f, bubblePresent = true, miniVisible = true
+                128f, bubblePresent = true, miniVisible = true
             ),
             0.001f
         )
@@ -224,7 +224,7 @@ class TransferBubbleFitTest {
         assertEquals(
             168f,
             TransferBubbleFit.dockClearanceDp(
-                160f, bubblePresent = true, miniVisible = true
+                200f, bubblePresent = true, miniVisible = true
             ),
             0.001f
         )

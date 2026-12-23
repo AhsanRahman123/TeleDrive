@@ -29,8 +29,18 @@ val BottomBarHeight: Dp = 88.dp
 /** Scaffold already parks a FAB above the system inset with its own margin. */
 val FabBottomBarInset: Dp = BottomBarHeight - 20.dp
 
-/** vc238: the mini-player bar's fixed height (same as the nav pill). */
-val MiniPlayerHeight: Dp = 64.dp
+/**
+ * vc238: the mini-player bar's fixed height. vc257: 60dp title/
+ * transport row + a 44dp live volume-slider row under
+ * it — at 360dp wide an inline slider would crush the title between
+ * the three 48dp buttons, so volume gets its own row and this one
+ * constant grows; [MiniPlayerStackHeight] and every inset/lift
+ * derived from it follow from here.
+ */
+val MiniPlayerHeight: Dp = 104.dp
+
+/** vc257: the mini-player's volume row height inside [MiniPlayerHeight]. */
+val MiniPlayerVolumeRowHeight: Dp = 44.dp
 
 /** vc238: gap between the nav pill top and the mini-player above it. */
 val MiniPlayerGap: Dp = 8.dp
@@ -44,14 +54,16 @@ val MiniPlayerStackHeight: Dp = MiniPlayerHeight + MiniPlayerGap
  * mini-player overlays above it (8dp gap), so content, the Files
  * selection bar and snackbars inset by both. On nav-hidden screens
  * the mini-player sits at system-inset+12dp and content insets by
- * the same 88dp shape as the nav (12 margin + 64 bar + 12 clear).
+ * its own shape (12 margin + mini height + 12 clear; vc257: the
+ * mini is 104dp with its volume row, so 128dp — it no longer
+ * matches the nav's 88dp shape).
  * With no mini-player (always the case on desktop) the values are
  * exactly the pre-vc238 ones.
  */
 fun bottomStackContentInset(navVisible: Boolean, miniVisible: Boolean): Dp = when {
     navVisible && miniVisible -> BottomBarHeight + MiniPlayerStackHeight
     navVisible -> BottomBarHeight
-    miniVisible -> BottomBarHeight
+    miniVisible -> 12.dp + MiniPlayerHeight + 12.dp
     else -> 0.dp
 }
 
@@ -76,16 +88,17 @@ fun miniPlayerBottomPadding(navVisible: Boolean): Dp =
  * their inset is 0 while the bubble dock top still sits 252dp above
  * the window bottom (100 shell lift + 88 FAB zone + 64 bubble) — gating
  * on inset>0 reserved nothing exactly where the screenshot was taken.
- * The bubble also lifts by the mini-player (72dp) and the Files
- * selection bar, and those lifts do NOT grow the inset by the same
- * amount on nav-hidden screens (mini alone insets 88, not 160), so the
+ * The bubble also lifts by the mini-player (112dp since vc257's
+ * volume row) and the Files selection bar, and those lifts do NOT
+ * grow the inset by the same amount on nav-hidden screens (mini
+ * alone insets 128, not 200), so the
  * reserved total is computed from the actual lift stack:
  * total = 100 lift + mini/selection lifts + 88 FAB zone + 64 bubble
  * + 4 air; clearance above the inset = max(168 floor, total - inset).
- * Nav+no-mini: 256-88=168. Nav+mini: 328-160=168. Hidden+no-mini:
- * 256-0=256. Hidden+mini: 328-88=240. Selection adds its lift.
+ * Nav+no-mini: 256-88=168. Nav+mini: 368-200=168. Hidden+no-mini:
+ * 256-0=256. Hidden+mini: 368-128=240. Selection adds its lift.
  * Mirrors TransferBubbleFit.dockClearanceDp on Android, which the
- * geometry tests pin at inset=0 as well as inset=88/160.
+ * geometry tests pin at inset=0 as well as inset=88/200.
  */
 val TransferBubbleDockClearance: Dp = 168.dp
 

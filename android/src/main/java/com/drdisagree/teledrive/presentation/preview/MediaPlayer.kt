@@ -27,6 +27,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -479,7 +480,13 @@ fun MediaPlayer(
                             // while the player UI is gone.
                             session = session,
                             currentPositionMs = { activePlayer.currentPosition },
-                            seekToMs = { target -> activePlayer.seekTo(target) }
+                            seekToMs = { target -> activePlayer.seekTo(target) },
+                            // vc257: mini-player volume slider drives
+                            // this same player's volume.
+                            volume = { activePlayer.volume },
+                            setVolume = { value ->
+                                activePlayer.volume = value.coerceIn(0f, 1f)
+                            }
                         )
                     )
                 } else {
@@ -1884,7 +1891,7 @@ internal fun AudioStage(
         Brush.verticalGradient(listOf(tokens.stageBackground, tokens.stageBackground))
     }
 
-    Box(modifier = modifier.background(stageBrush)) {
+    BoxWithConstraints(modifier = modifier.background(stageBrush)) {
         // vc204: ONE layout tree, plain and simple — the artwork
         // region at its FIXED top position, then a plain spacer down
         // to the fixed controls band. The column starts below the
@@ -1897,28 +1904,47 @@ internal fun AudioStage(
         // block is anchored to the TOP of its region — never centred —
         // so its card sits at one fixed position whatever the track:
         // title line count, artist/album presence, sheet state and
-        // track changes cannot move it. Nothing is ever compacted:
-        // the only flexible element is the empty spacer below the
-        // block, which absorbs any difference in screen height.
+        // track changes cannot move it.
+        // vc257: the band grew by the VOLUME region (256dp), which
+        // makes landscape (~360dp tall) claim more than the height:
+        // top reserve + band alone fill it. The artwork region is
+        // now the flexible claim (audioArtworkRegionDp): full 300dp
+        // region / 176dp card whenever the height allows (every
+        // portrait phone, byte-identical), shrinking — card first,
+        // then compact text, then nothing — only where the fixed
+        // sizes cannot fit, so the artwork never paints over the
+        // controls and every control stays reachable. Landscape
+        // also clears only the landscape top reserve (the compact
+        // tray's zone), not the portrait 128dp.
+        val landscape = maxWidth > maxHeight
+        val effectiveTopReserve = if (landscape) {
+            minOf(topReserve, AUDIO_TOP_RESERVE_LANDSCAPE_DP.dp)
+        } else {
+            topReserve
+        }
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(top = topReserve, bottom = bottomReserve)
+                .padding(top = effectiveTopReserve, bottom = bottomReserve)
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(AUDIO_ARTWORK_REGION_DP.dp),
+                    .weight(1f),
                 contentAlignment = Alignment.TopCenter
             ) {
-                AudioArtworkBlock(
-                    metadata = metadata,
-                    artwork = artwork,
-                    fallbackTitle = fallbackTitle
-                )
+                val regionDp = audioArtworkRegionDp(maxHeight.value.toInt())
+                if (regionDp >= AUDIO_ARTWORK_MIN_REGION_DP) {
+                    AudioArtworkBlock(
+                        metadata = metadata,
+                        artwork = artwork,
+                        fallbackTitle = fallbackTitle,
+                        cardSize = audioArtworkCardDp(regionDp).dp,
+                        compact = audioArtworkCompact(regionDp)
+                    )
+                }
             }
-            Spacer(Modifier.weight(1f))
         }
     }
 }
@@ -1977,23 +2003,32 @@ private fun AudioArtworkBlock(
     metadata: MediaMetadata,
     artwork: androidx.compose.ui.graphics.ImageBitmap?,
     fallbackTitle: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** vc257: card edge from audioArtworkCardDp — full ARTWORK_SIZE
+     * whenever the height allows, smaller only in landscape/short
+     * panes where the fixed region cannot fit. */
+    cardSize: Dp = ARTWORK_SIZE,
+    /** vc257: compact text (one title line, no artist/album) when
+     * the shrunken region cannot hold the full block. */
+    compact: Boolean = false
 ) {
     Column(
         modifier = modifier.padding(horizontal = 32.dp).testTag(AUDIO_ARTWORK_BLOCK_TAG),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        AudioArtworkImage(artwork = artwork, size = ARTWORK_SIZE)
+        if (cardSize > 0.dp) {
+            AudioArtworkImage(artwork = artwork, size = cardSize)
+        }
         Text(
             text = metadata.title?.toString() ?: fallbackTitle,
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
-            maxLines = 2,
+            maxLines = if (compact) 1 else 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = 24.dp)
+            modifier = Modifier.padding(top = if (compact) 8.dp else 24.dp)
         )
-        metadata.artist?.toString()?.let { artist ->
+        if (!compact) metadata.artist?.toString()?.let { artist ->
             Text(
                 text = artist,
                 style = MaterialTheme.typography.bodyLarge,
@@ -2004,7 +2039,7 @@ private fun AudioArtworkBlock(
                 modifier = Modifier.padding(top = 6.dp)
             )
         }
-        metadata.albumTitle?.toString()?.let { album ->
+        if (!compact) metadata.albumTitle?.toString()?.let { album ->
             Text(
                 text = album,
                 style = MaterialTheme.typography.bodyMedium,

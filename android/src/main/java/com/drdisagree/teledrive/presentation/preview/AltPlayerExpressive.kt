@@ -272,7 +272,18 @@ internal fun AltPlayerExpressive(
                     )
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            // vc257: visible volume slider in the fixed fold (the
+            // Lyrics/Queue card below and the artwork above are the
+            // flexible regions and absorb its height), live while
+            // dragging, same state as the More sheet's row.
+            AltVolumeRow(
+                volume = state.volume,
+                onSetVolume = { actions.onSetVolume(it) },
+                contentColor = contentColor,
+                secondaryColor = secondaryColor,
+                accentColor = state.accent
+            )
+            Spacer(Modifier.height(4.dp))
 
             // Connected transport group — all three segments carry the
             // cover accent, equal weight (D20).

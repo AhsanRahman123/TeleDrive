@@ -54,14 +54,27 @@ data class LyricsContent(
         fun fromText(raw: String): LyricsContent? {
             val text = raw.trim('\u0000').trim()
             if (text.isBlank()) return null
+            // vc257: two-pass [offset:] handling. The tag is
+            // case-insensitive ([Offset:500] counts — before vc257 the
+            // value strip was case-sensitive, so a mixed-case tag
+            // silently parsed as offset 0) and it applies to EVERY
+            // line in the file wherever it sits (before vc257 only
+            // lines after the tag shifted, so a tag written at the end
+            // shifted nothing). Sign convention unchanged: a positive
+            // tag moves lines earlier (subtracted below). If a file
+            // carries several offset tags the last valid one wins,
+            // matching the old sequential read's final value.
             var offsetMs = 0L
+            for (line in text.lines()) {
+                OFFSET_TAG.find(line.trim())?.let { match ->
+                    match.groupValues[1].toLongOrNull()?.let { offsetMs = it }
+                }
+            }
             val timed = mutableListOf<LyricLine>()
             val plain = mutableListOf<LyricLine>()
             for (line in text.lines()) {
                 val trimmed = line.trim()
                 if (trimmed.startsWith("[offset:", ignoreCase = true)) {
-                    offsetMs = trimmed.removePrefix("[offset:").removePrefix("[OFFSET:")
-                        .substringBefore(']').trim().toLongOrNull() ?: 0L
                     continue
                 }
                 val matches = LRC_TAG.findAll(trimmed).toList()
@@ -154,6 +167,10 @@ data class LyricsContent(
 
         private val LRC_TAG = Regex("""\[(\d+):(\d{1,2})(?:[.:](\d{1,3}))?]""")
         private val LRC_META = Regex("""\[[a-zA-Z#]+:.*]""")
+
+        /** vc257: the LRC `[offset:<ms>]` tag, any case, signed value. */
+        private val OFFSET_TAG =
+            Regex("""^\[offset:\s*([+-]?\d+)\s*]""", RegexOption.IGNORE_CASE)
 
         /** vc215: one enhanced-LRC word tag, `<mm:ss.xx>` (angle brackets). */
         private val WORD_TAG = Regex("""<(\d+):(\d{1,2})(?:[.:](\d{1,3}))?>""")

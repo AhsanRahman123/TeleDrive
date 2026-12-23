@@ -63,6 +63,60 @@ class EmbeddedLyricsTest {
         assertEquals(listOf(500L to "One"), content.lines.map { it.timeMs to it.text })
     }
 
+    /**
+     * vc257: the `[offset:]` tag is case-insensitive. Before vc257 the
+     * line was recognised case-insensitively but the value was stripped
+     * with case-sensitive prefixes, so `[Offset:500]` silently parsed
+     * as offset 0 and the lines stayed unshifted.
+     */
+    @Test
+    fun `mixed case offset tag shifts times`() {
+        val content = LyricsContent.fromText("[Offset:500]\n[00:01.00]One\n[00:02.50]Two")
+        assertTrue(content!!.synced)
+        assertEquals(listOf(500L, 2000L), content.lines.map { it.timeMs })
+    }
+
+    /**
+     * vc257: the `[offset:]` tag applies to every line in the file,
+     * wherever the tag sits — before vc257 only lines after the tag
+     * shifted, so a tag written at the end (some editors do) shifted
+     * nothing. Word tags shift with their lines.
+     */
+    @Test
+    fun `offset tag after the lines shifts every line and word`() {
+        val content = LyricsContent.fromText(
+            "[00:01.00]<00:01.00>One <00:01.50>word\n[00:02.50]Two\n[offset:500]"
+        )
+        assertTrue(content!!.synced)
+        assertEquals(listOf(500L, 2000L), content.lines.map { it.timeMs })
+        assertEquals(
+            listOf(500L, 1000L),
+            content.lines[0].words!!.map { it.startMs }
+        )
+    }
+
+    /**
+     * vc257 regression lock: offset 0 changes nothing, and negative
+     * offsets (-0.5 s, -10 s — lines later) land on exact boundaries:
+     * the shifted line becomes active at its shifted time, not 1 ms
+     * before. Sign convention unchanged: positive tag = earlier.
+     */
+    @Test
+    fun `zero and negative offsets honour exact boundaries`() {
+        val unshifted = LyricsContent.fromText("[offset:0]\n[00:10.00]One")!!
+        assertEquals(listOf(10_000L), unshifted.lines.map { it.timeMs })
+
+        val halfSecondLate = LyricsContent.fromText("[offset:-500]\n[00:10.00]One")!!
+        assertEquals(listOf(10_500L), halfSecondLate.lines.map { it.timeMs })
+        assertEquals(-1, activeLyricIndex(halfSecondLate.lines, 10_499L))
+        assertEquals(0, activeLyricIndex(halfSecondLate.lines, 10_500L))
+
+        val tenSecondsLate = LyricsContent.fromText("[offset:-10000]\n[00:10.00]One")!!
+        assertEquals(listOf(20_000L), tenSecondsLate.lines.map { it.timeMs })
+        assertEquals(-1, activeLyricIndex(tenSecondsLate.lines, 19_999L))
+        assertEquals(0, activeLyricIndex(tenSecondsLate.lines, 20_000L))
+    }
+
     @Test
     fun `active line selection honours exact boundaries`() {
         val lines = listOf(

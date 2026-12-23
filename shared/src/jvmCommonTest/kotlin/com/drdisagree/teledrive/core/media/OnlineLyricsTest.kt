@@ -147,6 +147,113 @@ class OnlineLyricsTest {
         assertNull(LrcLibMatch.select(candidates, query))
     }
 
+    /**
+     * vc257: an EXACT title/artist match whose duration is far from the
+     * file's is a different recording (live/extended/radio cut) whose
+     * intro differs — its synced lines land early or late against this
+     * file. It must be rejected even though the name matches exactly;
+     * before vc257 the far-duration rejection only fired when the title
+     * ALSO mismatched, so this candidate was accepted.
+     */
+    @Test
+    fun selectRejectsExactTitleCandidateWithFarOffDuration() {
+        val candidates = listOf(
+            OnlineLyricsCandidate(
+                trackName = "Yellow",
+                artistName = "Coldplay",
+                durationSeconds = 341.0,
+                syncedLyrics = "[00:01.00] Live words"
+            )
+        )
+        val query = LyricsQuery("Yellow", "Coldplay", durationSeconds = 269)
+        assertNull(LrcLibMatch.select(candidates, query))
+    }
+
+    /** vc257: the accepted duration gap is pinned at 10 seconds. */
+    @Test
+    fun selectDurationBoundIsTenSeconds() {
+        fun candidate(duration: Double) = OnlineLyricsCandidate(
+            trackName = "Yellow",
+            artistName = "Coldplay",
+            durationSeconds = duration,
+            syncedLyrics = "[00:01.00] words"
+        )
+        val query = LyricsQuery("Yellow", "Coldplay", durationSeconds = 269)
+        assertEquals(
+            279.0,
+            LrcLibMatch.select(listOf(candidate(279.0)), query)!!.durationSeconds!!,
+            0.001
+        )
+        assertNull(LrcLibMatch.select(listOf(candidate(279.5)), query))
+        assertNull(LrcLibMatch.select(listOf(candidate(258.5)), query))
+    }
+
+    /**
+     * vc257: a candidate with NO known duration (QQ Music / Lyrics.ovh
+     * never carry one) is unproven, not a perfect match — before vc257
+     * its gap counted as 0.0, so it beat a known close-duration
+     * candidate for the same title.
+     */
+    @Test
+    fun selectUnknownDurationLosesToKnownCloseDuration() {
+        val unknown = OnlineLyricsCandidate(
+            trackName = "Yellow",
+            artistName = "Coldplay",
+            durationSeconds = null,
+            syncedLyrics = "[00:01.00] unknown-length words"
+        )
+        val knownClose = OnlineLyricsCandidate(
+            trackName = "Yellow",
+            artistName = "Coldplay",
+            durationSeconds = 270.0,
+            syncedLyrics = "[00:01.00] known-length words"
+        )
+        val query = LyricsQuery("Yellow", "Coldplay", durationSeconds = 269)
+        val match = LrcLibMatch.select(listOf(unknown, knownClose), query)!!
+        assertEquals(270.0, match.durationSeconds!!, 0.001)
+    }
+
+    /** vc257: among title matches the smallest duration gap wins. */
+    @Test
+    fun selectPrefersSmallestDurationGapAmongTitleMatches() {
+        fun candidate(duration: Double) = OnlineLyricsCandidate(
+            trackName = "Yellow",
+            artistName = "Coldplay",
+            durationSeconds = duration,
+            syncedLyrics = "[00:01.00] words"
+        )
+        val query = LyricsQuery("Yellow", "Coldplay", durationSeconds = 269)
+        val match = LrcLibMatch.select(
+            listOf(candidate(275.0), candidate(268.0), candidate(272.0)),
+            query
+        )!!
+        assertEquals(268.0, match.durationSeconds!!, 0.001)
+    }
+
+    /**
+     * vc257: an unknown-duration candidate is still usable when every
+     * known-duration candidate is a far-off (wrong) recording — it is
+     * unproven, not proven wrong.
+     */
+    @Test
+    fun selectFallsBackToUnknownDurationWhenKnownIsFarOff() {
+        val farKnown = OnlineLyricsCandidate(
+            trackName = "Yellow",
+            artistName = "Coldplay",
+            durationSeconds = 341.0,
+            syncedLyrics = "[00:01.00] live words"
+        )
+        val unknown = OnlineLyricsCandidate(
+            trackName = "Yellow",
+            artistName = "Coldplay",
+            durationSeconds = null,
+            syncedLyrics = "[00:01.00] unknown-length words"
+        )
+        val query = LyricsQuery("Yellow", "Coldplay", durationSeconds = 269)
+        val match = LrcLibMatch.select(listOf(farKnown, unknown), query)!!
+        assertNull(match.durationSeconds)
+    }
+
     @Test
     fun selectReturnsNullForNoUsableCandidates() {
         assertNull(LrcLibMatch.select(emptyList(), LyricsQuery("Yellow")))
@@ -241,6 +348,55 @@ class OnlineLyricsTest {
         assertNotEquals(a, OnlineLyricsCacheKey.of(LyricsQuery("Yellow", "Coldplay", 341)))
         assertNotEquals(a, OnlineLyricsCacheKey.of(LyricsQuery("Yellow", "Coldplay", null)))
         assertNotEquals(a, OnlineLyricsCacheKey.of(LyricsQuery("Yellow", "Other", 269)))
+    }
+
+    /**
+     * vc257: the cache key is versioned, so lyrics fetched under the
+     * pre-vc257 match rules (which could cache a wrong recording's
+     * synced lines for this exact query, permanently) are refetched
+     * once instead of served forever. The legacy key below is the
+     * pre-vc257 formula, recomputed literally.
+     */
+    @Test
+    fun cacheKeyVersionedSoPreVc257EntriesAreRefetched() = runBlocking {
+        val query = LyricsQuery("Yellow", "Coldplay", 269)
+        val legacyRaw = "yellow\u0001coldplay\u0001269"
+        val legacyKey = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(legacyRaw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        assertNotEquals(legacyKey, OnlineLyricsCacheKey.of(query))
+
+        val cache = InMemoryOnlineLyricsCache()
+        cache.put(
+            legacyKey,
+            CachedOnlineLyrics(
+                sourceLabel = "LRCLIB",
+                syncedText = "[00:01.00] wrong-version cached line"
+            )
+        )
+        var sourceCalls = 0
+        val source = object : OnlineLyricsSource {
+            override val label = "LRCLIB"
+            override suspend fun search(q: LyricsQuery): List<OnlineLyricsCandidate> {
+                sourceCalls++
+                return listOf(
+                    OnlineLyricsCandidate(
+                        trackName = "Yellow",
+                        artistName = "Coldplay",
+                        durationSeconds = 269.0,
+                        syncedLyrics = "[00:01.00] refetched line"
+                    )
+                )
+            }
+        }
+        val outcome = OnlineLyricsLookup(cache, listOf(source)).lookup(query)
+        assertEquals("a pre-vc257 cache entry must not be served", 1, sourceCalls)
+        val found = outcome as OnlineLyricsOutcome.Found
+        assertEquals("refetched line", found.content.lines.single().text)
+        // The refetch is cached under the versioned key: a second
+        // lookup is a cache hit again.
+        OnlineLyricsLookup(cache, listOf(source)).lookup(query)
+        assertEquals(1, sourceCalls)
     }
 
     @Test

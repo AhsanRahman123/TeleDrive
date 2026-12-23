@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material.icons.filled.FastForward
@@ -43,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,6 +64,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -116,6 +121,10 @@ internal const val ALT_SPEED_BUTTON_TAG = "altSpeedButton"
 internal const val ALT_LYRICS_BUTTON_TAG = "altLyricsButton"
 internal const val ALT_QUEUE_BUTTON_TAG = "altQueueButton"
 internal const val ALT_LOOP_BUTTON_TAG = "altLoopButton"
+internal const val ALT_VOLUME_ROW_TAG = "altVolumeRow"
+
+/** vc257: the shared volume row's fixed height (touch target). */
+internal const val ALT_VOLUME_ROW_HEIGHT_DP = 44f
 
 /**
  * vc240 LOOP: the ONE merged loop button shared by Classic, M3 Expressive
@@ -470,6 +479,78 @@ internal fun ThinSeekBar(
     }
 }
 
+/**
+ * vc257: THE shared alt volume row — Pranto's ruling is a visible
+ * volume slider on every audio player surface, so Classic, M3
+ * Expressive and Immersive (all three of its views) render this one
+ * row in their fixed control cluster, and the More sheet renders it
+ * too; every instance writes the same `state.volume` /
+ * `actions.onSetVolume`, so they can never disagree. A Material
+ * Slider (live while dragging — the old Immersive ThinSeekBar only
+ * committed on release and its 18dp strip was barely touchable) in a
+ * fixed 44dp row: volume-down/off glyph, slider, volume-up glyph,
+ * percent readout in a fixed-width slot so the slider never resizes
+ * as digits change. Colours come from the caller (theme scheme /
+ * cover accent / Immersive's white-on-artwork tokens), never a
+ * hardcoded white. Dragging to 0 is mute; the glyph says so.
+ */
+@Composable
+internal fun AltVolumeRow(
+    volume: Float,
+    onSetVolume: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+    secondaryColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    accentColor: Color = MaterialTheme.colorScheme.primary
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(ALT_VOLUME_ROW_HEIGHT_DP.dp)
+            .testTag(ALT_VOLUME_ROW_TAG),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (volumeIsMuted(volume)) {
+                Icons.AutoMirrored.Filled.VolumeOff
+            } else {
+                Icons.AutoMirrored.Filled.VolumeDown
+            },
+            contentDescription = null,
+            tint = secondaryColor,
+            modifier = Modifier.size(20.dp)
+        )
+        Slider(
+            value = volume.coerceIn(0f, 1f),
+            onValueChange = { onSetVolume(it.coerceIn(0f, 1f)) },
+            valueRange = 0f..1f,
+            colors = SliderDefaults.colors(
+                thumbColor = accentColor,
+                activeTrackColor = accentColor,
+                inactiveTrackColor = secondaryColor.copy(alpha = 0.35f)
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp)
+                .semantics { contentDescription = "Volume" }
+        )
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+            contentDescription = null,
+            tint = secondaryColor,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = volumePercentLabel(volume),
+            style = MaterialTheme.typography.bodySmall,
+            color = contentColor,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            modifier = Modifier.width(40.dp)
+        )
+    }
+}
+
 /** The current synced lyric line for the cover slot (Classic/M3E) and the
  * Immersive strip. Renders through the shared LyricsLines in the lyrics
  * views, where vc215's word-by-word sweep lives; this one-line slot shows
@@ -802,25 +883,13 @@ internal fun AltMoreSheet(
                 "Sleep timer",
                 rememberSleepRemainingText(state.sleepDeadlineMs) ?: "Off"
             ) { showSleep = true }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-            ) {
-                Icon(
-                    Icons.AutoMirrored.Filled.VolumeDown, null,
-                    modifier = Modifier.padding(end = 8.dp)
-                )
-                Slider(
-                    value = state.volume,
-                    onValueChange = { actions.onSetVolume(it) },
-                    valueRange = 0f..1f,
-                    modifier = Modifier.weight(1f)
-                )
-                Icon(
-                    Icons.AutoMirrored.Filled.VolumeUp, null,
-                    modifier = Modifier.padding(start = 8.dp)
-                )
-            }
+            // vc257: the same shared row the fixed cluster shows —
+            // one volume state, one row, sheet and surface agree.
+            AltVolumeRow(
+                volume = state.volume,
+                onSetVolume = { actions.onSetVolume(it) },
+                modifier = Modifier.padding(top = 8.dp)
+            )
             AltMoreToggleRow("Background playback", state.backgroundPlayback) {
                 actions.onToggleBackgroundPlayback()
             }

@@ -318,7 +318,13 @@ internal fun AltAudioPlayer(
                             // styles arm the same deadline).
                             session = session,
                             currentPositionMs = { activePlayer.currentPosition },
-                            seekToMs = { target -> activePlayer.seekTo(target) }
+                            seekToMs = { target -> activePlayer.seekTo(target) },
+                            // vc257: mini-player volume slider drives
+                            // this same player's volume.
+                            volume = { activePlayer.volume },
+                            setVolume = { value ->
+                                activePlayer.volume = value.coerceIn(0f, 1f)
+                            }
                         )
                     )
                 } else {

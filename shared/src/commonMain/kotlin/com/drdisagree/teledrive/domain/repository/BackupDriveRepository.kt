@@ -33,26 +33,46 @@ data class BackupDriveInfo(
      */
     val scanComplete: Boolean = false,
     /** vc252: backup-channel documents the linking scan has checked. */
-    val scanChecked: Int = 0
+    val scanChecked: Int = 0,
+    /**
+     * vc257: the main channel holds more documents remotely than the
+     * local index knows (e.g. uploaded from the PC) and no completed
+     * main-drive sync this session has proven the local index current.
+     * While true the backup is never "Caught up", however complete the
+     * local links look.
+     */
+    val mainUnchecked: Boolean = false,
+    /**
+     * vc257: a backup channel that could not be matched to any main
+     * drive. Shown as needs-attention with no counts claimed.
+     */
+    val unmatched: Boolean = false
 ) {
-    val needsAttention: Boolean get() = accessState == "NEEDS_ATTENTION"
+    val needsAttention: Boolean get() = accessState == "NEEDS_ATTENTION" || unmatched
     val behindBy: Int? get() = mainFiles?.let { (it - linkedFiles).coerceAtLeast(0) }
-    /** Caught up only on proof: known main count, every file linked,
-     * nothing pending, nothing failed, channel accessible. A proven
-     * empty main (mainFiles == 0 from a completed index) qualifies. */
+    /** Caught up only on proof: known main count, main index proven
+     * current against the remote count, every file linked, nothing
+     * pending, nothing failed, channel accessible and matched. A
+     * proven empty main (mainFiles == 0 from a completed index)
+     * qualifies. */
     val caughtUp: Boolean
-        get() = !needsAttention && mainFiles != null &&
+        get() = !needsAttention && !mainUnchecked && mainFiles != null &&
             linkedFiles >= mainFiles && pendingJobs == 0 && failedJobs == 0
-    /** vc252: existing copies not yet fully checked, so a shortfall
-     * is not proven missing. Proven-empty mains are exempt. */
+    /** vc252/vc257: existing copies or the main drive itself not yet
+     * fully checked, so a shortfall is not proven missing and a full
+     * local link count is not proven caught up. Proven-empty mains
+     * are exempt. */
     val notCheckedYet: Boolean
-        get() = !needsAttention && !scanComplete && mainFiles != null &&
-            mainFiles > 0 && linkedFiles < mainFiles
+        get() = !needsAttention && mainFiles != null && mainFiles > 0 &&
+            (mainUnchecked || (!scanComplete && linkedFiles < mainFiles))
 }
 
 /** vc252: what the backup worker is visibly doing right now. */
 enum class BackupStage {
     IDLE,
+    /** vc257: syncing the main drive first, so files uploaded from
+     * another device are in the index before missing is judged. */
+    SYNCING_MAIN,
     /** Paging a backup channel, linking copies that already exist. */
     CHECKING_EXISTING,
     /** Queueing a bounded chunk of proven-missing files. */
@@ -86,7 +106,19 @@ data class BackupQueueState(
      * known (after its scan completes); null while still checking. */
     val copyTotal: Int? = null,
     /** vc252: of [copyTotal], how many are done for the current drive. */
-    val copyDone: Int = 0
+    val copyDone: Int = 0,
+    /**
+     * vc257: seconds left in a Telegram flood wait, ticking down live;
+     * null when not flood-waiting. Pause interrupts the wait at once.
+     */
+    val floodWaitSeconds: Int? = null,
+    /** vc257: why the queue is flood-waiting, in plain words. */
+    val floodWaitReason: String? = null,
+    /**
+     * vc257: plain-words scope notice, e.g. a Sync-now run that only
+     * ran one drive while the rest stayed paused.
+     */
+    val notice: String? = null
 )
 
 data class BackupLinkInfo(

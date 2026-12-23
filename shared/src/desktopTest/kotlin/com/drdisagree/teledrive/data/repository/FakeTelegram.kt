@@ -95,6 +95,15 @@ internal class FakeTelegram : TelegramClient by unused() {
     /** vc252: hook run inside a page fetch (pause-mid-scan plants). */
     var onFetchChat: suspend (chatId: Long, fromMessageId: Long) -> Unit = { _, _ -> }
 
+    /**
+     * vc257: full page override (empty-but-not-end pages, cursor-only
+     * pages, fetch failures). Return null to fall through to normal
+     * paging; throw to plant a fetch error.
+     */
+    var fetchPageOverride:
+        (suspend (chatId: Long, fromMessageId: Long, limit: Int) -> RemoteDocumentPage?)? =
+        null
+
     override suspend fun fetchDocuments(
         chatId: Long,
         fromMessageId: Long,
@@ -103,6 +112,7 @@ internal class FakeTelegram : TelegramClient by unused() {
         fetchCalls += chatId to fromMessageId
         onFetch(fromMessageId)
         onFetchChat(chatId, fromMessageId)
+        fetchPageOverride?.invoke(chatId, fromMessageId, limit)?.let { return it }
         // Per-chat paging, like TDLib SearchChatMessages: a page only
         // ever contains documents from the requested chat.
         val newestFirst = (documents + listOfNotNull(folderStateDocument) + storedFiles.keys)
@@ -410,6 +420,12 @@ internal class FakeTelegram : TelegramClient by unused() {
     val forwardedCalls = mutableListOf<Triple<Long, Long, List<Long>>>()
     /** vc252: hook run inside a forward (pause-mid-copy plants). */
     var onForward: suspend () -> Unit = {}
+
+    /** vc257: plant a forward failure (transient 500, flood wait). */
+    var forwardFailure:
+        (suspend (fromChatId: Long, toChatId: Long, messageIds: List<Long>) -> TelegramException?)? =
+        null
+
     override suspend fun forwardDocuments(
         fromChatId: Long,
         toChatId: Long,
@@ -417,6 +433,7 @@ internal class FakeTelegram : TelegramClient by unused() {
     ): List<ForwardedMessage?> {
         forwardedCalls += Triple(fromChatId, toChatId, messageIds)
         onForward()
+        forwardFailure?.invoke(fromChatId, toChatId, messageIds)?.let { throw it }
         return messageIds.map { sourceId ->
             val source = documents.firstOrNull {
                 it.chatId == fromChatId && it.messageId == sourceId

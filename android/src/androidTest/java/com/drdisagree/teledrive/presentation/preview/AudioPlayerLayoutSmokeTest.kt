@@ -246,6 +246,8 @@ class AudioPlayerLayoutSmokeTest {
         val chips = boundsOf(AUDIO_CHIPS_ROW_TAG)
         val transport = boundsOf(AUDIO_TRANSPORT_REGION_TAG)
         val seek = boundsOf(AUDIO_SEEK_REGION_TAG)
+        // vc257: the VOLUME region under seek.
+        val volume = boundsOf(AUDIO_VOLUME_REGION_TAG)
         val dump = regionDump()
         val density = composeRule.density.density
 
@@ -268,11 +270,17 @@ class AudioPlayerLayoutSmokeTest {
             "seek height ${seek.height} != ${AUDIO_SEEK_REGION_DP * density} | $dump",
             abs(seek.height - AUDIO_SEEK_REGION_DP * density) <= 2f
         )
+        assertTrue(
+            "volume height ${volume.height} != ${AUDIO_VOLUME_REGION_DP * density} | $dump",
+            abs(volume.height - AUDIO_VOLUME_REGION_DP * density) <= 2f
+        )
         // The band's regions are sequential, inside the band.
         assertTrue("chips $chips vs transport $transport | $dump", chips.bottom <= transport.top)
         assertTrue("transport $transport vs seek $seek | $dump", transport.bottom <= seek.top)
+        assertTrue("seek $seek vs volume $volume | $dump", seek.bottom <= volume.top)
         assertTrue("chips inside band | $dump", chips.top >= band.top && chips.bottom <= band.bottom)
         assertTrue("seek inside band | $dump", seek.top >= band.top && seek.bottom <= band.bottom)
+        assertTrue("volume inside band | $dump", volume.top >= band.top && volume.bottom <= band.bottom)
     }
 
     @Test

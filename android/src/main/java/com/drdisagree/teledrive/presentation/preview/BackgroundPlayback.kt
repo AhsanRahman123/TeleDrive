@@ -140,7 +140,18 @@ class BackgroundPlaybackController(
         /** vc241: live position for the parked AB watcher. */
         val currentPositionMs: () -> Long = { -1L },
         /** vc241: seek for the parked AB watcher (back to A). */
-        val seekToMs: (Long) -> Unit = {}
+        val seekToMs: (Long) -> Unit = {},
+        /**
+         * vc257: live player volume (0..1) for the mini-player's
+         * slider — the SAME ExoPlayer.volume the full player drives,
+         * so parking/reclaiming never resets or forks the level.
+         * Defaults keep fakes and old call sites compiling; both
+         * production park sites (stock MediaPlayer, alt
+         * AltAudioPlayer) wire the real player.
+         */
+        val volume: () -> Float = { 1f },
+        /** vc257: set the parked player's volume (clamped by caller). */
+        val setVolume: (Float) -> Unit = {}
     )
 
     private val guardScope: CoroutineScope by lazy {

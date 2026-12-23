@@ -28,4 +28,33 @@ interface SyncRepository {
 
     /** Runs until canceled, while the app is in the foreground. */
     suspend fun followRemoteChanges()
+
+    /**
+     * vc257: full document scan of one named main-drive channel,
+     * whether or not it is the active drive, reusing the same
+     * reconcile path as [fullResync] without switching the active
+     * drive and without snapshot/folder-state downloads. Backup uses
+     * it before judging what is missing, so files uploaded from
+     * another device enter the index first. [shouldContinue] is
+     * checked before every page and during flood waits; returning
+     * false stops the scan and the result is partial
+     * ([SyncStats.complete] false), never a false proof of currency.
+     * Inserted/updated file ids are reported to the listener set via
+     * [setSyncedFilesListener] after the scan.
+     */
+    suspend fun syncChat(
+        chatId: Long,
+        shouldContinue: () -> Boolean = { true }
+    ): AppResult<SyncStats> =
+        throw UnsupportedOperationException("syncChat is not supported by this client")
+
+    /**
+     * vc257: notified with (chatId, insertedOrUpdatedFileIds) after
+     * any sync scan, so backup can enqueue clones for files that
+     * arrived from another device. The listener decides pacing and
+     * pause behaviour; sync itself never starts backup work.
+     */
+    fun setSyncedFilesListener(
+        listener: (suspend (chatId: Long, fileIds: List<String>) -> Unit)?
+    ) = Unit
 }

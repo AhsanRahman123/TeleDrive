@@ -331,7 +331,17 @@ internal fun ArcAudioPlayerLayout(
                                 scrubMs = scrubMs,
                                 onScrubChange = { scrubMs = it }
                             )
-                            Spacer(Modifier.height(12.dp))
+                            // vc257: visible volume slider in the
+                            // landscape stack too (this column scrolls
+                            // on short panes instead of squashing).
+                            ArcVolumeRow(
+                                volume = state.volume,
+                                onSetVolume = { actions.onSetVolume(it) },
+                                accent = activeTint,
+                                content = content,
+                                secondary = secondary
+                            )
+                            Spacer(Modifier.height(4.dp))
                             ArcAudioPill(
                                 state = state,
                                 actions = actions,
@@ -397,7 +407,19 @@ internal fun ArcAudioPlayerLayout(
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )
 
-                    Spacer(Modifier.height(12.dp))
+                    // vc257: visible volume slider in the portrait
+                    // stack (the cover above is weight(1f) and
+                    // absorbs its height), same state as the
+                    // overflow sheet's slider.
+                    ArcVolumeRow(
+                        volume = state.volume,
+                        onSetVolume = { actions.onSetVolume(it) },
+                        accent = activeTint,
+                        content = content,
+                        secondary = secondary,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    Spacer(Modifier.height(4.dp))
                     ArcAudioPill(
                         state = state,
                         actions = actions,
@@ -422,7 +444,10 @@ internal fun ArcAudioPlayerLayout(
                 onToggleShuffle = { actions.onToggleShuffle() },
                 onToggleRepeatAll = { actions.onToggleRepeatAll() },
                 onSelect = { actions.onSelectQueueItem(it) },
-                onDismiss = { showQueueSheet = false }
+                onDismiss = { showQueueSheet = false },
+                // vc257: volume reachable while the sheet is open.
+                volume = state.volume,
+                onSetVolume = { actions.onSetVolume(it) }
             )
         }
         if (showTimerSheet) {
@@ -471,7 +496,25 @@ internal fun ArcAudioPlayerLayout(
             )
         }
         if (showLyricsSheet) {
-            ArcSheetScaffold(tokens, "Lyrics", onDismiss = { showLyricsSheet = false }) {
+            ArcSheetScaffold(
+                tokens,
+                "Lyrics",
+                onDismiss = { showLyricsSheet = false },
+                // vc257: volume reachable while the lyrics sheet
+                // covers the player's slider — pinned header row,
+                // same state; the lyrics body below shrinks under
+                // the scaffold's height cap instead of overlapping.
+                header = {
+                    ArcVolumeRow(
+                        volume = state.volume,
+                        onSetVolume = { actions.onSetVolume(it) },
+                        accent = arcSheetAccent(arcSheetTokens(tokens)),
+                        content = sheetContent,
+                        secondary = sheetSecondary,
+                        modifier = Modifier.padding(start = 27.dp, end = 16.dp)
+                    )
+                }
+            ) {
                 AltLyricsBody(
                     state = state,
                     actions = actions,

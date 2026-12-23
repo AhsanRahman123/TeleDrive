@@ -13,10 +13,12 @@ import org.junit.Test
  * (status-bar inset + [AUDIO_TOP_RESERVE_DP]) — vc203 reserved
  * nothing at the top and the artwork card hid behind the preview
  * TopAppBar. Everything else from vc203 stands: fixed calculated
- * regions that cannot overlap, nothing compacted (the artwork edge,
- * the band total and every region height keep their exact vc203
- * values — the plain spacer between the artwork region and the band
- * is the only flexible space), the video-family band order, note 13's
+ * regions that cannot overlap, nothing compacted (the artwork edge
+ * and every region height keep their exact vc203 values; vc257 adds
+ * the fixed VOLUME region under seek, band 208 -> 256dp, and lets
+ * the artwork region shrink only where the height cannot hold the
+ * fixed sizes — landscape/split-screen — so controls never clip),
+ * the video-family band order, note 13's
  * exact 8 chips in order, note 15's complete More-sheet set, and the
  * lyrics sync offset math.
  */
@@ -29,7 +31,7 @@ class AudioPlayerLayoutTest {
         // vc205 correction of the superseded vc204 pins: vc204 looped
         // 560/640dp here, where the fixed sizes CANNOT fit — artwork
         // bottom = 24 (inset) + 128 (reserve) + 300 (region) = 452dp
-        // vs band top = height − 208 = 352/432dp — so those iterations
+        // vs band top = height − 256 (vc257) — so those iterations
         // contradicted this test's own assertions by arithmetic. The
         // no-overlap guarantee holds at and above the calculated
         // floor (see layoutFitsExactlyAtTheCalculatedMinimumHeight);
@@ -41,6 +43,7 @@ class AudioPlayerLayoutTest {
             val chips = plan.first { it.region == AudioLayoutRegion.CHIPS }
             val transport = plan.first { it.region == AudioLayoutRegion.TRANSPORT }
             val seek = plan.first { it.region == AudioLayoutRegion.SEEK }
+            val volume = plan.first { it.region == AudioLayoutRegion.VOLUME }
             // The artwork region starts at the FIXED top position:
             // status-bar inset + the top reserve — never at y=0.
             assertEquals(24 + AUDIO_TOP_RESERVE_DP, artwork.topDp)
@@ -54,7 +57,9 @@ class AudioPlayerLayoutTest {
             assertEquals(height - AUDIO_CONTROLS_BAND_DP + AUDIO_BAND_PADDING_DP / 2, chips.topDp)
             assertEquals(chips.bottomDp, transport.topDp)
             assertEquals(transport.bottomDp, seek.topDp)
-            assertEquals(height - AUDIO_BAND_PADDING_DP / 2, seek.bottomDp)
+            // vc257: the VOLUME region sits under seek, gapless.
+            assertEquals(seek.bottomDp, volume.topDp)
+            assertEquals(height - AUDIO_BAND_PADDING_DP / 2, volume.bottomDp)
         }
     }
 
@@ -66,7 +71,7 @@ class AudioPlayerLayoutTest {
             AUDIO_TOP_RESERVE_DP + AUDIO_ARTWORK_REGION_DP + AUDIO_CONTROLS_BAND_DP,
             AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP
         )
-        assertEquals(636, AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP)
+        assertEquals(684, AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP)
         // At exactly floor + inset, the artwork region's bottom touches
         // the band's top (zero empty space) and nothing overlaps.
         val exact = AUDIO_LAYOUT_MIN_SCREEN_HEIGHT_DP + 24
@@ -116,7 +121,8 @@ class AudioPlayerLayoutTest {
                     AudioLayoutRegion.ARTWORK,
                     AudioLayoutRegion.CHIPS,
                     AudioLayoutRegion.TRANSPORT,
-                    AudioLayoutRegion.SEEK
+                    AudioLayoutRegion.SEEK,
+                    AudioLayoutRegion.VOLUME
                 ),
                 plan.map { it.region }
             )
@@ -127,11 +133,13 @@ class AudioPlayerLayoutTest {
     fun bandHeightIsTheSumOfItsFixedRegions() {
         assertEquals(
             AUDIO_CHIPS_REGION_DP + AUDIO_TRANSPORT_REGION_DP +
-                AUDIO_SEEK_REGION_DP + AUDIO_BAND_PADDING_DP,
+                AUDIO_SEEK_REGION_DP + AUDIO_VOLUME_REGION_DP +
+                AUDIO_BAND_PADDING_DP,
             AUDIO_CONTROLS_BAND_DP
         )
-        // Nothing compacted: the band keeps its exact vc203 total.
-        assertEquals(208, AUDIO_CONTROLS_BAND_DP)
+        // vc257: 52 + 80 + 56 + 48 (volume) + 20 padding.
+        assertEquals(256, AUDIO_CONTROLS_BAND_DP)
+        assertEquals(48, AUDIO_VOLUME_REGION_DP)
         val plan = audioLayoutPlan(screenHeightDp = 800, statusBarInsetDp = 24)
         assertEquals(
             AUDIO_CHIPS_REGION_DP,
@@ -145,6 +153,10 @@ class AudioPlayerLayoutTest {
             AUDIO_SEEK_REGION_DP,
             plan.first { it.region == AudioLayoutRegion.SEEK }.heightDp
         )
+        assertEquals(
+            AUDIO_VOLUME_REGION_DP,
+            plan.first { it.region == AudioLayoutRegion.VOLUME }.heightDp
+        )
     }
 
     @Test
@@ -155,13 +167,15 @@ class AudioPlayerLayoutTest {
         val bandRegions = plan.filter {
             it.region == AudioLayoutRegion.CHIPS ||
                 it.region == AudioLayoutRegion.TRANSPORT ||
-                it.region == AudioLayoutRegion.SEEK
+                it.region == AudioLayoutRegion.SEEK ||
+                it.region == AudioLayoutRegion.VOLUME
         }.sortedBy { it.topDp }.map { it.region }
         assertEquals(
             listOf(
                 AudioLayoutRegion.CHIPS,
                 AudioLayoutRegion.TRANSPORT,
-                AudioLayoutRegion.SEEK
+                AudioLayoutRegion.SEEK,
+                AudioLayoutRegion.VOLUME
             ),
             bandRegions
         )
@@ -258,5 +272,105 @@ class AudioPlayerLayoutTest {
         assertEquals("+0.5s", lyricsSyncOffsetLabel(500L))
         assertEquals("-1.2s", lyricsSyncOffsetLabel(-1_200L))
         assertEquals("+2.0s", lyricsSyncOffsetLabel(2_000L))
+    }
+
+    // (vc257) landscape / short-height artwork shrink ----------------
+
+    @Test
+    fun landscapePlanNeverOverlapsAndControlsKeepFullHeight() {
+        // Phone landscape ~360dp tall: landscape top reserve (108) +
+        // band (256) claim the whole height, so the artwork region
+        // shrinks to zero instead of painting over the controls.
+        // Every control region keeps its fixed height and the band
+        // still ends at the bottom edge — all controls reachable.
+        for (height in listOf(320, 360, 400, 480, 600)) {
+            val plan = audioLayoutPlan(
+                screenHeightDp = height,
+                statusBarInsetDp = 0,
+                landscape = true
+            )
+            assertTrue("height $height: $plan", audioLayoutHasNoOverlap(plan))
+            val artwork = plan.first { it.region == AudioLayoutRegion.ARTWORK }
+            // Top reserve, clamped to the band top on very short
+            // panes so the spans stay sequential.
+            assertEquals(
+                minOf(AUDIO_TOP_RESERVE_LANDSCAPE_DP, height - AUDIO_CONTROLS_BAND_DP),
+                artwork.topDp
+            )
+            assertTrue(
+                "height $height: $plan",
+                artwork.bottomDp <= height - AUDIO_CONTROLS_BAND_DP
+            )
+            assertEquals(
+                AUDIO_CHIPS_REGION_DP,
+                plan.first { it.region == AudioLayoutRegion.CHIPS }.heightDp
+            )
+            assertEquals(
+                AUDIO_TRANSPORT_REGION_DP,
+                plan.first { it.region == AudioLayoutRegion.TRANSPORT }.heightDp
+            )
+            assertEquals(
+                AUDIO_SEEK_REGION_DP,
+                plan.first { it.region == AudioLayoutRegion.SEEK }.heightDp
+            )
+            val volume = plan.first { it.region == AudioLayoutRegion.VOLUME }
+            assertEquals(AUDIO_VOLUME_REGION_DP, volume.heightDp)
+            assertEquals(height - AUDIO_BAND_PADDING_DP / 2, volume.bottomDp)
+        }
+        // Exactly 360: no room for artwork at all, band top at 104,
+        // clear of the compact landscape tray zone.
+        val phone = audioLayoutPlan(360, statusBarInsetDp = 0, landscape = true)
+        assertEquals(
+            0,
+            phone.first { it.region == AudioLayoutRegion.ARTWORK }.heightDp
+        )
+        assertEquals(
+            104,
+            phone.first { it.region == AudioLayoutRegion.CHIPS }.topDp -
+                AUDIO_BAND_PADDING_DP / 2
+        )
+    }
+
+    @Test
+    fun artworkShrinksOnlyBelowTheFullFitHeight() {
+        // Full region/card whenever the height allows (portrait).
+        assertEquals(AUDIO_ARTWORK_REGION_DP, audioArtworkRegionDp(300))
+        assertEquals(AUDIO_ARTWORK_REGION_DP, audioArtworkRegionDp(900))
+        assertEquals(AUDIO_ARTWORK_DP, audioArtworkCardDp(300))
+        // Card gives up height first; text reserve is kept.
+        assertEquals(250, audioArtworkRegionDp(250))
+        assertEquals(126, audioArtworkCardDp(250))
+        assertEquals(0, audioArtworkCardDp(124))
+        assertEquals(0, audioArtworkRegionDp(-40))
+        assertEquals(0, audioArtworkCardDp(0))
+        // Compact text below 200, hidden below the minimum region.
+        assertTrue(audioArtworkCompact(199))
+        assertTrue(!audioArtworkCompact(200))
+        assertTrue(AUDIO_ARTWORK_MIN_REGION_DP in 1 until AUDIO_ARTWORK_COMPACT_REGION_DP)
+        // Portrait short pane also shrinks instead of overlapping.
+        val short = audioLayoutPlan(560, statusBarInsetDp = 24)
+        assertTrue(audioLayoutHasNoOverlap(short))
+        assertEquals(
+            560 - AUDIO_CONTROLS_BAND_DP - 24 - AUDIO_TOP_RESERVE_DP,
+            short.first { it.region == AudioLayoutRegion.ARTWORK }.heightDp
+        )
+    }
+
+    // (vc257) volume companions --------------------------------------
+
+    @Test
+    fun unmuteRestoresPreviousVolumeNeverForcedFull() {
+        assertEquals(0.35f, unmutedVolume(0.35f), 0.0001f)
+        assertEquals(1f, unmutedVolume(1f), 0.0001f)
+        // Muted from the start: no previous level, full is the fallback.
+        assertEquals(1f, unmutedVolume(0f), 0.0001f)
+        assertEquals(1f, unmutedVolume(-1f), 0.0001f)
+        assertEquals(1f, unmutedVolume(2f), 0.0001f)
+        assertTrue(volumeIsMuted(0f))
+        assertTrue(!volumeIsMuted(0.5f))
+        assertEquals("0%", volumePercentLabel(0f))
+        assertEquals("35%", volumePercentLabel(0.35f))
+        assertEquals("100%", volumePercentLabel(1f))
+        assertEquals("100%", volumePercentLabel(1.4f))
     }
 }

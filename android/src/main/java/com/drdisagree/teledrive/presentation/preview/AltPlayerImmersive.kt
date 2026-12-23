@@ -25,8 +25,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeDown
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
@@ -347,29 +345,21 @@ internal fun AltPlayerImmersive(
                 }
                 Spacer(Modifier.height(10.dp))
                 ImmersiveTransport(state = state, actions = actions)
+                // vc257: the volume row leaves the Player-only block —
+                // Player, Lyrics and Queue all show it (the Lyrics/
+                // Queue views had NO volume route at all), as the
+                // shared live Material slider in a 44dp touch row
+                // instead of the release-only 18dp ThinSeekBar. The
+                // body above is weight(1f) and absorbs its height.
+                Spacer(Modifier.height(8.dp))
+                AltVolumeRow(
+                    volume = state.volume,
+                    onSetVolume = { actions.onSetVolume(it) },
+                    contentColor = white,
+                    secondaryColor = whiteSecondary,
+                    accentColor = white
+                )
                 if (view == AltView.Player) {
-                    Spacer(Modifier.height(8.dp))
-                    // Volume row (player volume).
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.VolumeDown, null,
-                            tint = whiteSecondary, modifier = Modifier.size(18.dp)
-                        )
-                        ThinSeekBar(
-                            fraction = state.volume,
-                            onSeekFraction = { actions.onSetVolume(it) },
-                            activeColor = Color.White,
-                            inactiveColor = Color.White.copy(alpha = 0.3f),
-                            modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
-                        )
-                        Icon(
-                            Icons.AutoMirrored.Filled.VolumeUp, null,
-                            tint = whiteSecondary, modifier = Modifier.size(18.dp)
-                        )
-                    }
                     Spacer(Modifier.height(10.dp))
                     // vc240 utility row: Shuffle | Loop (merged 3-state)
                     // | More | Background. 40dp glyph visuals in 48dp
@@ -424,6 +414,9 @@ internal fun AltPlayerImmersive(
                         }
                     }
                     Spacer(Modifier.height(14.dp))
+                } else {
+                    // Lyrics/Queue: same air between volume row and dock.
+                    Spacer(Modifier.height(10.dp))
                 }
 
                 // Dock: Lyrics circle · Timer|Speed capsule · Queue circle.

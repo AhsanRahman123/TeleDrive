@@ -1,5 +1,7 @@
 package com.drdisagree.teledrive.data.repository
 
+import com.drdisagree.teledrive.core.common.AppError
+import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.telegram.TelegramException
@@ -27,10 +29,13 @@ import com.drdisagree.teledrive.domain.repository.BackupDriveRepository
 import com.drdisagree.teledrive.domain.repository.BackupLinkInfo
 import com.drdisagree.teledrive.domain.repository.BackupQueueState
 import com.drdisagree.teledrive.domain.repository.BackupStage
+import com.drdisagree.teledrive.domain.repository.SyncRepository
 import java.util.UUID
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,7 +73,13 @@ class BackupDriveRepositoryImpl(
     private val scanStateDao: BackupScanStateDao,
     private val manifestCodec: ManifestCodec,
     private val folderPathResolver: FolderPathResolver,
-    private val activeChannel: ActiveChannel? = null
+    private val activeChannel: ActiveChannel? = null,
+    /**
+     * vc257: main-drive sync before a full check, so files uploaded
+     * from the PC enter the index before missing is judged. Null only
+     * in older tests; production wiring always injects it.
+     */
+    private val syncRepository: SyncRepository? = null
 ) : BackupDriveRepository {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -97,9 +108,49 @@ class BackupDriveRepositoryImpl(
     @Volatile private var doneThisRun = 0
     @Volatile private var copyTotal: Int? = null
     @Volatile private var copyDone = 0
+    // vc257 visible flood wait + scope notice, published on observeQueue().
+    @Volatile private var floodWaitSeconds: Int? = null
+    @Volatile private var floodWaitReason: String? = null
+    @Volatile private var notice: String? = null
     // vc252 pending work scope merged while the coordinator runs.
-    private val pendingScope = LinkedHashSet<Long>()
-    @Volatile private var pendingFullCheck = false
+    // vc257: full-check is per drive, never merged across drives.
+    private val pendingScope = LinkedHashMap<Long, Boolean>()
+    /**
+     * vc257 cancel generation: Cancel bumps it before touching the
+     * queue, and every enqueue/requeue captured under an older
+     * generation is dropped (and removed if it landed in the race),
+     * so a cancelled chunk can never leave pending rows behind.
+     */
+    @Volatile private var generation = 0L
+    /**
+     * vc257 scope restriction: Sync-now from Paused runs only this
+     * drive; every other backup stays paused, and the queue returns
+     * to Paused when the restricted run finishes. Resume clears it.
+     */
+    @Volatile private var onlyDriveChatId: Long? = null
+    @Volatile private var onlyDriveTitle: String? = null
+    /**
+     * vc257: backup work starts only from his tap (Resume/Sync/
+     * Create/Adopt) in this process. Files a main-drive sync discovers
+     * before that are remembered as pending links only — opening the
+     * app never starts copying by itself.
+     */
+    @Volatile private var explicitlyStarted = false
+    /** vc257: true while the coordinator itself is syncing a main. */
+    @Volatile private var mainSyncInFlight = false
+    /**
+     * vc257: remote document count at the last completed main sync
+     * per main drive. Remote greater than local beyond this proof
+     * means the index may be missing PC uploads: not caught up.
+     */
+    private val mainVerifiedRemote = HashMap<Long, Int>()
+    /** Mains already synced in this coordinator run (several backups
+     * can share one main; sync it once per run, never across runs). */
+    private val mainsSyncedThisRun = HashSet<Long>()
+    private val countsVersion = MutableStateFlow(0)
+    /** vc257: consecutive transient failures per job in this run. */
+    private val transientCounts = HashMap<Pair<String, Long>, Int>()
+    private val floodCounts = HashMap<Pair<String, Long>, Int>()
     // Folder-path cache for scan/missing passes at 2294-5157 scale:
     // one resolver walk per folder, not per file.
     private val folderPathCache = HashMap<String?, String>()
@@ -111,9 +162,64 @@ class BackupDriveRepositoryImpl(
     internal var jobPacingMillis: () -> Long = { Random.nextLong(300, 1200) }
     /** Test seam: pacing between linking-scan pages. */
     internal var scanPagePacingMillis: Long = 100
+    /** Test seam: backoff before a transient-failure retry. */
+    internal var transientBackoffMillis: (attempt: Int) -> Long = { attempt ->
+        when (attempt) {
+            1 -> 2_000L
+            2 -> 5_000L
+            else -> 10_000L
+        }
+    }
+    /** Test seam: linking-scan batch bound (auto-continues past it). */
+    internal var scanRunBoundOverride: Int? = null
 
     init {
+        // vc257: files a main-drive sync discovers (PC uploads) reach
+        // backup through this bounded, pause-aware listener.
+        syncRepository?.setSyncedFilesListener { chatId, fileIds ->
+            onSyncedFiles(chatId, fileIds)
+        }
         scope.launch { initialize() }
+    }
+
+    /**
+     * vc257 sync-insert hook. While paused, before his first
+     * Resume/Sync tap this process, during the coordinator's own main
+     * sync, or for drives outside a restricted Sync-now run: pending
+     * links only, no jobs, no network. Otherwise small batches queue
+     * directly and large batches go through the bounded full-check
+     * chunking, so pending can never explode from a sync discovery.
+     */
+    private suspend fun onSyncedFiles(chatId: Long, fileIds: List<String>) {
+        if (!initialized) initDone.await()
+        val backups = channelDao.all().filter {
+            it.kind == StorageChannelEntity.KIND_BACKUP &&
+                it.backupOfChatId == chatId &&
+                it.backupAccess != StorageChannelEntity.ACCESS_NEEDS_ATTENTION
+        }
+        if (backups.isEmpty() || fileIds.isEmpty()) return
+        val only = onlyDriveChatId
+        val inScope = if (only == null) backups else backups.filter { it.chatId == only }
+        val rememberOnly = paused || !explicitlyStarted || mainSyncInFlight ||
+            inScope.isEmpty()
+        if (rememberOnly) {
+            for (fileId in fileIds) {
+                val file = fileDao.byId(fileId) ?: continue
+                if (file.trashedAt != null || file.chatId != chatId) continue
+                for (backup in backups) rememberPendingLink(file, backup.chatId)
+            }
+            return
+        }
+        if (fileIds.size <= COPY_CHUNK) {
+            for (fileId in fileIds) enqueueForFile(fileId)
+        } else {
+            for (fileId in fileIds) {
+                val file = fileDao.byId(fileId) ?: continue
+                if (file.trashedAt != null || file.chatId != chatId) continue
+                for (backup in inScope) rememberPendingLink(file, backup.chatId)
+            }
+            startWork(inScope.map { it.chatId }, fullCheck = true)
+        }
     }
 
     /**
@@ -146,11 +252,18 @@ class BackupDriveRepositoryImpl(
                 if (pendingBefore > 0 || pendingLinks > 0) {
                     val (removed, kept) = healStaleQueue()
                     paused = true
-                    quarantined = true
-                    healMessage = "Old backup queue cleaned: $removed stale " +
-                        "job${if (removed == 1) "" else "s"} removed, $kept kept. " +
-                        "Nothing was copied or deleted. " +
-                        "Press Resume or Sync now to continue."
+                    // vc257: a Pause/Cancel tap that already landed
+                    // during initialize wins over the quarantine
+                    // message; the queue simply stays paused.
+                    quarantined = !userPauseOverride
+                    healMessage = if (userPauseOverride) {
+                        null
+                    } else {
+                        "Old backup queue cleaned: $removed stale " +
+                            "job${if (removed == 1) "" else "s"} removed, $kept kept. " +
+                            "Nothing was copied or deleted. " +
+                            "Press Resume or Sync now to continue."
+                    }
                     SafeLog.w(
                         TAG,
                         "vc252 quarantine healed pendingBefore=$pendingBefore " +
@@ -201,6 +314,12 @@ class BackupDriveRepositoryImpl(
             paused = true
             SafeLog.w(TAG, "vc252 queue init failed; staying paused", error)
         } finally {
+            // vc257: a Pause tap during initialize persists even when
+            // initialize itself failed partway.
+            if (userPauseOverride) {
+                paused = true
+                runCatching { persistQueueState() }
+            }
             initialized = true
             publishQueueState()
             initDone.complete(Unit)
@@ -247,7 +366,10 @@ class BackupDriveRepositoryImpl(
             linkedThisRun = linkedThisRun,
             doneThisRun = doneThisRun,
             copyTotal = copyTotal,
-            copyDone = copyDone
+            copyDone = copyDone,
+            floodWaitSeconds = if (paused) null else floodWaitSeconds,
+            floodWaitReason = if (paused) null else floodWaitReason,
+            notice = notice
         )
     }
 
@@ -286,6 +408,24 @@ class BackupDriveRepositoryImpl(
                 .filter { (it.kind == StorageChannelEntity.KIND_BACKUP) == backup }
                 .map { channel ->
                     val mainChatId = if (backup) channel.backupOfChatId else channel.chatId
+                    val main = mainChatId?.let { byId[it] }
+                    val localCount = counts.firstOrNull {
+                        it.chatId == mainChatId
+                    }?.count ?: 0
+                    // vc257: remote documents beyond the local index,
+                    // past the last completed main-sync proof, mean
+                    // PC uploads may be missing from the index: the
+                    // backup must not claim caught up. (Remote counts
+                    // include split parts/trashed documents, which is
+                    // why a completed main sync records its proof
+                    // instead of comparing raw counts forever.)
+                    val remoteCount = main?.remoteFileCount ?: 0
+                    val verifiedRemote = mainChatId?.let {
+                        synchronized(mainVerifiedRemote) { mainVerifiedRemote[it] }
+                    }
+                    val mainUnchecked = backup && main != null &&
+                        remoteCount > localCount &&
+                        (verifiedRemote == null || remoteCount > verifiedRemote)
                     BackupDriveInfo(
                         chatId = channel.chatId,
                         title = channel.title,
@@ -297,10 +437,8 @@ class BackupDriveRepositoryImpl(
                                 (mainChatId == null || it.sourceChatId == mainChatId)
                         },
                         mainFiles = mainFileCount(
-                            main = mainChatId?.let { byId[it] },
-                            localCount = counts.firstOrNull {
-                                it.chatId == mainChatId
-                            }?.count ?: 0
+                            main = main,
+                            localCount = localCount
                         ),
                         pendingJobs = jobs.filter { it.backupChatId == channel.chatId }
                             .distinctBy { it.sourceFileId }.size,
@@ -311,10 +449,13 @@ class BackupDriveRepositoryImpl(
                         accessState = channel.backupAccess,
                         accessReason = channel.backupAccessReason,
                         scanComplete = scanById[channel.chatId]?.complete ?: false,
-                        scanChecked = scanById[channel.chatId]?.scannedCount ?: 0
+                        scanChecked = scanById[channel.chatId]?.scannedCount ?: 0,
+                        mainUnchecked = mainUnchecked,
+                        unmatched = backup && channel.backupOfChatId == null
                     )
                 }
-        }.distinctUntilChanged()
+        }.combine(countsVersion) { drives, _ -> drives }
+            .distinctUntilChanged()
 
     /**
      * vc251 truthful main count: the local index when it has rows, else
@@ -422,6 +563,10 @@ class BackupDriveRepositoryImpl(
                 needsAttention++
             } else if (main != null) {
                 toSync += info.chatId
+            } else if (existing?.backupOfChatId == null) {
+                // vc257: title-only matching kept, but an unmatched
+                // backup is needs-attention, never silently counted.
+                needsAttention++
             }
         }
         SafeLog.w(
@@ -433,6 +578,7 @@ class BackupDriveRepositoryImpl(
         // only when the queue is not paused. While paused, Adopt
         // registers drives and counts stay truthfully not-checked.
         if (!paused && toSync.isNotEmpty()) {
+            explicitlyStarted = true
             startWork(toSync, fullCheck = true)
         }
         return AdoptResult(
@@ -477,21 +623,57 @@ class BackupDriveRepositoryImpl(
 
     override suspend fun syncNow(backupChatId: Long) {
         initDone.await()
-        val backup = channelDao.byId(backupChatId) ?: return
-        if (backup.backupAccess == StorageChannelEntity.ACCESS_NEEDS_ATTENTION) {
-            SafeLog.w(TAG, "vc252 sync skipped needs-attention backup")
+        val backup = channelDao.byId(backupChatId)
+        if (backup == null) {
+            queueState.value = queueState.value.copy(
+                lastError = "That backup drive is no longer listed."
+            )
+            publishQueueState()
             return
         }
-        // Explicit user action: clears pause/quarantine for this run.
-        // vc252 scope is this backup only — other drives' queued jobs
-        // keep waiting, and Pause still halts everything.
+        if (backup.backupAccess == StorageChannelEntity.ACCESS_NEEDS_ATTENTION) {
+            // vc257: never a silent no-op, and never unpauses anything.
+            queueState.value = queueState.value.copy(
+                lastError = "${backup.title} needs attention: " +
+                    (backup.backupAccessReason ?: "this account cannot administer it") +
+                    ". Sync cannot run until access is fixed."
+            )
+            publishQueueState()
+            SafeLog.w(TAG, "vc257 sync skipped needs-attention backup")
+            return
+        }
+        if (backup.backupOfChatId == null) {
+            queueState.value = queueState.value.copy(
+                lastError = "${backup.title} could not be matched to a main " +
+                    "drive, so there is nothing to sync. Adopt existing " +
+                    "backups again, or create a new backup drive."
+            )
+            publishQueueState()
+            SafeLog.w(TAG, "vc257 sync skipped unmatched backup")
+            return
+        }
+        explicitlyStarted = true
+        // vc257 scope: Sync-now from Paused runs ONLY this drive.
+        // Other backups stay paused, the UI says so plainly, and the
+        // queue returns to Paused when this run finishes. Resume is
+        // the one action that runs every backup.
         if (paused || quarantined) {
             paused = false
             userPauseOverride = false
             quarantined = false
             healMessage = null
+            onlyDriveChatId = backupChatId
+            onlyDriveTitle = backup.title
+            notice = "Syncing only ${backup.title}. Other backups stay " +
+                "paused — press Resume to run all backups."
             persistQueueState()
-            SafeLog.w(TAG, "vc252 sync-now cleared pause/quarantine drive=$backupChatId")
+            SafeLog.w(TAG, "vc257 sync-now restricted run drive=$backupChatId")
+        } else if (onlyDriveChatId != null && onlyDriveChatId != backupChatId) {
+            onlyDriveChatId = backupChatId
+            onlyDriveTitle = backup.title
+            notice = "Syncing only ${backup.title}. Other backups stay " +
+                "paused — press Resume to run all backups."
+            publishQueueState()
         }
         startWork(listOf(backupChatId), fullCheck = true)
     }
@@ -522,18 +704,23 @@ class BackupDriveRepositoryImpl(
                 it.backupAccess != StorageChannelEntity.ACCESS_NEEDS_ATTENTION
         }
         if (backups.isEmpty()) return
+        val gen = generation
+        val only = onlyDriveChatId
+        val runnable = mutableListOf<Long>()
         for (backup in backups) {
-            if (paused) {
-                // vc251: Pause halts pending growth. Remember the link
-                // as PENDING; Resume re-queues it. No outbox row is
-                // added while paused.
+            if (paused || (only != null && backup.chatId != only)) {
+                // vc251/vc257: Pause (or a restricted Sync-now run for
+                // another drive) halts pending growth for this backup.
+                // Remember the link as PENDING; Resume re-queues it.
+                // No outbox row is added while held.
                 rememberPendingLink(file, backup.chatId)
             } else {
-                enqueue(file, backup.chatId)
+                enqueue(file, backup.chatId, gen)
+                runnable += backup.chatId
             }
         }
-        if (!paused) {
-            startWork(backups.map { it.chatId }, fullCheck = false)
+        if (runnable.isNotEmpty()) {
+            startWork(runnable, fullCheck = false)
         }
     }
 
@@ -545,6 +732,13 @@ class BackupDriveRepositoryImpl(
         ) {
             return
         }
+        // vc257: never overwrite hash/size on a link that already has
+        // a clone. The clone's fingerprint is the proof of what is
+        // backed up; overwriting it while paused made a stale clone
+        // read as DONE after a content change. Name/folder may move
+        // (mirror-able); content change is detected on Resume
+        // against the preserved fingerprint and re-cloned.
+        val hasClone = link?.cloneMessageId != null
         linkDao.upsert(
             (link ?: BackupLinkEntity(
                 sourceFileId = file.id,
@@ -554,15 +748,22 @@ class BackupDriveRepositoryImpl(
                 sourceChatId = file.chatId ?: 0,
                 name = file.name,
                 folderPath = folderPathResolver.pathOf(file.folderId),
-                sizeBytes = file.sizeBytes,
-                contentHash = file.contentHash,
+                sizeBytes = if (hasClone) link!!.sizeBytes else file.sizeBytes,
+                contentHash = if (hasClone) link!!.contentHash else file.contentHash,
                 state = BackupLinkEntity.STATE_PENDING,
                 updatedAt = System.currentTimeMillis()
             )
         )
     }
 
-    private suspend fun enqueue(file: FileEntity, backupChatId: Long) {
+    private suspend fun enqueue(
+        file: FileEntity,
+        backupChatId: Long,
+        expectedGeneration: Long = generation
+    ) {
+        // vc257: a Cancel that landed before this enqueue drops it;
+        // one that lands during it is caught by the recheck below.
+        if (paused || expectedGeneration != generation) return
         val link = linkDao.byKey(file.id, backupChatId)
         if (link == null) {
             linkDao.upsert(
@@ -599,6 +800,11 @@ class BackupDriveRepositoryImpl(
         } else if (existingJob.jobType != type) {
             outboxDao.setJobType(existingJob.id, type)
         }
+        if (expectedGeneration != generation) {
+            // Cancel raced this enqueue and its deleteAll already ran:
+            // remove the row this call just landed. Jobs only.
+            outboxDao.deleteByFileAndBackup(file.id, backupChatId)
+        }
     }
 
     override suspend fun pauseQueue() {
@@ -610,6 +816,10 @@ class BackupDriveRepositoryImpl(
         // explicit Resume/Sync clears it.
         paused = true
         userPauseOverride = true
+        onlyDriveChatId = null
+        onlyDriveTitle = null
+        floodWaitSeconds = null
+        floodWaitReason = null
         stage = BackupStage.IDLE
         publishQueueState()
         if (initialized) persistQueueState()
@@ -618,15 +828,20 @@ class BackupDriveRepositoryImpl(
 
     override suspend fun resumeQueue() {
         initDone.await()
+        explicitlyStarted = true
         paused = false
         userPauseOverride = false
         quarantined = false
         healMessage = null
+        onlyDriveChatId = null
+        onlyDriveTitle = null
+        notice = null
         persistQueueState()
         val scopeIds = channelDao.all()
             .filter {
                 it.kind == StorageChannelEntity.KIND_BACKUP &&
-                    it.backupAccess != StorageChannelEntity.ACCESS_NEEDS_ATTENTION
+                    it.backupAccess != StorageChannelEntity.ACCESS_NEEDS_ATTENTION &&
+                    it.backupOfChatId != null
             }
             .map { it.chatId }
         SafeLog.w(
@@ -642,22 +857,44 @@ class BackupDriveRepositoryImpl(
         // paused. Files, channels, copies in backup drives and the
         // linking-scan checkpoint (progress already made) are kept.
         // Sync now / Resume can queue the work again.
+        // vc257: bump the generation first so any enqueue/requeue
+        // captured before this Cancel is dropped, stop the
+        // coordinator and wait for it, and only then delete job
+        // rows — the old order let a chunk enqueue land after
+        // deleteAll and survive the Cancel. NonCancellable so a
+        // Cancel issued from inside the coordinator still completes.
+        generation++
         paused = true
         userPauseOverride = true
+        onlyDriveChatId = null
+        onlyDriveTitle = null
+        floodWaitSeconds = null
+        floodWaitReason = null
         stage = BackupStage.IDLE
         publishQueueState()
-        if (initialized) persistQueueState()
-        outboxDao.deleteAll()
-        workJob?.cancel()
-        workJob = null
-        synchronized(pendingScope) { pendingScope.clear() }
+        withContext(NonCancellable) {
+            if (initialized) persistQueueState()
+            val job = workJob
+            workJob = null
+            synchronized(pendingScope) { pendingScope.clear() }
+            if (job != null) {
+                if (currentCoroutineContext()[Job] == job) {
+                    job.cancel()
+                } else {
+                    job.cancelAndJoin()
+                }
+            }
+            outboxDao.deleteAll()
+            transientCounts.clear()
+            floodCounts.clear()
+        }
         queueState.value = queueState.value.copy(
             running = false,
             currentLabel = null,
             lastError = null
         )
         publishQueueState()
-        SafeLog.w(TAG, "vc252 queue cancelled pendingJobsRemoved=true paused=true")
+        SafeLog.w(TAG, "vc257 queue cancelled pendingJobsRemoved=true paused=true")
     }
 
     /**
@@ -684,33 +921,40 @@ class BackupDriveRepositoryImpl(
     private fun startWork(scopeIds: List<Long>, fullCheck: Boolean) {
         if (!initialized || paused || scopeIds.isEmpty()) return
         synchronized(pendingScope) {
-            pendingScope.addAll(scopeIds)
-            if (fullCheck) pendingFullCheck = true
+            for (id in scopeIds) {
+                // Per-scope full-check: a hook drain for one drive
+                // never upgrades (or downgrades) another drive's check.
+                pendingScope[id] = (pendingScope[id] ?: false) || fullCheck
+            }
+            if (workJob?.isActive == true) return
+            workJob = scope.launch { runWork() }
         }
-        if (workJob?.isActive == true) return
-        workJob = scope.launch { runWork() }
     }
 
     private suspend fun runWork() = drainMutex.withLock {
+        val gen = generation
         doneThisRun = 0
         linkedThisRun = 0
+        transientCounts.clear()
+        floodCounts.clear()
+        mainsSyncedThisRun.clear()
         queueState.value = queueState.value.copy(running = true, lastError = null)
         publishQueueState()
         try {
-            while (!paused) {
-                val batch: List<Long>
-                val full: Boolean
+            while (!paused && gen == generation) {
+                val batch: List<Pair<Long, Boolean>>
                 synchronized(pendingScope) {
-                    batch = pendingScope.toList()
-                    pendingScope.clear()
-                    full = pendingFullCheck
-                    pendingFullCheck = false
+                    val only = onlyDriveChatId
+                    batch = pendingScope.entries
+                        .filter { only == null || it.key == only }
+                        .map { it.key to it.value }
+                    batch.forEach { pendingScope.remove(it.first) }
                 }
                 if (batch.isEmpty()) break
-                for (backupChatId in batch) {
-                    if (paused) break
+                for ((backupChatId, full) in batch) {
+                    if (paused || gen != generation) break
                     try {
-                        workBackup(backupChatId, full)
+                        workBackup(backupChatId, full, gen)
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
@@ -727,33 +971,90 @@ class BackupDriveRepositoryImpl(
             stage = BackupStage.IDLE
             stageDriveTitle = null
             stageDriveChatId = null
-            queueState.value = queueState.value.copy(
-                running = false,
-                currentLabel = null
-            )
+            floodWaitSeconds = null
+            floodWaitReason = null
+            // vc257: scope merged after the last batch check must not
+            // strand — restart the coordinator for it. A restricted
+            // Sync-now run that finished returns the queue to Paused,
+            // exactly as it was before the tap.
+            val restart = synchronized(pendingScope) {
+                val only = onlyDriveChatId
+                pendingScope.keys.any { only == null || it == only }
+            } && !paused && gen == generation
+            if (!restart) {
+                queueState.value = queueState.value.copy(
+                    running = false,
+                    currentLabel = null
+                )
+                if (onlyDriveChatId != null && !paused && gen == generation) {
+                    notice = "Synced only ${onlyDriveTitle ?: "one backup drive"}. " +
+                        "Other backups stayed paused — press Resume to " +
+                        "run all backups."
+                    onlyDriveChatId = null
+                    onlyDriveTitle = null
+                    paused = true
+                    withContext(NonCancellable) {
+                        runCatching { persistQueueState() }
+                    }
+                }
+            }
             publishQueueState()
+            if (restart) {
+                val selfJob = currentCoroutineContext()[Job]
+                synchronized(pendingScope) {
+                    if (workJob?.isActive != true || selfJob == workJob) {
+                        workJob = scope.launch { runWork() }
+                    }
+                }
+            }
         }
     }
 
-    private suspend fun workBackup(backupChatId: Long, fullCheck: Boolean) {
+    private suspend fun workBackup(
+        backupChatId: Long,
+        fullCheck: Boolean,
+        gen: Long
+    ) {
         val backup = channelDao.byId(backupChatId) ?: return
         if (backup.kind != StorageChannelEntity.KIND_BACKUP) return
         if (backup.backupAccess == StorageChannelEntity.ACCESS_NEEDS_ATTENTION) return
         val mainChatId = backup.backupOfChatId ?: return
         stageDriveTitle = backup.title
         stageDriveChatId = backupChatId
+
+        // vc257: sync the main drive BEFORE judging missing on a full
+        // check, so files uploaded from the PC are in the index and
+        // get backed up instead of a false "Caught up" over the
+        // stale local index. Pause is checked before and after; a
+        // failed or partial main sync queues no new copies and never
+        // claims caught up (already-queued jobs still drain below,
+        // because process() probes for an existing copy first).
+        var mainSyncOk = true
+        if (fullCheck) {
+            if (paused || gen != generation) return
+            stage = BackupStage.SYNCING_MAIN
+            copyTotal = null
+            copyDone = 0
+            publishQueueState()
+            mainSyncOk = syncMainDrive(backup, mainChatId)
+            if (paused || gen != generation) return
+        }
+
         val mainFiles = fileDao.boundRowsInChat(mainChatId)
             .filter { it.messageId != null && it.trashedAt == null }
 
         var scanComplete = scanStateDao.byId(backupChatId)?.complete ?: false
-        if (fullCheck && mainFiles.isNotEmpty() && !scanComplete) {
+        if (fullCheck && mainSyncOk && mainFiles.isNotEmpty() && !scanComplete) {
             scanComplete = scanBackup(backup, mainFiles)
             if (paused) return
         }
         if (mainFiles.isEmpty()) {
             // Proven-empty main (All Google Drive): nothing to check
             // or copy; caught-up stands. Drain any stale jobs only.
-            if (fullCheck) {
+            // Only proven when the main sync completed (vc257): an
+            // empty local index over a non-empty remote channel is
+            // not proof of empty.
+            if (fullCheck && mainSyncOk) {
                 scanStateDao.upsert(
                     BackupScanStateEntity(
                         backupChatId = backupChatId,
@@ -767,7 +1068,7 @@ class BackupDriveRepositoryImpl(
         // Copying stage. Total is known before the first copy: queued
         // jobs plus (only when missing is proven) unqueued missing.
         val queuedBefore = outboxDao.countForBackup(backupChatId)
-        val missing = if (fullCheck && scanComplete) {
+        val missing = if (fullCheck && mainSyncOk && scanComplete) {
             val links = linkDao.forBackup(backupChatId)
                 .associateBy { it.sourceFileId }
             mainFiles.filter { file ->
@@ -788,24 +1089,165 @@ class BackupDriveRepositoryImpl(
         stage = BackupStage.COPYING
         publishQueueState()
 
-        drainJobsForBackup(backupChatId)
-        if (paused) return
+        drainJobsForBackup(backupChatId, gen)
+        if (paused || gen != generation) return
 
         for (chunk in unqueuedMissing.chunked(COPY_CHUNK)) {
-            if (paused) return
+            if (paused || gen != generation) return
             stage = BackupStage.QUEUEING_MISSING
             publishQueueState()
-            for (file in chunk) enqueue(file, backupChatId)
+            for (file in chunk) {
+                if (paused || gen != generation) return
+                enqueue(file, backupChatId, gen)
+            }
             stage = BackupStage.COPYING
             publishQueueState()
-            drainJobsForBackup(backupChatId)
-            if (paused) return
+            drainJobsForBackup(backupChatId, gen)
+            if (paused || gen != generation) return
         }
         SafeLog.w(
             TAG,
             "vc252 backup work done drive=$backupChatId scanComplete=$scanComplete " +
                 "copyTotal=$copyTotal copyDone=$copyDone pending=${outboxDao.count()}"
         )
+    }
+
+    /**
+     * vc257: one bounded main-drive sync before a full check. True
+     * only when the scan provably completed, which also records the
+     * remote-count proof the counts use. Any failure or partial scan
+     * leaves a plain-words lastError and returns false.
+     */
+    private suspend fun syncMainDrive(
+        backup: StorageChannelEntity,
+        mainChatId: Long
+    ): Boolean {
+        if (mainChatId in mainsSyncedThisRun) return true
+        val main = channelDao.byId(mainChatId)
+        val remoteCount = main?.remoteFileCount ?: 0
+        val sync = syncRepository
+        if (sync == null) {
+            val localCount = fileDao.boundRowsInChat(mainChatId)
+                .count { it.messageId != null && it.trashedAt == null }
+            if (remoteCount > localCount) {
+                queueState.value = queueState.value.copy(
+                    lastError = "The main drive ${main?.title ?: ""} has " +
+                        "not been checked for new files, so " +
+                        "${backup.title} cannot be called caught up yet."
+                )
+                publishQueueState()
+                return false
+            }
+            return true
+        }
+        if (!awaitAuth()) return false
+        mainSyncInFlight = true
+        val result = try {
+            sync.syncChat(mainChatId) { !paused }
+        } finally {
+            mainSyncInFlight = false
+        }
+        if (paused) return false
+        return when (result) {
+            is AppResult.Success -> {
+                val stats = result.value
+                when {
+                    !stats.complete -> {
+                        queueState.value = queueState.value.copy(
+                            lastError = "Checking the main drive " +
+                                "${main?.title ?: ""} stopped before it " +
+                                "finished, so ${backup.title} is not " +
+                                "proven caught up. Press Resume to retry."
+                        )
+                        publishQueueState()
+                        false
+                    }
+                    stats.lockedFiles > 0 -> {
+                        queueState.value = queueState.value.copy(
+                            lastError = "${stats.lockedFiles} encrypted " +
+                                "file${if (stats.lockedFiles == 1) "" else "s"} " +
+                                "in the main drive ${main?.title ?: ""} " +
+                                "could not be read yet, so ${backup.title} " +
+                                "is not proven caught up."
+                        )
+                        publishQueueState()
+                        false
+                    }
+                    else -> {
+                        mainsSyncedThisRun += mainChatId
+                        synchronized(mainVerifiedRemote) {
+                            mainVerifiedRemote[mainChatId] = remoteCount
+                        }
+                        countsVersion.value++
+                        SafeLog.w(
+                            TAG,
+                            "vc257 main sync complete main=$mainChatId " +
+                                "inserted=${stats.inserted} updated=${stats.updated} " +
+                                "remoteCount=$remoteCount"
+                        )
+                        true
+                    }
+                }
+            }
+            is AppResult.Failure -> {
+                val reason = when (val error = result.error) {
+                    is AppError.RateLimited ->
+                        "Telegram flood wait (${error.retryAfterSeconds}s)"
+                    is AppError.TelegramError -> error.message
+                    else -> error.toString()
+                }
+                queueState.value = queueState.value.copy(
+                    lastError = "Could not check the main drive " +
+                        "${main?.title ?: ""} for new files: $reason. " +
+                        "${backup.title} is not proven caught up. " +
+                        "Press Resume to retry."
+                )
+                publishQueueState()
+                SafeLog.w(TAG, "vc257 main sync failed main=$mainChatId: $reason")
+                false
+            }
+        }
+    }
+
+    /**
+     * vc257 flood wait: visible countdown in plain words, sliced so
+     * Pause interrupts it within a quarter second. False when Pause
+     * landed during the wait.
+     */
+    private suspend fun awaitFloodWait(seconds: Int, what: String): Boolean {
+        var remainingMs = (seconds + 1) * 1000L
+        floodWaitReason = "Telegram flood wait while $what — " +
+            "waiting so Telegram does not block the account. " +
+            "Pause stops this at once."
+        while (remainingMs > 0) {
+            if (paused) {
+                floodWaitSeconds = null
+                floodWaitReason = null
+                publishQueueState()
+                return false
+            }
+            floodWaitSeconds = ((remainingMs + 999) / 1000).toInt()
+            publishQueueState()
+            val slice = minOf(250L, remainingMs)
+            delay(slice)
+            remainingMs -= slice
+        }
+        floodWaitSeconds = null
+        floodWaitReason = null
+        publishQueueState()
+        return !paused
+    }
+
+    /** Sliced delay; false when Pause landed during it. */
+    private suspend fun delayUnlessPaused(millis: Long): Boolean {
+        var remaining = millis
+        while (remaining > 0) {
+            if (paused) return false
+            val slice = minOf(250L, remaining)
+            delay(slice)
+            remaining -= slice
+        }
+        return !paused
     }
 
     /** DONE and fingerprint-identical to the current source file. */
@@ -822,12 +1264,15 @@ class BackupDriveRepositoryImpl(
 
     /**
      * Page one backup channel linking existing copies. Returns true
-     * only when the scan provably finished: channel end reached, or
-     * every main file linked. Bounded per run by
-     * [scanRunBound] documents; the persisted cursor lets the next
-     * Resume continue instead of restarting. No caption is edited
-     * here — copies are adopted exactly as found, so a can't-edit
-     * copy can never error or loop.
+     * only when the scan provably finished: channel end reached
+     * (next cursor 0, or a page holding only the cursor document),
+     * or every main file linked. An empty-documents page with a
+     * live cursor is a page of non-document messages, never the end.
+     * The per-batch bound only checkpoints and publishes progress;
+     * while unpaused the scan auto-continues in the next batch
+     * instead of stopping silently. No caption is edited here —
+     * copies are adopted exactly as found, so a can't-edit copy can
+     * never error or loop.
      */
     private suspend fun scanBackup(
         backup: StorageChannelEntity,
@@ -868,7 +1313,13 @@ class BackupDriveRepositoryImpl(
             .groupBy { it.remoteUniqueId!! }
             .filterValues { it.size == 1 }
             .mapValues { it.value.single() }
-        val runBound = maxOf(2_000, mainFiles.size * 2)
+        // vc257: link intent written before a forward records the
+        // clone id, so a crash between forward and link completion
+        // still matches deterministically by that id.
+        val sourceByCloneId = links.values
+            .filter { it.cloneFileId != null && it.sourceFileId in unlinked }
+            .associate { it.cloneFileId!! to it.sourceFileId }
+        val runBound = scanRunBoundOverride ?: maxOf(2_000, mainFiles.size * 2)
         var scannedThisRun = 0
         var complete = false
         while (!paused && unlinked.isNotEmpty()) {
@@ -876,22 +1327,69 @@ class BackupDriveRepositoryImpl(
             val page = fetchScanPage(backupChatId, cursor) ?: break
             if (paused) break
             if (page.documents.isEmpty()) {
-                complete = true
-                break
+                // vc257: complete only when the cursor is exhausted.
+                // A page of non-document messages maps to zero
+                // documents with a live cursor — keep paging.
+                if (page.nextFromMessageId == 0L) {
+                    complete = true
+                    scanStateDao.upsert(
+                        BackupScanStateEntity(
+                            backupChatId = backupChatId,
+                            cursorMessageId = 0,
+                            scannedCount = scanned,
+                            complete = true,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                    break
+                }
+                if (cursor != 0L && page.nextFromMessageId >= cursor) {
+                    queueState.value = queueState.value.copy(
+                        lastError = "Checking existing copies stopped: " +
+                            "Telegram returned the same page twice. " +
+                            "Progress is kept; press Resume to retry."
+                    )
+                    break
+                }
+                cursor = page.nextFromMessageId
+                scannedThisRun += SCAN_PAGE_SIZE
+                scanStateDao.upsert(
+                    BackupScanStateEntity(
+                        backupChatId = backupChatId,
+                        cursorMessageId = cursor,
+                        scannedCount = scanned,
+                        complete = false,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                checkedCount = scanned
+                publishQueueState()
+                if (scannedThisRun >= runBound) scannedThisRun = 0
+                if (scanPagePacingMillis > 0) delay(scanPagePacingMillis)
+                continue
             }
             val linkedNow = mutableListOf<BackupLinkEntity>()
             for (doc in page.documents) {
                 val decoded = manifestCodec.decode(doc.caption)
-                val file = when {
-                    decoded != null && decoded.fileId in unlinked ->
-                        unlinked[decoded.fileId]
-                    decoded == null -> byUnique[doc.uniqueFileId]
-                        ?.takeIf { it.id in unlinked }
-                    else -> null
+                val td1File = decoded?.fileId?.let { unlinked[it] }
+                    ?: decoded?.fileId?.let { sourceByCloneId[it] }
+                        ?.let { unlinked[it] }
+                // vc257: fresh-id app clones carry a clone id that is
+                // not the source id, so the unique-id fallback must
+                // run whenever the decoded id is not an unlinked
+                // source — not only when the caption fails to decode.
+                // Exactly one unlinked file may share the identity,
+                // and size (and hash, when present) must agree.
+                val file = td1File ?: if (decoded?.isPart == true) {
+                    null
+                } else {
+                    byUnique[doc.uniqueFileId]
+                        ?.takeIf { it.id in unlinked && doc.sizeBytes == it.sizeBytes }
                 } ?: continue
                 if (decoded != null &&
                     (decoded.sizeBytes != file.sizeBytes ||
                         (file.contentHash != null &&
+                            decoded.contentHash != null &&
                             decoded.contentHash != file.contentHash))
                 ) {
                     continue
@@ -940,9 +1438,17 @@ class BackupDriveRepositoryImpl(
             scanned += page.documents.size
             scannedThisRun += page.documents.size
             val nextCursor = page.nextFromMessageId
-            val progressed = nextCursor != 0L && nextCursor != cursor
+            // vc257: a page holding only the cursor document is the
+            // channel end wearing an anchor, not another page.
+            val cursorOnlyPage = cursor != 0L &&
+                page.documents.size == 1 &&
+                page.documents[0].messageId == cursor
+            val progressed = nextCursor != 0L &&
+                (cursor == 0L || nextCursor < cursor)
             cursor = nextCursor
-            if (unlinked.isEmpty() || cursor == 0L) complete = true
+            if (unlinked.isEmpty() || cursor == 0L || cursorOnlyPage) {
+                complete = true
+            }
             scanStateDao.upsert(
                 BackupScanStateEntity(
                     backupChatId = backupChatId,
@@ -966,12 +1472,16 @@ class BackupDriveRepositoryImpl(
                 break
             }
             if (scannedThisRun >= runBound) {
+                // vc257: the bound is a batch checkpoint with live
+                // progress, never a silent stop. While unpaused the
+                // scan auto-continues in the next batch; Pause is
+                // re-checked at the top of every page.
                 SafeLog.w(
                     TAG,
-                    "vc252 scan run bound drive=$backupChatId scanned=$scanned " +
-                        "cursor=$cursor unlinked=${unlinked.size}"
+                    "vc257 scan batch bound drive=$backupChatId scanned=$scanned " +
+                        "cursor=$cursor unlinked=${unlinked.size} continuing=true"
                 )
-                break
+                scannedThisRun = 0
             }
             if (scanPagePacingMillis > 0) delay(scanPagePacingMillis)
         }
@@ -1021,7 +1531,13 @@ class BackupDriveRepositoryImpl(
                 throw error
             } catch (error: TelegramException) {
                 if (error.isRateLimit) {
-                    delay(((error.retryAfterSeconds ?: 5) + 1) * 1000L)
+                    if (!awaitFloodWait(
+                            error.retryAfterSeconds ?: 5,
+                            "checking existing copies"
+                        )
+                    ) {
+                        return null
+                    }
                     continue
                 }
                 if (++failures >= 3) {
@@ -1032,7 +1548,7 @@ class BackupDriveRepositoryImpl(
                     )
                     return null
                 }
-                delay(2_000L * failures)
+                if (!delayUnlessPaused(2_000L * failures)) return null
             } catch (error: Exception) {
                 if (++failures >= 3) {
                     queueState.value = queueState.value.copy(
@@ -1042,7 +1558,7 @@ class BackupDriveRepositoryImpl(
                     )
                     return null
                 }
-                delay(2_000L * failures)
+                if (!delayUnlessPaused(2_000L * failures)) return null
             }
         }
         return null
@@ -1063,17 +1579,17 @@ class BackupDriveRepositoryImpl(
     }
 
     /** Drain queued jobs for one drive, oldest first, pause per job. */
-    private suspend fun drainJobsForBackup(backupChatId: Long) {
-        while (!paused) {
+    private suspend fun drainJobsForBackup(backupChatId: Long, gen: Long) {
+        while (!paused && gen == generation) {
             val job = outboxDao.oldestForBackup(backupChatId) ?: return
             if (!awaitAuth()) return
-            if (runJob(job)) {
+            if (runJob(job, gen)) {
                 copyDone++
                 publishQueueState()
             }
-            if (!paused) {
+            if (!paused && gen == generation) {
                 val pacing = jobPacingMillis()
-                if (pacing > 0) delay(pacing)
+                if (pacing > 0) delayUnlessPaused(pacing)
             }
         }
     }
@@ -1082,8 +1598,28 @@ class BackupDriveRepositoryImpl(
      * Run one queued job. Returns true when the job left the queue
      * (done or terminal), so copy progress can advance truthfully.
      */
-    private suspend fun runJob(job: BackupOutboxEntity): Boolean {
+    private suspend fun runJob(job: BackupOutboxEntity, gen: Long): Boolean {
         val file = fileDao.byId(job.sourceFileId)
+        // vc257: recheck at run time — a file trashed or moved to
+        // another drive after its job was queued is never cloned.
+        // The job is dropped; files, clones and links stay as they are.
+        if (file != null && file.chatId != null && file.messageId != null) {
+            val link = linkDao.byKey(job.sourceFileId, job.backupChatId)
+            val backup = channelDao.byId(job.backupChatId)
+            val moved = (link != null && link.sourceChatId != 0L &&
+                file.chatId != link.sourceChatId) ||
+                (backup?.backupOfChatId != null &&
+                    file.chatId != backup.backupOfChatId)
+            if (file.trashedAt != null || moved) {
+                SafeLog.w(
+                    TAG,
+                    "vc257 job dropped trashed=${file.trashedAt != null} " +
+                        "moved=$moved file=${file.id}"
+                )
+                outboxDao.deleteById(job.id)
+                return true
+            }
+        }
         if (file == null || file.chatId == null || file.messageId == null) {
             // Source gone (per-channel delete): clone stays, link orphaned.
             linkDao.byKey(job.sourceFileId, job.backupChatId)?.let {
@@ -1101,6 +1637,8 @@ class BackupDriveRepositoryImpl(
         return try {
             process(file, job.backupChatId, job.jobType)
             outboxDao.deleteById(job.id)
+            transientCounts.remove(job.sourceFileId to job.backupChatId)
+            floodCounts.remove(job.sourceFileId to job.backupChatId)
             doneThisRun++
             publishQueueState()
             true
@@ -1115,25 +1653,107 @@ class BackupDriveRepositoryImpl(
                     true
                 }
                 error.isNetworkFailure || error.code == 408 || error.code == 500 -> {
-                    delay(15_000)
-                    false
+                    // vc257: bounded consecutive retries with backoff,
+                    // then park with a visible error. The old shape
+                    // slept 15s and retried the same oldest job
+                    // forever, wedging every other drive.
+                    parkTransient(job, file, error.message, gen)
                 }
                 error.isRateLimit -> {
-                    delay(((error.retryAfterSeconds ?: 5) + 1) * 1000L)
-                    false // same job, checkpoint kept
+                    val key = job.sourceFileId to job.backupChatId
+                    val floods = (floodCounts[key] ?: 0) + 1
+                    floodCounts[key] = floods
+                    if (floods > MAX_FLOOD_WAITS) {
+                        parkTransient(
+                            job, file,
+                            "Telegram kept flood-waiting this copy",
+                            gen, forcePark = true
+                        )
+                    } else {
+                        awaitFloodWait(
+                            error.retryAfterSeconds ?: 5,
+                            "copying ${file.name}"
+                        )
+                        false // same job, checkpoint kept
+                    }
                 }
                 else -> {
-                    failJob(job, error.message)
+                    failJob(job, error.message, gen)
                     job.attempts >= MAX_ATTEMPTS
                 }
             }
         } catch (error: Exception) {
-            failJob(job, error.message ?: error.javaClass.simpleName)
+            failJob(job, error.message ?: error.javaClass.simpleName, gen)
             job.attempts >= MAX_ATTEMPTS
         }
     }
 
-    private suspend fun failJob(job: BackupOutboxEntity, message: String) {
+    /**
+     * vc257 transient-failure parking: count the attempt durably,
+     * show it, move the job to the back so other files and drives
+     * proceed, and after [MAX_TRANSIENT_ATTEMPTS] consecutive
+     * failures this run remove the job and park the link as PENDING
+     * with its lastError — the next Resume re-derives it. Returns
+     * true when the job left the queue.
+     */
+    private suspend fun parkTransient(
+        job: BackupOutboxEntity,
+        file: FileEntity,
+        reason: String,
+        gen: Long,
+        forcePark: Boolean = false
+    ): Boolean {
+        val key = job.sourceFileId to job.backupChatId
+        val attempts = (transientCounts[key] ?: 0) + 1
+        transientCounts[key] = attempts
+        val park = forcePark || attempts >= MAX_TRANSIENT_ATTEMPTS
+        val message = "Copying ${file.name} stopped after $attempts " +
+            "attempt${if (attempts == 1) "" else "s"} this run: $reason. " +
+            (if (park) {
+                "It is parked for now and will retry on the next " +
+                    "Resume; other files and drives keep going."
+            } else {
+                "Retrying after a short wait; other files go first."
+            })
+        linkDao.byKey(job.sourceFileId, job.backupChatId)?.let {
+            linkDao.upsert(
+                it.copy(
+                    state = BackupLinkEntity.STATE_PENDING,
+                    attempts = it.attempts + 1,
+                    lastError = message,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+        queueState.value = queueState.value.copy(lastError = message)
+        publishQueueState()
+        outboxDao.deleteById(job.id)
+        if (park) {
+            SafeLog.w(TAG, "vc257 transient job parked attempts=$attempts")
+            return true
+        }
+        if (gen == generation && !paused) {
+            outboxDao.enqueue(
+                job.copy(
+                    id = 0,
+                    attempts = job.attempts + 1,
+                    createdAt = System.currentTimeMillis()
+                )
+            )
+            if (gen != generation) {
+                outboxDao.deleteByFileAndBackup(job.sourceFileId, job.backupChatId)
+                return true
+            }
+        }
+        delayUnlessPaused(transientBackoffMillis(attempts))
+        return false
+    }
+
+    private suspend fun failJob(
+        job: BackupOutboxEntity,
+        message: String,
+        gen: Long = generation
+    ) {
         outboxDao.incrementAttempts(job.id)
         linkDao.byKey(job.sourceFileId, job.backupChatId)?.let {
             linkDao.upsert(
@@ -1153,8 +1773,16 @@ class BackupDriveRepositoryImpl(
             outboxDao.deleteById(job.id)
         } else {
             // Move to back of queue so one bad file never wedges the rest.
+            // vc257: never requeue across a Cancel generation.
             outboxDao.deleteById(job.id)
-            outboxDao.enqueue(job.copy(id = 0, attempts = job.attempts + 1, createdAt = System.currentTimeMillis()))
+            if (gen == generation) {
+                outboxDao.enqueue(job.copy(id = 0, attempts = job.attempts + 1, createdAt = System.currentTimeMillis()))
+                if (gen != generation) {
+                    outboxDao.deleteByFileAndBackup(
+                        job.sourceFileId, job.backupChatId
+                    )
+                }
+            }
         }
         queueState.value = queueState.value.copy(lastError = message)
     }
@@ -1414,23 +2042,52 @@ class BackupDriveRepositoryImpl(
         // find by caption probe, retag to a fresh clone id, never re-copy bytes.
         if (!file.isEncrypted && existing?.cloneMessageId == null &&
             filePartDao.partsOf(file.id).size <= 1) {
-            val found = runCatching {
-                telegramClient.searchDocumentsByCaption(backupChatId, file.id)
-            }.getOrDefault(emptyList())
-            val match = found.firstOrNull { doc ->
-                val decoded = manifestCodec.decode(doc.caption)
-                val td1Match = decoded?.fileId == file.id &&
+            // vc257: a fresh-id app clone's caption contains neither
+            // the source id nor the unique id, so probing by source
+            // id alone could never find it. Probe also by the link
+            // intent clone id, the content hash and the name (all in
+            // the caption), then let identity checks decide.
+            val queries = listOfNotNull(
+                file.id,
+                existing?.cloneFileId,
+                file.contentHash,
+                file.name.takeIf { it.isNotBlank() }
+            ).distinct()
+            val found = queries.flatMap { query ->
+                runCatching {
+                    telegramClient.searchDocumentsByCaption(backupChatId, query)
+                }.getOrDefault(emptyList())
+            }.distinctBy { it.messageId }
+            fun decodedOf(doc: com.drdisagree.teledrive.core.telegram.RemoteDocument) =
+                manifestCodec.decode(doc.caption)
+            val td1Match = found.firstOrNull { doc ->
+                val decoded = decodedOf(doc)
+                (decoded?.fileId == file.id ||
+                    (existing?.cloneFileId != null &&
+                        decoded?.fileId == existing.cloneFileId)) &&
                     decoded.sizeBytes == file.sizeBytes &&
                     (file.contentHash == null ||
+                        decoded.contentHash == null ||
                         decoded.contentHash == file.contentHash)
-                // A copy the app itself retagged carries a fresh td1
-                // id; its Telegram unique id still proves it is this
-                // file's copy, so it is adopted, never duplicated.
-                val uniqueMatch = file.remoteUniqueId != null &&
-                    doc.uniqueFileId == file.remoteUniqueId &&
-                    doc.sizeBytes == file.sizeBytes
-                td1Match || uniqueMatch
             }
+            // A copy the app itself retagged carries a fresh td1 id;
+            // its Telegram unique id still proves it is this file's
+            // copy, so it is adopted, never duplicated — but only
+            // when exactly one candidate matches, with size and
+            // (when present) hash agreeing.
+            val uniqueMatches = found.filter { doc ->
+                val decoded = decodedOf(doc)
+                file.remoteUniqueId != null &&
+                    doc.uniqueFileId == file.remoteUniqueId &&
+                    doc.sizeBytes == file.sizeBytes &&
+                    decoded?.isPart != true &&
+                    (decoded == null ||
+                        (decoded.sizeBytes == file.sizeBytes &&
+                            (file.contentHash == null ||
+                                decoded.contentHash == null ||
+                                decoded.contentHash == file.contentHash)))
+            }
+            val match = td1Match ?: uniqueMatches.singleOrNull()
             if (match != null) {
                 // vc251: adopt the forwarded copy as-is. Its td1 caption
                 // already identifies the file; retagging to a fresh id
@@ -1438,7 +2095,8 @@ class BackupDriveRepositoryImpl(
                 // forwarded by another account refuse caption edits
                 // ("Message can't be edited", the vc250 loop). On a
                 // refused edit the copy is kept exactly as found.
-                var cloneFileId = UUID.randomUUID().toString()
+                var cloneFileId = existing?.cloneFileId
+                    ?: UUID.randomUUID().toString()
                 var captionEditable = true
                 val folderPath = folderPathOverride
                     ?: folderPathResolver.pathOf(file.folderId)
@@ -1453,7 +2111,9 @@ class BackupDriveRepositoryImpl(
                     )
                 } catch (error: TelegramException) {
                     if (!isCantEditMessage(error.message)) throw error
-                    cloneFileId = file.id
+                    // Keep the identity the copy already carries.
+                    cloneFileId = manifestCodec.decode(match.caption)?.fileId
+                        ?: file.id
                     captionEditable = false
                     SafeLog.w(TAG, "vc251 adopt cant-edit adoptedAsIs=true")
                 }
@@ -1488,6 +2148,29 @@ class BackupDriveRepositoryImpl(
         }
         val cloneFileId = existing?.cloneFileId ?: UUID.randomUUID().toString()
         val folderPath = folderPathOverride ?: folderPathResolver.pathOf(file.folderId)
+        // vc257 link intent: record the clone identity BEFORE the
+        // forward, so a crash between forward/label and the final
+        // link write still links deterministically (scan matches the
+        // intent clone id, probe searches it) instead of duplicating.
+        // A link that already has a clone keeps its old hash/size
+        // fingerprint until the replacement is verified landed.
+        val hasClone = existing?.cloneMessageId != null
+        linkDao.upsert(
+            (existing ?: BackupLinkEntity(
+                sourceFileId = file.id,
+                backupChatId = backupChatId,
+                sourceChatId = file.chatId ?: 0
+            )).copy(
+                sourceChatId = file.chatId ?: 0,
+                cloneFileId = cloneFileId,
+                name = file.name,
+                folderPath = folderPath,
+                sizeBytes = if (hasClone) existing!!.sizeBytes else file.sizeBytes,
+                contentHash = if (hasClone) existing!!.contentHash else file.contentHash,
+                state = BackupLinkEntity.STATE_PENDING,
+                updatedAt = System.currentTimeMillis()
+            )
+        )
         val landed = forwardAndLabel(file, backupChatId, cloneFileId, folderPath)
             ?: throw IllegalStateException("Forward into backup did not land")
         // Replacement verified landed; only now delete superseded clone.
@@ -1663,6 +2346,10 @@ class BackupDriveRepositoryImpl(
     private companion object {
         const val TAG = "BackupDrives"
         const val MAX_ATTEMPTS = 5
+        /** vc257: consecutive transient retries per job per run. */
+        const val MAX_TRANSIENT_ATTEMPTS = 3
+        /** vc257: consecutive flood waits per job per run before parking. */
+        const val MAX_FLOOD_WAITS = 5
         /** Linking-scan page size (same paging Sync uses). */
         const val SCAN_PAGE_SIZE = 100
         /** Proven-missing files queued per chunk before copying. */

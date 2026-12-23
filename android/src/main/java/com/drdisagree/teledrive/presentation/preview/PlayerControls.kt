@@ -46,6 +46,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
@@ -137,6 +138,8 @@ import androidx.compose.ui.platform.testTag
 import android.content.res.Configuration
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.buildAnnotatedString
@@ -301,6 +304,29 @@ fun PlayerControls(
     var sleepTimerDeadlineMillis by session::sleepTimerDeadlineMillis
     var volume by remember(player) { mutableFloatStateOf(player.volume) }
     var muted by remember(player) { mutableStateOf(player.volume == 0f) }
+    // vc257: the last non-zero volume, so unmute restores what the
+    // user had instead of blasting to 100% (the old toggle's 1f).
+    // Every volume surface — band slider, Volume chip's adjustments
+    // sheet, queue/lyrics sheet rows, mute button — writes through
+    // applyVolume/toggleMute below: one state, no surface can drift.
+    var previousVolume by remember(player) {
+        mutableFloatStateOf(if (player.volume > 0.001f) player.volume else 1f)
+    }
+    fun applyVolume(value: Float) {
+        volume = value.coerceIn(0f, 1f)
+        player.volume = volume
+        muted = volumeIsMuted(volume)
+        if (!muted) previousVolume = volume
+        onInteraction()
+    }
+    fun toggleMute() {
+        if (muted || volumeIsMuted(volume)) {
+            applyVolume(unmutedVolume(previousVolume))
+        } else {
+            previousVolume = volume
+            applyVolume(0f)
+        }
+    }
     var repeatOne by remember(player) {
         mutableStateOf(player.repeatMode == Player.REPEAT_MODE_ONE)
     }
@@ -482,7 +508,11 @@ fun PlayerControls(
 
             override fun onVolumeChanged(volumeNow: Float) {
                 volume = volumeNow.coerceIn(0f, 1f)
-                muted = volumeNow <= 0.001f
+                muted = volumeIsMuted(volumeNow)
+                // vc257: a non-zero change from anywhere (mini-player
+                // slider while parked, hardware route) becomes the
+                // volume unmute would restore; muting never erases it.
+                if (!muted) previousVolume = volume
             }
         }
         player.addListener(listener)
@@ -945,7 +975,7 @@ fun PlayerControls(
                             // This onSizeChanged point sits INSIDE the
                             // band's vertical padding, so the measured
                             // size here is the inner content height
-                            // (208 - 20 = 188dp);
+                            // (256 - 20 = 236dp since vc257's volume region);
                             // reporting it would shrink the stage's
                             // reserve 20dp below the band's true total
                             // and reopen the overlap this slice closed.
@@ -1051,11 +1081,9 @@ fun PlayerControls(
                     playerTheme = playerTheme,
                     audioOnly = audioOnly,
                     muted = muted,
-                    onMuteToggle = {
-                        onInteraction()
-                        muted = !muted
-                        player.volume = if (muted) 0f else 1f
-                    },
+                    // vc257: unmute restores the previous volume,
+                    // never a forced 100%.
+                    onMuteToggle = { toggleMute() },
                     position = position,
                     duration = duration,
                     scrubTarget = scrubTarget,
@@ -1087,6 +1115,25 @@ fun PlayerControls(
                         Modifier
                     }
                 )
+                // vc257: the band's VOLUME region — a visible live
+                // volume slider under the seek row, in its own fixed
+                // region of the band contract (AudioPlayerLayout).
+                // The Volume chip above stays exactly where it was
+                // and opens the adjustments sheet; chip, slider,
+                // sheet and the seek row's mute all write the one
+                // volume state. Audio only: the video band is
+                // byte-identical to before.
+                if (audioOnly) {
+                    StockVolumeRow(
+                        volume = volume,
+                        onSetVolume = { applyVolume(it) },
+                        tokens = tokens,
+                        playerTheme = playerTheme,
+                        modifier = Modifier
+                            .height(AUDIO_VOLUME_REGION_DP.dp)
+                            .testTag(AUDIO_VOLUME_REGION_TAG)
+                    )
+                }
             }
         }
       }
@@ -1237,7 +1284,7 @@ fun PlayerControls(
                     MoreRow(
                         icon = Icons.AutoMirrored.Outlined.VolumeUp,
                         label = "Volume",
-                        value = "${(volume * 100).roundToInt()}%",
+                        value = volumePercentLabel(volume),
                         onClick = {
                             showMore = false
                             showAdjustments = true
@@ -1474,17 +1521,14 @@ fun PlayerControls(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Volume", modifier = Modifier.weight(1f))
-                    Text("${(volume * 100).roundToInt()}%")
+                    Text(volumePercentLabel(volume))
                 }
                 Slider(
                     value = volume,
-                    onValueChange = {
-                        volume = it.coerceIn(0f, 1f)
-                        player.volume = volume
-                        muted = volume <= 0.001f
-                        onInteraction()
-                    },
-                    valueRange = 0f..1f
+                    // vc257: one write path for every volume surface.
+                    onValueChange = { applyVolume(it) },
+                    valueRange = 0f..1f,
+                    modifier = Modifier.semantics { contentDescription = "Volume" }
                 )
                 // vc203 (report 82 note 15): brightness is video-only;
                 // the audio player's adjustments are Volume only.
@@ -1608,11 +1652,16 @@ fun PlayerControls(
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
                 )
                 // vc240 item 14: open at the current track.
+                // vc257: weight(fill = false) so the volume footer
+                // below is always measured and visible — the list
+                // scrolls in what remains instead of pushing the
+                // footer off the sheet.
                 LazyColumn(
                     state = rememberLazyListState(
                         initialFirstVisibleItemIndex =
                             queueSheetInitialIndex(currentQueueIndex, queueItems.size)
-                    )
+                    ),
+                    modifier = Modifier.weight(1f, fill = false)
                 ) {
                     itemsIndexed(queueItems) { index, name ->
                         TextButton(
@@ -1639,12 +1688,31 @@ fun PlayerControls(
                         }
                     }
                 }
+                // vc257: volume stays reachable while the queue sheet
+                // covers the band slider — pinned footer, same state.
+                StockVolumeRow(
+                    volume = volume,
+                    onSetVolume = { applyVolume(it) },
+                    tokens = tokens,
+                    playerTheme = playerTheme,
+                    onSheet = true,
+                    modifier = Modifier
+                        .height(AUDIO_VOLUME_REGION_DP.dp)
+                        .padding(horizontal = 24.dp)
+                        .testTag(AUDIO_SHEET_VOLUME_TAG)
+                )
             }
         }
     }
 
     if (showLyrics && lyricsState != null) {
         ModalBottomSheet(onDismissRequest = { showLyrics = false }, containerColor = tokens.sheetContainer) {
+            // vc257: volume footer pinned under the lyrics body (the
+            // sheet covers the band slider while open). The body is
+            // weighted fill=false so the footer is always measured
+            // and visible; the lyrics list scrolls in what remains.
+            Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+            Box(modifier = Modifier.weight(1f, fill = false)) {
             LyricsSheetContent(
                 state = lyricsState,
                 // vc203 note 15: the sync offset shifts the synced
@@ -1673,6 +1741,19 @@ fun PlayerControls(
                     onInteraction()
                 }
             )
+            }
+            StockVolumeRow(
+                volume = volume,
+                onSetVolume = { applyVolume(it) },
+                tokens = tokens,
+                playerTheme = playerTheme,
+                onSheet = true,
+                modifier = Modifier
+                    .height(AUDIO_VOLUME_REGION_DP.dp)
+                    .padding(horizontal = 24.dp)
+                    .testTag(AUDIO_SHEET_VOLUME_TAG)
+            )
+            }
         }
     }
 
@@ -2071,6 +2152,110 @@ fun PlayerControls(
 }
 
 /**
+ * vc257: the stock volume row — volume-down/off glyph, live Material
+ * slider, volume-up glyph, percent readout in a fixed-width slot.
+ * One row, two homes: the audio band's VOLUME region (glass surface,
+ * the seek row's exact language, so the band reads as one family)
+ * and the queue/lyrics sheet footers ([onSheet]: no surface, scheme
+ * ink on the sheet container). Every instance writes through the
+ * caller's single applyVolume, so band, chip sheet, modal sheets
+ * and mute can never disagree. Dragging to 0 is mute; the glyph
+ * says so and the slider reflects it.
+ */
+@Composable
+private fun StockVolumeRow(
+    volume: Float,
+    onSetVolume: (Float) -> Unit,
+    tokens: PlayerTokens,
+    playerTheme: PlayerTheme,
+    modifier: Modifier = Modifier,
+    onSheet: Boolean = false
+) {
+    val content = if (onSheet) {
+        MaterialTheme.colorScheme.onSurface
+    } else {
+        playerContentColor(tokens, playerTheme)
+    }
+    val secondary = if (onSheet) {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    } else {
+        playerSecondaryColor(tokens, playerTheme)
+    }
+    val rowContent: @Composable () -> Unit = {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (onSheet) 0.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (volumeIsMuted(volume)) {
+                    Icons.AutoMirrored.Filled.VolumeOff
+                } else {
+                    Icons.AutoMirrored.Filled.VolumeDown
+                },
+                contentDescription = null,
+                tint = secondary,
+                modifier = Modifier.size(20.dp)
+            )
+            Slider(
+                value = volume.coerceIn(0f, 1f),
+                onValueChange = { onSetVolume(it.coerceIn(0f, 1f)) },
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(
+                    thumbColor = if (onSheet) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        tokens.seekThumb
+                    },
+                    activeTrackColor = if (onSheet) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        tokens.accent
+                    },
+                    inactiveTrackColor = if (onSheet) {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    } else {
+                        tokens.seekTrack
+                    }
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp)
+                    .semantics { contentDescription = "Volume" }
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = null,
+                tint = secondary,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = volumePercentLabel(volume),
+                style = MaterialTheme.typography.labelLarge,
+                color = content,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.width(44.dp)
+            )
+        }
+    }
+    if (onSheet) {
+        Box(modifier = modifier, contentAlignment = Alignment.Center) { rowContent() }
+    } else {
+        Surface(
+            modifier = modifier,
+            shape = MaterialTheme.shapes.extraLarge,
+            color = playerSurfaceColor(tokens, playerTheme),
+            contentColor = content,
+            border = BorderStroke(1.dp, tokens.border)
+        ) {
+            Box(contentAlignment = Alignment.Center) { rowContent() }
+        }
+    }
+}
+
+/**
  * vc202 W8 extraction (behaviour-preserving): the seek row — mute,
  * elapsed time, slider, speed readout, total time, and (video only)
  * the rotation button — as ONE composable, so the audio band can place
@@ -2401,6 +2586,8 @@ internal const val AUDIO_CONTROLS_BAND_TAG = "audio-controls-band"
 internal const val AUDIO_CHIPS_ROW_TAG = "audio-chips-row"
 internal const val AUDIO_TRANSPORT_REGION_TAG = "audio-transport-region"
 internal const val AUDIO_SEEK_REGION_TAG = "audio-seek-region"
+internal const val AUDIO_VOLUME_REGION_TAG = "audio-volume-region"
+internal const val AUDIO_SHEET_VOLUME_TAG = "audio-sheet-volume"
 
 /** vc204: test tag of the audio More sheet's scrolling list (Gate 1 sheet proof). */
 internal const val AUDIO_MORE_SHEET_LIST_TAG = "audio-more-sheet-list"

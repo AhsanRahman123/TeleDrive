@@ -265,6 +265,7 @@ fun BackupDrivesScreen(
                                 expanded = expandedChatId == drive.chatId,
                                 syncing = "sync:${drive.chatId}" in busy,
                                 onSyncNow = { viewModel.syncNow(drive.chatId) },
+                                onPause = viewModel::pauseQueue,
                                 onToggleFiles = { viewModel.toggleExpanded(drive.chatId) }
                             )
                         }
@@ -381,6 +382,10 @@ internal fun QueueCard(
     val status = when {
         queue.quarantined -> "Paused — old queue cleaned"
         queue.paused -> "Paused"
+        queue.floodWaitSeconds != null ->
+            "Telegram flood wait — ${queue.floodWaitSeconds}s left"
+        queue.stage == BackupStage.SYNCING_MAIN ->
+            "Checking main drive for new files"
         queue.stage == BackupStage.CHECKING_EXISTING ->
             "Checking existing copies"
         queue.stage == BackupStage.QUEUEING_MISSING ->
@@ -442,6 +447,13 @@ internal fun QueueCard(
             // drive, and counts with a total only when it is known.
             val stageLine = when {
                 queue.paused -> null
+                queue.stage == BackupStage.SYNCING_MAIN ->
+                    buildString {
+                        append("Checking the main drive for new files")
+                        queue.stageDriveTitle?.let { append(" before $it") }
+                        append(", so files uploaded from another device ")
+                        append("are backed up too. Nothing is copied yet.")
+                    }
                 queue.stage == BackupStage.CHECKING_EXISTING ->
                     buildString {
                         append("Checking existing copies")
@@ -459,7 +471,8 @@ internal fun QueueCard(
                         queue.stageDriveTitle?.let { append(" to $it") }
                         val total = queue.copyTotal
                         if (total != null && total > 0) {
-                            append(": ${queue.copyDone} of $total")
+                            val left = (total - queue.copyDone).coerceAtLeast(0)
+                            append(": ${queue.copyDone} of $total done, $left left")
                         }
                         append(".")
                     }
@@ -469,6 +482,29 @@ internal fun QueueCard(
                 Spacer(Modifier.height(space.xs))
                 Text(
                     line,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!queue.paused && queue.floodWaitSeconds != null) {
+                Spacer(Modifier.height(space.xs))
+                Text(
+                    buildString {
+                        append(queue.floodWaitReason ?: "Telegram flood wait.")
+                        append(" ${queue.floodWaitSeconds}s left.")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            queue.notice?.takeIf { it.isNotBlank() }?.let { notice ->
+                Spacer(Modifier.height(space.xs))
+                Text(
+                    notice,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 4,
@@ -613,13 +649,22 @@ internal fun BackupDriveCard(
     expanded: Boolean,
     syncing: Boolean,
     onSyncNow: () -> Unit,
-    onToggleFiles: () -> Unit
+    onToggleFiles: () -> Unit,
+    onPause: () -> Unit = {}
 ) {
     val checkingThis = !queue.paused &&
         queue.stage == BackupStage.CHECKING_EXISTING &&
         queue.stageDriveChatId == drive.chatId
+    val syncingMainThis = !queue.paused &&
+        queue.stage == BackupStage.SYNCING_MAIN &&
+        queue.stageDriveChatId == drive.chatId
+    val activeThis = !queue.paused && queue.running &&
+        queue.stageDriveChatId == drive.chatId
     val status = when {
+        drive.unmatched ->
+            "Needs attention — could not match to a main drive"
         drive.needsAttention -> "Needs attention"
+        syncingMainThis -> "Checking main drive for new files…"
         checkingThis -> "Checking existing copies…"
         drive.pendingJobs > 0 && queue.running && !queue.paused -> "Syncing…"
         drive.pendingJobs > 0 && queue.paused -> "Paused — ${drive.pendingJobs} waiting"
@@ -628,6 +673,8 @@ internal fun BackupDriveCard(
         // vc252: Behind is claimed only after the linking scan
         // proved those files missing. Before that, existing copies
         // may simply not be linked yet.
+        drive.mainUnchecked ->
+            "Not checked yet — main drive may have new files"
         drive.notCheckedYet && drive.scanChecked > 0 ->
             "Checking paused — linked so far below"
         drive.notCheckedYet -> "Not checked yet"
@@ -678,8 +725,21 @@ internal fun BackupDriveCard(
                 buildString {
                     val mainFiles = drive.mainFiles
                     when {
+                        // vc257: an unmatched backup claims no counts.
+                        drive.unmatched ->
+                            append(
+                                "No main drive matched this backup by " +
+                                    "title, so no counts are shown. Adopt " +
+                                    "existing backups again, or create a " +
+                                    "new backup drive."
+                            )
                         mainFiles == null ->
                             append("${drive.linkedFiles} files backed up · main count not known yet")
+                        drive.mainUnchecked ->
+                            append(
+                                "${drive.linkedFiles} of $mainFiles linked so far · " +
+                                    "main drive not checked for new files yet"
+                            )
                         drive.notCheckedYet ->
                             append(
                                 "${drive.linkedFiles} of $mainFiles linked so far · " +
@@ -710,9 +770,12 @@ internal fun BackupDriveCard(
                 horizontalArrangement = Arrangement.spacedBy(space.sm),
                 verticalArrangement = Arrangement.spacedBy(space.sm)
             ) {
+                // vc257: Sync stays tappable on needs-attention /
+                // unmatched drives so the tap explains the problem
+                // instead of doing nothing silently.
                 FilledTonalButton(
                     onClick = onSyncNow,
-                    enabled = !syncing && !drive.needsAttention
+                    enabled = !syncing
                 ) {
                     if (syncing) {
                         CircularProgressIndicator(
@@ -724,6 +787,15 @@ internal fun BackupDriveCard(
                     }
                     Spacer(Modifier.width(space.xs))
                     Text("Sync now", maxLines = 1)
+                }
+                if (activeThis) {
+                    // vc257: Pause one tap from the progress surface
+                    // itself, not only from the queue card.
+                    FilledTonalButton(onClick = onPause) {
+                        Icon(Icons.Filled.Pause, contentDescription = null)
+                        Spacer(Modifier.width(space.xs))
+                        Text("Pause", maxLines = 1)
+                    }
                 }
                 OutlinedButton(onClick = onToggleFiles) {
                     Icon(

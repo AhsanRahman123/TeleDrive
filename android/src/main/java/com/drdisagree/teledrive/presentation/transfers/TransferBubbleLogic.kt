@@ -388,7 +388,7 @@ object TransferBubbleFit {
     ): Float {
         if (!bubblePresent) return 0f
         val bubbleTopFromWindowBottom = 100f +
-            (if (miniVisible) 72f else 0f) + selectionLiftDp +
+            (if (miniVisible) 112f else 0f) + selectionLiftDp +
             88f + TransferBubbleLayout.BUBBLE_SIZE_DP + 4f
         return maxOf(
             DOCK_CLEARANCE_ABOVE_BOTTOM_BAR_DP,

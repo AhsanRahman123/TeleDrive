@@ -81,6 +81,9 @@ jobs:
           --tests "*Vc256NoBlockUploadTest*"
           --tests "*Vc255PropertiesTest*"
           --tests "*PublishOutboxNote1Test*"
+          --tests "*BackupDriveVc257Test*"
+          --tests "*OnlineLyricsTest*"
+          --tests "*EmbeddedLyricsTest*"
 
       # vc253: same failure dump for desktop tests (Gradle condenses
       # coroutine-thrown failures to one frame with no message).

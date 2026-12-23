@@ -457,42 +457,67 @@ object LrcLibLyricsParser {
 }
 
 /**
- * Match selection over LRCLIB candidates: exact normalised track (and
- * artist, when the query has one) first, then the closest duration —
- * LRCLIB durations are the track lengths, so a far-off duration means a
- * different recording (live/remix) and is rejected when the query's
- * duration is known and the gap is large.
+ * Match selection over one source's candidates: exact normalised track
+ * (and artist, when the query has one) first, then the closest
+ * duration. Candidate durations are the track lengths, so a far-off
+ * duration means a different recording (live/remix/radio cut) whose
+ * intro differs from this file's — its synced lines land early or late
+ * against the file (vc257: the reported "highlight runs ahead").
+ *
+ * vc257 rules, replacing the pre-vc257 selection:
+ * - A candidate whose KNOWN duration is more than
+ *   [MAX_DURATION_GAP_SECONDS] from the query's is rejected outright,
+ *   exact title or not. Before vc257 the rejection also required a
+ *   title mismatch, so an exact-title live/extended cut was accepted
+ *   and its lines ran ahead of the studio file.
+ * - A candidate with NO known duration (QQ Music and Lyrics.ovh never
+ *   carry one) is unproven, not a perfect match: before vc257 its gap
+ *   counted as 0.0, beating known close-duration candidates. It now
+ *   ranks below every known-duration candidate in its title/artist
+ *   tier, but stays usable when no known candidate survives — unproven
+ *   is not proven wrong.
+ * - Among title matches the smallest duration gap wins (unchanged).
  */
 object LrcLibMatch {
 
-    /** Largest duration gap (seconds) still accepted as the same recording. */
-    const val MAX_DURATION_GAP_SECONDS = 20.0
+    /**
+     * Largest duration gap (seconds) still accepted as the same
+     * recording. vc257: tightened from 20 s. The same recording's
+     * length as filed by different sources (and as probed from the
+     * file) differs by encoding padding, trailing silence and
+     * rounding — a second or two, a few at most for a rip with extra
+     * silence. A different cut (live applause, extended intro, radio
+     * edit) differs by more than that, and 20 s let exactly those
+     * through. 10 s keeps generous room for silence/rounding while
+     * rejecting cuts whose intro shift would move every line.
+     * (Lrc.Red's own pick already trusts only a 5 s window.)
+     */
+    const val MAX_DURATION_GAP_SECONDS = 10.0
 
     fun select(candidates: List<OnlineLyricsCandidate>, query: LyricsQuery): OnlineLyricsCandidate? {
         val usable = candidates.filter { it.toContent() != null }
         if (usable.isEmpty()) return null
         val queryTrack = normalizeLyricsText(query.track)
         val queryArtist = normalizeLyricsText(query.artist)
-        fun durationGap(candidate: OnlineLyricsCandidate): Double {
-            val queryDuration = query.durationSeconds ?: return 0.0
-            val candidateDuration = candidate.durationSeconds ?: return 0.0
+        // Null gap = unproven (query or candidate duration unknown),
+        // never 0.0: unknown must not read as a perfect match.
+        fun durationGap(candidate: OnlineLyricsCandidate): Double? {
+            val queryDuration = query.durationSeconds ?: return null
+            val candidateDuration = candidate.durationSeconds ?: return null
             return kotlin.math.abs(candidateDuration - queryDuration.toDouble())
         }
-        val ranked = usable.sortedWith(
+        val acceptable = usable.filter { candidate ->
+            val gap = durationGap(candidate)
+            gap == null || gap <= MAX_DURATION_GAP_SECONDS
+        }
+        if (acceptable.isEmpty()) return null
+        return acceptable.sortedWith(
             compareByDescending<OnlineLyricsCandidate> {
                 normalizeLyricsText(it.trackName) == queryTrack
             }.thenByDescending {
                 queryArtist.isEmpty() || normalizeLyricsText(it.artistName) == queryArtist
-            }.thenBy { durationGap(it) }
-        )
-        val best = ranked.first()
-        if (query.durationSeconds != null && best.durationSeconds != null &&
-            durationGap(best) > MAX_DURATION_GAP_SECONDS &&
-            normalizeLyricsText(best.trackName) != queryTrack
-        ) {
-            return null
-        }
-        return best
+            }.thenBy { durationGap(it) ?: Double.MAX_VALUE }
+        ).first()
     }
 }
 
@@ -1710,14 +1735,30 @@ class YouTubeMusicSource(
 // ---- Cache ------------------------------------------------------------------
 
 /**
- * Cache identity for one lookup: normalised track + artist + the exact
- * duration second (or "nodur"). Two different recordings of the same song
- * (different durations) are different keys; case/punctuation variants of
- * the same query share one.
+ * Cache identity for one lookup: [VERSION] + normalised track + artist
+ * + the exact duration second (or "nodur"). Two different recordings
+ * of the same song (different durations) are different keys;
+ * case/punctuation variants of the same query share one.
+ *
+ * vc257: the key is versioned (v2). Pre-vc257 match selection could
+ * fetch and cache a wrong recording's synced lyrics under a query's
+ * key, and the cache has no expiry — that wrong version would be
+ * served forever. Versioning the key orphans every pre-vc257 entry
+ * (they stay as inert files in the app cache dir, cleared with the
+ * other caches) and each song refetches once under the vc257 rules.
+ * Bump [VERSION] again if match selection ever changes what a fetch
+ * for the same query may return.
  */
 object OnlineLyricsCacheKey {
+
+    /** vc257: see the class doc. v1 was the unversioned key. */
+    const val VERSION = 2
+
     fun of(query: LyricsQuery): String {
         val raw = buildString {
+            append("v")
+            append(VERSION)
+            append('\u0001')
             append(normalizeLyricsText(query.track))
             append('')
             append(normalizeLyricsText(query.artist))

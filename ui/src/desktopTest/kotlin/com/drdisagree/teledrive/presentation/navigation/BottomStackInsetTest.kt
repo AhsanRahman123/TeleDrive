@@ -21,15 +21,15 @@ class BottomStackInsetTest {
     }
 
     @Test
-    fun `nav plus mini adds the 72dp mini stack`() {
-        // 88 (nav) + 64 (mini) + 8 (gap) = 160.
-        assertEquals(160.dp, bottomStackContentInset(navVisible = true, miniVisible = true))
+    fun `nav plus mini adds the 112dp mini stack`() {
+        // 88 (nav) + 104 (mini, vc257 volume row) + 8 (gap) = 200.
+        assertEquals(200.dp, bottomStackContentInset(navVisible = true, miniVisible = true))
     }
 
     @Test
-    fun `mini alone on nav-hidden screens insets like the nav`() {
-        // 12 margin + 64 mini + 12 clear = 88, same shape as the nav.
-        assertEquals(88.dp, bottomStackContentInset(navVisible = false, miniVisible = true))
+    fun `mini alone on nav-hidden screens insets by its own shape`() {
+        // 12 margin + 104 mini (vc257) + 12 clear = 128.
+        assertEquals(128.dp, bottomStackContentInset(navVisible = false, miniVisible = true))
     }
 
     @Test
@@ -52,9 +52,11 @@ class BottomStackInsetTest {
 
     @Test
     fun `mini height and stack constants`() {
-        assertEquals(64.dp, MiniPlayerHeight)
+        // vc257: 60 title/transport row + 44 volume row.
+        assertEquals(104.dp, MiniPlayerHeight)
+        assertEquals(44.dp, MiniPlayerVolumeRowHeight)
         assertEquals(8.dp, MiniPlayerGap)
-        assertEquals(72.dp, MiniPlayerStackHeight)
+        assertEquals(112.dp, MiniPlayerStackHeight)
         assertEquals(MiniPlayerHeight + MiniPlayerGap, MiniPlayerStackHeight)
     }
 
@@ -73,14 +75,14 @@ class BottomStackInsetTest {
         assertEquals(
             168.dp,
             transferBubbleDockClearance(
-                160.dp, bubblePresent = true, miniVisible = true
+                200.dp, bubblePresent = true, miniVisible = true
             )
         )
-        // Nav-hidden + mini: inset 88, bubble lifted 72 more.
+        // Nav-hidden + mini: inset 128, bubble lifted 112 more.
         assertEquals(
             240.dp,
             transferBubbleDockClearance(
-                88.dp, bubblePresent = true, miniVisible = true
+                128.dp, bubblePresent = true, miniVisible = true
             )
         )
         assertEquals(

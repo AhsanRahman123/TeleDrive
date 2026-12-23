@@ -76,7 +76,10 @@ class OnlineLyricsViewModelTest {
         syncedLyrics = "[00:01.00] Look at the stars\n[00:06.00] Look how they shine for you"
     )
 
-    private fun viewModel(source: OnlineLyricsSource): PreviewViewModel =
+    private fun viewModel(
+        source: OnlineLyricsSource,
+        mediaMetadataExtractor: com.drdisagree.teledrive.core.media.MediaMetadataExtractor? = null
+    ): PreviewViewModel =
         buildPreviewViewModel(
             file = previewDriveFile(
                 id = "online-lyrics",
@@ -89,8 +92,19 @@ class OnlineLyricsViewModelTest {
             onlineLyricsLookup = OnlineLyricsLookup(
                 InMemoryOnlineLyricsCache(),
                 listOf(source)
-            )
+            ),
+            mediaMetadataExtractor = mediaMetadataExtractor
         )
+
+    /** vc257: a duration probe answering a fixed length for any file. */
+    private fun durationProbe(durationMs: Long) =
+        object : com.drdisagree.teledrive.core.media.MediaMetadataExtractor {
+            override fun extract(
+                file: File,
+                mimeType: String
+            ): com.drdisagree.teledrive.core.media.MediaInfo =
+                com.drdisagree.teledrive.core.media.MediaInfo(null, null, durationMs)
+        }
 
     private suspend fun awaitLyrics(viewModel: PreviewViewModel): LyricsState {
         awaitPreviewCondition("lyrics settle") {
@@ -114,6 +128,48 @@ class OnlineLyricsViewModelTest {
         assertEquals("Look at the stars", found.content.lines.first().text)
         assertEquals(
             LyricsQuery("Yellow", "Coldplay", null),
+            source.queries.single()
+        )
+    }
+
+    /**
+     * vc257: the archive/local route probes the temp file's real
+     * duration and carries it in the online query, exactly like the
+     * Files route carries `file.durationMs` — before vc257 this route
+     * queried durationless, skipping LRCLIB's exact get and all
+     * duration ranking, so a wrong recording's lyrics could win.
+     */
+    @Test
+    fun `archive path query carries the probed duration`() = runVmTest {
+        val source = FakeSource { listOf(yellowCandidate) }
+        val viewModel = viewModel(source, durationProbe(269_000))
+        val audio = folder.newFile("Coldplay - Yellow.mp3")
+            .apply { writeBytes(ByteArray(64) { it.toByte() }) }
+        viewModel.loadLyricsForPath("online-dur-0", audio.absolutePath)
+        val found = awaitLyrics(viewModel) as LyricsState.Found
+        assertEquals(LyricsOrigin.ONLINE, found.origin)
+        assertEquals(
+            LyricsQuery("Yellow", "Coldplay", 269),
+            source.queries.single()
+        )
+    }
+
+    /** vc257: the companion-`.lrc` archive overload probes duration too. */
+    @Test
+    fun `companion archive path query carries the probed duration`() = runVmTest {
+        val source = FakeSource { listOf(yellowCandidate) }
+        val viewModel = viewModel(source, durationProbe(269_000))
+        val audio = folder.newFile("extracted-entry-0")
+            .apply { writeBytes(ByteArray(64) { it.toByte() }) }
+        viewModel.loadLyricsForPath(
+            "online-dur-1",
+            audio.absolutePath,
+            displayName = "Coldplay - Yellow.mp3"
+        ) { null }
+        val found = awaitLyrics(viewModel) as LyricsState.Found
+        assertEquals(LyricsOrigin.ONLINE, found.origin)
+        assertEquals(
+            LyricsQuery("Yellow", "Coldplay", 269),
             source.queries.single()
         )
     }

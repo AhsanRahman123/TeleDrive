@@ -96,5 +96,5 @@ object MiniPlayerPresence {
     }
 }
 
-/** Mini-player height (64dp) + its 8dp gap over the nav pill. */
-const val MINI_PLAYER_LIFT_DP = 72f
+/** Mini-player height (104dp since vc257's volume row) + its 8dp gap. */
+const val MINI_PLAYER_LIFT_DP = 112f

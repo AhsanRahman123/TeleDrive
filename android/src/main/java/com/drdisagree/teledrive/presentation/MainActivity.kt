@@ -23,6 +23,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -38,6 +39,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forward5
 import androidx.compose.material.icons.filled.Fullscreen
@@ -49,6 +53,8 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -65,6 +71,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
@@ -87,8 +96,11 @@ import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
 import com.drdisagree.teledrive.presentation.components.LocalReducedMotion
 import com.drdisagree.teledrive.presentation.components.miniShowsLoading
 import com.drdisagree.teledrive.presentation.navigation.MiniPlayerHeight
+import com.drdisagree.teledrive.presentation.navigation.MiniPlayerVolumeRowHeight
 import com.drdisagree.teledrive.presentation.navigation.miniPlayerBottomPadding
 import com.drdisagree.teledrive.presentation.preview.FloatingWindowLayout
+import com.drdisagree.teledrive.presentation.preview.volumeIsMuted
+import com.drdisagree.teledrive.presentation.preview.volumePercentLabel
 import com.drdisagree.teledrive.presentation.preview.FloatingWindowPolicy
 import com.drdisagree.teledrive.presentation.transfers.MiniPlayerPresence
 import com.drdisagree.teledrive.resources.Res
@@ -408,8 +420,9 @@ class MainActivity : FragmentActivity() {
 
 /**
  * vc200 Item 8, vc238 stack: the persistent now-playing bar for a
- * parked track — title, play/pause, close (stop + release). It is
- * an OVERLAY above the permanent nav pill (8dp gap, 64dp tall,
+ * parked track — title, play/pause, close (stop + release), and
+ * (vc257) a live volume slider row under them. It is
+ * an OVERLAY above the permanent nav pill (8dp gap, 104dp tall,
  * same 12dp side margins as the pill), or at system-inset+12dp on
  * nav-hidden screens; the app content behind it never resizes, so
  * the nav pill cannot jump. Tapping the bar opens the full player
@@ -429,11 +442,17 @@ internal fun MiniPlayerBar(
     // the play state (the parked player is an opaque handle here).
     var buffering by remember(parked) { mutableStateOf(parked.isBuffering()) }
     var playbackError by remember(parked) { mutableStateOf(parked.playbackError()) }
+    // vc257: mini volume — the parked player's own volume, polled
+    // with the rest (hardware keys / a reclaim change it elsewhere)
+    // but never while the finger is on the slider.
+    var volume by remember(parked) { mutableFloatStateOf(parked.volume()) }
+    var volumeDragging by remember(parked) { mutableStateOf(false) }
     LaunchedEffect(parked) {
         while (true) {
             playing = parked.isPlaying()
             buffering = parked.isBuffering()
             playbackError = parked.playbackError()
+            if (!volumeDragging) volume = parked.volume()
             kotlinx.coroutines.delay(500L)
         }
     }
@@ -454,9 +473,19 @@ internal fun MiniPlayerBar(
             .height(MiniPlayerHeight)
             .testTag("mini-player")
     ) {
+        // vc257: two rows — the title/transport row (60dp; the
+        // 48dp buttons keep their targets) on top, a 44dp live
+        // volume row under it (the Material slider's thumb height). At
+        // 360dp wide the bar's inner width is ~304dp; the title and
+        // three 48dp buttons already claim it, so an inline slider
+        // would crush the title to nothing — volume gets its own
+        // row and MiniPlayerHeight (104dp) is the one constant
+        // every inset/lift derives from.
+        Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .height(MiniPlayerHeight - MiniPlayerVolumeRowHeight)
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -526,6 +555,63 @@ internal fun MiniPlayerBar(
                     contentDescription = stringResource(Res.string.player_stop_background_playback)
                 )
             }
+        }
+        // vc257 volume row: live while dragging, outside the title
+        // row's clickable so a drag can never open the full player
+        // (the slider consumes its own gesture). Same parked player
+        // volume the full player drives — reclaim keeps the level.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(MiniPlayerVolumeRowHeight)
+                .padding(horizontal = 20.dp)
+                .testTag("mini-player-volume"),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (volumeIsMuted(volume)) {
+                    Icons.AutoMirrored.Filled.VolumeOff
+                } else {
+                    Icons.AutoMirrored.Filled.VolumeDown
+                },
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+            Slider(
+                value = volume.coerceIn(0f, 1f),
+                onValueChange = {
+                    volumeDragging = true
+                    volume = it.coerceIn(0f, 1f)
+                    parked.setVolume(volume)
+                },
+                onValueChangeFinished = { volumeDragging = false },
+                valueRange = 0f..1f,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor =
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp)
+                    .semantics { contentDescription = "Volume" }
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = volumePercentLabel(volume),
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                modifier = Modifier.width(40.dp)
+            )
+        }
         }
     }
 }

@@ -39,10 +39,12 @@ import com.drdisagree.teledrive.core.archive.LocalArchiveService
 import com.drdisagree.teledrive.core.archive.RemoteArchiveService
 import com.drdisagree.teledrive.core.common.AppResult
 import com.drdisagree.teledrive.core.common.SafeLog
+import com.drdisagree.teledrive.core.files.MimeTypes
 import com.drdisagree.teledrive.core.media.EmbeddedLyrics
 import com.drdisagree.teledrive.core.media.LocalFileByteSource
 import com.drdisagree.teledrive.core.media.LyricsContent
 import com.drdisagree.teledrive.core.media.LyricsQuery
+import com.drdisagree.teledrive.core.media.MediaMetadataExtractor
 import com.drdisagree.teledrive.core.media.OnlineLyricsLookup
 import com.drdisagree.teledrive.core.media.OnlineLyricsOutcome
 import com.drdisagree.teledrive.core.media.MediaByteSource
@@ -124,7 +126,17 @@ class PreviewViewModel(
     // vc235 item 23: opened files feed the Recent section. Defaulted to
     // the no-op so direct constructions (tests) record nothing; Koin
     // injects the DataStore-backed store in production.
-    private val recentHistory: RecentHistoryRepository = NoOpRecentHistoryRepository
+    private val recentHistory: RecentHistoryRepository = NoOpRecentHistoryRepository,
+    // vc257: probes an archive/local temp file's real duration for the
+    // online lyrics query (the Files route already carries
+    // file.durationMs; the temp-file routes carried none, so their
+    // lookups skipped LRCLIB's exact get and all duration ranking and
+    // a wrong recording's lyrics could win). Nullable + defaulted so
+    // direct constructions (tests) keep the old durationless query;
+    // in production Koin injects the platform extractor already bound
+    // for ingest (AndroidMediaMetadataExtractor /
+    // DesktopMediaMetadataExtractor).
+    private val mediaMetadataExtractor: MediaMetadataExtractor? = null
 ) : ViewModel() {
 
     private val route: Route.Preview = savedStateHandle.toRoute()
@@ -428,10 +440,14 @@ class PreviewViewModel(
                 ?: return@startLyricsLoad LyricsState.Unavailable
             // vc191 S8: an archive entry plays from a temp file whose name
             // is not the song's — the lookup identity is the ENTRY name.
+            // vc257: the query also carries the temp file's probed
+            // duration (see [probedDurationMs]), like the Files route
+            // carries file.durationMs.
             readLyrics(
                 source,
                 sidecarLyricsText(path),
-                LyricsQuery.fromFileName(displayName ?: File(path).name)
+                LyricsQuery.fromFileName(displayName ?: File(path).name),
+                durationProbe = { probedDurationMs(path, displayName) }
             )
         }
     }
@@ -463,7 +479,10 @@ class PreviewViewModel(
             readLyrics(
                 source,
                 companionLyricsText() ?: sidecarLyricsText(path),
-                LyricsQuery.fromFileName(displayName ?: File(path).name)
+                LyricsQuery.fromFileName(displayName ?: File(path).name),
+                // vc257: probed temp-file duration, as in the plain
+                // overload above.
+                durationProbe = { probedDurationMs(path, displayName) }
             )
         }
     }
@@ -539,7 +558,12 @@ class PreviewViewModel(
     private suspend fun readLyrics(
         source: MediaByteSource,
         sidecarText: String?,
-        query: LyricsQuery? = null
+        query: LyricsQuery? = null,
+        // vc257: supplies the temp file's probed duration, invoked
+        // ONLY when the online fallthrough is actually reached and the
+        // query has no duration yet — a file whose embedded/sidecar
+        // lyrics win never pays for the probe.
+        durationProbe: (suspend () -> Long?)? = null
     ): LyricsState {
         // vc200 Item 3: the embedded read is ISOLATED. Before this round
         // any exception inside the source.use block propagated out of
@@ -596,8 +620,46 @@ class PreviewViewModel(
         // (read from the same head bytes above) over the filename-derived
         // query — his files are tagged, their names often are not
         // "Artist - Title".
-        val effectiveQuery = query?.withTagIdentity(tagIdentity)
+        var effectiveQuery = query?.withTagIdentity(tagIdentity)
+        // vc257: fill a missing duration from the temp-file probe so
+        // the archive/local lookup gets LRCLIB's exact get and the
+        // duration ranking/rejection the Files route already had.
+        if (effectiveQuery != null && effectiveQuery.durationSeconds == null &&
+            durationProbe != null
+        ) {
+            val probedSeconds = durationProbe()
+                ?.let { (it / 1000).toInt() }?.takeIf { it > 0 }
+            if (probedSeconds != null) {
+                effectiveQuery = effectiveQuery.copy(durationSeconds = probedSeconds)
+            }
+        }
         return effectiveQuery?.let { onlineLyricsOrNone(it) } ?: LyricsState.None
+    }
+
+    /**
+     * vc257: the temp file's real duration via the platform metadata
+     * extractor (Android: MediaMetadataRetriever — the same probe
+     * ingest uses; the entry/display name supplies the MIME type the
+     * extractor routes on, since a temp file's own name may carry no
+     * extension). Null when no extractor is wired, the probe fails, or
+     * it cannot answer — the lookup then runs durationless exactly as
+     * before vc257, never with a guessed length.
+     */
+    private suspend fun probedDurationMs(path: String, displayName: String?): Long? {
+        val extractor = mediaMetadataExtractor ?: return null
+        return try {
+            withContext(Dispatchers.IO) {
+                extractor.extract(
+                    File(path),
+                    MimeTypes.fromFileName(displayName ?: File(path).name)
+                ).durationMs
+            }?.takeIf { it > 0 }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            SafeLog.w("PreviewLyrics", "duration probe failed; lookup runs durationless", failure)
+            null
+        }
     }
 
     /**
