@@ -45,6 +45,38 @@ class LiveSyncTest {
     }
 
     @Test
+    fun `vc259 channel-deleted row with a local copy leaves the folder list`() = runBlocking {
+        telegram.documents = listOf(document(20, harness.caption(manifest("f1", "README.txt"))))
+        sync.fullResync()
+        val files = database.fileDao()
+        // Working copy on disk: the old detach kept this row listed.
+        files.upsert(files.byId("f1")!!.copy(localPath = "/tmp/README.txt"))
+
+        sync.applyRemoteChanges(TEST_CHAT, emptySet(), setOf(20))
+
+        assertNull(files.byId("f1"))
+    }
+
+    @Test
+    fun `vc259 trashed then permanently deleted row leaves Trash too`() = runBlocking {
+        telegram.documents = listOf(document(20, harness.caption(manifest("f1", "README.txt"))))
+        sync.fullResync()
+        val files = database.fileDao()
+        files.upsert(
+            files.byId("f1")!!.copy(
+                localPath = "/tmp/README.txt",
+                folderId = null,
+                trashedAt = 5_000,
+                preTrashFolderId = null
+            )
+        )
+
+        sync.applyRemoteChanges(TEST_CHAT, emptySet(), setOf(20))
+
+        assertNull(files.byId("f1"))
+    }
+
+    @Test
     fun `a pending local move survives a stale remote manifest when the local clock is behind`() = runBlocking {
         telegram.documents = listOf(
             document(20, harness.caption(manifest("f1", "a.jpg", modifiedAt = 50_000)))

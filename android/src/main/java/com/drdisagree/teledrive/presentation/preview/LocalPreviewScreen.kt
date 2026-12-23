@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import com.drdisagree.teledrive.presentation.common.plainTextViewerStyle
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -487,6 +488,7 @@ fun LocalPreviewScreen(
                         LargeTextPreview(
                             text = current.text,
                             isMarkdown = isMarkdown,
+                            fileName = displayName,
                             truncated = current.truncated,
                             textScale = localPrefs.textPreviewScale,
                             pinch = localTextPinch,
@@ -517,10 +519,10 @@ fun LocalPreviewScreen(
                                     SelectableSeparator("") {
                                         LinkedText(
                                             text = current.text,
-                                            style = MaterialTheme.typography.bodySmall
-                                                .copy(fontFamily = FontFamily.Monospace)
-                                                .copy(color = MaterialTheme.colorScheme.onSurface)
-                                                .scaledBy(localPrefs.textPreviewScale),
+                                            style = plainTextViewerStyle(
+                                                displayName,
+                                                localPrefs.textPreviewScale
+                                            ),
                                             linkColor = MaterialTheme.colorScheme.primary,
                                             onOpenUrl = { url -> openLocalUrl(context, url) }
                                         )

@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import com.drdisagree.teledrive.presentation.common.plainTextViewerStyle
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -1882,6 +1883,7 @@ private fun PreviewPage(
                 LargeTextPreview(
                     text = content.text,
                     isMarkdown = MimeTypes.isMarkdown(file.mimeType, file.name),
+                    fileName = file.name,
                     truncated = content.truncated,
                     textScale = textScale,
                     pinch = textPinch,
@@ -1924,10 +1926,7 @@ private fun PreviewPage(
                             SelectableSeparator("") {
                                 LinkedText(
                                     text = content.text,
-                                    style = MaterialTheme.typography.bodySmall
-                                        .copy(fontFamily = FontFamily.Monospace)
-                                        .copy(color = MaterialTheme.colorScheme.onSurface)
-                                        .scaledBy(textScale),
+                                    style = plainTextViewerStyle(file.name, textScale),
                                     linkColor = MaterialTheme.colorScheme.primary,
                                     onOpenUrl = { url -> openUrl(linkContext, url) }
                                 )
@@ -2798,10 +2797,7 @@ internal fun ArchiveEntryPreviewOverlay(
                                 SelectableSeparator("") {
                                     LinkedText(
                                         text = preview.text,
-                                        style = MaterialTheme.typography.bodySmall
-                                            .copy(fontFamily = FontFamily.Monospace)
-                                            .copy(color = MaterialTheme.colorScheme.onSurface)
-                                            .scaledBy(overlayTextScale),
+                                        style = plainTextViewerStyle(preview.name, overlayTextScale),
                                         linkColor = MaterialTheme.colorScheme.primary,
                                         onOpenUrl = { url -> openUrl(overlayContext, url) }
                                     )
@@ -3140,7 +3136,9 @@ private fun previewTextContentPadding(): PaddingValues =
         .add(
             horizontal = TextArrowInsetPolicy.textInsetDp().dp,
             top = PreviewTopBarHeight + space.sm,
-            bottom = space.lg
+            // vc259: clear the zoom pill so last lines are never
+            // covered by it.
+            bottom = 96.dp
         )
 
 @Composable

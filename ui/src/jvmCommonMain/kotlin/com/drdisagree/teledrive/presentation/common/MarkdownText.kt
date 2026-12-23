@@ -367,3 +367,37 @@ private const val MAX_BLOCK_DEPTH = 6
 private val NESTED_INDENT = 16.dp
 private val QUOTE_BAR_WIDTH = 3.dp
 private val QUOTE_BAR_MIN_HEIGHT = 20.dp
+
+
+/**
+ * vc259 clean text viewer: plain text reads like a document, not a
+ * terminal. Reading files (.txt/.md/subtitles/prose) use the
+ * proportional body style with a 1.5 line-height ratio that
+ * [scaledBy] keeps constant at every zoom; code/log/data files keep
+ * monospace, where column alignment is the point. Word-boundary wrap
+ * is Compose's default soft wrap; only unbreakable tokens split.
+ */
+private val MONOSPACE_TEXT_EXTENSIONS = setOf(
+    "kt", "kts", "java", "py", "js", "ts", "tsx", "jsx", "json", "xml",
+    "log", "sh", "bash", "c", "h", "cpp", "hpp", "cs", "go", "rs",
+    "css", "scss", "yml", "yaml", "toml", "ini", "cfg", "conf",
+    "gradle", "properties", "sql", "php", "rb", "swift"
+)
+
+fun isMonospaceTextFile(fileName: String): Boolean =
+    fileName.substringAfterLast('.', "").lowercase() in MONOSPACE_TEXT_EXTENSIONS
+
+@Composable
+fun plainTextViewerStyle(fileName: String, textScale: Float): TextStyle {
+    val color = MaterialTheme.colorScheme.onSurface
+    return if (isMonospaceTextFile(fileName)) {
+        MaterialTheme.typography.bodySmall
+            .copy(fontFamily = FontFamily.Monospace, color = color)
+            .scaledBy(textScale)
+    } else {
+        // bodyLarge is 16sp/24sp = the 1.5 reading ratio.
+        MaterialTheme.typography.bodyLarge
+            .copy(color = color)
+            .scaledBy(textScale)
+    }
+}

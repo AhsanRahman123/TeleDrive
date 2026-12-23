@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import com.drdisagree.teledrive.presentation.common.plainTextViewerStyle
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -97,6 +98,7 @@ fun largeTextLadderTotal(currentScale: Float, zoomIn: Boolean): Float =
 fun LargeTextPreview(
     text: String,
     isMarkdown: Boolean,
+    fileName: String = "",
     truncated: Boolean,
     textScale: Float,
     pinch: TextPinchModifiers,
@@ -120,10 +122,7 @@ fun LargeTextPreview(
         return
     }
     val linkColor = MaterialTheme.colorScheme.primary
-    val plainStyle = MaterialTheme.typography.bodySmall
-        .copy(fontFamily = FontFamily.Monospace)
-        .copy(color = MaterialTheme.colorScheme.onSurface)
-        .scaledBy(textScale)
+    val plainStyle = plainTextViewerStyle(fileName, textScale)
 
     val listState = rememberLazyListState()
 

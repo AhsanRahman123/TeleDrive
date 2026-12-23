@@ -449,14 +449,21 @@ class SyncRepositoryImpl(
         )
     }
 
+    /**
+     * vc259: a row whose message is proven gone from the channel
+     * (permanent delete seen live, or a complete full scan that no
+     * longer sees it) leaves every list — folder, counts, filters,
+     * Trash. The old partition kept rows with a local copy as
+     * detached local rows, so a trashed-then-deleted README with a
+     * working copy stayed in its folder forever (5 items shown,
+     * channel had 4). Only the database row goes; the file on disk
+     * is never touched here, and pending uploads have no message id
+     * yet, so they can never be in this set.
+     */
     private suspend fun detach(stale: List<FileEntity>): Int {
         if (stale.isEmpty()) return 0
         database.inImmediateTransaction {
-            val (orphaned, localOnly) = stale.partition { it.localPath == null }
-            if (orphaned.isNotEmpty()) {
-                fileDao.deleteByIds(orphaned.map { it.id })
-            }
-            localOnly.forEach { entity -> fileDao.detachRemote(entity.id) }
+            fileDao.deleteByIds(stale.map { it.id })
         }
         return stale.size
     }
