@@ -98,6 +98,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import com.drdisagree.teledrive.core.media.MediaMetadataExtractor
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -296,6 +297,7 @@ class KoinGraphConstructionTest {
         single<CacheRepository> { lenient() }
         single<StorageExplorerRepository> { lenient() }
         single<SyncRepository> { lenient() }
+        single<MediaMetadataExtractor> { lenient() }
         // Same exhaustive-when trap as FileRepository.readNote:
         // SettingsViewModel's init calls getCurrentUser().
         single<TelegramAuthRepository> {
