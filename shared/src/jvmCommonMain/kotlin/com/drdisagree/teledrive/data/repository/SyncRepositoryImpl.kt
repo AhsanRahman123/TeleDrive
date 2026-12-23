@@ -819,7 +819,11 @@ class SyncRepositoryImpl(
             publishedBase != null &&
             incomingBase != null &&
             incomingBase != publishedBase &&
-            currentBase != publishedBase &&
+            // vc259: the row already matches the published baseline, so
+            // an older differing manifest is a delayed pre-edit event,
+            // not news. (This compared !=, which let exactly that stale
+            // caption revert a published move/trash.)
+            currentBase == publishedBase &&
             manifest.modifiedAt < existing.modifiedAt
         if (stalePublishedManifest) {
             // A delayed Telegram update can deliver the pre-move caption after the local
@@ -842,7 +846,15 @@ class SyncRepositoryImpl(
         val laterPart = manifest != null && manifest.isPart && manifest.partIndex != 0
         if (laterPart && existing != null) return ReconcileResult.UNCHANGED
 
-        val local = existing?.takeIf { it.pendingPublish }
+        // vc259: a local edit whose pendingPublish marker was missed
+        // (row differs from the published baseline, marker clear) is
+        // still a local edit: keep it and re-mark it for publish
+        // instead of letting the still-current manifest revert it —
+        // a trashed file reappearing in its folder was this shape.
+        val recoveredLocalEdit = existing != null && !existing.pendingPublish &&
+            publishedBase != null && currentBase != publishedBase &&
+            incomingBase == publishedBase
+        val local = existing?.takeIf { it.pendingPublish || recoveredLocalEdit }
         val hasPendingLocalMoveWithoutBaseline = local != null &&
             existing?.remoteBase.isNullOrBlank() &&
             manifest != null &&
@@ -974,7 +986,8 @@ class SyncRepositoryImpl(
             } else {
                 existing?.preTrashFolderId
             },
-            pendingPublish = existing?.pendingPublish == true || queueCaptionRepair,
+            pendingPublish = existing?.pendingPublish == true || recoveredLocalEdit ||
+                queueCaptionRepair,
             createdAt = manifest?.createdAt ?: existing?.createdAt
             ?: (document.dateSeconds * 1000L),
             modifiedAt = maxOf(
