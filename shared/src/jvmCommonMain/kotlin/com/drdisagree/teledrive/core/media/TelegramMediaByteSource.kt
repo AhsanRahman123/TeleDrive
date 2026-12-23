@@ -107,10 +107,17 @@ class TelegramMediaByteSource(
         ) {
             telegramClient.requestFileRange(fileId, readPosition, 0)
         }
+        // Seeded from the pre-loop state so a cancel landing between the
+        // pre-loop check and the first recheck is still seen as a
+        // transition. One re-request per active-to-inactive transition:
+        // a request that never activates (offline) is not re-issued every
+        // recheck, it times out exactly as before vc259.
+        var sawActiveDownload = info.isDownloadingActive
         withTimeout(BUFFER_TIMEOUT_MS.milliseconds) {
             while (true) {
                 val current = telegramClient.getFileInfo(fileId)
                 if (covers(current, readPosition, count)) break
+                if (current.isDownloadingActive) sawActiveDownload = true
                 // vc259 self-heal: TDLib downloads are per-file with no
                 // ownership, so another reader of the same file closing
                 // (the lyrics head reader after its 1 MiB) cancels the
@@ -123,10 +130,14 @@ class TelegramMediaByteSource(
                 // never re-requested, and intentional cancels still win
                 // once no read is waiting (poster budget / archive abort
                 // fire after their read settles, not during this wait).
-                if (!current.isDownloadingActive &&
+                if (sawActiveDownload && !current.isDownloadingActive &&
                     (!current.isDownloadingCompleted || completedClaimBroken)
                 ) {
                     telegramClient.requestFileRange(fileId, readPosition, 0)
+                    // Wait to see this request activate before another
+                    // cancel can earn a further re-request; a request
+                    // that never activates is not spammed every recheck.
+                    sawActiveDownload = false
                 }
                 withTimeoutOrNull(RECHECK_INTERVAL_MS.milliseconds) {
                     telegramClient.fileUpdates(fileId).first { covers(it, readPosition, count) }
