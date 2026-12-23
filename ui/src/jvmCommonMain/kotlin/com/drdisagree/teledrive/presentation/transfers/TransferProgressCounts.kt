@@ -80,7 +80,7 @@ class TransferProgressSession {
         var lastCompleted: Int = 0
         var left: Int = 0
 
-        fun update(unfinished: Int, completed: Int) {
+        fun update(unfinished: Int, completed: Int, batchCompleted: Int = 0) {
             if (unfinished <= 0) {
                 active = false
                 done = 0
@@ -90,7 +90,9 @@ class TransferProgressSession {
             }
             if (!active) {
                 active = true
-                done = 0
+                // vc259: restart mid-batch seeds done from the DB
+                // (completed since this batch queued), no reset.
+                done = batchCompleted
                 lastCompleted = completed
             } else {
                 val delta = completed - lastCompleted
@@ -144,8 +146,14 @@ class TransferProgressSession {
     /** Feed one aggregate emission; returns the counts after it. */
     @Synchronized
     fun update(totals: TransferTotals): TransferProgressCounts {
-        uploading.update(totals.uploadingUnfinishedCount, totals.uploadingCompletedCount)
-        downloading.update(totals.downloadingUnfinishedCount, totals.downloadingCompletedCount)
+        uploading.update(
+            totals.uploadingUnfinishedCount, totals.uploadingCompletedCount,
+            totals.uploadingBatchCompletedCount
+        )
+        downloading.update(
+            totals.downloadingUnfinishedCount, totals.downloadingCompletedCount,
+            totals.downloadingBatchCompletedCount
+        )
         return publish()
     }
 

@@ -204,6 +204,8 @@ class TransferRepositoryImpl(
                     downloadingUnfinishedCount = it.downloadingUnfinishedCount,
                     uploadingCompletedCount = it.uploadingCompletedCount,
                     downloadingCompletedCount = it.downloadingCompletedCount,
+                    uploadingBatchCompletedCount = it.uploadingBatchCompletedCount,
+                    downloadingBatchCompletedCount = it.downloadingBatchCompletedCount,
                     runningUploadingCount = it.runningUploadingCount,
                     runningDownloadingCount = it.runningDownloadingCount,
                     queuedCount = it.queuedCount,
@@ -1057,6 +1059,19 @@ class TransferRepositoryImpl(
         // this must happen before requeueRunning, which excludes them by type anyway.
         transferDao.failInterruptedArchiveDownloads(System.currentTimeMillis())
         transferDao.requeueRunning()
+        // vc259: Pause all writes rows PAUSED. A persisted hold with
+        // QUEUED rows and nothing paused is stale — it left the queue
+        // dead across force-stop/reopen (0 active, play buttons dead).
+        // Clear it so the waiting queue resumes by itself; a real
+        // Pause all (rows PAUSED) still holds until Resume.
+        val prefs = settingsRepository.preferences.first()
+        if (prefs.transfersPauseHeld &&
+            transferDao.nextQueued(1).isNotEmpty() &&
+            transferDao.observeCountByState(TransferState.PAUSED).first() == 0
+        ) {
+            settingsRepository.update { it.copy(transfersPauseHeld = false) }
+            transferScheduler.resume(prefs.allowMeteredTransfers)
+        }
         syncFileStates()
         kickWorker()
     }

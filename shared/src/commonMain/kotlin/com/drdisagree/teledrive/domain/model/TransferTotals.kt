@@ -26,6 +26,9 @@ data class TransferTotals(
     val downloadingUnfinishedCount: Int = 0,
     val uploadingCompletedCount: Int = 0,
     val downloadingCompletedCount: Int = 0,
+    /** vc259: completed since the current batch queued (restart-proof done). */
+    val uploadingBatchCompletedCount: Int = 0,
+    val downloadingBatchCompletedCount: Int = 0,
     /** vc240 item 13: exact header counts, never the capped/filtered list. */
     val runningUploadingCount: Int = 0,
     val runningDownloadingCount: Int = 0,

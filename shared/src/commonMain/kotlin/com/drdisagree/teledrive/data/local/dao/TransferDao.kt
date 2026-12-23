@@ -400,6 +400,23 @@ interface TransferDao {
            COALESCE(SUM(CASE WHEN state IN ('QUEUED', 'RUNNING', 'PAUSED') AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN 1 ELSE 0 END), 0) AS downloadingUnfinishedCount,
            COALESCE(SUM(CASE WHEN state = 'COMPLETED' AND type IN ('UPLOAD', 'BACKUP') THEN 1 ELSE 0 END), 0) AS uploadingCompletedCount,
            COALESCE(SUM(CASE WHEN state = 'COMPLETED' AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN 1 ELSE 0 END), 0) AS downloadingCompletedCount,
+           -- vc259: completed since this batch's oldest unfinished row
+           -- was queued, so done/total survive a restart mid-batch
+           -- instead of resetting 7 of 11 to 0 of 5.
+           (SELECT COUNT(*) FROM transfers AS done
+             WHERE done.state = 'COMPLETED' AND done.type IN ('UPLOAD', 'BACKUP')
+               AND done.completedAt >= COALESCE(
+                 (SELECT MIN(createdAt) FROM transfers
+                   WHERE state IN ('QUEUED', 'RUNNING', 'PAUSED')
+                     AND type IN ('UPLOAD', 'BACKUP')), 9223372036854775807)) AS uploadingBatchCompletedCount,
+           (SELECT COUNT(*) FROM transfers AS done
+             WHERE done.state = 'COMPLETED'
+               AND done.type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD')
+               AND done.completedAt >= COALESCE(
+                 (SELECT MIN(createdAt) FROM transfers
+                   WHERE state IN ('QUEUED', 'RUNNING', 'PAUSED')
+                     AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD')),
+                 9223372036854775807)) AS downloadingBatchCompletedCount,
            COALESCE(SUM(CASE WHEN state = 'RUNNING' AND type IN ('UPLOAD', 'BACKUP') THEN 1 ELSE 0 END), 0) AS runningUploadingCount,
            COALESCE(SUM(CASE WHEN state = 'RUNNING' AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN 1 ELSE 0 END), 0) AS runningDownloadingCount,
            COALESCE(SUM(CASE WHEN state = 'QUEUED' THEN 1 ELSE 0 END), 0) AS queuedCount,
@@ -425,6 +442,8 @@ data class UnfinishedTransferTotals(
     val downloadingUnfinishedCount: Int = 0,
     val uploadingCompletedCount: Int = 0,
     val downloadingCompletedCount: Int = 0,
+    val uploadingBatchCompletedCount: Int = 0,
+    val downloadingBatchCompletedCount: Int = 0,
     val runningUploadingCount: Int = 0,
     val runningDownloadingCount: Int = 0,
     val queuedCount: Int = 0,
