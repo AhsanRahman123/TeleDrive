@@ -69,6 +69,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
@@ -187,7 +188,10 @@ internal const val ARC_VOLUME_ROW_TAG = "arc-volume-row"
  * in a fixed-width slot), writing the same `state.volume` /
  * `actions.onSetVolume` as the overflow sheet's slider, so surface
  * and sheet can never disagree. Colours are the caller's tokens
- * (player chrome ink on the surface, sheet ink in a sheet).
+ * (player chrome ink on the surface, sheet ink in a sheet). The
+ * landscape stack passes a 40dp [height] (still a full touch row)
+ * so its whole control stack fits a 360dp-tall landscape window
+ * without the pill clipping below the fold.
  */
 @Composable
 internal fun ArcVolumeRow(
@@ -196,12 +200,13 @@ internal fun ArcVolumeRow(
     accent: Color,
     content: Color,
     secondary: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    height: Dp = 44.dp
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(height)
             .testTag(ARC_VOLUME_ROW_TAG),
         verticalAlignment = Alignment.CenterVertically
     ) {

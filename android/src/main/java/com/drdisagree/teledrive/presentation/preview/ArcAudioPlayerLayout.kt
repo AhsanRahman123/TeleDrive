@@ -266,11 +266,23 @@ internal fun ArcAudioPlayerLayout(
                     // the whole control stack in the right column at
                     // portrait content width (~332 dp on Pranto's
                     // phone, matching Arc's 399-726 dp column).
+                    // vc257: the volume row added 48dp (44 + spacer)
+                    // to this stack, which pushed the 50dp pill
+                    // ~21dp below the fold at 800x360 (semantics
+                    // height 28.95dp — clipped, not squashed). The
+                    // landscape stack therefore runs compact —
+                    // bottom padding 16->12, spacers 12/8/4 -> 4/2/2,
+                    // artist padding 2->0, action-cell padding
+                    // 6->2, volume row 44->40 — reclaiming 36dp so
+                    // the full stack fits under the header at
+                    // 360dp tall with ~15dp to spare and centres;
+                    // portrait spacing is untouched, and a shorter
+                    // split-screen pane still scrolls.
                     Row(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .padding(bottom = 16.dp)
+                            .padding(bottom = 12.dp)
                             .testTag("arc-audio-landscape")
                     ) {
                         BoxWithConstraints(
@@ -307,9 +319,10 @@ internal fun ArcAudioPlayerLayout(
                                 content = content,
                                 secondary = secondary,
                                 background = background,
-                                horizontalPadding = 0.dp
+                                horizontalPadding = 0.dp,
+                                artistVerticalPadding = 0.dp
                             )
-                            Spacer(Modifier.height(12.dp))
+                            Spacer(Modifier.height(4.dp))
                             ArcAudioActionRow(
                                 state = state,
                                 content = content,
@@ -320,9 +333,10 @@ internal fun ArcAudioPlayerLayout(
                                 onAdd = { showAddSheet = true },
                                 onTimer = { showTimerSheet = true },
                                 onEqualizer = { showEqualizerSheet = true },
-                                onSpeed = { showSpeedSheet = true }
+                                onSpeed = { showSpeedSheet = true },
+                                cellVerticalPadding = 2.dp
                             )
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(2.dp))
                             ArcAudioSeek(
                                 state = state,
                                 actions = actions,
@@ -332,16 +346,19 @@ internal fun ArcAudioPlayerLayout(
                                 onScrubChange = { scrubMs = it }
                             )
                             // vc257: visible volume slider in the
-                            // landscape stack too (this column scrolls
-                            // on short panes instead of squashing).
+                            // landscape stack too, at 40dp so the
+                            // stack fits 360dp tall (see above; this
+                            // column still scrolls on short panes
+                            // instead of squashing the pill).
                             ArcVolumeRow(
                                 volume = state.volume,
                                 onSetVolume = { actions.onSetVolume(it) },
                                 accent = activeTint,
                                 content = content,
-                                secondary = secondary
+                                secondary = secondary,
+                                height = 40.dp
                             )
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(2.dp))
                             ArcAudioPill(
                                 state = state,
                                 actions = actions,
@@ -885,7 +902,9 @@ private fun ArcAudioTitleArtist(
     content: Color,
     secondary: Color,
     background: Color,
-    horizontalPadding: Dp
+    horizontalPadding: Dp,
+    // vc257: landscape passes 0 so its stack fits 360dp tall.
+    artistVerticalPadding: Dp = 2.dp
 ) {
     Box(
         modifier = Modifier
@@ -940,7 +959,10 @@ private fun ArcAudioTitleArtist(
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = horizontalPadding, vertical = 2.dp)
+            .padding(
+                horizontal = horizontalPadding,
+                vertical = artistVerticalPadding
+            )
     )
 }
 
@@ -958,7 +980,10 @@ private fun ArcAudioActionRow(
     onTimer: () -> Unit,
     onEqualizer: () -> Unit,
     onSpeed: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    // vc257: landscape passes 2dp so its stack fits 360dp tall;
+    // the cell stays ~47dp, a full touch target.
+    cellVerticalPadding: Dp = 6.dp
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -969,7 +994,8 @@ private fun ArcAudioActionRow(
                 icon = Icons.Filled.PlaylistAdd,
                 label = "Favorites",
                 tint = if (state.isFavourite == true) activeTint else content,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                verticalPadding = cellVerticalPadding
             ) { onAdd() }
         }
         ArcActionCell(
@@ -982,7 +1008,8 @@ private fun ArcAudioActionRow(
             tint = if (timerArmed) activeTint else content,
             modifier = Modifier
                 .weight(1f)
-                .testTag("arc-audio-timer")
+                .testTag("arc-audio-timer"),
+            verticalPadding = cellVerticalPadding
         ) { onTimer() }
         ArcActionCell(
             // Arc's Equalizer glyph is sliders (blueprint §2), not
@@ -993,7 +1020,8 @@ private fun ArcAudioActionRow(
             tint = if (ArcEqualizer.enabled) activeTint else content,
             modifier = Modifier
                 .weight(1f)
-                .testTag("arc-audio-eq")
+                .testTag("arc-audio-eq"),
+            verticalPadding = cellVerticalPadding
         ) { onEqualizer() }
         ArcActionCell(
             icon = Icons.Filled.Speed,
@@ -1001,7 +1029,8 @@ private fun ArcAudioActionRow(
             tint = if (state.speed != 1f) activeTint else content,
             modifier = Modifier
                 .weight(1f)
-                .testTag("arc-audio-speed")
+                .testTag("arc-audio-speed"),
+            verticalPadding = cellVerticalPadding
         ) { onSpeed() }
     }
 }
@@ -1293,12 +1322,13 @@ private fun ArcActionCell(
     label: String,
     tint: Color,
     modifier: Modifier = Modifier,
+    verticalPadding: Dp = 6.dp,
     onClick: () -> Unit
 ) {
     Column(
         modifier = modifier
             .clickable(onClick = onClick)
-            .padding(vertical = 6.dp),
+            .padding(vertical = verticalPadding),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))

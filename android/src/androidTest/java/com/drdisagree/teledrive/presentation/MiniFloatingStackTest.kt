@@ -126,9 +126,11 @@ class MiniFloatingStackTest {
         // Nav never jumps.
         assertEquals(navBefore.top, navAfter.top, 1f)
         assertEquals(navBefore.bottom, navAfter.bottom, 1f)
-        // Mini bottom = nav top - 8dp; mini is 64dp tall.
+        // Mini bottom = nav top - 8dp; mini is 104dp tall (vc257:
+        // 60dp title/transport row + 44dp volume row — the extra
+        // height grows upward, so the 8dp gap is unchanged).
         assertEquals(8f, (navAfter.top - mini.bottom) / density, 1.5f)
-        assertEquals(64f, mini.height / density, 1.5f)
+        assertEquals(104f, mini.height / density, 1.5f)
 
         showMini = false
         composeRule.waitForIdle()
@@ -164,10 +166,11 @@ class MiniFloatingStackTest {
             .fetchSemanticsNode().boundsInRoot
         // Root is 800dp tall; bottom gap is nav inset + 12dp. The
         // test activity may report a gesture inset, so assert the
-        // gap is at least 12dp and the bar is 64dp.
+        // gap is at least 12dp and the bar is 104dp (vc257 volume
+        // row included; bottom padding is still inset + 12dp).
         val bottomGapDp = (800f * density - mini.bottom) / density
         assertTrue("bottom gap ${bottomGapDp}dp >= 12", bottomGapDp >= 11f)
-        assertEquals(64f, mini.height / density, 1.5f)
+        assertEquals(104f, mini.height / density, 1.5f)
     }
 
     @Test

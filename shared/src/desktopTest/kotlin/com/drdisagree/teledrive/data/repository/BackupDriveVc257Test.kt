@@ -217,7 +217,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `remote greater than local is not caught up and sync before check copies pc file`() =
+    fun `remote greater than local is not caught up and sync before check copies pc file`(): Unit =
         runBlocking {
             SyncHarness().use { h ->
                 // Phone index knows f1 only; the PC uploaded f2 into the
@@ -267,7 +267,7 @@ class BackupDriveVc257Test {
         }
 
     @Test
-    fun `main sync failure shows honest state and copies nothing`() = runBlocking {
+    fun `main sync failure shows honest state and copies nothing`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedMain(h, 100L, "TeleDrive Pranto Drive 1", remoteFileCount = 2)
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
@@ -305,7 +305,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `empty documents page with cursor continues scan and links zero forwards`() =
+    fun `empty documents page with cursor continues scan and links zero forwards`(): Unit =
         runBlocking {
             SyncHarness().use { h ->
                 seedMain(h, 100L, "TeleDrive Pranto Drive 1")
@@ -344,7 +344,7 @@ class BackupDriveVc257Test {
         }
 
     @Test
-    fun `fresh id copy links via unique id in scan zero forwards`() = runBlocking {
+    fun `fresh id copy links via unique id in scan zero forwards`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
@@ -370,7 +370,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `fresh id copy adopted by probe via hash search zero forwards`() = runBlocking {
+    fun `fresh id copy adopted by probe via hash search zero forwards`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
@@ -394,7 +394,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `content change while paused re-clones on resume`() = runBlocking {
+    fun `content change while paused re-clones on resume`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
@@ -454,7 +454,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `transient 500 job parks with last error and other drive processed`() =
+    fun `transient 500 job parks with last error and other drive processed`(): Unit =
         runBlocking {
             SyncHarness().use { h ->
                 seedMain(h, 100L, "TeleDrive Pranto Drive 1")
@@ -489,7 +489,7 @@ class BackupDriveVc257Test {
         }
 
     @Test
-    fun `pause during flood wait stops fast and countdown is visible`() = runBlocking {
+    fun `pause during flood wait stops fast and countdown is visible`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
@@ -520,7 +520,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `scan bound auto continues to complete in one resume`() = runBlocking {
+    fun `scan bound auto continues to complete in one resume`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
@@ -538,7 +538,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `trashed or moved after enqueue is never cloned`() = runBlocking {
+    fun `trashed or moved after enqueue is never cloned`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
@@ -588,7 +588,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `cancel during copy chunk leaves zero pending`() = runBlocking {
+    fun `cancel during copy chunk leaves zero pending`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
@@ -613,7 +613,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `duplicate enqueue planted stays one row`() = runBlocking {
+    fun `duplicate enqueue planted stays one row`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
@@ -640,7 +640,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `pause during enqueue chunk stops pending growth and network`() = runBlocking {
+    fun `pause during enqueue chunk stops pending growth and network`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
@@ -668,7 +668,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `second resume after app made copies forwards nothing`() = runBlocking {
+    fun `second resume after app made copies forwards nothing`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
@@ -690,7 +690,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `force stop simulation new repository paused counts true resume no duplicates`() =
+    fun `force stop simulation new repository paused counts true resume no duplicates`(): Unit =
         runBlocking {
             SyncHarness().use { h ->
                 seedMain(h, 100L, "TeleDrive Pranto Drive 1")
@@ -738,7 +738,7 @@ class BackupDriveVc257Test {
         }
 
     @Test
-    fun `sync now one drive does not unpause other drives`() = runBlocking {
+    fun `sync now one drive does not unpause other drives`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
@@ -769,7 +769,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `needs attention and unmatched sync shows message and stays paused`() =
+    fun `needs attention and unmatched sync shows message and stays paused`(): Unit =
         runBlocking {
             SyncHarness().use { h ->
                 seedMain(h, 100L, "TeleDrive Pranto Drive 1")
@@ -805,7 +805,7 @@ class BackupDriveVc257Test {
         }
 
     @Test
-    fun `start work in coordinator finish window runs and notice names it`() =
+    fun `start work in coordinator finish window runs and notice names it`(): Unit =
         runBlocking {
             SyncHarness().use { h ->
                 seedMain(h, 100L, "TeleDrive Pranto Drive 1")
@@ -851,7 +851,7 @@ class BackupDriveVc257Test {
         }
 
     @Test
-    fun `cancel racing resume keeps new generation rows`() = runBlocking {
+    fun `cancel racing resume keeps new generation rows`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
@@ -903,7 +903,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `caption probe failure parks job and forwards nothing`() = runBlocking {
+    fun `caption probe failure parks job and forwards nothing`(): Unit = runBlocking {
         SyncHarness().use { h ->
             seedMain(h, 100L, "TeleDrive Pranto Drive 1")
             seedBackup(h, 200L, "TeleDrive Pranto Drive 1 Backup 1", 100L)
@@ -940,7 +940,7 @@ class BackupDriveVc257Test {
     }
 
     @Test
-    fun `pause during settle keeps landed copy resume mirrors no duplicate`() =
+    fun `pause during settle keeps landed copy resume mirrors no duplicate`(): Unit =
         runBlocking {
             SyncHarness().use { h ->
                 seedMain(h, 100L, "TeleDrive Pranto Drive 1")
