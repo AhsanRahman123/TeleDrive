@@ -237,4 +237,64 @@ class TransferProgressCountsTest {
         assertFalse(finished.hasOverallProgress)
         assertEquals(0f, finished.overallProgress, 0.0001f)
     }
+
+    @Test
+    fun `vc259 preparing files count in batch total from the start`() {
+        val session = TransferProgressSession()
+        session.update(totals(uploadingUnfinished = 0, uploadingCompleted = 10))
+        // Five picked, still preparing: bubble/panel/toast agree on 5.
+        var counts = session.addPendingImports(5)
+        assertEquals(5, counts.uploading.total)
+        assertEquals(5, counts.uploading.left)
+        assertEquals(0, counts.uploading.done)
+        // First file enqueues: pending 4 + queued 1, total still 5.
+        session.addPendingImports(-1)
+        counts = session.update(totals(uploadingUnfinished = 1, uploadingCompleted = 10))
+        assertEquals(5, counts.uploading.total)
+        assertEquals(5, counts.uploading.left)
+        // Rest enqueue, then completions advance done, total steady.
+        session.addPendingImports(-4)
+        counts = session.update(totals(uploadingUnfinished = 5, uploadingCompleted = 10))
+        assertEquals(5, counts.uploading.total)
+        counts = session.update(totals(uploadingUnfinished = 3, uploadingCompleted = 12))
+        assertEquals(2, counts.uploading.done)
+        assertEquals(5, counts.uploading.total)
+        assertEquals(3, counts.uploading.left)
+        // Cancel mid-preparation never leaves phantom counts.
+        session.addPendingImports(2)
+        counts = session.addPendingImports(-2)
+        assertEquals(3, counts.uploading.left)
+    }
+
+    @Test
+    fun `vc259 moving upload never reads no recent progress`() {
+        val now = 1_000_000L
+        // Bytes advancing, progress write 6 s ago: still Running.
+        assertEquals(
+            RunningProgressLabel.RUNNING,
+            runningProgressLabel(
+                TransferType.UPLOAD, TransferState.RUNNING,
+                transferredBytes = 670, sizeBytes = 1000,
+                updatedAt = now - 6_000, nowMillis = now
+            )
+        )
+        // 94% and quiet 6 s: finishing, not stalled.
+        assertEquals(
+            RunningProgressLabel.FINISHING_UPLOAD,
+            runningProgressLabel(
+                TransferType.UPLOAD, TransferState.RUNNING,
+                transferredBytes = 940, sizeBytes = 1000,
+                updatedAt = now - 6_000, nowMillis = now
+            )
+        )
+        // Truly quiet past the defined 15 s window at 67%: stalled label.
+        assertEquals(
+            RunningProgressLabel.NO_RECENT_PROGRESS,
+            runningProgressLabel(
+                TransferType.UPLOAD, TransferState.RUNNING,
+                transferredBytes = 670, sizeBytes = 1000,
+                updatedAt = now - 16_000, nowMillis = now
+            )
+        )
+    }
 }

@@ -1229,9 +1229,29 @@ private fun TransferRow(
                             append(
                                 when {
                                     transfer.state == TransferState.QUEUED -> "Queued"
-                                    transfer.state == TransferState.RUNNING &&
-                                        transfer.stage == null &&
-                                        System.currentTimeMillis() - transfer.updatedAt > SPEED_STALE_AFTER_MS ->
+                                    // vc259: near-end quiet upload is the
+                                    // server finishing the file, not a
+                                    // stall; "No recent progress" needs a
+                                    // full 15 s quiet, never while moving.
+                                    transfer.stage == null &&
+                                        runningProgressLabel(
+                                            type = transfer.type,
+                                            state = transfer.state,
+                                            transferredBytes = transfer.transferredBytes,
+                                            sizeBytes = transfer.sizeBytes,
+                                            updatedAt = transfer.updatedAt,
+                                            nowMillis = System.currentTimeMillis()
+                                        ) == RunningProgressLabel.FINISHING_UPLOAD ->
+                                        "Finishing upload…"
+                                    transfer.stage == null &&
+                                        runningProgressLabel(
+                                            type = transfer.type,
+                                            state = transfer.state,
+                                            transferredBytes = transfer.transferredBytes,
+                                            sizeBytes = transfer.sizeBytes,
+                                            updatedAt = transfer.updatedAt,
+                                            nowMillis = System.currentTimeMillis()
+                                        ) == RunningProgressLabel.NO_RECENT_PROGRESS ->
                                         "No recent progress"
                                     transfer.state == TransferState.RUNNING -> "Running"
                                     transfer.state == TransferState.PAUSED -> "Paused"

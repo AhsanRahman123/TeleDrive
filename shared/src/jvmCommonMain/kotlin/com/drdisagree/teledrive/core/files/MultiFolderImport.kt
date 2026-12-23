@@ -150,10 +150,21 @@ fun workingCopyDecision(
 ): WorkingCopyDecision {
     val growth = maxOf(0L, copiesBytes - baselineBytes)
     val fits = usableBytes >= sourceSize + minReserveBytes
-    if (growth <= capBytes && usableBytes >= sourceSize + reserveBytes) {
+    // vc259: pacing exists for a nearly-full phone, not as a queue gate.
+    // When usable space covers this copy plus the reserve, importing
+    // now cannot endanger storage — the next file is rechecked against
+    // the then-current usable space, so a batch whose files fit fills
+    // the configured upload slots instead of serialising behind
+    // cleanup (Pranto, 2026-12-24: 337 MB .obb, then every file waited
+    // despite max 6 slots). The cap still paces when usable space is
+    // tight: growth over cap waits for finished copies to clear.
+    // Growth alone never gates: usable space after this copy still
+    // holds the reserve, and the next file rechecks. capBytes remains
+    // the pacing threshold only in the tight-space branch below.
+    if (usableBytes >= sourceSize + reserveBytes) {
         return WorkingCopyDecision.READY
     }
-    if (growth == 0L) {
+    if (growth == 0L || (growth <= capBytes && fits)) {
         return if (fits) WorkingCopyDecision.READY else WorkingCopyDecision.NO_SPACE
     }
     if (noProgressMs >= noProgressLimitMs) {

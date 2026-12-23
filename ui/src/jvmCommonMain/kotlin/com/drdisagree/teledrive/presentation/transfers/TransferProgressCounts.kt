@@ -1,6 +1,8 @@
 package com.drdisagree.teledrive.presentation.transfers
 
+import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTotals
+import com.drdisagree.teledrive.domain.model.TransferType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -106,19 +108,99 @@ class TransferProgressSession {
     private val uploading = Direction()
     private val downloading = Direction()
 
+    /**
+     * vc259: files picked for upload that are still being prepared
+     * (copied into managed storage) and have not reached the transfer
+     * queue yet. They are part of the batch the user lined up, so the
+     * bubble/panel counts include them in `left` from the start —
+     * never "0 of 1, 1 left" while four more files are preparing
+     * (Pranto, 2026-12-24: "shouldn't all be in the queue together?").
+     * Each file leaves this count as it is enqueued (and enters the
+     * DB unfinished count) or fails preparation.
+     */
+    private var pendingImports: Int = 0
+
     private val _counts = MutableStateFlow(TransferProgressCounts())
     val counts: StateFlow<TransferProgressCounts> = _counts.asStateFlow()
+
+    private fun publish(): TransferProgressCounts {
+        val queued = uploading.counts()
+        val uploadingCounts = if (pendingImports > 0) {
+            TransferDirectionCounts(
+                done = queued.done,
+                left = queued.left + pendingImports
+            )
+        } else {
+            queued
+        }
+        val next = TransferProgressCounts(
+            uploading = uploadingCounts,
+            downloading = downloading.counts()
+        )
+        _counts.value = next
+        return next
+    }
 
     /** Feed one aggregate emission; returns the counts after it. */
     @Synchronized
     fun update(totals: TransferTotals): TransferProgressCounts {
         uploading.update(totals.uploadingUnfinishedCount, totals.uploadingCompletedCount)
         downloading.update(totals.downloadingUnfinishedCount, totals.downloadingCompletedCount)
-        val next = TransferProgressCounts(
-            uploading = uploading.counts(),
-            downloading = downloading.counts()
-        )
-        _counts.value = next
-        return next
+        return publish()
     }
+
+    /** Adjust preparing-to-upload files by [delta] (clamped at zero). */
+    @Synchronized
+    fun addPendingImports(delta: Int): TransferProgressCounts {
+        pendingImports = maxOf(0, pendingImports + delta)
+        return publish()
+    }
+}
+
+/**
+ * vc259: near-end upload finishing state. TDLib progress pauses around
+ * 94% while the server finalizes the file, then completion lands — the
+ * row sat at "94% · No recent progress" while actually finishing
+ * (Pranto, 2026-12-24, 336.9 MB .obb verified complete in channel).
+ * A running upload at >=90% whose progress has been quiet for over
+ * [staleAfterMs] is finishing, not stalled; a genuinely dead upload
+ * still fails through the executor's idle timeout and leaves RUNNING.
+ */
+fun isFinishingUpload(
+    type: TransferType,
+    state: TransferState,
+    transferredBytes: Long,
+    sizeBytes: Long,
+    updatedAt: Long,
+    nowMillis: Long,
+    staleAfterMs: Long = 5_000L
+): Boolean =
+    state == TransferState.RUNNING &&
+        (type == TransferType.UPLOAD || type == TransferType.BACKUP) &&
+        sizeBytes > 0 &&
+        transferredBytes * 10 >= sizeBytes * 9 &&
+        nowMillis - updatedAt > staleAfterMs
+
+/** vc259 row progress wording for a running transfer. */
+enum class RunningProgressLabel { RUNNING, FINISHING_UPLOAD, NO_RECENT_PROGRESS }
+
+/**
+ * A moving upload never reads "No recent progress": that label needs a
+ * full [noRecentAfterMs] with no progress write (TDLib events can be
+ * sparse while bytes flow), and near-end quiet is finishing (above).
+ */
+fun runningProgressLabel(
+    type: TransferType,
+    state: TransferState,
+    transferredBytes: Long,
+    sizeBytes: Long,
+    updatedAt: Long,
+    nowMillis: Long,
+    noRecentAfterMs: Long = 15_000L
+): RunningProgressLabel = when {
+    isFinishingUpload(type, state, transferredBytes, sizeBytes, updatedAt, nowMillis) ->
+        RunningProgressLabel.FINISHING_UPLOAD
+    state == TransferState.RUNNING && nowMillis - updatedAt > noRecentAfterMs ->
+        RunningProgressLabel.NO_RECENT_PROGRESS
+    else -> RunningProgressLabel.RUNNING
 }

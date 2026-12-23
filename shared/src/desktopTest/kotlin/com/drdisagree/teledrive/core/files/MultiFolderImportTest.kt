@@ -167,10 +167,19 @@ class MultiFolderImportTest {
     fun `waiting copies over cap still pace, no-progress escape bounds the wait`() {
         val baseline = 10L * 1024 * 1024
         val waiting = baseline + 300L * 1024 * 1024
-        assertEquals(WorkingCopyDecision.WAIT, decision(waiting, baseline))
+        // vc259: pacing only when usable space is tight (below source +
+        // reserve); ample space proceeds regardless of growth.
+        assertEquals(
+            WorkingCopyDecision.WAIT,
+            decision(waiting, baseline, usable = 50L * 1024 * 1024)
+        )
+        assertEquals(WorkingCopyDecision.READY, decision(waiting, baseline))
         assertEquals(
             WorkingCopyDecision.READY,
-            decision(waiting, baseline, noProgressMs = 120_000L)
+            decision(
+                waiting, baseline,
+                usable = 50L * 1024 * 1024, noProgressMs = 120_000L
+            )
         )
         assertEquals(
             WorkingCopyDecision.NO_SPACE,
@@ -180,6 +189,33 @@ class MultiFolderImportTest {
                 source = 500L * 1024 * 1024,
                 usable = 100L * 1024 * 1024,
                 noProgressMs = 120_000L
+            )
+        )
+    }
+
+    @Test
+    fun `vc259 batch of five that fits never serialises behind cleanup`() {
+        // 337 MB .obb then four more files, phone with room for all:
+        // every import decision is READY, so all five enqueue and fill
+        // the configured upload slots instead of waiting one at a time.
+        val mib = 1024L * 1024
+        var copies = 0L
+        var usable = 4_000L * mib
+        val sizes = listOf(337L, 120L, 90L, 60L, 40L).map { it * mib }
+        for (size in sizes) {
+            assertEquals(
+                WorkingCopyDecision.READY,
+                decision(copies = copies, baseline = 0L, source = size, usable = usable)
+            )
+            copies += size
+            usable -= size
+        }
+        // Tight phone: growth over cap paces, truthfully, until cleanup.
+        assertEquals(
+            WorkingCopyDecision.WAIT,
+            decision(
+                copies = 400L * mib, baseline = 0L,
+                source = 90L * mib, usable = 120L * mib
             )
         )
     }

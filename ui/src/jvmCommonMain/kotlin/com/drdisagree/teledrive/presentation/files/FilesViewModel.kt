@@ -18,6 +18,8 @@ import com.drdisagree.teledrive.core.files.FileImporter
 import com.drdisagree.teledrive.core.files.ImportSource
 import com.drdisagree.teledrive.core.files.minimalFolderRoots
 import com.drdisagree.teledrive.core.files.WorkingCopyDecision
+import com.drdisagree.teledrive.core.transfer.UploadCopyCleanupService
+import com.drdisagree.teledrive.presentation.transfers.TransferProgressSession
 import com.drdisagree.teledrive.core.files.planImportSources
 import com.drdisagree.teledrive.core.files.workingCopyDecision
 import com.drdisagree.teledrive.core.files.BrowsingState
@@ -165,7 +167,13 @@ class FilesViewModel(
     private val fileDao: FileDao,
     private val publishScheduler: PublishScheduler,
     private val parkedPublishActions: ParkedPublishActions,
-    private val backupDrives: com.drdisagree.teledrive.domain.repository.BackupDriveRepository? = null
+    private val backupDrives: com.drdisagree.teledrive.domain.repository.BackupDriveRepository? = null,
+    // vc259: shared batch-count session + upload-copy cleanup, so files
+    // still preparing count in the bubble/panel totals from the start
+    // and leftover finished copies clear when a new batch begins.
+    // Defaults keep direct constructions in tests working.
+    private val progressSession: TransferProgressSession = TransferProgressSession(),
+    private val uploadCopyCleanup: UploadCopyCleanupService? = null
 ) : ViewModel() {
 
     /**
@@ -1530,6 +1538,20 @@ class FilesViewModel(
         uploadGeneration: Long
     ) {
         _messages.tryEmit(UiText.Resource(Res.string.files_import_preparing))
+        // vc259: leftover finished-upload copies clear now, in the
+        // background, instead of gating this batch later. Only proven
+        // managed working copies are touched (cleanup service gates);
+        // originals are never deleted.
+        uploadCopyCleanup?.let { cleanup ->
+            importScope.launch { runCatching { cleanup.retryPending("import-start") } }
+        }
+        // vc259: every picked file counts in the batch totals from the
+        // start, while it is still preparing — bubble, panel and toast
+        // agree on the total instead of growing one file at a time.
+        val pendingFiles = sources.count { !it.folderOnly }
+        progressSession.addPendingImports(pendingFiles)
+        var pendingRemaining = pendingFiles
+        try {
         var imported = 0
         var localImports = 0
         var uploadsCancelled = false
@@ -1541,6 +1563,7 @@ class FilesViewModel(
         val workingCopyBaseline = managedCopiesBytes()
         val failedReasons = mutableListOf<String>()
         for (source in sources) {
+          try {
             // vc254 cancel mid-batch: Cancel all in Transfers advances the
             // generation; stop importing instead of queueing behind it.
             if (transferRepository.uploadQueueGeneration() != uploadGeneration) {
@@ -1562,10 +1585,15 @@ class FilesViewModel(
             when (awaitWorkingCopyRoom(source, uploadGeneration, workingCopyBaseline) {
                 if (!spaceWaitingAnnounced) {
                     spaceWaitingAnnounced = true
+                    uploadCopyCleanup?.let { cleanup ->
+                        importScope.launch {
+                            runCatching { cleanup.retryPending("import-space-wait") }
+                        }
+                    }
                     _messages.tryEmit(
                         UiText.Plain(
-                            "Uploading as space frees up — waiting for finished " +
-                                "uploads to clear their working copies."
+                            "Preparing your files. Phone space is low, so " +
+                                "finished upload copies are being cleared first."
                         )
                     )
                 }
@@ -1623,6 +1651,12 @@ class FilesViewModel(
                     failedReasons += batchSkipReasonText(result.error)
                 }
             }
+          } finally {
+            if (!source.folderOnly && pendingRemaining > 0) {
+                pendingRemaining--
+                progressSession.addPendingImports(-1)
+            }
+          }
         }
         val summary = if (!uploadsCancelled && imported == 0 && failed == 0 &&
             foldersCreated > 0
@@ -1648,6 +1682,14 @@ class FilesViewModel(
                 )
             }
         )
+        } finally {
+            // Cancel/exception paths: never leave phantom preparing
+            // files in the batch counts.
+            if (pendingRemaining > 0) {
+                progressSession.addPendingImports(-pendingRemaining)
+                pendingRemaining = 0
+            }
+        }
     }
 
     private enum class WorkingCopyRoom { READY, CANCELLED, NO_SPACE }
