@@ -931,7 +931,7 @@ class BackupDriveRepositoryImpl(
         }
     }
 
-    private suspend fun runWork() = drainMutex.withLock {
+    private suspend fun runWork(): Unit = drainMutex.withLock {
         val gen = generation
         doneThisRun = 0
         linkedThisRun = 0
