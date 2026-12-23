@@ -7,7 +7,7 @@ import java.lang.reflect.Proxy
 import java.util.Collections
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
@@ -76,7 +76,10 @@ class TelegramMediaByteSourceVc259Test {
                         }
                         bytes.copyOfRange(offset.toInt(), (offset + count).toInt())
                     }
-                    "fileUpdates" -> emptyFlow<TelegramFileInfo>()
+                    // Production fileUpdates never completes; it only
+                    // emits on change. Mirror that: never emit, so the
+                    // 500 ms recheck timeout drives the wait loop.
+                    "fileUpdates" -> flow<TelegramFileInfo> { delay(Long.MAX_VALUE) }
                     else -> throw UnsupportedOperationException(method.name)
                 }
             }
