@@ -258,35 +258,96 @@ class LyricsSourceVc258Test {
     // ---- missing-option matrix ----
 
     @Test
-    fun sourceEntryVisibleAndLabelledInEveryState() {
+    fun sourceEntryLabelledInEveryState() {
+        // Exact origin label per state — the entry row renders this
+        // label at every site (Stock LyricsSheetContent, AltLyricsBody
+        // for Classic/Expressive/Immersive/Arc, Local route); there is
+        // no state whose label is blank or misleading.
         val content = LyricsContent.fromText("One line")!!
-        val states: List<LyricsState?> = listOf(
-            null,
-            LyricsState.Idle,
-            LyricsState.Loading,
-            LyricsState.None,
-            LyricsState.Unavailable,
-            LyricsState.NotFoundOnSource("LRCLIB"),
-            LyricsState.NotFoundOnSource("LRCLIB", failed = true),
-            LyricsState.Found(content, LyricsOrigin.EMBEDDED, "From file"),
-            LyricsState.Found(content, LyricsOrigin.EMBEDDED, null),
-            LyricsState.Found(content, LyricsOrigin.ONLINE, "Lyrics from LRCLIB"),
-            LyricsState.Found(content, LyricsOrigin.ONLINE, null)
+        val expected: List<Pair<LyricsState?, String>> = listOf(
+            null to "None yet",
+            LyricsState.Idle to "None yet",
+            LyricsState.Loading to "Loading…",
+            LyricsState.None to "None yet",
+            LyricsState.Unavailable to "None yet",
+            LyricsState.NotFoundOnSource("LRCLIB") to "None yet",
+            LyricsState.NotFoundOnSource("LRCLIB", failed = true) to "None yet",
+            LyricsState.Found(content, LyricsOrigin.EMBEDDED, "From file") to "From file",
+            LyricsState.Found(content, LyricsOrigin.EMBEDDED, null) to "From file",
+            LyricsState.Found(content, LyricsOrigin.ONLINE, "Lyrics from LRCLIB") to
+                "Lyrics from LRCLIB",
+            LyricsState.Found(content, LyricsOrigin.ONLINE, null) to "Lyrics from online"
         )
-        for (state in states) {
-            assertTrue("entry visible for $state", lyricsSourceEntryVisible(state))
-            assertTrue(
-                "entry labelled for $state",
-                lyricsSourceEntryLabel(state).isNotBlank()
-            )
+        for ((state, label) in expected) {
+            assertEquals("label for $state", label, lyricsSourceEntryLabel(state))
         }
-        assertEquals(
-            "From file",
-            lyricsSourceEntryLabel(
-                LyricsState.Found(content, LyricsOrigin.EMBEDDED, null)
-            )
+    }
+
+    /**
+     * Guardian planted test: junk embedded + online wins + Wrong
+     * lyrics must refetch the NEXT online candidate, never resurrect
+     * the junk as "From file" (re-settle used to pass the cleaned
+     * one-real-line content, losing the filler verdict).
+     */
+    @Test
+    fun junkEmbeddedRejectGoesToNextOnlineNotBackToJunk() = runVmTest {
+        val wrong = cleanCandidate.copy(
+            plainLyrics = (1..16).joinToString("\n") { "Wrong line $it" }
         )
-        assertEquals("None yet", lyricsSourceEntryLabel(null))
+        val source = FakeSource { listOf(wrong, cleanCandidate) }
+        val viewModel = viewModel(source)
+        viewModel.loadLyricsFromText(
+            "sheesh-guardian-1",
+            sheeshJunk,
+            LyricsQuery("SHEESH", "BABYMONSTER", 170)
+        )
+        val first = awaitSettled(viewModel) as LyricsState.Found
+        assertEquals(LyricsOrigin.ONLINE, first.origin)
+        assertTrue(first.content.plainText.contains("Wrong line"))
+
+        viewModel.rejectCurrentLyrics()
+        awaitPreviewCondition("reject settles on next online candidate") {
+            val state = viewModel.lyricsState.value as? LyricsState.Found
+            state != null && state.origin == LyricsOrigin.ONLINE &&
+                state.content.plainText.contains("Real SHEESH line")
+        }
+        val settled = viewModel.lyricsState.value as LyricsState.Found
+        assertFalse(settled.content.plainText.contains("AI generated"))
+        assertFalse(settled.content.plainText.contains("One real line"))
+
+        // Undo restores the rejected online candidate, not the junk.
+        viewModel.undoLyricsChoice()
+        awaitPreviewCondition("undo restores rejected online") {
+            val state = viewModel.lyricsState.value as? LyricsState.Found
+            state != null && state.origin == LyricsOrigin.ONLINE &&
+                state.content.plainText.contains("Wrong line")
+        }
+    }
+
+    /** Guardian planted test: same resurrection via Search again. */
+    @Test
+    fun junkEmbeddedSearchAgainGoesToNextOnlineNotBackToJunk() = runVmTest {
+        val wrong = cleanCandidate.copy(
+            plainLyrics = (1..16).joinToString("\n") { "Wrong line $it" }
+        )
+        val source = FakeSource { listOf(wrong, cleanCandidate) }
+        val viewModel = viewModel(source)
+        viewModel.loadLyricsFromText(
+            "sheesh-guardian-2",
+            sheeshJunk,
+            LyricsQuery("SHEESH", "BABYMONSTER", 170)
+        )
+        val first = awaitSettled(viewModel) as LyricsState.Found
+        assertTrue(first.content.plainText.contains("Wrong line"))
+
+        viewModel.searchAgainLyrics()
+        awaitPreviewCondition("search again settles on next online") {
+            val state = viewModel.lyricsState.value as? LyricsState.Found
+            state != null && state.origin == LyricsOrigin.ONLINE &&
+                state.content.plainText.contains("Real SHEESH line")
+        }
+        val settled = viewModel.lyricsState.value as LyricsState.Found
+        assertFalse(settled.content.plainText.contains("One real line"))
     }
 
     // ---- scrollbar thumb math ----

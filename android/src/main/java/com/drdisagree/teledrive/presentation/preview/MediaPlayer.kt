@@ -260,17 +260,20 @@ fun MediaPlayer(
     // Starts the service only under the background toggle.
     DisposableEffect(player) {
         val activePlayer = player
-        if (activePlayer == null) {
+        val isAudioContent = when (content) {
+            is PreviewContent.LocalMedia -> content.isAudio
+            is PreviewContent.StreamedMedia -> content.isAudio
+            else -> false
+        }
+        // Guardian fix: video is locked ground — no FGS registration
+        // for video (PiP/background video behaviour unchanged).
+        if (activePlayer == null || !isAudioContent) {
             onDispose { }
         } else {
             val registration = BackgroundPlaybackController.ActivePlayback(
                 fileId = fileId,
                 title = title,
-                isAudio = when (content) {
-                    is PreviewContent.LocalMedia -> content.isAudio
-                    is PreviewContent.StreamedMedia -> content.isAudio
-                    else -> false
-                },
+                isAudio = true,
                 player = activePlayer,
                 isPlaying = { activePlayer.isPlaying },
                 playWhenReady = { activePlayer.playWhenReady },
@@ -408,26 +411,26 @@ fun MediaPlayer(
             }
         holder.value = ExoPlayer.Builder(context, renderers)
             .apply {
-                // vc258 background-stall hardening: wake mode holds
-                // CPU/Wi-Fi locks while playing, audio attributes
-                // enable audio-focus handling, and audio gets a
-                // deep buffer so a network hiccup (router restart)
-                // rides through instead of stalling on loading.
-                // Video keeps the default load control (locked path).
-                setWakeMode(C.WAKE_MODE_NETWORK)
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(C.USAGE_MEDIA)
-                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                        .build(),
-                    true
-                )
+                // vc258 background-stall hardening, AUDIO ONLY
+                // (guardian: video is locked ground and keeps the
+                // exact vc257 builder): wake mode holds CPU/Wi-Fi
+                // locks while playing, audio attributes enable
+                // audio-focus handling, deep buffer rides through
+                // network hiccups instead of stalling on loading.
                 val audioContent = when (content) {
                     is PreviewContent.LocalMedia -> content.isAudio
                     is PreviewContent.StreamedMedia -> content.isAudio
                     else -> false
                 }
                 if (audioContent) {
+                    setWakeMode(C.WAKE_MODE_NETWORK)
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(C.USAGE_MEDIA)
+                            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                            .build(),
+                        true
+                    )
                     setLoadControl(
                         DefaultLoadControl.Builder()
                             .setBufferDurationsMs(60_000, 120_000, 2_500, 5_000)
@@ -466,10 +469,16 @@ fun MediaPlayer(
                             content.messageId
                         )
                     }
-                    val source = ProgressiveMediaSource.Factory(factory)
-                        // vc258: ride through router restarts / IP
-                        // changes with more load retries.
-                        .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6))
+                    val sourceFactory = ProgressiveMediaSource.Factory(factory)
+                    // vc258: ride through router restarts / IP changes
+                    // with more load retries — audio only; streamed
+                    // video keeps the default policy (locked path).
+                    if (content.isAudio) {
+                        sourceFactory.setLoadErrorHandlingPolicy(
+                            DefaultLoadErrorHandlingPolicy(6)
+                        )
+                    }
+                    val source = sourceFactory
                         .createMediaSource(
                             MediaItem.Builder()
                                 .setUri("telegram://stream")

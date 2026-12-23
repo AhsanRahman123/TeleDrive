@@ -12,7 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import androidx.core.app.NotificationCompat
+import android.graphics.drawable.Icon
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import androidx.media3.session.MediaSession
@@ -58,6 +58,8 @@ class PlaybackForegroundService : Service(), KoinComponent {
     private var mediaSession: MediaSession? = null
     private var sessionPlayer: Player? = null
     private var lastNotificationKey: String? = null
+    /** Guardian fix: true once startForeground has run this instance. */
+    private var foregroundStarted = false
 
     private val poll = object : Runnable {
         override fun run() {
@@ -68,7 +70,22 @@ class PlaybackForegroundService : Service(), KoinComponent {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        // Guardian fix (crash): foreground FIRST, synchronously.
+        // registerActive starts this service regardless of play state
+        // (paused mini-player reclaim, ended track, quick open/close),
+        // and refresh() may decide nothing needs protecting and
+        // stopSelf immediately. Android 12+ throws
+        // ForegroundServiceDidNotStartInTimeException if a started FGS
+        // stops without ever calling startForeground, so the generic
+        // notification goes up before any refresh/stop decision.
+        ensureForegroundFirst()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Same guarantee on every start, before actions/refresh.
+        ensureForegroundFirst()
         when (intent?.action) {
             ACTION_PLAY_PAUSE -> togglePlayPause()
             ACTION_STOP -> stopPlayback()
@@ -83,6 +100,16 @@ class PlaybackForegroundService : Service(), KoinComponent {
         handler.removeCallbacks(poll)
         releaseSession()
         super.onDestroy()
+    }
+
+    private fun ensureForegroundFirst() {
+        if (foregroundStarted) return
+        foregroundStarted = true
+        val title = controller.active?.title ?: controller.parked?.title
+            ?: "Pranto Drive"
+        startForegroundCompat(buildNotification(title, isPlaying = false, isBuffering = false))
+        // Force the next refresh to post the real title/state/style.
+        lastNotificationKey = null
     }
 
     /** Returns false when the service stopped itself. */
@@ -112,7 +139,7 @@ class PlaybackForegroundService : Service(), KoinComponent {
         val title = active?.title ?: parked?.title ?: "Pranto Drive"
         val player = (active?.player ?: parked?.player) as? Player
         updateSession(player)
-        val key = "$title|$isPlaying|$isBuffering"
+        val key = "$title|$isPlaying|$isBuffering|${mediaSession != null}"
         if (key != lastNotificationKey) {
             lastNotificationKey = key
             startForegroundCompat(buildNotification(title, isPlaying, isBuffering))
@@ -193,7 +220,10 @@ class PlaybackForegroundService : Service(), KoinComponent {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        // Platform Notification + MediaStyle carrying the Media3
+        // session's platform token, so lock-screen/QS media controls
+        // bind to the same session (guardian: claim must match code).
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(
@@ -206,15 +236,30 @@ class PlaybackForegroundService : Service(), KoinComponent {
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setCategory(Notification.CATEGORY_TRANSPORT)
             .addAction(
-                0,
-                if (isPlaying) "Pause" else "Play",
-                serviceIntent(ACTION_PLAY_PAUSE, REQUEST_PLAY_PAUSE)
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_notification),
+                    if (isPlaying) "Pause" else "Play",
+                    serviceIntent(ACTION_PLAY_PAUSE, REQUEST_PLAY_PAUSE)
+                ).build()
             )
-            .addAction(0, "Stop", serviceIntent(ACTION_STOP, REQUEST_STOP))
-            .build()
+            .addAction(
+                Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_notification),
+                    "Stop",
+                    serviceIntent(ACTION_STOP, REQUEST_STOP)
+                ).build()
+            )
+        mediaSession?.platformToken?.let { token ->
+            builder.setStyle(
+                Notification.MediaStyle()
+                    .setMediaSession(token)
+                    .setShowActionsInCompactView(0, 1)
+            )
+        }
+        return builder.build()
     }
 
     private fun serviceIntent(action: String, requestCode: Int): PendingIntent =

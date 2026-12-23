@@ -42,10 +42,12 @@ import kotlinx.coroutines.launch
  * first — his ask is a bar he can touch), hidden cleanly when the
  * content fits. The touch track is 28 dp at the edge; the visible
  * thumb is a slim rounded bar inside it, at least 48 dp long, sized
- * and positioned by viewport/content. Dragging the thumb (or tapping
- * the track, which jumps the thumb there) fast-scrolls
- * proportionally; normal swipe scrolling still works and the thumb
- * follows. Release stays where it was left.
+ * and positioned by viewport/content. Dragging the thumb — or
+ * starting a drag on the track, which first jumps the thumb to the
+ * finger — fast-scrolls proportionally; normal swipe scrolling still
+ * works and the thumb follows. Release stays where it was left.
+ * Drag-only by design (guardian): a plain tap on the track does
+ * nothing, so right-edge row taps/actions are never stolen.
  */
 
 private val TRACK_WIDTH = 28.dp

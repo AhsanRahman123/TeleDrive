@@ -431,6 +431,15 @@ class PreviewViewModel(
      */
     private var lyricsBaseQuery: LyricsQuery? = null
     private var lyricsEmbeddedAssessment: LyricsQualityAssessment? = null
+    /**
+     * Guardian fix: the RAW embedded content, retained so re-settle
+     * (reject / search again / undo / refused restore) re-assesses
+     * the original junk verdict. Re-settling with the CLEANED content
+     * lost the filler verdict — SHEESH junk cleans to one real line,
+     * which is not filler-dominated, so Wrong lyrics resurrected the
+     * junk as "From file" instead of refetching online.
+     */
+    private var lyricsEmbeddedRaw: LyricsContent? = null
     private var lyricsSongKeyValue: String? = null
     private var lyricsChoiceRecord: LyricsChoiceRecord? = null
     private var lyricsCurrentSource: String? = null
@@ -469,6 +478,7 @@ class PreviewViewModel(
     private fun resetLyricsSession() {
         lyricsBaseQuery = null
         lyricsEmbeddedAssessment = null
+        lyricsEmbeddedRaw = null
         lyricsSongKeyValue = null
         lyricsChoiceRecord = null
         lyricsCurrentSource = null
@@ -707,6 +717,7 @@ class PreviewViewModel(
     ): LyricsState {
         val assessment = embeddedRaw?.let { LyricsJunkFilter.assess(it) }
         lyricsEmbeddedAssessment = assessment
+        lyricsEmbeddedRaw = embeddedRaw
         var effectiveQuery = query
         lyricsBaseQuery = effectiveQuery
         val songKey = lyricsSongKey(
@@ -933,7 +944,7 @@ class PreviewViewModel(
                 // fetch from a source the user turned off.
                 val restored = runCatching {
                     settleLyrics(
-                        lyricsEmbeddedAssessment?.cleanedContent,
+                        lyricsEmbeddedRaw,
                         lyricsBaseQuery
                     )
                 }.getOrElse { LyricsState.None }
@@ -1131,7 +1142,7 @@ class PreviewViewModel(
             }
             val result = runCatching {
                 settleLyrics(
-                    lyricsEmbeddedAssessment?.cleanedContent,
+                    lyricsEmbeddedRaw,
                     lyricsBaseQuery
                 )
             }.getOrElse { LyricsState.None }
@@ -1169,7 +1180,7 @@ class PreviewViewModel(
             }
             val result = runCatching {
                 settleLyrics(
-                    lyricsEmbeddedAssessment?.cleanedContent,
+                    lyricsEmbeddedRaw,
                     lyricsBaseQuery,
                     extraRejected = setOfNotNull(currentFingerprint)
                 )
@@ -1195,7 +1206,7 @@ class PreviewViewModel(
             saveLyricsChoice(restored)
             val result = runCatching {
                 settleLyrics(
-                    lyricsEmbeddedAssessment?.cleanedContent,
+                    lyricsEmbeddedRaw,
                     lyricsBaseQuery
                 )
             }.getOrElse { LyricsState.None }

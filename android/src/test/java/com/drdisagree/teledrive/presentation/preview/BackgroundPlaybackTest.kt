@@ -286,4 +286,42 @@ class BackgroundPlaybackTest {
         assertEquals(second, controller.active)
         assertEquals(0, starter.stops)
     }
+
+    /**
+     * Guardian crash case: pause in the mini-player, tap the title to
+     * reopen the full player paused. registerActive starts the FGS
+     * regardless of play state, and the service policy then says stop
+     * (paused full-player-only) — the service must therefore go
+     * foreground FIRST in onCreate/onStartCommand before refresh can
+     * stopSelf, or Android 12 throws
+     * ForegroundServiceDidNotStartInTimeException. This pins the
+     * decision pair that makes foreground-first necessary; the
+     * service structure (ensureForegroundFirst before refresh) is
+     * the fix.
+     */
+    @Test
+    fun pausedReclaimStartsServiceThenPolicyStopsIt() {
+        val starter = FakeStarter()
+        val controller = BackgroundPlaybackController(serviceStarter = starter)
+        val paused = BackgroundPlaybackController.ActivePlayback(
+            fileId = "file-a",
+            title = "file-a",
+            isAudio = true,
+            player = Any(),
+            isPlaying = { false },
+            playWhenReady = { false },
+            isBuffering = { false },
+            play = {},
+            pause = {}
+        )
+        controller.registerActive(paused, toggleOn = true)
+        assertEquals("service start requested even while paused", 1, starter.starts)
+        assertFalse(
+            "policy stops a paused full-player-only service",
+            BackgroundPlaybackPolicy.playbackServiceShouldRun(
+                hasActivePlayer = true, hasParkedPlayback = false,
+                playWhenReady = false, isPlaying = false, isBuffering = false
+            )
+        )
+    }
 }

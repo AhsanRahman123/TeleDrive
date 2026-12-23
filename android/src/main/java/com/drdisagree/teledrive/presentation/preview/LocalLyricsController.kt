@@ -58,6 +58,10 @@ internal class LocalLyricsController(
     private var candidatesJob: Job? = null
     private var baseQuery: LyricsQuery? = null
     private var embeddedAssessment: LyricsQualityAssessment? = null
+    /** Guardian fix: raw embedded content for re-settle (see
+     * PreviewViewModel.lyricsEmbeddedRaw — cleaned content loses the
+     * filler verdict and resurrects junk on reject/search-again). */
+    private var embeddedRawContent: LyricsContent? = null
     private var songKeyValue: String? = null
     private var choiceRecord: LyricsChoiceRecord? = null
     private var currentSource: String? = null
@@ -154,6 +158,7 @@ internal class LocalLyricsController(
     ): LyricsState {
         val assessment = embeddedRaw?.let { LyricsJunkFilter.assess(it) }
         embeddedAssessment = assessment
+        embeddedRawContent = embeddedRaw
         baseQuery = query
         val songKey = lyricsSongKey(loadKey, query ?: LyricsQuery(track = ""))
         songKeyValue = songKey
@@ -264,7 +269,7 @@ internal class LocalLyricsController(
         job = scope.launch {
             if (label !in enabledLabels()) {
                 val restored = runCatching {
-                    settle(embeddedAssessment?.cleanedContent, baseQuery)
+                    settle(embeddedRawContent, baseQuery)
                 }.getOrElse { LyricsState.None }
                 if (loadKey == key) publish(restored)
                 return@launch
@@ -426,7 +431,7 @@ internal class LocalLyricsController(
             )
             baseQuery?.let { runCatching { lookup.removeCached(it) } }
             val result = runCatching {
-                settle(embeddedAssessment?.cleanedContent, baseQuery)
+                settle(embeddedRawContent, baseQuery)
             }.getOrElse { LyricsState.None }
             if (loadKey == key) publish(result)
         }
@@ -453,7 +458,7 @@ internal class LocalLyricsController(
             }
             val result = runCatching {
                 settle(
-                    embeddedAssessment?.cleanedContent, baseQuery,
+                    embeddedRawContent, baseQuery,
                     extraRejected = setOfNotNull(fingerprint)
                 )
             }.getOrElse { LyricsState.None }
@@ -475,7 +480,7 @@ internal class LocalLyricsController(
                     .copy(previous = current)
             )
             val result = runCatching {
-                settle(embeddedAssessment?.cleanedContent, baseQuery)
+                settle(embeddedRawContent, baseQuery)
             }.getOrElse { LyricsState.None }
             if (loadKey == key) publish(result)
         }
@@ -503,6 +508,7 @@ internal class LocalLyricsController(
     private fun resetSession() {
         baseQuery = null
         embeddedAssessment = null
+        embeddedRawContent = null
         songKeyValue = null
         choiceRecord = null
         currentSource = null
