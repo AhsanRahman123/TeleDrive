@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -40,6 +41,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.drdisagree.teledrive.domain.model.DriveFolder
+import com.drdisagree.teledrive.presentation.common.AppBackHandler
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_cancel
 import com.drdisagree.teledrive.resources.common_create
@@ -68,8 +70,16 @@ fun FolderPickerDialog(
     var naming by remember { mutableStateOf(false) }
     val children = childrenOf(currentId).filterNot { it.id in excludedFolderIds }
 
+    // vc259: back = one folder level, everywhere. System back/gesture
+    // and dialog dismiss go to the parent folder while deep; only at
+    // the picker root do they close the picker. Cancel still closes.
+    val goBackOneLevel: () -> Unit = {
+        val id = currentId
+        if (id != null) currentId = parentOf(id) else onDismiss()
+    }
+    AppBackHandler(enabled = currentId != null) { goBackOneLevel() }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = goBackOneLevel,
         modifier = Modifier.backspaceUp(currentId?.let { id -> { currentId = parentOf(id) } }),
         title = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -94,7 +104,9 @@ fun FolderPickerDialog(
             }
         },
         text = {
-            Column {
+            // vc259: list fills the sheet between breadcrumb and the
+            // pinned buttons; no 280 dp box with dead space below.
+            Column(modifier = Modifier.heightIn(min = 360.dp, max = 560.dp)) {
                 Row(
                     modifier = Modifier.padding(bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -114,19 +126,24 @@ fun FolderPickerDialog(
                     )
                 }
                 if (children.isEmpty()) {
-                    Text(
-                        text = stringResource(Res.string.common_no_subfolders),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Box(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(Res.string.common_no_subfolders),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 } else {
                     val listState = remember(currentId) { LazyListState() }
                     val keyboard = rememberKeyboardCollection(listState)
-                    Box(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                         LazyColumn(
                             state = listState,
                             modifier = Modifier
-                                .heightIn(max = 280.dp)
+                                .fillMaxSize()
                                 .padding(end = 10.dp)
                                 .keyboardCollection(keyboard, children.size)
                         ) {

@@ -1,5 +1,7 @@
 package com.drdisagree.teledrive.presentation.components
 
+import androidx.compose.foundation.layout.fillMaxSize
+import com.drdisagree.teledrive.presentation.common.AppBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -125,8 +127,13 @@ fun FileSystemFolderPickerDialog(
 
     val quickChipsScrollState = rememberScrollState()
 
+    val goBackOneLevel: () -> Unit = {
+        val parent = parentPath
+        if (parent != null) currentPath = parent else onDismiss()
+    }
+    AppBackHandler(enabled = parentPath != null) { goBackOneLevel() }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = goBackOneLevel,
         modifier = Modifier.backspaceUp(parentPath?.let { path -> { currentPath = path } }),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         titleContentColor = MaterialTheme.colorScheme.onSurface,
@@ -157,7 +164,7 @@ fun FileSystemFolderPickerDialog(
             }
         },
         text = {
-            Column {
+            Column(modifier = Modifier.heightIn(min = 360.dp, max = 560.dp)) {
                 if (quickChips.isNotEmpty()) {
                     DesktopHorizontalScrollContainer(
                         state = quickChipsScrollState,
@@ -240,10 +247,10 @@ fun FileSystemFolderPickerDialog(
                         } else {
                             val listState = remember(currentPath) { LazyListState() }
                             val keyboard = rememberKeyboardCollection(listState)
-                            Box(modifier = Modifier.heightIn(max = 260.dp)) {
+                            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                                 LazyColumn(
                                     state = listState,
-                                    modifier = Modifier.keyboardCollection(keyboard, subfolders.size)
+                                    modifier = Modifier.fillMaxSize().keyboardCollection(keyboard, subfolders.size)
                                 ) {
                                     itemsIndexed(subfolders, key = { _, it -> it.path }) { index, item ->
                                         Row(
