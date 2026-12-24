@@ -220,6 +220,8 @@ import com.drdisagree.teledrive.presentation.components.DesktopScrollEdgeControl
 import com.drdisagree.teledrive.presentation.components.onDesktopContextClick
 import com.drdisagree.teledrive.presentation.components.FileListItem
 import com.drdisagree.teledrive.presentation.components.LoadingState
+import com.drdisagree.teledrive.presentation.components.ErrorState
+import com.drdisagree.teledrive.presentation.components.rememberLoadTimedOut
 import com.drdisagree.teledrive.presentation.components.InlineLoading
 import com.drdisagree.teledrive.presentation.components.LoadingStage
 import com.drdisagree.teledrive.presentation.components.PagingAppendLoading
@@ -1581,8 +1583,16 @@ fun GalleryScreen(
                         onPaste = { if (viewModel.hasClipboardItems()) { viewModel.paste(); true } else false }
                     )
             ) {
+                val galleryLoading = media.isInitialLoad || !state.loaded
+                val galleryLoadTimedOut = rememberLoadTimedOut(galleryLoading)
                 when {
-                    media.isInitialLoad || !state.loaded -> LoadingState()
+                    galleryLoading && galleryLoadTimedOut ->
+                        ErrorState(
+                            message = "This section is taking too long to open. " +
+                                "Your files are safe — try again.",
+                            onRetry = { media.refresh() }
+                        )
+                    galleryLoading -> LoadingState()
 
                     // vc190 Note 3: the empty copy names the section the user
                     // is actually in. The effective section is the tab, or —

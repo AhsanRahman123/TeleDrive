@@ -12,10 +12,13 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
+import android.net.wifi.WifiManager
 import android.graphics.drawable.Icon
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionResult
 import com.drdisagree.teledrive.R
 import com.drdisagree.teledrive.core.common.SafeLog
 import com.drdisagree.teledrive.presentation.MainActivity
@@ -38,8 +41,8 @@ import org.koin.core.component.inject
  * full player registers with the background toggle ON, and when a
  * player parks), so Android 12+'s background-FGS-start ban never
  * applies. It holds:
- *  - a mediaPlayback foreground notification (title, play/pause,
- *    stop; tap opens the app) — also the visible fail-safe: if the
+ *  - a mediaPlayback foreground notification (title, previous,
+ *    play/pause, next, stop; tap opens the app) — also the visible fail-safe: if the
  *    app is frozen/restricted (e.g. Hail), the notification and the
  *    music disappear together instead of silent in-app loading;
  *  - a Media3 [MediaSession] over the live player for lock-screen /
@@ -60,6 +63,18 @@ class PlaybackForegroundService : Service(), KoinComponent {
     private var lastNotificationKey: String? = null
     /** Guardian fix: true once startForeground has run this instance. */
     private var foregroundStarted = false
+    /**
+     * vc260 slice D: wake locks held across an advance — from the
+     * ENDED request, through content resolution (CPU + Wi-Fi must
+     * not sleep mid-resolve), until the swapped player reaches
+     * READY (or ENDED/error, or the cap below). ExoPlayer's own
+     * WAKE_MODE_NETWORK covers steady playback; the gap it does not
+     * cover is exactly ended -> resolve -> prepare.
+     */
+    private var advanceWakeLock: PowerManager.WakeLock? = null
+    private var advanceWifiLock: WifiManager.WifiLock? = null
+    private var advanceWakeUntilReady = false
+    private var advanceWakeSinceMs = 0L
 
     private val poll = object : Runnable {
         override fun run() {
@@ -89,6 +104,16 @@ class PlaybackForegroundService : Service(), KoinComponent {
         when (intent?.action) {
             ACTION_PLAY_PAUSE -> togglePlayPause()
             ACTION_STOP -> stopPlayback()
+            // vc260 slice D: notification Next/Previous are the same
+            // controller advance lambdas ENDED and the mini use.
+            ACTION_NEXT -> {
+                controller.requestNext()
+                lastNotificationKey = null
+            }
+            ACTION_PREVIOUS -> {
+                controller.requestPrevious()
+                lastNotificationKey = null
+            }
         }
         if (!refresh()) return START_NOT_STICKY
         handler.removeCallbacks(poll)
@@ -98,6 +123,7 @@ class PlaybackForegroundService : Service(), KoinComponent {
 
     override fun onDestroy() {
         handler.removeCallbacks(poll)
+        updateWakeLocks(hold = false)
         releaseSession()
         super.onDestroy()
     }
@@ -127,10 +153,12 @@ class PlaybackForegroundService : Service(), KoinComponent {
             hasParkedPlayback = parked != null,
             playWhenReady = playWhenReady,
             isPlaying = isPlaying,
-            isBuffering = isBuffering
+            isBuffering = isBuffering,
+            advancePending = controller.advancePending
         )
         if (!shouldRun) {
             SafeLog.d(TAG, "playback service stopping: nothing to protect")
+            updateWakeLocks(hold = false)
             releaseSession()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -139,15 +167,48 @@ class PlaybackForegroundService : Service(), KoinComponent {
         val title = active?.title ?: parked?.title ?: "Pranto Drive"
         val player = (active?.player ?: parked?.player) as? Player
         updateSession(player)
-        val key = "$title|$isPlaying|$isBuffering|${mediaSession != null}"
+        // vc260 slice D: hold CPU/Wi-Fi across the advance until the
+        // swapped player is READY (capped, so a wedged resolve can
+        // never pin the locks forever).
+        val nowMs = System.currentTimeMillis()
+        if (controller.advancePending) {
+            if (!advanceWakeUntilReady) advanceWakeSinceMs = nowMs
+            advanceWakeUntilReady = true
+        }
+        val playerSettled = player == null ||
+            player.playbackState == Player.STATE_READY ||
+            player.playbackState == Player.STATE_ENDED ||
+            player.playerError != null
+        val holdWake = controller.advancePending ||
+            (advanceWakeUntilReady && !playerSettled &&
+                nowMs - advanceWakeSinceMs < ADVANCE_WAKE_CAP_MS)
+        if (!holdWake) advanceWakeUntilReady = false
+        updateWakeLocks(holdWake)
+        val advancePending = controller.advancePending
+        val hasNext = controller.canAdvanceNext()
+        val hasPrevious = controller.canAdvancePrevious()
+        val key = "$title|$isPlaying|$isBuffering|${mediaSession != null}" +
+            "|$advancePending|$hasNext|$hasPrevious"
         if (key != lastNotificationKey) {
             lastNotificationKey = key
-            startForegroundCompat(buildNotification(title, isPlaying, isBuffering))
+            startForegroundCompat(
+                buildNotification(
+                    title = title,
+                    isPlaying = isPlaying,
+                    // An advance in flight is loading the next song.
+                    isBuffering = isBuffering || advancePending,
+                    hasNext = hasNext,
+                    hasPrevious = hasPrevious
+                )
+            )
         }
         return true
     }
 
     private fun togglePlayPause() {
+        // vc260 slice D: pause during an advance cancels it — the
+        // next song must not start playing over the user's pause.
+        if (controller.advancePending) controller.cancelAdvance()
         val active = controller.active
         val parked = controller.parked
         when {
@@ -161,6 +222,7 @@ class PlaybackForegroundService : Service(), KoinComponent {
     }
 
     private fun stopPlayback() {
+        controller.cancelAdvance()
         val active = controller.active
         if (active != null) {
             // The full player UI owns closing; from the notification
@@ -179,10 +241,88 @@ class PlaybackForegroundService : Service(), KoinComponent {
             mediaSession = runCatching {
                 MediaSession.Builder(this, player)
                     .setId(SESSION_ID)
+                    // vc260 slice D: the player holds one item, so
+                    // seek-to-next/previous are not player commands
+                    // by default. Advertise them and route them to
+                    // the same controller advance the notification
+                    // actions use — lock screen / QS / Bluetooth
+                    // Next-Previous move the queue, not the item.
+                    .setCallback(object : MediaSession.Callback {
+                        override fun onConnect(
+                            session: MediaSession,
+                            controllerInfo: MediaSession.ControllerInfo
+                        ): MediaSession.ConnectionResult {
+                            val playerCommands =
+                                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                                    .buildUpon()
+                                    .add(Player.COMMAND_SEEK_TO_NEXT)
+                                    .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+                                    .build()
+                            return MediaSession.ConnectionResult
+                                .AcceptedResultBuilder(session)
+                                .setAvailablePlayerCommands(playerCommands)
+                                .build()
+                        }
+
+                        override fun onPlayerCommandRequest(
+                            session: MediaSession,
+                            controllerInfo: MediaSession.ControllerInfo,
+                            playerCommand: Int
+                        ): Int = when (playerCommand) {
+                            Player.COMMAND_SEEK_TO_NEXT -> {
+                                controller.requestNext()
+                                SessionResult.RESULT_SUCCESS
+                            }
+                            Player.COMMAND_SEEK_TO_PREVIOUS -> {
+                                controller.requestPrevious()
+                                SessionResult.RESULT_SUCCESS
+                            }
+                            else -> super.onPlayerCommandRequest(
+                                session, controllerInfo, playerCommand
+                            )
+                        }
+                    })
                     .build()
             }.onFailure { SafeLog.w(TAG, "media session build failed: ${it.message}") }
                 .getOrNull()
             sessionPlayer = if (mediaSession != null) player else null
+        }
+    }
+
+    /** Acquires/releases the advance wake + Wi-Fi locks together. */
+    private fun updateWakeLocks(hold: Boolean) {
+        runCatching {
+            if (hold) {
+                val wakeLock = advanceWakeLock ?: run {
+                    val power = getSystemService(PowerManager::class.java)
+                    power?.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "PrantoDrive:advance"
+                    )?.apply { setReferenceCounted(false) }
+                        .also { advanceWakeLock = it }
+                }
+                // Timeout as a backstop; refresh re-acquires while held.
+                wakeLock?.acquire(ADVANCE_WAKE_CAP_MS)
+                val wifiLock = advanceWifiLock ?: run {
+                    val wifi = applicationContext
+                        .getSystemService(WifiManager::class.java)
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        @Suppress("DEPRECATION")
+                        WifiManager.WIFI_MODE_FULL
+                    }
+                    wifi?.createWifiLock(mode, "PrantoDrive:advance")
+                        ?.apply { setReferenceCounted(false) }
+                        .also { advanceWifiLock = it }
+                }
+                if (wifiLock?.isHeld != true) wifiLock?.acquire()
+            } else {
+                if (advanceWakeLock?.isHeld == true) advanceWakeLock?.release()
+                if (advanceWifiLock?.isHeld == true) advanceWifiLock?.release()
+            }
+        }.onFailure {
+            SafeLog.w(TAG, "advance wake lock update failed: ${it.message}")
         }
     }
 
@@ -209,7 +349,9 @@ class PlaybackForegroundService : Service(), KoinComponent {
     private fun buildNotification(
         title: String,
         isPlaying: Boolean,
-        isBuffering: Boolean
+        isBuffering: Boolean,
+        hasNext: Boolean = false,
+        hasPrevious: Boolean = false
     ): Notification {
         ensureChannel()
         val openIntent = PendingIntent.getActivity(
@@ -238,25 +380,58 @@ class PlaybackForegroundService : Service(), KoinComponent {
             .setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_TRANSPORT)
-            .addAction(
+        // vc260 slice D: Previous / Play-Pause / Next / Stop. Next
+        // and Previous appear only when a queue handler can move
+        // (Previous always can — restart fallback); compact view
+        // shows the transport trio, never Stop.
+        var actionIndex = 0
+        val compactIndices = mutableListOf<Int>()
+        if (hasPrevious) {
+            builder.addAction(
                 Notification.Action.Builder(
-                    Icon.createWithResource(this, R.drawable.ic_notification),
-                    if (isPlaying) "Pause" else "Play",
-                    serviceIntent(ACTION_PLAY_PAUSE, REQUEST_PLAY_PAUSE)
+                    Icon.createWithResource(this, R.drawable.ic_pip_previous),
+                    "Previous",
+                    serviceIntent(ACTION_PREVIOUS, REQUEST_PREVIOUS)
                 ).build()
             )
-            .addAction(
+            compactIndices.add(actionIndex++)
+        }
+        builder.addAction(
+            Notification.Action.Builder(
+                Icon.createWithResource(
+                    this,
+                    if (isPlaying) R.drawable.ic_pip_pause
+                    else R.drawable.ic_pip_play
+                ),
+                if (isPlaying) "Pause" else "Play",
+                serviceIntent(ACTION_PLAY_PAUSE, REQUEST_PLAY_PAUSE)
+            ).build()
+        )
+        compactIndices.add(actionIndex++)
+        if (hasNext) {
+            builder.addAction(
                 Notification.Action.Builder(
-                    Icon.createWithResource(this, R.drawable.ic_notification),
-                    "Stop",
-                    serviceIntent(ACTION_STOP, REQUEST_STOP)
+                    Icon.createWithResource(this, R.drawable.ic_pip_next),
+                    "Next",
+                    serviceIntent(ACTION_NEXT, REQUEST_NEXT)
                 ).build()
             )
+            compactIndices.add(actionIndex++)
+        }
+        builder.addAction(
+            Notification.Action.Builder(
+                Icon.createWithResource(this, R.drawable.ic_notification),
+                "Stop",
+                serviceIntent(ACTION_STOP, REQUEST_STOP)
+            ).build()
+        )
         mediaSession?.platformToken?.let { token ->
             builder.setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(token)
-                    .setShowActionsInCompactView(0, 1)
+                    .setShowActionsInCompactView(
+                        *compactIndices.toIntArray()
+                    )
             )
         }
         return builder.build()
@@ -293,8 +468,14 @@ class PlaybackForegroundService : Service(), KoinComponent {
         private const val REQUEST_OPEN = 25802
         private const val REQUEST_PLAY_PAUSE = 25803
         private const val REQUEST_STOP = 25804
+        private const val REQUEST_NEXT = 25805
+        private const val REQUEST_PREVIOUS = 25806
+        /** Cap on holding advance wake locks for one advance. */
+        private const val ADVANCE_WAKE_CAP_MS = 120_000L
         const val ACTION_PLAY_PAUSE = "com.drdisagree.teledrive.playback.PLAY_PAUSE"
         const val ACTION_STOP = "com.drdisagree.teledrive.playback.STOP"
+        const val ACTION_NEXT = "com.drdisagree.teledrive.playback.NEXT"
+        const val ACTION_PREVIOUS = "com.drdisagree.teledrive.playback.PREVIOUS"
     }
 }
 

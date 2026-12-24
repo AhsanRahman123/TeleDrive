@@ -546,6 +546,7 @@
     <plurals name="trash_restoring_items"><item quantity="one">Restaurando %1$d elemento…</item><item quantity="other">Restaurando %1$d elementos…</item></plurals>
 
     <!-- Transfers -->
+    <string name="transfer_stage_preparing">Preparando…</string>
     <string name="transfer_stage_joining">Uniendo partes</string>
     <string name="transfer_stage_sealing">Cifrando parte</string>
     <string name="transfer_stage_verifying">Comprobando el archivo</string>

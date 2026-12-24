@@ -270,19 +270,7 @@ fun MediaPlayer(
         if (activePlayer == null || !isAudioContent) {
             onDispose { }
         } else {
-            val registration = BackgroundPlaybackController.ActivePlayback(
-                fileId = fileId,
-                title = title,
-                isAudio = true,
-                player = activePlayer,
-                isPlaying = { activePlayer.isPlaying },
-                playWhenReady = { activePlayer.playWhenReady },
-                isBuffering = {
-                    activePlayer.playbackState == Player.STATE_BUFFERING
-                },
-                play = { activePlayer.play() },
-                pause = { activePlayer.pause() }
-            )
+            val registration = activePlaybackFor(activePlayer, fileId, title)
             backgroundController.registerActive(registration, backgroundAllowed)
             onDispose { backgroundController.unregisterActive(registration) }
         }
@@ -444,54 +432,11 @@ fun MediaPlayer(
                 .setPreferredTextLanguage(subtitleLanguage.ifEmpty { null })
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, subtitleLanguage.isEmpty())
                 .build()
-            when (content) {
-                is PreviewContent.LocalMedia -> {
-                    setMediaItem(
-                        MediaItem.Builder()
-                            .setUri(Uri.fromFile(File(content.path)))
-                            .setMediaMetadata(
-                                MediaMetadata.Builder().setTitle(title).build()
-                            )
-                            .build()
-                    )
-                }
-
-                is PreviewContent.StreamedMedia -> {
-                    val factory = if (content.parts.isNotEmpty()) {
-                        dataSourceFactory.createParted(
-                            parts = content.parts,
-                            encrypted = content.encrypted
-                        )
-                    } else {
-                        dataSourceFactory.create(
-                            content.remoteFileId,
-                            content.chatId,
-                            content.messageId
-                        )
-                    }
-                    val sourceFactory = ProgressiveMediaSource.Factory(factory)
-                    // vc258: ride through router restarts / IP changes
-                    // with more load retries — audio only; streamed
-                    // video keeps the default policy (locked path).
-                    if (content.isAudio) {
-                        sourceFactory.setLoadErrorHandlingPolicy(
-                            DefaultLoadErrorHandlingPolicy(6)
-                        )
-                    }
-                    val source = sourceFactory
-                        .createMediaSource(
-                            MediaItem.Builder()
-                                .setUri("telegram://stream")
-                                .setMediaMetadata(
-                                    MediaMetadata.Builder().setTitle(title).build()
-                                )
-                                .build()
-                        )
-                    setMediaSource(source)
-                }
-
-                else -> Unit
-            }
+            // vc260 slice D: the one shared media recipe
+            // (buildMediaSource) — the background advance swaps the
+            // same player's source through exactly this construction.
+            buildMediaSource(context, content, title, dataSourceFactory)
+                ?.let { setMediaSource(it) }
             val resumePosition = PlaybackResumeStore.load(context, fileId)
             if (resumePosition > 0L) seekTo(resumePosition)
             prepare()
@@ -502,6 +447,14 @@ fun MediaPlayer(
     DisposableEffect(holder) {
         onDispose {
             holder.value?.let { activePlayer ->
+                // vc260 slice D ownership guard: a same-player advance
+                // transferred this player to the next file. The old
+                // page disposing must not save resume under the old
+                // file, park it again, release it, or clear the full
+                // player record — it is playing the next song.
+                if (backgroundController.isTransferredAway(activePlayer, fileId)) {
+                    return@let
+                }
                 if (resumeReadyForListener) {
                     PlaybackResumeStore.save(
                         context,
@@ -524,60 +477,13 @@ fun MediaPlayer(
                 }
                 if (backgroundController.shouldParkOnLeave(fileId, backgroundAllowed)) {
                     backgroundController.park(
-                        BackgroundPlaybackController.ParkedPlayback(
+                        parkedPlaybackFor(
+                            context = context,
+                            player = activePlayer,
                             fileId = fileId,
                             title = title,
                             isAudio = isAudioNow,
-                            player = activePlayer,
-                            isPlaying = { activePlayer.isPlaying },
-                            play = {
-                                // vc240 item 4: ended + play() is a
-                                // dead button; restart from zero.
-                                if (parkedPlayAction(
-                                        activePlayer.playbackState ==
-                                            androidx.media3.common.Player.STATE_ENDED
-                                    ) == ParkedPlayAction.SEEK_ZERO_AND_PLAY
-                                ) {
-                                    activePlayer.seekTo(0)
-                                }
-                                activePlayer.play()
-                            },
-                            pause = { activePlayer.pause() },
-                            release = { activePlayer.release() },
-                            restart = {
-                                executePrevious(
-                                    player = exoPreviousPlayer(activePlayer),
-                                    hasPreviousTarget = false,
-                                    clearResume = {
-                                        PlaybackResumeStore.clear(context, fileId)
-                                    },
-                                    onPreviousFile = {}
-                                )
-                            },
-                            isBuffering = {
-                                activePlayer.playbackState == Player.STATE_BUFFERING ||
-                                    (activePlayer.playWhenReady &&
-                                        activePlayer.playbackState != Player.STATE_READY &&
-                                        activePlayer.playbackState != Player.STATE_ENDED &&
-                                        activePlayer.playerError == null)
-                            },
-                            playbackError = { activePlayer.playerError?.errorCodeName },
-                            retry = {
-                                activePlayer.prepare()
-                                activePlayer.playWhenReady = true
-                            },
-                            // vc241: parked sleep/AB enforcement —
-                            // the controller guard reads this session
-                            // while the player UI is gone.
-                            session = session,
-                            currentPositionMs = { activePlayer.currentPosition },
-                            seekToMs = { target -> activePlayer.seekTo(target) },
-                            // vc257: mini-player volume slider drives
-                            // this same player's volume.
-                            volume = { activePlayer.volume },
-                            setVolume = { value ->
-                                activePlayer.volume = value.coerceIn(0f, 1f)
-                            }
+                            session = session
                         )
                     )
                 } else {
@@ -589,14 +495,21 @@ fun MediaPlayer(
     }
 
     DisposableEffect(player, isActivePage, resumeReady) {
-        if (!isActivePage) {
+        // vc260 slice D: when the pager syncs to the advanced-to
+        // page this page goes inactive — pausing here would pause
+        // the next song on the transferred player.
+        val transferredAway = player != null &&
+            backgroundController.isTransferredAway(player, fileId)
+        if (!isActivePage && !transferredAway) {
             if (player != null && resumeReady) {
                 PlaybackResumeStore.save(context, fileId, player.currentPosition, player.duration)
             }
             player?.pause()
         }
         onDispose {
-            if (player != null && resumeReady) {
+            if (player != null && resumeReady &&
+                !backgroundController.isTransferredAway(player, fileId)
+            ) {
                 PlaybackResumeStore.save(context, fileId, player.currentPosition, player.duration)
             }
         }
@@ -607,6 +520,11 @@ fun MediaPlayer(
         if (!isActivePage || !resumeReady) return@LaunchedEffect
         while (true) {
             delay(1_000L)
+            // vc260 slice D: after a background advance this page is
+            // still the pager's settled page until the ON_START sync,
+            // but the player is on the next song — never write its
+            // position under this file's resume key.
+            if (backgroundController.isTransferredAway(activePlayer, fileId)) break
             PlaybackResumeStore.save(
                 context,
                 fileId,
@@ -800,19 +718,28 @@ fun MediaPlayer(
                     error = if (playbackFailed || decoderFailed) "failed" else null
                 )
                 if (playbackState == Player.STATE_ENDED) {
-                    PlaybackResumeStore.clear(context, fileId)
-                    if (session.endOfVideoTimer) {
+                    if (backgroundController.isTransferredAway(player, fileId)) {
+                        // vc260 slice D: this page's player advanced
+                        // to the next song in the background and THAT
+                        // song just ended. Per-file state (resume key,
+                        // end timer) belongs to the old file; the
+                        // advance handler owns the current track's.
+                        playbackFinished()
+                    } else if (session.endOfVideoTimer) {
+                        PlaybackResumeStore.clear(context, fileId)
                         // vc235 Arc timer "End of the video": stop here,
                         // never advance the queue.
                         session.endOfVideoTimer = false
                         player.pause()
                     } else if (session.repeatAll && queueItems.size <= 1) {
+                        PlaybackResumeStore.clear(context, fileId)
                         // vc238 item 10: Loop-all with no queue
                         // (archive/local single) restarts the file
                         // instead of highlighting a dead state.
                         player.seekTo(0)
                         player.play()
                     } else {
+                        PlaybackResumeStore.clear(context, fileId)
                         playbackFinished()
                     }
                 }
@@ -820,7 +747,9 @@ fun MediaPlayer(
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playing = isPlaying
-                if (!isPlaying && resumeReadyForListener) {
+                if (!isPlaying && resumeReadyForListener &&
+                    !backgroundController.isTransferredAway(player, fileId)
+                ) {
                     PlaybackResumeStore.save(context, fileId, player.currentPosition, player.duration)
                 }
             }

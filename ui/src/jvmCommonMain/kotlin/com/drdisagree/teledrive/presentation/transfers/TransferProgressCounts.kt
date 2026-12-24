@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.transfers
 
+import com.drdisagree.teledrive.domain.model.TransferStage
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTotals
 import com.drdisagree.teledrive.domain.model.TransferType
@@ -190,12 +191,32 @@ fun isFinishingUpload(
         nowMillis - updatedAt > staleAfterMs
 
 /** vc259 row progress wording for a running transfer. */
-enum class RunningProgressLabel { RUNNING, FINISHING_UPLOAD, NO_RECENT_PROGRESS }
+enum class RunningProgressLabel {
+    RUNNING,
+    FINISHING_UPLOAD,
+    NO_RECENT_PROGRESS,
+
+    /** vc260: claimed slot still in local preparation, no send issued. */
+    PREPARING,
+
+    /**
+     * vc260: send issued (preparation done) but Telegram has not moved
+     * a byte yet — TDLib's own queue, not local work and not a stall.
+     */
+    WAITING_FOR_TELEGRAM
+}
 
 /**
  * A moving upload never reads "No recent progress": that label needs a
  * full [noRecentAfterMs] with no progress write (TDLib events can be
  * sparse while bytes flow), and near-end quiet is finishing (above).
+ *
+ * vc260: [stage] separates the two zero-byte truths the old bare
+ * "Running" hid — PREPARING while local preparation runs, and
+ * WAITING_FOR_TELEGRAM once the send is issued with no bytes yet.
+ * Waiting outranks "No recent progress" at zero bytes: nothing has
+ * moved, so there is no progress to be recent or stale; the executor's
+ * stall timeout still fails a genuinely dead send out of RUNNING.
  */
 fun runningProgressLabel(
     type: TransferType,
@@ -204,10 +225,17 @@ fun runningProgressLabel(
     sizeBytes: Long,
     updatedAt: Long,
     nowMillis: Long,
-    noRecentAfterMs: Long = 15_000L
+    noRecentAfterMs: Long = 15_000L,
+    stage: TransferStage? = null
 ): RunningProgressLabel = when {
+    state == TransferState.RUNNING && stage == TransferStage.PREPARING ->
+        RunningProgressLabel.PREPARING
     isFinishingUpload(type, state, transferredBytes, sizeBytes, updatedAt, nowMillis) ->
         RunningProgressLabel.FINISHING_UPLOAD
+    state == TransferState.RUNNING && stage == null &&
+        (type == TransferType.UPLOAD || type == TransferType.BACKUP) &&
+        transferredBytes == 0L ->
+        RunningProgressLabel.WAITING_FOR_TELEGRAM
     state == TransferState.RUNNING && nowMillis - updatedAt > noRecentAfterMs ->
         RunningProgressLabel.NO_RECENT_PROGRESS
     else -> RunningProgressLabel.RUNNING

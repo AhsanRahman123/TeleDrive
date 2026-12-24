@@ -275,6 +275,14 @@ class TransferExecutor(
         sourceFile: File
     ): TransferOutcome {
         checkControl(transfer.id)
+        // vc260: the slot is RUNNING from the claim, but no bytes can move
+        // until hashing / thumbnail / APK icon / encryption staging are
+        // done. Say so (stage PREPARING) instead of sitting at a bare
+        // "Running · 0%"; the stage clears when the send is issued
+        // (Started / first progress) and on every state transition.
+        transferDao.setStage(
+            transfer.id, TransferStage.PREPARING, System.currentTimeMillis()
+        )
         val prefs = settingsRepository.preferences.first()
         val chatId = transfer.chatId
             ?: entity.chatId
@@ -300,11 +308,27 @@ class TransferExecutor(
         val supersededMessageId = entity.messageId
             ?.takeIf { entity.chatId == chatId && filePartDao.countOf(entity.id) == 0 }
 
-        val rawIconPath = thumbnailStore.uploadThumbnailFile(entity.id)?.absolutePath
-        checkControl(transfer.id)
-        val iconFileId = apkIconUploader.uploadIconIfApk(entity, chatId, encrypt) {
-            checkControl(transfer.id)
+        // vc260: thumbnail generation is decoration on the BACKGROUND
+        // lane; it must not hold the byte critical path hostage behind
+        // other files' thumbnails. Bounded wait: if generation has not
+        // produced a file within THUMBNAIL_WAIT_MS, upload without one —
+        // cacheOrQueueUploadedThumbnail queues durable preparation after
+        // the upload completes, so the tile still gets its thumbnail.
+        // Cancellation is safe: the generation gate drops this caller
+        // and cancels a generation nobody else is waiting for.
+        val rawIconPath = withTimeoutOrNull(THUMBNAIL_WAIT_MS.milliseconds) {
+            thumbnailStore.uploadThumbnailFile(entity.id)?.absolutePath
         }
+        checkControl(transfer.id)
+        // The icon uploader reuses the file resolved above instead of
+        // generating a second time (and never re-enters an unbounded
+        // generation after the bounded wait just gave up on it).
+        val iconFileId = apkIconUploader.uploadIconIfApk(
+            entity, chatId, encrypt,
+            checkControl = { checkControl(transfer.id) },
+            preResolvedIconPath = rawIconPath,
+            iconLookupDone = true
+        )
         checkControl(transfer.id)
         val previewPath = if (encrypt) null else rawIconPath
 
@@ -386,16 +410,33 @@ class TransferExecutor(
             ).failWhenIdle(transfer.id, messages.uploadStalled).collect { event ->
                 currentCoroutineContext().ensureActive()
                 when (event) {
-                    is TelegramUploadEvent.Started -> Unit
+                    is TelegramUploadEvent.Started -> {
+                        // vc260: preparation is over and the send is
+                        // issued; until the first byte lands the row
+                        // honestly reads "Waiting for Telegram…".
+                        transferDao.setStage(
+                            transfer.id, null, System.currentTimeMillis()
+                        )
+                    }
                     is TelegramUploadEvent.Progress -> {
                         val now = System.currentTimeMillis()
                         if (!tickerStarted) {
                             ticker.start(event.transferredBytes, now)
                             tickerStarted = true
+                            transferDao.setStage(transfer.id, null, now)
                             transferDao.updateProgress(
                                 transfer.id, event.transferredBytes, 0L, now
                             )
                         } else {
+                            // vc260: persist bytes on EVERY progress
+                            // event — sub-second movement used to be
+                            // discarded until the 1 s ticker completed,
+                            // so rows jumped in 1 s steps and a fast
+                            // file could finish between writes. The
+                            // ticker now only publishes speed.
+                            transferDao.updateTransferredBytes(
+                                transfer.id, event.transferredBytes, now
+                            )
                             ticker.tick(event.transferredBytes, now)?.let { speed ->
                                 transferDao.updateProgress(
                                     transfer.id, event.transferredBytes, speed, now
@@ -508,7 +549,8 @@ class TransferExecutor(
         return try {
             partUploader.upload(
                 entity, sourceFile, chatId, manifest, encrypt, previewPath,
-                checkControl = { checkControl(transfer.id) }
+                checkControl = { checkControl(transfer.id) },
+                iconUploadAttempted = true
             )
                 // vc240 item 8: part uploads had NO stall timeout and
                 // pause was only seen when an event arrived — a dead
@@ -531,10 +573,18 @@ class TransferExecutor(
                             if (!tickerStarted) {
                                 ticker.start(event.transferredBytes, now)
                                 tickerStarted = true
+                                // Preparation is over (a Sealing stage
+                                // for the next part overwrites this).
+                                transferDao.setStage(transfer.id, null, now)
                                 transferDao.updateProgress(
                                     transfer.id, event.transferredBytes, 0L, now
                                 )
                             } else {
+                                // vc260: bytes on every event, ticker
+                                // only for speed (see single upload).
+                                transferDao.updateTransferredBytes(
+                                    transfer.id, event.transferredBytes, now
+                                )
                                 ticker.tick(event.transferredBytes, now)?.let { speed ->
                                     transferDao.updateProgress(
                                         transfer.id, event.transferredBytes, speed, now
@@ -706,13 +756,15 @@ class TransferExecutor(
                                     transfer.id, event.transferredBytes, 0L, now
                                 )
                             } else {
-                                // Persist at most once per meter publish (P3), exactly
-                                // like the upload paths: writing transferredBytes on
-                                // every TDLib event churned the transfers table and its
-                                // observers without changing what the UI can show —
-                                // its staleness threshold is 5s, far above this rate.
-                                // Completion and state changes still write immediately
-                                // in their own handlers.
+                                // vc260: bytes persist on EVERY event
+                                // (monotonic MAX guard in the DAO), the
+                                // meter only publishes speed. The old
+                                // once-per-publish byte write made rows
+                                // move in ~1 s jumps and discarded
+                                // sub-second movement entirely.
+                                transferDao.updateTransferredBytes(
+                                    transfer.id, event.transferredBytes, now
+                                )
                                 val speed = meter.speedAt(event.transferredBytes, now)
                                 if (speed != null) {
                                     transferDao.updateProgress(
@@ -821,6 +873,7 @@ class TransferExecutor(
         // vc184 A2: same honest rate meter as the single-file download path.
         val meter = DownloadRateMeter()
         var meterStarted = false
+        var joiningStageShown = false
         var outcome: TransferOutcome =
             TransferOutcome.Failed(messages.downloadEnded)
 
@@ -844,13 +897,19 @@ class TransferExecutor(
                                     transfer.id, event.transferredBytes, 0L, now
                                 )
                             } else {
-                                // Persist at most once per meter publish (P3): this
-                                // branch previously wrote setStage + updateTransferredBytes
-                                // on every TDLib event. Stage transitions (Joining,
-                                // finish) and completion still write immediately.
+                                // vc260: bytes on every event (see the
+                                // single-file download); a Joining stage
+                                // clears on the first progress after it,
+                                // not at the next speed publish.
+                                if (joiningStageShown) {
+                                    joiningStageShown = false
+                                    transferDao.setStage(transfer.id, null, now)
+                                }
+                                transferDao.updateTransferredBytes(
+                                    transfer.id, event.transferredBytes, now
+                                )
                                 val speed = meter.speedAt(event.transferredBytes, now)
                                 if (speed != null) {
-                                    transferDao.setStage(transfer.id, null, now)
                                     transferDao.updateProgress(
                                         transfer.id, event.transferredBytes, speed, now
                                     )
@@ -865,6 +924,7 @@ class TransferExecutor(
                         }
 
                         is PartDownloadEvent.Joining -> {
+                            joiningStageShown = true
                             transferDao.setStage(
                                 transfer.id,
                                 TransferStage.JOINING,
@@ -1146,6 +1206,9 @@ class TransferExecutor(
         private const val EAGER_HASH_LIMIT = 512L * 1024 * 1024
         private const val SPACE_MARGIN_BYTES = 256L * 1024 * 1024
         private const val CONTROL_POLL_MS = 250L
+        // vc260: longest an upload slot waits for thumbnail decoration
+        // before issuing its send without one (queued after upload).
+        private const val THUMBNAIL_WAIT_MS = 3_000L
         private const val STALL_TIMEOUT_MS = 180_000L
         private const val STALL_CODE = 408
     }

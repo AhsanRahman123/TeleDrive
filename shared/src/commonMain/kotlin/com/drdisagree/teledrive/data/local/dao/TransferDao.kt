@@ -214,7 +214,20 @@ interface TransferDao {
     @Query("UPDATE transfers SET priority = :priority, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setPriority(id: String, priority: Int, updatedAt: Long)
 
-    @Query("UPDATE transfers SET stage = :stage, updatedAt = :updatedAt WHERE id = :id")
+    /**
+     * vc260: stage is a RUNNING-only label. Guarding the write means a
+     * Pause/Cancel that lands while preparation is in flight is never
+     * overwritten back into "Preparing…" on a non-running row; the state
+     * writes below clear the stage as they leave RUNNING.
+     */
+    @Query(
+        "UPDATE transfers SET stage = :stage, updatedAt = :updatedAt, " +
+            // No bytes move in a stage, so a retained speed from the
+            // previous attempt/part would be stale, not idle.
+            "speedBytesPerSecond = CASE WHEN :stage IS NULL " +
+            "THEN speedBytesPerSecond ELSE 0 END " +
+            "WHERE id = :id AND state = 'RUNNING'"
+    )
     suspend fun setStage(id: String, stage: TransferStage?, updatedAt: Long)
 
     /**
@@ -230,15 +243,22 @@ interface TransferDao {
     )
     suspend fun updateProgress(id: String, transferred: Long, speed: Long, updatedAt: Long)
 
-    /** Refresh byte progress on every TDLib update without resetting the last valid speed sample. */
+    /**
+     * vc260: refresh byte progress on EVERY TDLib progress event without
+     * resetting the last valid speed sample (the 1 s ticker/meter alone
+     * publishes speed). MAX() keeps the stored value monotonic exactly
+     * like [updateProgress], so an out-of-order or replayed counter can
+     * never drag the row backwards; retry resets go through upsert.
+     */
     @Query(
-        """UPDATE transfers SET transferredBytes = :transferred, updatedAt = :updatedAt
+        """UPDATE transfers SET transferredBytes = MAX(transferredBytes, :transferred),
+           updatedAt = :updatedAt
            WHERE id = :id AND state = 'RUNNING'"""
     )
     suspend fun updateTransferredBytes(id: String, transferred: Long, updatedAt: Long)
 
     @Query(
-        """UPDATE transfers SET state = :state,
+        """UPDATE transfers SET state = :state, stage = NULL,
            speedBytesPerSecond = CASE
                WHEN :state IN ('QUEUED', 'RUNNING', 'PAUSED', 'CANCELLED', 'FAILED') THEN 0
                ELSE speedBytesPerSecond
@@ -248,14 +268,15 @@ interface TransferDao {
     suspend fun setState(id: String, state: TransferState, updatedAt: Long)
 
     @Query(
-        """UPDATE transfers SET state = :state, errorMessage = :error,
+        """UPDATE transfers SET state = :state, errorMessage = :error, stage = NULL,
            speedBytesPerSecond = 0, updatedAt = :updatedAt WHERE id = :id"""
     )
     suspend fun setFailed(id: String, state: TransferState, error: String?, updatedAt: Long)
 
     @Query(
         """UPDATE transfers SET state = :completed, transferredBytes = sizeBytes,
-           speedBytesPerSecond = 0, completedAt = :completedAt, updatedAt = :completedAt
+           stage = NULL, speedBytesPerSecond = 0,
+           completedAt = :completedAt, updatedAt = :completedAt
            WHERE id = :id"""
     )
     suspend fun setCompleted(
@@ -276,7 +297,7 @@ interface TransferDao {
      */
     @Query(
         """UPDATE transfers SET state = :completed, localPath = :localPath,
-           transferredBytes = sizeBytes, speedBytesPerSecond = 0,
+           transferredBytes = sizeBytes, stage = NULL, speedBytesPerSecond = 0,
            completedAt = :completedAt, updatedAt = :completedAt
            WHERE id = :id AND state = 'RUNNING'"""
     )
@@ -296,7 +317,7 @@ interface TransferDao {
      * the meantime is never overwritten by the start.
      */
     @Query(
-        """UPDATE transfers SET state = 'RUNNING', updatedAt = :updatedAt
+        """UPDATE transfers SET state = 'RUNNING', stage = NULL, updatedAt = :updatedAt
            WHERE id = :id AND state = 'QUEUED'"""
     )
     suspend fun setRunningIfQueued(id: String, updatedAt: Long): Int
@@ -309,14 +330,14 @@ interface TransferDao {
      * already terminated by the repository is left exactly as it is.
      */
     @Query(
-        """UPDATE transfers SET state = 'CANCELLED', speedBytesPerSecond = 0,
+        """UPDATE transfers SET state = 'CANCELLED', stage = NULL, speedBytesPerSecond = 0,
            updatedAt = :updatedAt
            WHERE id = :id AND state = 'QUEUED'"""
     )
     suspend fun setCancelledIfQueued(id: String, updatedAt: Long): Int
 
     @Query(
-        """UPDATE transfers SET state = :state, errorMessage = :error,
+        """UPDATE transfers SET state = :state, errorMessage = :error, stage = NULL,
            speedBytesPerSecond = 0, updatedAt = :updatedAt
            WHERE id = :id AND state = 'RUNNING'"""
     )
@@ -328,7 +349,7 @@ interface TransferDao {
     ): Int
 
     @Query(
-        """UPDATE transfers SET state = :state,
+        """UPDATE transfers SET state = :state, stage = NULL,
            speedBytesPerSecond = CASE
                WHEN :state IN ('QUEUED', 'RUNNING', 'PAUSED', 'CANCELLED', 'FAILED') THEN 0
                ELSE speedBytesPerSecond
@@ -337,11 +358,11 @@ interface TransferDao {
     )
     suspend fun setStateIfRunning(id: String, state: TransferState, updatedAt: Long): Int
 
-    @Query("UPDATE transfers SET state = 'QUEUED', telegramFileId = NULL, speedBytesPerSecond = 0 WHERE state = 'RUNNING' AND type != 'ARCHIVE_DOWNLOAD'")
+    @Query("UPDATE transfers SET state = 'QUEUED', telegramFileId = NULL, stage = NULL, speedBytesPerSecond = 0 WHERE state = 'RUNNING' AND type != 'ARCHIVE_DOWNLOAD'")
     suspend fun requeueRunning()
 
     @Query(
-        """UPDATE transfers SET state = 'FAILED', errorMessage = 'Interrupted — the app stopped while this file was being extracted from its ZIP.', speedBytesPerSecond = 0, updatedAt = :updatedAt WHERE state = 'RUNNING' AND type = 'ARCHIVE_DOWNLOAD'"""
+        """UPDATE transfers SET state = 'FAILED', errorMessage = 'Interrupted — the app stopped while this file was being extracted from its ZIP.', stage = NULL, speedBytesPerSecond = 0, updatedAt = :updatedAt WHERE state = 'RUNNING' AND type = 'ARCHIVE_DOWNLOAD'"""
     )
     suspend fun failInterruptedArchiveDownloads(updatedAt: Long): Int
 
@@ -352,25 +373,25 @@ interface TransferDao {
     suspend fun clearFinished()
 
     @Query(
-        """UPDATE transfers SET state = 'PAUSED', speedBytesPerSecond = 0, updatedAt = :now
+        """UPDATE transfers SET state = 'PAUSED', stage = NULL, speedBytesPerSecond = 0, updatedAt = :now
            WHERE state IN ('QUEUED', 'RUNNING') AND type != 'ARCHIVE_DOWNLOAD'"""
     )
     suspend fun pauseAll(now: Long): Int
 
     @Query(
-        """UPDATE transfers SET state = 'QUEUED', speedBytesPerSecond = 0, updatedAt = :now
+        """UPDATE transfers SET state = 'QUEUED', stage = NULL, speedBytesPerSecond = 0, updatedAt = :now
            WHERE state = 'PAUSED' AND type != 'ARCHIVE_DOWNLOAD'"""
     )
     suspend fun resumeAll(now: Long): Int
 
     @Query(
-        """UPDATE transfers SET state = 'CANCELLED', speedBytesPerSecond = 0, updatedAt = :now
+        """UPDATE transfers SET state = 'CANCELLED', stage = NULL, speedBytesPerSecond = 0, updatedAt = :now
            WHERE state IN ('QUEUED', 'RUNNING', 'PAUSED', 'FAILED') AND type != 'ARCHIVE_DOWNLOAD'"""
     )
     suspend fun cancelAll(now: Long): Int
 
     @Query(
-        """UPDATE transfers SET state = 'CANCELLED', speedBytesPerSecond = 0, updatedAt = :updatedAt WHERE type = 'ARCHIVE_DOWNLOAD' AND state IN ('QUEUED', 'RUNNING', 'PAUSED', 'FAILED')"""
+        """UPDATE transfers SET state = 'CANCELLED', stage = NULL, speedBytesPerSecond = 0, updatedAt = :updatedAt WHERE type = 'ARCHIVE_DOWNLOAD' AND state IN ('QUEUED', 'RUNNING', 'PAUSED', 'FAILED')"""
     )
     suspend fun cancelAllArchiveDownloads(updatedAt: Long): Int
 
@@ -419,6 +440,11 @@ interface TransferDao {
                  9223372036854775807)) AS downloadingBatchCompletedCount,
            COALESCE(SUM(CASE WHEN state = 'RUNNING' AND type IN ('UPLOAD', 'BACKUP') THEN 1 ELSE 0 END), 0) AS runningUploadingCount,
            COALESCE(SUM(CASE WHEN state = 'RUNNING' AND type IN ('DOWNLOAD', 'RESTORE', 'ARCHIVE_DOWNLOAD') THEN 1 ELSE 0 END), 0) AS runningDownloadingCount,
+           -- vc260: claimed upload slots still in local preparation
+           -- (hash/thumbnail/icon/encrypt) — counted apart from truly
+           -- uploading rows so the header never claims bytes are moving
+           -- for a slot that has not issued its send yet.
+           COALESCE(SUM(CASE WHEN state = 'RUNNING' AND stage = 'PREPARING' THEN 1 ELSE 0 END), 0) AS preparingCount,
            COALESCE(SUM(CASE WHEN state = 'QUEUED' THEN 1 ELSE 0 END), 0) AS queuedCount,
            COALESCE(SUM(CASE WHEN state = 'PAUSED' THEN 1 ELSE 0 END), 0) AS pausedCount,
            COALESCE(SUM(CASE WHEN state = 'FAILED' THEN 1 ELSE 0 END), 0) AS failedCount,
@@ -446,6 +472,7 @@ data class UnfinishedTransferTotals(
     val downloadingBatchCompletedCount: Int = 0,
     val runningUploadingCount: Int = 0,
     val runningDownloadingCount: Int = 0,
+    val preparingCount: Int = 0,
     val queuedCount: Int = 0,
     val pausedCount: Int = 0,
     val failedCount: Int = 0,

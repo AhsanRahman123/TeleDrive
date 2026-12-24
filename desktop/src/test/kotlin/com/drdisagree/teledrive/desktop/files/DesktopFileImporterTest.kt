@@ -41,6 +41,29 @@ class DesktopFileImporterTest {
         }
     }
 
+    @Test
+    fun `import hashes during the copy so upload preparation skips the re-read`() {
+        val root = Files.createTempDirectory("teledrive-import-hash-test").toFile()
+        try {
+            val filesDir = File(root, "app/files").apply { mkdirs() }
+            val source = File(root, "external/movie.bin").apply {
+                parentFile.mkdirs()
+                writeBytes(ByteArray(100_000) { (it % 251).toByte() })
+            }
+            val importer = DesktopFileImporter(testStoragePaths(filesDir))
+
+            val imported = importer.import(source.absolutePath)
+                ?: error("Expected the source file to be imported")
+
+            val expected = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(source.readBytes())
+                .joinToString("") { "%02x".format(it) }
+            assertEquals(expected, imported.contentHash)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private fun testStoragePaths(appFilesDir: File): AppStoragePaths = object : AppStoragePaths {
         override val filesDir: File = appFilesDir
         override val cacheDir: File = File(appFilesDir.parentFile, "cache")

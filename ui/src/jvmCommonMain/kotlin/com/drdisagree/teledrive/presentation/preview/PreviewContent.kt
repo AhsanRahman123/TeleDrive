@@ -104,6 +104,15 @@ sealed interface PreviewContent {
 }
 
 /**
+ * vc260 slice D: content an advance can act on — anything except the
+ * two in-progress states. DownloadProgress is not terminal: a track
+ * still downloading must finish (or fail) before the swap, exactly
+ * as the pager path waited for the resolved page.
+ */
+fun PreviewContent.isTerminalForAdvance(): Boolean =
+    this !is PreviewContent.Loading && this !is PreviewContent.DownloadProgress
+
+/**
  * What the viewer shows for a file while a background transfer for that same
  * file is active (vc184 A3). The transfer overlay exists for ONE case: the
  * Download-to-view gate — the file cannot render at all yet

@@ -586,6 +586,8 @@
     <string name="preview_fetch_failed">Could not fetch file</string>
     <string name="preview_file_info">File info</string>
     <string name="preview_forward_10_seconds">Forward 10 seconds</string>
+    <string name="preview_go_to_bottom">Go to bottom</string>
+    <string name="preview_go_to_top">Go to top</string>
     <string name="preview_hidden">Hidden</string>
     <string name="preview_image_undecodable">This image format cannot be displayed here. Download it and open it in another app.</string>
     <string name="preview_thumbnail_size">Thumbnail size</string>
@@ -728,6 +730,7 @@
     <plurals name="trash_restoring_items"><item quantity="one">Restoring %1$d item…</item><item quantity="other">Restoring %1$d items…</item></plurals>
 
     <!-- Transfers -->
+    <string name="transfer_stage_preparing">Preparing…</string>
     <string name="transfer_stage_joining">Merging parts</string>
     <string name="transfer_stage_sealing">Encrypting part</string>
     <string name="transfer_stage_verifying">Checking file</string>

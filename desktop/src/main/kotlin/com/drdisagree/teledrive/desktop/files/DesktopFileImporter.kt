@@ -1,12 +1,14 @@
 package com.drdisagree.teledrive.desktop.files
 
 import com.drdisagree.teledrive.core.files.AppStoragePaths
-import com.drdisagree.teledrive.core.files.ImportSource
-import com.drdisagree.teledrive.core.files.expandDirectory
 import com.drdisagree.teledrive.core.files.FileImporter
 import com.drdisagree.teledrive.core.files.FileNameUtils
+import com.drdisagree.teledrive.core.files.HashAccumulator
 import com.drdisagree.teledrive.core.files.Hashing
+import com.drdisagree.teledrive.core.files.IMPORT_HASH_LIMIT_BYTES
+import com.drdisagree.teledrive.core.files.ImportSource
 import com.drdisagree.teledrive.core.files.ImportedFile
+import com.drdisagree.teledrive.core.files.expandDirectory
 import java.io.File
 
 /**
@@ -33,8 +35,15 @@ class DesktopFileImporter(
         )
 
         return runCatching {
+            // vc260: hash during the copy within the eager-hash limit
+            // (see IMPORT_HASH_LIMIT_BYTES); larger files hash later.
+            val accumulator = source.length()
+                .takeIf { it in 0..IMPORT_HASH_LIMIT_BYTES }
+                ?.let { HashAccumulator() }
             source.inputStream().buffered().use { input ->
-                target.outputStream().buffered().use { output -> input.copyTo(output) }
+                target.outputStream().buffered().use { output ->
+                    input.copyTo(accumulator?.wrap(output) ?: output)
+                }
             }
             if (target.length() != source.length()) {
                 error("Imported copy size does not match the selected source")
@@ -42,7 +51,8 @@ class DesktopFileImporter(
             ImportedFile(
                 path = target.absolutePath,
                 name = displayName,
-                sizeBytes = target.length()
+                sizeBytes = target.length(),
+                contentHash = accumulator?.result()
             )
         }.getOrElse {
             target.delete()

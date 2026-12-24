@@ -1511,6 +1511,32 @@ class PreviewViewModel(
                 )
         }
 
+    /**
+     * vc260 slice D: terminal content for a background queue advance,
+     * collected directly — never through collectAsStateWithLifecycle,
+     * which pauses while the activity is stopped and was one leg of
+     * the background next-song stall. While this ViewModel lives the
+     * shared [contentFor] cache is the source (so the page the pager
+     * later syncs to shows the same resolved content, and a
+     * pre-resolved next track returns instantly). After the preview
+     * is left and this ViewModel is cleared — the parked case — the
+     * contentFor StateFlow is frozen, so resolution falls back to
+     * the resolver in the caller's (controller) scope; without this
+     * a parked queue could advance exactly once, to the pre-resolved
+     * track, and then hang on a dead flow.
+     */
+    suspend fun terminalContentForAdvance(file: DriveFile): PreviewContent {
+        // cachedContent also surfaces DownloadProgress; an advance
+        // must wait for a truly terminal state, never swap on it.
+        cachedContent(file.id)?.takeIf { it.isTerminalForAdvance() }
+            ?.let { return it }
+        return if (viewModelScope.isActive) {
+            contentFor(file).first { it.isTerminalForAdvance() }
+        } else {
+            contentResolver.resolve(file).first { it.isTerminalForAdvance() }
+        }
+    }
+
     fun observeFile(fileId: String): Flow<DriveFile?> = fileRepository.observeFile(fileId)
 
     /**

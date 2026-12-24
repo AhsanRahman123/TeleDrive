@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.transfers
 
+import com.drdisagree.teledrive.domain.model.TransferStage
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.domain.model.TransferTotals
@@ -294,6 +295,71 @@ class TransferProgressCountsTest {
                 TransferType.UPLOAD, TransferState.RUNNING,
                 transferredBytes = 670, sizeBytes = 1000,
                 updatedAt = now - 16_000, nowMillis = now
+            )
+        )
+    }
+
+    @Test
+    fun `vc260 preparing and waiting for telegram are distinct zero byte truths`() {
+        val now = 1_000_000L
+        // Claimed slot, local preparation: Preparing, however long it
+        // takes — never "No recent progress" at zero bytes.
+        assertEquals(
+            RunningProgressLabel.PREPARING,
+            runningProgressLabel(
+                TransferType.UPLOAD, TransferState.RUNNING,
+                transferredBytes = 0, sizeBytes = 1000,
+                updatedAt = now - 60_000, nowMillis = now,
+                stage = TransferStage.PREPARING
+            )
+        )
+        // Send issued, Telegram has not moved a byte: waiting, and it
+        // outranks the stalled label at zero bytes.
+        assertEquals(
+            RunningProgressLabel.WAITING_FOR_TELEGRAM,
+            runningProgressLabel(
+                TransferType.UPLOAD, TransferState.RUNNING,
+                transferredBytes = 0, sizeBytes = 1000,
+                updatedAt = now - 60_000, nowMillis = now,
+                stage = null
+            )
+        )
+        assertEquals(
+            RunningProgressLabel.WAITING_FOR_TELEGRAM,
+            runningProgressLabel(
+                TransferType.BACKUP, TransferState.RUNNING,
+                transferredBytes = 0, sizeBytes = 1000,
+                updatedAt = now, nowMillis = now,
+                stage = null
+            )
+        )
+        // Bytes moving: plain Running. Downloads keep their wording.
+        assertEquals(
+            RunningProgressLabel.RUNNING,
+            runningProgressLabel(
+                TransferType.UPLOAD, TransferState.RUNNING,
+                transferredBytes = 10, sizeBytes = 1000,
+                updatedAt = now, nowMillis = now,
+                stage = null
+            )
+        )
+        assertEquals(
+            RunningProgressLabel.RUNNING,
+            runningProgressLabel(
+                TransferType.DOWNLOAD, TransferState.RUNNING,
+                transferredBytes = 0, sizeBytes = 1000,
+                updatedAt = now, nowMillis = now,
+                stage = null
+            )
+        )
+        // A paused row is never Preparing.
+        assertEquals(
+            RunningProgressLabel.RUNNING,
+            runningProgressLabel(
+                TransferType.UPLOAD, TransferState.PAUSED,
+                transferredBytes = 0, sizeBytes = 1000,
+                updatedAt = now, nowMillis = now,
+                stage = TransferStage.PREPARING
             )
         )
     }

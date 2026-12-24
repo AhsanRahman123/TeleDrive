@@ -32,6 +32,12 @@ data class TransferTotals(
     /** vc240 item 13: exact header counts, never the capped/filtered list. */
     val runningUploadingCount: Int = 0,
     val runningDownloadingCount: Int = 0,
+    /**
+     * vc260: RUNNING upload slots still in local preparation (stage
+     * PREPARING), a subset of [runningUploadingCount]. The header counts
+     * them apart so "uploading" only ever means the send is issued.
+     */
+    val preparingCount: Int = 0,
     val queuedCount: Int = 0,
     /** vc241: global section counts for top-bar/menu enablement, filter-proof. */
     val pausedCount: Int = 0,

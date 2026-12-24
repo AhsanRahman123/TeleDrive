@@ -179,6 +179,8 @@ import com.drdisagree.teledrive.presentation.components.FolderInfoSheet
 import com.drdisagree.teledrive.presentation.components.FolderPickerDialog
 import com.drdisagree.teledrive.presentation.components.FolderRow
 import com.drdisagree.teledrive.presentation.components.LoadingState
+import com.drdisagree.teledrive.presentation.components.ErrorState
+import com.drdisagree.teledrive.presentation.components.rememberLoadTimedOut
 import com.drdisagree.teledrive.presentation.components.PagingAppendLoading
 import com.drdisagree.teledrive.presentation.components.pagingAppendShowsLoading
 import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
@@ -1449,7 +1451,14 @@ fun FilesScreen(
                                 }
                             )
                     ) {
-                        if (isLoading) {
+                        val loadTimedOut = rememberLoadTimedOut(isLoading)
+                        if (isLoading && loadTimedOut) {
+                            ErrorState(
+                                message = "This folder is taking too long to open. " +
+                                    "Your files are safe — try again.",
+                                onRetry = viewModel::retryLoad
+                            )
+                        } else if (isLoading) {
                             LoadingState()
                         } else if (isEmpty) {
                             EmptyState(

@@ -92,9 +92,17 @@ object BackgroundPlaybackPolicy {
         hasParkedPlayback: Boolean,
         playWhenReady: Boolean,
         isPlaying: Boolean,
-        isBuffering: Boolean
+        isBuffering: Boolean,
+        advancePending: Boolean = false
     ): Boolean =
-        hasParkedPlayback ||
+        // vc260 slice D: between ENDED and the next track's prepare
+        // the player is ended/paused-looking, but an advance is in
+        // flight resolving the next file — the service (and its wake
+        // lock) must stay up until the swap lands or gives up, or the
+        // process is throttled mid-resolve and the next song never
+        // starts (the background next-song root).
+        advancePending ||
+            hasParkedPlayback ||
             (hasActivePlayer && (playWhenReady || isPlaying || isBuffering))
 }
 
@@ -108,6 +116,49 @@ interface PlaybackServiceStarter {
     fun start(title: String, isAudio: Boolean)
     fun stop()
 }
+
+/**
+ * vc260 slice D: background next-song. Advance used to be pure UI
+ * navigation — ENDED called back into PreviewScreen, which animated
+ * the pager (frame-gated: no frames while HOME/screen-off, so the
+ * scroll never ran), the new page collected content through
+ * collectAsStateWithLifecycle (paused while stopped), and only then
+ * built a NEW player in a LaunchedEffect. In background every step
+ * stalled, the FGS poll saw an ended player and stopped, and a parked
+ * track had no queue at all.
+ *
+ * Now the controller owns the advance: PreviewScreen registers a
+ * [QueueAdvanceHandler] (the queue, session and content resolver live
+ * there), and ENDED / notification / MediaSession / mini-player
+ * Next-Previous all call [BackgroundPlaybackController.requestAdvance],
+ * which runs the handler in the controller scope — no frames, no
+ * lifecycle collection. The handler resolves the target's terminal
+ * content, swaps the SAME player's media source, prepares and plays,
+ * and records a pending pager target that PreviewScreen syncs on
+ * ON_START (or immediately while started). The registration
+ * deliberately survives PreviewScreen disposal so a parked track can
+ * advance through its queue; it is replaced by the next preview
+ * screen and validated against the live player identity on every
+ * request, so a stale handler can never move a different player.
+ */
+enum class AdvanceDirection { NEXT, PREVIOUS, FINISHED }
+
+enum class AdvanceOutcome { ADVANCED, RESTARTED, NO_TARGET, NOT_AUDIO, FAILED }
+
+enum class AdvanceRequestResult { ACCEPTED, ALREADY_PENDING, IGNORED, NO_HANDLER }
+
+class QueueAdvanceHandler(
+    /** File ids of the scoped queue this handler can advance within. */
+    val queueFileIds: Set<String>,
+    /** The queue file the handler believes is current, or null. */
+    val currentFileId: () -> String?,
+    /** Executes one advance; runs in the controller scope. */
+    val advance: suspend (AdvanceDirection) -> AdvanceOutcome,
+    /** Warms the predicted next file's content cache; no playback. */
+    val preResolveNext: (suspend () -> Unit)? = null,
+    val hasNext: () -> Boolean = { false },
+    val hasPrevious: () -> Boolean = { false }
+)
 
 /**
  * Koin singleton holding at most one parked player. The player itself is
@@ -155,7 +206,9 @@ class BackgroundPlaybackController(
         val playWhenReady: () -> Boolean,
         val isBuffering: () -> Boolean = { false },
         val play: () -> Unit,
-        val pause: () -> Unit
+        val pause: () -> Unit,
+        /** vc260 slice D: live ENDED, for the double-ENDED guard. */
+        val isEnded: () -> Boolean = { false }
     )
 
     var active: ActivePlayback? by mutableStateOf(null)
@@ -177,7 +230,8 @@ class BackgroundPlaybackController(
     fun unregisterActive(playback: ActivePlayback) {
         if (active !== playback) return
         active = null
-        if (parked == null) serviceStarter?.stop()
+        // vc260 slice D: an in-flight advance still needs the service.
+        if (parked == null && !advancePending) serviceStarter?.stop()
     }
 
     class ParkedPlayback(
@@ -225,7 +279,9 @@ class BackgroundPlaybackController(
          */
         val volume: () -> Float = { 1f },
         /** vc257: set the parked player's volume (clamped by caller). */
-        val setVolume: (Float) -> Unit = {}
+        val setVolume: (Float) -> Unit = {},
+        /** vc260 slice D: live ENDED, for the double-ENDED guard. */
+        val isEnded: () -> Boolean = { false }
     )
 
     private val guardScope: CoroutineScope by lazy {
@@ -320,7 +376,13 @@ class BackgroundPlaybackController(
     fun noteFullPlayerStarted(fileId: String) {
         fullPlayerFileId = fileId
         val current = parked
-        if (current != null && current.fileId != fileId) stopParked()
+        // A different full player starting is a genuine move-on:
+        // release the parked/transferred player even if a pager
+        // sync was pending for it (the toggle-off guard in
+        // stopParked must not leak it playing under the new file).
+        if (current != null && current.fileId != fileId) {
+            stopParked(forceRelease = true)
+        }
     }
 
     /** The full player for [fileId] left the screen (parked or released). */
@@ -339,7 +401,12 @@ class BackgroundPlaybackController(
     fun park(playback: ParkedPlayback) {
         stopGuard()
         val old = parked
-        if (old != null && old !== playback) old.release()
+        // vc260 slice D: a background advance re-parks the SAME player
+        // under the next file's identity — releasing the old record
+        // would release the player that just started the next song.
+        if (old != null && old !== playback && old.player !== playback.player) {
+            old.release()
+        }
         parked = playback
         startGuard(playback)
         // vc258: parking implies the toggle was ON; make sure the
@@ -363,13 +430,39 @@ class BackgroundPlaybackController(
         return current
     }
 
-    /** Stops and releases the parked playback (mini-player close, or the
-     * master toggle turned OFF — OFF means no background audio at all). */
-    fun stopParked() {
+    /**
+     * Stops and releases the parked playback (mini-player close, or the
+     * master toggle turned OFF — OFF means no background audio at all).
+     *
+     * vc260 slice D ownership guard: after a same-player advance the
+     * parked record is the transferred player, possibly while its full
+     * player page is on screen (pending pager sync / just synced).
+     * Toggling background playback OFF then must only drop the parked
+     * record — releasing would kill the song playing in front of the
+     * user. The record is released only when no full player owns it.
+     * [clearPendingPager] is false only for the advance-to-non-audio
+     * path, which parks the pager target for the return sync.
+     */
+    fun stopParked(clearPendingPager: Boolean = true, forceRelease: Boolean = false) {
+        val current = parked
+        val fullPlayerOwnsIt = !forceRelease && current != null &&
+            fullPlayerFileId != null &&
+            (current.fileId == fullPlayerFileId ||
+                current.fileId == pendingPagerFileId)
+        if (!fullPlayerOwnsIt) {
+            // A real stop (mini close / toggle off with nothing on
+            // screen) also cancels an in-flight advance: the user
+            // said stop, the next song must not start after it.
+            cancelAdvance()
+        }
         stopGuard()
-        parked?.release()
+        if (current != null && !fullPlayerOwnsIt) current.release()
         parked = null
-        if (active == null) serviceStarter?.stop()
+        if (clearPendingPager) {
+            pendingPagerIndex = null
+            pendingPagerFileId = null
+        }
+        if (active == null && !advancePending) serviceStarter?.stop()
         // vc238: closing the floating window / mini bar ends the
         // session — the next parked video starts at the default
         // size and spot again.
@@ -383,6 +476,241 @@ class BackgroundPlaybackController(
             hasParkedPlayback = parked != null,
             fullPlayerOnScreen = fullPlayerFileId != null
         )
+
+    // ---- vc260 slice D: controller-owned queue advance ----
+
+    private var advanceHandler: QueueAdvanceHandler? = null
+    private var advanceJob: Job? = null
+    private var preResolveJob: Job? = null
+
+    /**
+     * True from an accepted advance request until the handler settles
+     * (swap prepared, restart, no target, or failure). The FGS policy
+     * and wake lock key off this, and a second request while pending
+     * is coalesced — double ENDED advances exactly once.
+     */
+    var advancePending: Boolean by mutableStateOf(false)
+        private set
+
+    /**
+     * The pager page the advance moved playback to while the preview
+     * was stopped; PreviewScreen scrolls there on ON_START and
+     * consumes it. Null when the pager is already in sync.
+     */
+    var pendingPagerIndex: Int? by mutableStateOf(null)
+        private set
+    var pendingPagerFileId: String? by mutableStateOf(null)
+        private set
+
+    /**
+     * Registers [handler] as the queue advance owner, replacing any
+     * previous preview screen's. Deliberately NOT unregistered on
+     * PreviewScreen disposal: a parked track advances through this
+     * handler after the screen is gone. Every request re-validates
+     * the handler against the live active/parked player identity.
+     */
+    fun registerAdvanceHandler(handler: QueueAdvanceHandler) {
+        advanceHandler = handler
+        preResolvePredictedNext()
+    }
+
+    /** Whether a queue handler is registered (notification actions). */
+    val hasAdvanceHandler: Boolean get() = advanceHandler != null
+
+    fun canAdvanceNext(): Boolean =
+        currentAudioIdentity() != null && advanceHandler?.hasNext?.invoke() == true
+
+    fun canAdvancePrevious(): Boolean =
+        currentAudioIdentity() != null &&
+            advanceHandler?.hasPrevious?.invoke() == true
+
+    /**
+     * The live audio playback identity: (fileId, player, ended).
+     * Active (full player, possibly backgrounded) wins over parked;
+     * after a transfer both carry the new file id.
+     */
+    private fun currentAudioIdentity(): Triple<String, Any, Boolean>? {
+        active?.takeIf { it.isAudio }?.let {
+            return Triple(it.fileId, it.player, it.isEnded())
+        }
+        parked?.takeIf { it.isAudio }?.let {
+            return Triple(it.fileId, it.player, it.isEnded())
+        }
+        return null
+    }
+
+    /** The file id [player] is currently owned for, or null. */
+    fun playbackFileIdFor(player: Any): String? = when {
+        parked?.player === player -> parked?.fileId
+        active?.player === player -> active?.fileId
+        else -> null
+    }
+
+    /**
+     * Ownership guard for the old page after a same-player advance:
+     * [player] now belongs to a different file, so the old page's
+     * dispose / inactive-pause / resume-save must not touch it.
+     */
+    fun isTransferredAway(player: Any, fileId: String): Boolean {
+        val owner = playbackFileIdFor(player) ?: return false
+        return owner != fileId
+    }
+
+    /** Whether [player] is still the live active/parked player. */
+    fun isCurrentPlaybackPlayer(player: Any): Boolean =
+        active?.player === player || parked?.player === player
+
+    /**
+     * Requests one queue advance. Runs the registered handler in the
+     * controller scope (main), never in a composition/lifecycle
+     * scope, so HOME/screen-off/parked all advance the same way.
+     *
+     * Guards, in order: no handler -> [AdvanceRequestResult.NO_HANDLER]
+     * (the caller may fall back to pager navigation); already pending
+     * -> coalesced; no live audio player, handler queue does not
+     * contain the live file, or (FINISHED only) the player is not
+     * actually ENDED -> ignored. The ENDED check is what makes a
+     * duplicated ENDED callback after the swap harmless: by then the
+     * player is buffering/ready on the next song.
+     */
+    fun requestAdvance(direction: AdvanceDirection): AdvanceRequestResult {
+        val handler = advanceHandler ?: return AdvanceRequestResult.NO_HANDLER
+        if (advancePending) return AdvanceRequestResult.ALREADY_PENDING
+        val identity = currentAudioIdentity() ?: return AdvanceRequestResult.IGNORED
+        if (identity.first !in handler.queueFileIds) {
+            return AdvanceRequestResult.IGNORED
+        }
+        if (direction == AdvanceDirection.FINISHED && !identity.third) {
+            return AdvanceRequestResult.IGNORED
+        }
+        advancePending = true
+        lateinit var job: Job
+        job = guardScope.launch {
+            try {
+                val outcome = handler.advance(direction)
+                if (outcome == AdvanceOutcome.ADVANCED) {
+                    // Warm the following track while this one plays,
+                    // so the next ENDED (possibly parked, preview
+                    // long gone) resolves from cache.
+                    preResolvePredictedNext()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The handler owns its failure surface (player error
+                // state / pending pager); a thrown advance must never
+                // strand advancePending or kill the controller scope.
+            } finally {
+                // Identity-checked: a cancelled advance's finally
+                // must not clear a newer advance's pending/job.
+                if (advanceJob === job) {
+                    advancePending = false
+                    advanceJob = null
+                }
+            }
+        }
+        advanceJob = job
+        return AdvanceRequestResult.ACCEPTED
+    }
+
+    fun requestNext(): AdvanceRequestResult = requestAdvance(AdvanceDirection.NEXT)
+
+    fun requestPrevious(): AdvanceRequestResult =
+        requestAdvance(AdvanceDirection.PREVIOUS)
+
+    /** Cancels an in-flight advance (notification stop / mini close). */
+    fun cancelAdvance() {
+        advanceJob?.cancel()
+        advanceJob = null
+        advancePending = false
+        preResolveJob?.cancel()
+        preResolveJob = null
+    }
+
+    /**
+     * Warms the predicted next file's content while the current track
+     * plays, so ENDED does not wait on resolution. One job at a time;
+     * a newer prediction supersedes the older. Never sets
+     * [advancePending] — this is cache warming, not an advance.
+     */
+    fun preResolvePredictedNext() {
+        val handler = advanceHandler ?: return
+        val preResolve = handler.preResolveNext ?: return
+        if (currentAudioIdentity() == null) return
+        preResolveJob?.cancel()
+        preResolveJob = guardScope.launch {
+            try {
+                preResolve()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Cache warming is best-effort; the advance itself
+                // resolves again and surfaces any real failure.
+            }
+        }
+    }
+
+    /**
+     * Records a completed same-player transfer: [player] now plays
+     * [fileId]. The parked record is replaced under the new identity
+     * (the new page reclaims the same instance from it; the parked
+     * guard re-arms sleep/AB from the carried session), the active
+     * registration's identity follows so the notification title and
+     * the old page's unregister stay truthful, and the pager target
+     * is left pending for the ON_START sync.
+     */
+    fun noteAdvanceTransferred(
+        player: Any,
+        fileId: String,
+        title: String,
+        pagerIndex: Int,
+        parkedPlayback: ParkedPlayback
+    ) {
+        park(parkedPlayback)
+        active?.takeIf { it.player === player }?.let { old ->
+            active = ActivePlayback(
+                fileId = fileId,
+                title = title,
+                isAudio = old.isAudio,
+                player = old.player,
+                isPlaying = old.isPlaying,
+                playWhenReady = old.playWhenReady,
+                isBuffering = old.isBuffering,
+                play = old.play,
+                pause = old.pause,
+                isEnded = old.isEnded
+            )
+        }
+        pendingPagerIndex = pagerIndex
+        pendingPagerFileId = fileId
+    }
+
+    /**
+     * Advance landed on a non-audio file: playback stops here (the
+     * handler pauses), the pager target stays pending for the return
+     * sync, and the parked record is dropped — released only when no
+     * full player still owns the player.
+     */
+    fun noteAdvanceNotAudio(player: Any, pagerIndex: Int, fileId: String) {
+        pendingPagerIndex = pagerIndex
+        pendingPagerFileId = fileId
+        val current = parked
+        if (current != null && current.player === player) {
+            stopGuard()
+            if (active?.player !== player) current.release()
+            parked = null
+        }
+    }
+
+    /** Takes the pending pager target, if any, clearing it. */
+    fun consumePendingPagerTarget(): Pair<Int, String>? {
+        val index = pendingPagerIndex ?: return null
+        val fileId = pendingPagerFileId ?: return null
+        pendingPagerIndex = null
+        pendingPagerFileId = null
+        return index to fileId
+    }
+
 
     private companion object {
         /** Same poll as the Arc in-player AB watcher. */

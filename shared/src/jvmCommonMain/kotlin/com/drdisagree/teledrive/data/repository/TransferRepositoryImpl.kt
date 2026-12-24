@@ -208,6 +208,7 @@ class TransferRepositoryImpl(
                     downloadingBatchCompletedCount = it.downloadingBatchCompletedCount,
                     runningUploadingCount = it.runningUploadingCount,
                     runningDownloadingCount = it.runningDownloadingCount,
+                    preparingCount = it.preparingCount,
                     queuedCount = it.queuedCount,
                     pausedCount = it.pausedCount,
                     failedCount = it.failedCount,

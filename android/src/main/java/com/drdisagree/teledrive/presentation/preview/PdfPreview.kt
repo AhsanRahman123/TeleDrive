@@ -32,6 +32,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color as UiColor
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredSize
@@ -535,7 +537,11 @@ fun PdfPreview(
     // this padding, on an opaque pill, in every host. Hosts whose
     // content area already starts below their bar (LocalPreviewScreen
     // pads its stage by statusBars + 64.dp) pass 0.dp.
-    chromeTopPadding: androidx.compose.ui.unit.Dp = PreviewTopBarHeight
+    chromeTopPadding: androidx.compose.ui.unit.Dp = PreviewTopBarHeight,
+    // vc260 slice C: settled-page go-to registration into the
+    // host top bar (null = no buttons, e.g. a neighbour page or
+    // a bare test host).
+    goToRegistrar: DocGoToRegistrar? = null
 ) {
     val scope = rememberCoroutineScope()
     // vc202: ONE scale + ONE content-space offset for the whole
@@ -857,15 +863,21 @@ fun PdfPreview(
     val density = LocalDensity.current
     // vc240 item 15: honour the host's chrome padding (archive 56dp,
     // local 0dp) instead of always assuming the main preview's bar.
+    // vc260 slice C: hosts pass status-bar inset + bar height in
+    // chromeTopPadding (local passes 0 — its stage already sits
+    // below status + bar), so the first page clears the opaque
+    // bar; the tail pad carries the navigation-bar inset so the
+    // last page clears it at the bottom bound.
     val topPadPx = with(density) { (chromeTopPadding + 8.dp).toPx() }.toInt()
     val spacingPx = with(density) { 8.dp.toPx() }.toInt()
+    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
     val layout = if (pageSizes != null && viewport.width > 0) {
         pdfContentLayout(
             pageSizes = pageSizes!!,
             contentWidth = viewport.width,
             topPadPx = topPadPx,
             spacingPx = spacingPx,
-            bottomPadPx = spacingPx
+            bottomPadPx = spacingPx + navBottomPx
         )
     } else {
         null
@@ -1437,6 +1449,42 @@ fun PdfPreview(
         ?: IntSize.Zero
     var flingJob by remember(path) { mutableStateOf<Job?>(null) }
 
+    // vc260 slice C: go-to-top/bottom for the host top bar,
+    // animated over the same clamped offset as a fling (the
+    // onJumpToPage shape); a press cancels any in-flight fling.
+    val pdfGoToActions = remember(path, scope) {
+        fun animateTo(targetY: Float) {
+            val lay = currentLayout.value ?: return
+            flingJob?.cancel()
+            val dest = pdfClampViewportOffset(
+                Offset(offset.x, targetY),
+                scale,
+                IntSize(lay.contentWidth, lay.contentHeight),
+                currentViewport.value
+            )
+            scope.launch {
+                animate(
+                    Offset.VectorConverter,
+                    offset,
+                    dest,
+                    Offset.Zero,
+                    animationSpec = tween(ZOOM_ANIMATION_MS)
+                ) { value, _ -> offset = value }
+            }
+        }
+        DocGoToActions(
+            goToTop = { animateTo(0f) },
+            goToBottom = {
+                val lay = currentLayout.value
+                if (lay != null) animateTo(-lay.contentHeight * scale)
+            }
+        )
+    }
+    DisposableEffect(goToRegistrar, pdfGoToActions) {
+        goToRegistrar?.register(pdfGoToActions)
+        onDispose { goToRegistrar?.unregister(pdfGoToActions) }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -1990,6 +2038,30 @@ fun PdfPreview(
                     ?.takeIf { it.pageIndex == pageIndex }?.range
             )
         }
+    }
+    // vc260 slice C: draggable scrollbar over the scaled pages,
+    // track below the host header / above the navigation bar;
+    // dragging lands through the same content clamp as a pan and
+    // cancels the fling. Content/viewport are shifted by the
+    // insets so the thumb fraction is of the visible band (the
+    // scroll range itself is unchanged).
+    if (layout != null) {
+        val topInsetPx = with(density) { chromeTopPadding.toPx() }
+        FractionVerticalScrollbar(
+            contentSizePx = layout.contentHeight * scale -
+                topInsetPx - navBottomPx,
+            viewportSizePx = viewport.height - topInsetPx - navBottomPx,
+            scrollOffsetPx = -offset.y,
+            topInsetPx = topInsetPx,
+            bottomInsetPx = navBottomPx.toFloat(),
+            onDragStart = { flingJob?.cancel() },
+            onScrollOffsetChange = { target ->
+                offset = pdfClampViewportOffset(
+                    Offset(offset.x, -target), scale, contentSize, viewport
+                )
+            },
+            modifier = Modifier.align(Alignment.CenterEnd)
+        )
     }
     // vc227: the selection toolbar pill — our own (Copy / Select
     // all), shown when a selection exists and no gesture/drag is in

@@ -235,19 +235,7 @@ internal fun AltAudioPlayer(
         if (activePlayer == null) {
             onDispose { }
         } else {
-            val registration = BackgroundPlaybackController.ActivePlayback(
-                fileId = fileId,
-                title = title,
-                isAudio = true,
-                player = activePlayer,
-                isPlaying = { activePlayer.isPlaying },
-                playWhenReady = { activePlayer.playWhenReady },
-                isBuffering = {
-                    activePlayer.playbackState == Player.STATE_BUFFERING
-                },
-                play = { activePlayer.play() },
-                pause = { activePlayer.pause() }
-            )
+            val registration = activePlaybackFor(activePlayer, fileId, title)
             backgroundController.registerActive(registration, backgroundAllowed)
             onDispose { backgroundController.unregisterActive(registration) }
         }
@@ -302,51 +290,11 @@ internal fun AltAudioPlayer(
                 )
             }
             .build().apply {
-            when (content) {
-                is PreviewContent.LocalMedia ->
-                    setMediaItem(
-                        MediaItem.Builder()
-                            .setUri(Uri.fromFile(File(content.path)))
-                            .setMediaMetadata(
-                                MediaMetadata.Builder().setTitle(title).build()
-                            )
-                            .build()
-                    )
-
-                is PreviewContent.StreamedMedia -> {
-                    val factory = if (content.parts.isNotEmpty()) {
-                        dataSourceFactory.createParted(
-                            parts = content.parts,
-                            encrypted = content.encrypted
-                        )
-                    } else {
-                        dataSourceFactory.create(
-                            content.remoteFileId,
-                            content.chatId,
-                            content.messageId
-                        )
-                    }
-                    setMediaSource(
-                        ProgressiveMediaSource.Factory(factory)
-                            // vc258: ride through router restarts.
-                            .setLoadErrorHandlingPolicy(
-                                DefaultLoadErrorHandlingPolicy(6)
-                            )
-                            .createMediaSource(
-                                MediaItem.Builder()
-                                    .setUri("telegram://stream")
-                                    .setMediaMetadata(
-                                        MediaMetadata.Builder()
-                                            .setTitle(title)
-                                            .build()
-                                    )
-                                    .build()
-                            )
-                    )
-                }
-
-                else -> Unit
-            }
+            // vc260 slice D: the one shared media recipe
+            // (buildMediaSource), same as the stock player and the
+            // background advance swap.
+            buildMediaSource(context, content, title, dataSourceFactory)
+                ?.let { setMediaSource(it) }
             val resumePosition = PlaybackResumeStore.load(context, fileId)
             if (resumePosition > 0L) seekTo(resumePosition)
             prepare()
@@ -357,6 +305,12 @@ internal fun AltAudioPlayer(
     DisposableEffect(holder) {
         onDispose {
             holder.value?.let { activePlayer ->
+                // vc260 slice D ownership guard: transferred to the
+                // next song by a background advance — the old page
+                // must not save/park/release it (see MediaPlayer).
+                if (backgroundController.isTransferredAway(activePlayer, fileId)) {
+                    return@let
+                }
                 if (resumeReadyForListener) {
                     PlaybackResumeStore.save(
                         context, fileId, activePlayer.currentPosition, activePlayer.duration
@@ -364,61 +318,13 @@ internal fun AltAudioPlayer(
                 }
                 if (backgroundController.shouldParkOnLeave(fileId, backgroundAllowed)) {
                     backgroundController.park(
-                        BackgroundPlaybackController.ParkedPlayback(
+                        parkedPlaybackFor(
+                            context = context,
+                            player = activePlayer,
                             fileId = fileId,
                             title = title,
                             isAudio = true,
-                            player = activePlayer,
-                            isPlaying = { activePlayer.isPlaying },
-                            play = {
-                                // vc240 item 4: ended + play() is a
-                                // dead button; restart from zero.
-                                if (parkedPlayAction(
-                                        activePlayer.playbackState ==
-                                            androidx.media3.common.Player.STATE_ENDED
-                                    ) == ParkedPlayAction.SEEK_ZERO_AND_PLAY
-                                ) {
-                                    activePlayer.seekTo(0)
-                                }
-                                activePlayer.play()
-                            },
-                            pause = { activePlayer.pause() },
-                            release = { activePlayer.release() },
-                            restart = {
-                                executePrevious(
-                                    player = exoPreviousPlayer(activePlayer),
-                                    hasPreviousTarget = false,
-                                    clearResume = {
-                                        PlaybackResumeStore.clear(context, fileId)
-                                    },
-                                    onPreviousFile = {}
-                                )
-                            },
-                            isBuffering = {
-                                activePlayer.playbackState == Player.STATE_BUFFERING ||
-                                    (activePlayer.playWhenReady &&
-                                        activePlayer.playbackState != Player.STATE_READY &&
-                                        activePlayer.playbackState != Player.STATE_ENDED &&
-                                        activePlayer.playerError == null)
-                            },
-                            playbackError = { activePlayer.playerError?.errorCodeName },
-                            retry = {
-                                activePlayer.prepare()
-                                activePlayer.playWhenReady = true
-                            },
-                            // vc241: parked sleep enforcement — the
-                            // controller guard reads this session
-                            // while the player UI is gone (all alt
-                            // styles arm the same deadline).
-                            session = session,
-                            currentPositionMs = { activePlayer.currentPosition },
-                            seekToMs = { target -> activePlayer.seekTo(target) },
-                            // vc257: mini-player volume slider drives
-                            // this same player's volume.
-                            volume = { activePlayer.volume },
-                            setVolume = { value ->
-                                activePlayer.volume = value.coerceIn(0f, 1f)
-                            }
+                            session = session
                         )
                     )
                 } else {
@@ -430,14 +336,20 @@ internal fun AltAudioPlayer(
     }
 
     DisposableEffect(player, isActivePage, resumeReady) {
-        if (!isActivePage) {
+        // vc260 slice D: pager sync to the advanced-to page makes
+        // this page inactive; pausing would pause the next song.
+        val transferredAway = player != null &&
+            backgroundController.isTransferredAway(player, fileId)
+        if (!isActivePage && !transferredAway) {
             if (player != null && resumeReady) {
                 PlaybackResumeStore.save(context, fileId, player.currentPosition, player.duration)
             }
             player?.pause()
         }
         onDispose {
-            if (player != null && resumeReady) {
+            if (player != null && resumeReady &&
+                !backgroundController.isTransferredAway(player, fileId)
+            ) {
                 PlaybackResumeStore.save(context, fileId, player.currentPosition, player.duration)
             }
         }
@@ -448,6 +360,9 @@ internal fun AltAudioPlayer(
         if (!isActivePage || !resumeReady) return@LaunchedEffect
         while (true) {
             delay(1_000L)
+            // vc260 slice D: never write the next song's position
+            // under this file's resume key after a background advance.
+            if (backgroundController.isTransferredAway(activePlayer, fileId)) break
             PlaybackResumeStore.save(
                 context, fileId, activePlayer.currentPosition, activePlayer.duration
             )
@@ -527,20 +442,27 @@ internal fun AltAudioPlayer(
                 )
                 ended = playbackState == Player.STATE_ENDED
                 if (playbackState == Player.STATE_ENDED) {
-                    PlaybackResumeStore.clear(context, fileId)
-                    if (endOfSongTimerState.value) {
+                    if (backgroundController.isTransferredAway(player, fileId)) {
+                        // vc260 slice D: the advanced-to song ended;
+                        // this page's end-of-song flag and resume key
+                        // belong to the old file (see MediaPlayer).
+                        playbackFinished()
+                    } else if (endOfSongTimerState.value) {
+                        PlaybackResumeStore.clear(context, fileId)
                         // vc235 Arc end-of-song timer: pause here, clear
                         // the flag, and do NOT advance to the next file
                         // (nor replay a single-item repeat-all queue).
                         endOfSongTimerState.value = false
                         player.pause()
                     } else if (session.repeatAll && queueItems.size <= 1) {
+                        PlaybackResumeStore.clear(context, fileId)
                         // vc238 item 10: Loop-all with no queue
                         // (archive/local single) restarts the file
                         // instead of highlighting a dead state.
                         player.seekTo(0)
                         player.play()
                     } else {
+                        PlaybackResumeStore.clear(context, fileId)
                         playbackFinished()
                     }
                 }
@@ -548,7 +470,9 @@ internal fun AltAudioPlayer(
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playing = isPlaying
-                if (!isPlaying && resumeReadyForListener) {
+                if (!isPlaying && resumeReadyForListener &&
+                    !backgroundController.isTransferredAway(player, fileId)
+                ) {
                     PlaybackResumeStore.save(
                         context, fileId, player.currentPosition, player.duration
                     )
@@ -561,6 +485,12 @@ internal fun AltAudioPlayer(
 
             override fun onVolumeChanged(newVolume: Float) {
                 volume = newVolume
+            }
+
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                // vc260 slice D: a manual advance clears repeat-one
+                // on the same player; the glyph follows the player.
+                repeatOne = repeatMode == Player.REPEAT_MODE_ONE
             }
 
             override fun onTracksChanged(newTracks: androidx.media3.common.Tracks) {

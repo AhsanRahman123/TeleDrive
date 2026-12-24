@@ -172,9 +172,23 @@ fun docClampOffset(
     scale: Float,
     contentSize: IntSize,
     viewportSize: IntSize,
-    inkBounds: Rect? = null
+    inkBounds: Rect? = null,
+    // vc260 slice C: opaque chrome overlaying the viewport. The
+    // visible band is [topInsetPx, viewportHeight - bottomInsetPx];
+    // header clearance lives HERE, in unscaled screen px, never as
+    // padding inside the zoom-scaled layer (at 70% total the old
+    // in-layer header padding shrank to 70% and the top lines slid
+    // under the opaque bar, with offset.y clamped at 0 so no pan
+    // could bring them back). Hosts pass status+bar on top and
+    // navigation-bar + zoom-pill clearance at the bottom; in-layer
+    // contentPadding is page margins only.
+    topInsetPx: Float = 0f,
+    bottomInsetPx: Float = 0f
 ): Offset {
     if (contentSize == IntSize.Zero || viewportSize == IntSize.Zero) return offset
+    val top = topInsetPx.coerceAtLeast(0f)
+    val bottom = bottomInsetPx.coerceAtLeast(0f)
+    val visibleHeight = (viewportSize.height - top - bottom).coerceAtLeast(0f)
     val scaledWidth = contentSize.width * scale
     val scaledHeight = contentSize.height * scale
     var x = if (scaledWidth <= viewportSize.width) {
@@ -187,23 +201,98 @@ fun docClampOffset(
         val hi = viewportSize.width - inkBounds.right * scale
         if (lo <= hi) x = x.coerceIn(lo, hi)
     }
-    val y = if (scaledHeight <= viewportSize.height) {
-        val centre = (viewportSize.height - scaledHeight) / 2f
+    val y = if (scaledHeight <= visibleHeight) {
+        // Short document: top-aligned in the VISIBLE band at fit
+        // (offset.y == topInsetPx, first line below the bar at
+        // every total zoom), easing to the visible band's centre
+        // as the transform leaves fit (vc239 slice B continuity,
+        // now inset-aware).
+        val centre = top + (visibleHeight - scaledHeight) / 2f
         val t = if (scale > 0f) {
             (abs(ln(scale)) / ln(TEXT_ZOOM_STEP_FACTOR)).coerceIn(0f, 1f)
         } else {
             1f
         }
-        centre * (t * t * (3f - 2f * t))
+        top + (centre - top) * (t * t * (3f - 2f * t))
     } else {
-        offset.y.coerceIn(viewportSize.height - scaledHeight, 0f)
+        offset.y.coerceIn(
+            viewportSize.height - bottom - scaledHeight, top
+        )
     }
     return Offset(x, y)
 }
 
 /**
+ * vc260 slice C — the reachable vertical offset range (min..max)
+ * for the scrollbar and the go-to-top/bottom buttons: a tall
+ * document scrolls between the bottom bound (content end above
+ * the bottom inset) and [topInsetPx] (content top below the
+ * header); a short document rests at the single clamp position.
+ */
+fun docVerticalOffsetRange(
+    scale: Float,
+    contentSize: IntSize,
+    viewportSize: IntSize,
+    topInsetPx: Float = 0f,
+    bottomInsetPx: Float = 0f
+): ClosedFloatingPointRange<Float> {
+    val top = docClampOffset(
+        Offset(0f, Float.MAX_VALUE), scale, contentSize, viewportSize,
+        null, topInsetPx, bottomInsetPx
+    ).y
+    val bottom = docClampOffset(
+        Offset(0f, -Float.MAX_VALUE), scale, contentSize, viewportSize,
+        null, topInsetPx, bottomInsetPx
+    ).y
+    return minOf(bottom, top)..maxOf(bottom, top)
+}
+
+/** Scroll distance (px) from the document top for [offsetY]. */
+fun docScrollOffsetPx(
+    offsetY: Float,
+    range: ClosedFloatingPointRange<Float>
+): Float = (range.endInclusive - offsetY)
+    .coerceIn(0f, (range.endInclusive - range.start).coerceAtLeast(0f))
+
+/** The offset.y that puts the scroll distance at [scrollPx]. */
+fun docOffsetYForScrollPx(
+    scrollPx: Float,
+    range: ClosedFloatingPointRange<Float>
+): Float = range.endInclusive - scrollPx
+    .coerceIn(0f, (range.endInclusive - range.start).coerceAtLeast(0f))
+
+/** Go-to-top target: content top below the header, x clamped. */
+fun docGoToTopOffset(
+    offset: Offset,
+    scale: Float,
+    contentSize: IntSize,
+    viewportSize: IntSize,
+    inkBounds: Rect? = null,
+    topInsetPx: Float = 0f,
+    bottomInsetPx: Float = 0f
+): Offset = docClampOffset(
+    Offset(offset.x, Float.MAX_VALUE), scale, contentSize, viewportSize,
+    inkBounds, topInsetPx, bottomInsetPx
+)
+
+/** Go-to-bottom target: content end above the bottom inset. */
+fun docGoToBottomOffset(
+    offset: Offset,
+    scale: Float,
+    contentSize: IntSize,
+    viewportSize: IntSize,
+    inkBounds: Rect? = null,
+    topInsetPx: Float = 0f,
+    bottomInsetPx: Float = 0f
+): Offset = docClampOffset(
+    Offset(offset.x, -Float.MAX_VALUE), scale, contentSize, viewportSize,
+    inkBounds, topInsetPx, bottomInsetPx
+)
+
+/**
  * Where reset-to-fit lands: transform 1, a short document explicitly
- * at the TOP (never wherever the centre blend left it), a tall
+ * at the visible TOP below the header (never wherever the
+ * centre blend left it), a tall
  * document keeping its reading position clamped into the fit scroll
  * range. The return path stays two-way and smooth because
  * animateResetToFit interpolates to exactly this offset.
@@ -212,17 +301,26 @@ fun docResetOffset(
     offset: Offset,
     contentSize: IntSize,
     viewportSize: IntSize,
-    inkBounds: Rect? = null
+    inkBounds: Rect? = null,
+    topInsetPx: Float = 0f,
+    bottomInsetPx: Float = 0f
 ): Offset {
     if (contentSize == IntSize.Zero || viewportSize == IntSize.Zero) {
         return Offset(0f, offset.y)
     }
-    val x = docClampOffset(Offset.Zero, 1f, contentSize, viewportSize, inkBounds).x
-    val y = if (contentSize.height <= viewportSize.height) {
-        0f
+    val top = topInsetPx.coerceAtLeast(0f)
+    val bottom = bottomInsetPx.coerceAtLeast(0f)
+    val visibleHeight = (viewportSize.height - top - bottom).coerceAtLeast(0f)
+    val x = docClampOffset(
+        Offset.Zero, 1f, contentSize, viewportSize, inkBounds,
+        topInsetPx, bottomInsetPx
+    ).x
+    val y = if (contentSize.height <= visibleHeight) {
+        // Explicitly at the visible top, below the header.
+        top
     } else {
         offset.y.coerceIn(
-            (viewportSize.height - contentSize.height).toFloat(), 0f
+            viewportSize.height - bottom - contentSize.height, top
         )
     }
     return Offset(x, y)
@@ -261,14 +359,19 @@ fun docZoomStep(
     baseScale: Float,
     contentSize: IntSize,
     viewportSize: IntSize,
-    inkBounds: Rect? = null
+    inkBounds: Rect? = null,
+    topInsetPx: Float = 0f,
+    bottomInsetPx: Float = 0f
 ): DocZoomStep {
     val unchanged = DocZoomStep(scale, offset, spendsDrag = false)
     if (event.pressedCount < 1) return unchanged
     if (event.pressedCount != event.prevPressedCount) return unchanged
     if (event.pressedCount == 1) {
         if (event.pan == Offset.Zero) return unchanged
-        val newOffset = docClampOffset(offset + event.pan, scale, contentSize, viewportSize, inkBounds)
+        val newOffset = docClampOffset(
+            offset + event.pan, scale, contentSize, viewportSize, inkBounds,
+            topInsetPx, bottomInsetPx
+        )
         return DocZoomStep(scale, newOffset, spendsDrag = newOffset != offset)
     }
     val zoom = if (event.zoom <= 0f || abs(ln(event.zoom)) < PINCH_ZOOM_DEADBAND_LOG) {
@@ -287,7 +390,9 @@ fun docZoomStep(
         newScale,
         contentSize,
         viewportSize,
-        inkBounds
+        inkBounds,
+        topInsetPx,
+        bottomInsetPx
     )
     return DocZoomStep(
         newScale,
@@ -308,7 +413,9 @@ fun docZoomTo(
     baseScale: Float,
     contentSize: IntSize,
     viewportSize: IntSize,
-    inkBounds: Rect? = null
+    inkBounds: Rect? = null,
+    topInsetPx: Float = 0f,
+    bottomInsetPx: Float = 0f
 ): DocZoomStep {
     val newScale = clampDocTransformScale(targetScale, baseScale)
     val contentPoint = docScreenToContent(focal, scale, offset)
@@ -317,7 +424,9 @@ fun docZoomTo(
         newScale,
         contentSize,
         viewportSize,
-        inkBounds
+        inkBounds,
+        topInsetPx,
+        bottomInsetPx
     )
     return DocZoomStep(
         newScale,
@@ -365,7 +474,9 @@ fun docZoomInterpolate(
     baseScale: Float,
     contentSize: IntSize,
     viewportSize: IntSize,
-    inkBounds: Rect? = null
+    inkBounds: Rect? = null,
+    topInsetPx: Float = 0f,
+    bottomInsetPx: Float = 0f
 ): DocZoomStep {
     val f = fraction.coerceIn(0f, 1f)
     val scale = kotlin.math.exp(
@@ -373,7 +484,7 @@ fun docZoomInterpolate(
     )
     return docZoomTo(
         startScale, startOffset, scale, focal, baseScale, contentSize, viewportSize,
-        inkBounds
+        inkBounds, topInsetPx, bottomInsetPx
     )
 }
 
@@ -431,8 +542,25 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
      */
     var selectionCentre: (() -> Offset?)? = null
 
-    /** Header height overlaying the viewport top, in px. */
-    var headerInsetPx: Float = 0f
+    /**
+     * vc260 slice C: opaque chrome over the viewport top (status
+     * bar + host top bar), in px, reported by the surface. The
+     * clamp, reset, go-to and scrollbar all work in the visible
+     * band below it.
+     */
+    var topInsetPx by mutableFloatStateOf(0f)
+        internal set
+
+    /** Navigation bar + zoom-pill clearance over the bottom, px. */
+    var bottomInsetPx by mutableFloatStateOf(0f)
+        internal set
+
+    /**
+     * The surface's fling canceller, so a scrollbar drag or a
+     * go-to-top/bottom press from the host's top bar stops an
+     * in-flight fling instead of fighting it.
+     */
+    var cancelFling: (() -> Unit)? = null
 
     private var animationJob: Job? = null
 
@@ -448,7 +576,7 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
     fun buttonFocal(): Offset =
         selectionCentre?.invoke() ?: Offset(
             viewportSize.width / 2f,
-            headerInsetPx + (viewportSize.height - headerInsetPx) / 2f
+            topInsetPx + (viewportSize.height - topInsetPx - bottomInsetPx) / 2f
         )
 
     /** A base-size change keeps the total zoom and offset exactly. */
@@ -469,7 +597,8 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
         pendingTargetTotal = null
         val step = docZoomTo(
             scale, offset, targetTotal / baseScale, buttonFocal(),
-            baseScale, contentSize, viewportSize, inkBounds
+            baseScale, contentSize, viewportSize, inkBounds,
+            topInsetPx, bottomInsetPx
         )
         scale = step.scale
         offset = step.offset
@@ -486,13 +615,80 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
         cancelAnimation()
         pendingTargetTotal = null
         scale = 1f
-        offset = docResetOffset(offset, contentSize, viewportSize, inkBounds)
+        offset = docResetOffset(
+            offset, contentSize, viewportSize, inkBounds,
+            topInsetPx, bottomInsetPx
+        )
     }
 
     fun cancelAnimation() {
         animationJob?.cancel()
         animationJob = null
         pendingTargetTotal = null
+    }
+
+    /** Reachable vertical range for scrollbar / go-to (slice C). */
+    fun verticalOffsetRange(): ClosedFloatingPointRange<Float> =
+        docVerticalOffsetRange(
+            scale, contentSize, viewportSize, topInsetPx, bottomInsetPx
+        )
+
+    /**
+     * Scrollbar drag landing: [scrollPx] from the document top,
+     * through the same clamp as a pan. Cancels any button
+     * animation; the surface cancels the fling on drag start.
+     */
+    fun scrollToScrollPx(scrollPx: Float) {
+        cancelAnimation()
+        val range = verticalOffsetRange()
+        offset = docClampOffset(
+            Offset(offset.x, docOffsetYForScrollPx(scrollPx, range)),
+            scale, contentSize, viewportSize, inkBounds,
+            topInsetPx, bottomInsetPx
+        )
+    }
+
+    /** Animated go-to-top (host top-bar button): first line below the bar. */
+    fun goToTop(scope: kotlinx.coroutines.CoroutineScope) =
+        animateOffsetTo(
+            scope,
+            docGoToTopOffset(
+                offset, scale, contentSize, viewportSize, inkBounds,
+                topInsetPx, bottomInsetPx
+            )
+        )
+
+    /** Animated go-to-bottom: last line above nav + zoom pill. */
+    fun goToBottom(scope: kotlinx.coroutines.CoroutineScope) =
+        animateOffsetTo(
+            scope,
+            docGoToBottomOffset(
+                offset, scale, contentSize, viewportSize, inkBounds,
+                topInsetPx, bottomInsetPx
+            )
+        )
+
+    private fun animateOffsetTo(
+        scope: kotlinx.coroutines.CoroutineScope,
+        targetOffset: Offset
+    ) {
+        cancelFling?.invoke()
+        cancelAnimation()
+        val startOffset = offset
+        if (startOffset == targetOffset) return
+        animationJob = scope.launch {
+            val frames = DOC_ZOOM_ANIMATION_FRAMES
+            for (frame in 1..frames) {
+                kotlinx.coroutines.delay(DOC_ZOOM_ANIMATION_FRAME_MS)
+                val f = frame.toFloat() / frames
+                val eased = f * f * (3f - 2f * f)
+                offset = Offset(
+                    startOffset.x + (targetOffset.x - startOffset.x) * eased,
+                    startOffset.y + (targetOffset.y - startOffset.y) * eased
+                )
+            }
+            offset = targetOffset
+        }
     }
 
     /**
@@ -513,7 +709,10 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
         pendingTargetTotal = baseScale
         val startScale = scale
         val startOffset = offset
-        val targetOffset = docResetOffset(offset, contentSize, viewportSize, inkBounds)
+        val targetOffset = docResetOffset(
+            offset, contentSize, viewportSize, inkBounds,
+            topInsetPx, bottomInsetPx
+        )
         animationJob = scope.launch {
             val frames = DOC_ZOOM_ANIMATION_FRAMES
             for (frame in 1..frames) {
@@ -550,7 +749,8 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
                 val eased = f * f * (3f - 2f * f)
                 val step = docZoomInterpolate(
                     startScale, startOffset, targetScale, eased, focal,
-                    baseScale, contentSize, viewportSize, inkBounds
+                    baseScale, contentSize, viewportSize, inkBounds,
+                    topInsetPx, bottomInsetPx
                 )
                 scale = step.scale
                 offset = step.offset
@@ -581,19 +781,25 @@ fun rememberDocZoomState(key: Any, baseScale: Float): DocZoomState {
  * placed under the persistent scale+translation layer, clipped to the
  * viewport, with the gesture arbitration described in the file header.
  * [contentPadding] is inside the layer, so the page margins scale with
- * the page, as in the browser.
+ * the page, as in the browser. vc260 slice C: it is page margins ONLY
+ * — header/bottom clearance is [topInsetPx]/[bottomInsetPx] in the
+ * clamp, in unscaled screen px, so the first line sits below the
+ * opaque bar at every total zoom (70% included) and the last line
+ * above the navigation bar + zoom pill. The fraction scrollbar
+ * overlays the scaled content in the same visible band.
  */
 @Composable
 fun DocZoomSurface(
     state: DocZoomState,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
-    // vc238 item 15: header height overlaying the viewport top, so
-    // the selection pill clamps below it and button zoom anchors on
-    // the visible centre.
-    headerInsetPx: Float = 0f,
-    // vc239 slice B: navigation-bar height overlaying the viewport
-    // bottom, so the selection pill clamps fully above it.
+    // vc260 slice C: status bar + host top bar overlaying the
+    // viewport top (0 when the host stage already sits below its
+    // bar, the local route). Drives the clamp/reset/go-to/
+    // scrollbar and the selection pill's below-header clamp.
+    topInsetPx: Float = 0f,
+    // vc260 slice C: navigation bar + zoom-pill clearance over
+    // the viewport bottom, same consumers as the top inset.
     bottomInsetPx: Float = 0f,
     content: @Composable () -> Unit
 ) {
@@ -639,7 +845,27 @@ fun DocZoomSurface(
         }
     }
     state.selectionCentre = { selection.selectionCentreScreen() }
-    state.headerInsetPx = headerInsetPx
+    state.topInsetPx = topInsetPx
+    state.bottomInsetPx = bottomInsetPx
+    state.cancelFling = { flingJob?.cancel() }
+    // vc260 slice C: land inside the visible band as soon as the
+    // insets and sizes are known (open: offset 0 -> topInsetPx, so
+    // the first line is below the bar before any pan), and keep
+    // landing there when they change (rotation, bar height, base
+    // re-layout). Mid-document positions clamp to themselves.
+    androidx.compose.runtime.LaunchedEffect(
+        state, topInsetPx, bottomInsetPx, state.contentSize, state.viewportSize
+    ) {
+        if (state.contentSize != IntSize.Zero &&
+            state.viewportSize != IntSize.Zero
+        ) {
+            state.offset = docClampOffset(
+                state.offset, state.scale, state.contentSize,
+                state.viewportSize, state.inkBounds,
+                topInsetPx, bottomInsetPx
+            )
+        }
+    }
     Box(modifier = modifier.fillMaxSize()) {
     Layout(
         modifier = Modifier
@@ -805,7 +1031,9 @@ fun DocZoomSurface(
                                         baseScale = state.baseScale,
                                         contentSize = state.contentSize,
                                         viewportSize = state.viewportSize,
-                                        inkBounds = state.inkBounds
+                                        inkBounds = state.inkBounds,
+                                        topInsetPx = topInsetPx,
+                                        bottomInsetPx = bottomInsetPx
                                     )
                                     if (step.spendsDrag) {
                                         state.scale = step.scale
@@ -850,7 +1078,7 @@ fun DocZoomSurface(
                             rawVelocity.x
                         },
                         y = if (state.contentSize.height * state.scale <=
-                            state.viewportSize.height
+                            state.viewportSize.height - topInsetPx - bottomInsetPx
                         ) {
                             0f
                         } else {
@@ -875,7 +1103,9 @@ fun DocZoomSurface(
                                     state.scale,
                                     state.contentSize,
                                     state.viewportSize,
-                                    state.inkBounds
+                                    state.inkBounds,
+                                    topInsetPx,
+                                    bottomInsetPx
                                 )
                                 if (clamped == last && value != last) {
                                     flingJob?.cancel()
@@ -930,12 +1160,50 @@ fun DocZoomSurface(
             }
         }
     }
+    // vc260 slice C: draggable scrollbar over the scaled content,
+    // track below the header / above nav + zoom pill; dragging
+    // lands through the same clamp as a pan and cancels the fling.
+    // Isolated composable: reading offset/scale here must not
+    // recompose the document surface on every pan frame.
+    DocZoomScrollbar(
+        state = state,
+        topInsetPx = topInsetPx,
+        bottomInsetPx = bottomInsetPx,
+        onDragStart = {
+            flingJob?.cancel()
+            state.cancelAnimation()
+        },
+        modifier = Modifier.align(androidx.compose.ui.Alignment.CenterEnd)
+    )
     DocSelectionOverlay(
         controller = selection,
-        headerInsetPx = headerInsetPx,
+        headerInsetPx = topInsetPx,
         bottomInsetPx = bottomInsetPx
     )
     }
+}
+
+@Composable
+private fun DocZoomScrollbar(
+    state: DocZoomState,
+    topInsetPx: Float,
+    bottomInsetPx: Float,
+    onDragStart: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    FractionVerticalScrollbar(
+        contentSizePx = state.contentSize.height * state.scale,
+        viewportSizePx = (state.viewportSize.height - topInsetPx - bottomInsetPx)
+            .coerceAtLeast(0f),
+        scrollOffsetPx = docScrollOffsetPx(
+            state.offset.y, state.verticalOffsetRange()
+        ),
+        topInsetPx = topInsetPx,
+        bottomInsetPx = bottomInsetPx,
+        onDragStart = onDragStart,
+        onScrollOffsetChange = { state.scrollToScrollPx(it) },
+        modifier = modifier
+    )
 }
 
 /**

@@ -403,13 +403,21 @@ class FilesViewModel(
         // vc248: all-folder paths are decoration for rows, not a gate.
         .onStart { emit(emptyMap()) }
 
+    // vc260: Retry after a timed-out first load re-subscribes the
+    // folder and paging queries instead of leaving the screen on an
+    // endless Opening spinner.
+    private val loadRetryGeneration = MutableStateFlow(0)
+
+    fun retryLoad() {
+        loadRetryGeneration.update { it + 1 }
+    }
+
     private val currentFolders = combine(
         settingsRepository.preferences
             .map { it.sortField to it.sortDirection }.distinctUntilChanged(),
-        currentFolder
-    ) { sort, folder ->
-        sort to folder
-    }.flatMapLatest { (sort, folder) ->
+        currentFolder,
+        loadRetryGeneration
+    ) { sort, folder, _ -> sort to folder }.flatMapLatest { (sort, folder) ->
         val (sortField, sortDirection) = sort
         fileRepository.observeFolders(
             parentId = folderId,
@@ -420,7 +428,8 @@ class FilesViewModel(
         )
     }
 
-    val pagedFiles: Flow<PagingData<DriveFile>> = querySpec
+    val pagedFiles: Flow<PagingData<DriveFile>> =
+        combine(querySpec, loadRetryGeneration) { spec, _ -> spec }
         .flatMapLatest { fileRepository.pagedFiles(it) }
         .cachedIn(viewModelScope)
 
@@ -1621,7 +1630,9 @@ class FilesViewModel(
             // never a silent skip — a duplicate uploads as its own copy
             // in the target folder, same name kept both.
             val importResult =
-                fileRepository.importLocalFileAsNew(file.path, destination, file.name)
+                fileRepository.importLocalFileAsNew(
+                    file.path, destination, file.name, file.contentHash
+                )
             when (
                 val result = importResult
             ) {

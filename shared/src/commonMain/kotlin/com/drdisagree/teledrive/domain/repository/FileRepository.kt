@@ -169,7 +169,10 @@ interface FileRepository {
     suspend fun importLocalFileAsNew(
         localPath: String,
         folderId: String?,
-        displayName: String? = null
+        displayName: String? = null,
+        // vc260: SHA-256 computed during the import copy, recorded on
+        // the new row so upload preparation skips its eager re-read.
+        contentHash: String? = null
     ): AppResult<DriveFile> = importLocalFile(localPath, folderId, displayName)
 
     suspend fun sweepImportOrphans()

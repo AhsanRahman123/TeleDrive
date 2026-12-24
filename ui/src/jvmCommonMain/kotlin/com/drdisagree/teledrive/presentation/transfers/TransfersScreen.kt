@@ -7,6 +7,12 @@ import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -71,6 +77,8 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -85,7 +93,6 @@ import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.domain.model.TransferType
 import com.drdisagree.teledrive.domain.model.TransferTypeFilter
 import com.drdisagree.teledrive.presentation.common.Formatters
-import com.drdisagree.teledrive.presentation.common.add
 import com.drdisagree.teledrive.presentation.navigation.LocalBottomBarInset
 import com.drdisagree.teledrive.presentation.navigation.transferBubbleDockClearanceNow
 import com.drdisagree.teledrive.presentation.components.CollectionShortcuts
@@ -117,6 +124,7 @@ import com.drdisagree.teledrive.resources.common_pause
 import com.drdisagree.teledrive.resources.common_resume
 import com.drdisagree.teledrive.resources.common_retry
 import com.drdisagree.teledrive.resources.transfer_stage_joining
+import com.drdisagree.teledrive.resources.transfer_stage_preparing
 import com.drdisagree.teledrive.resources.transfer_stage_sealing
 import com.drdisagree.teledrive.resources.transfer_stage_verifying
 import com.drdisagree.teledrive.resources.transfer_type_backup
@@ -183,8 +191,6 @@ fun TransfersScreen(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val typeFilter by viewModel.typeFilter.collectAsStateWithLifecycle()
     val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
-    var showFilterMenu by remember { mutableStateOf(false) }
-    var showSortMenu by remember { mutableStateOf(false) }
     var selectedTransferIds by remember { mutableStateOf(emptySet<String>()) }
     var detailsTransfer by remember { mutableStateOf<TransferTask?>(null) }
     var speedClock by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -564,7 +570,19 @@ fun TransfersScreen(
         val actionsFocusable: (TransferTask) -> Boolean = { transfer ->
             keyboard.current == rows.indexOf(transfer)
         }
-        Box(modifier = Modifier.fillMaxSize()) {
+        // vc260: the Box (list viewport, scroll edge pill and scrollbar
+        // alike) starts BELOW the TopAppBar. Before, the Box filled the
+        // whole Scaffold area and only the list's contentPadding carried
+        // the Scaffold top inset, so the viewport ran under the bar:
+        // scrolled rows passed behind it, the pill anchored at the very
+        // top under the bar, and the scrollbar spanned behind it too.
+        val layoutDirection = LocalLayoutDirection.current
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = padding.calculateTopPadding())
+                .testTag("transfers-viewport")
+        ) {
                 LazyColumn(
             state = listState,
             modifier = Modifier
@@ -575,225 +593,97 @@ fun TransfersScreen(
                     onSelectAll = { selectedTransferIds = selectedTransferIds + visibleIds; true }
                 )
                 .keyboardCollection(keyboard, rows.count { it != null }, shortcuts),
-            // vc238 slice E: this list reserved NO bottom inset, so its
-            // last rows rested under the nav pill and the transfer bubble
-            // docked above it (Pranto's 2026-12-16 screenshot). Reserve
-            // the bottom-bar inset plus the bubble dock clearance, like
-            // Files/Gallery/Home, so the last row scrolls fully clear of
-            // the whole floating stack.
-            contentPadding = padding.add(
-                horizontal = space.lg,
-                top = space.lg,
-                bottom = space.lg + LocalBottomBarInset.current +
+            // Explicit content padding: the Scaffold top inset is already
+            // on the Box above, so it is NOT repeated here. Top is the
+            // scroll-pill clearance (see TRANSFERS_SCROLL_PILL_TOP_CLEARANCE,
+            // the Files 64 dp pattern) so the toolbar rests clear of the
+            // pill. Bottom keeps vc238 slice E: the bottom-bar inset plus
+            // the bubble dock clearance, like Files/Gallery/Home, so the
+            // last row scrolls fully clear of the whole floating stack;
+            // the Scaffold bottom inset is preserved on top of that.
+            contentPadding = PaddingValues(
+                start = padding.calculateStartPadding(layoutDirection) + space.lg,
+                end = padding.calculateEndPadding(layoutDirection) + space.lg,
+                top = TRANSFERS_SCROLL_PILL_TOP_CLEARANCE,
+                bottom = space.lg + padding.calculateBottomPadding() +
+                    LocalBottomBarInset.current +
                     transferBubbleDockClearanceNow()
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
 ) {
             item(key = "transfer-toolbar") {
-                Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
-                    if (speedLimitDirection >= 0) {
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = if (speedLimitDirection == 0) {
-                                    "Telegram has signalled an account-level download speed limit. Pranto Drive cannot remove this server-side restriction. Check Telegram Premium eligibility; TDLib exposes a premium download speed-up option."
-                                } else {
-                                    "Telegram has signalled an account-level upload speed limit. This is applied by Telegram, not by Pranto Drive."
-                                },
-                                modifier = Modifier.padding(space.md),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                TransfersToolbar(
+                    speedLimitDirection = speedLimitDirection,
+                    searchQuery = searchQuery,
+                    onSearchQueryChange = viewModel::setSearchQuery,
+                    typeFilter = typeFilter,
+                    onTypeFilterChange = viewModel::setTypeFilter,
+                    sortOrder = sortOrder,
+                    onSortOrderChange = viewModel::setSortOrder,
+                    allVisibleSelected = allVisibleSelected,
+                    selectionEnabled = visibleIds.isNotEmpty(),
+                    onSelectVisibleChange = { checked ->
+                        selectedTransferIds = if (checked) {
+                            selectedTransferIds + visibleIds
+                        } else {
+                            selectedTransferIds - visibleIds
                         }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(space.sm),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { viewModel.setSearchQuery(it) },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            placeholder = { Text("Search downloads and transfers") }
+                    },
+                    shownText = if (matchedTotal > visibleIds.size) {
+                        "${visibleIds.size} of $matchedTotal shown · " +
+                            "${selectedTransferIds.intersect(visibleIds).size} selected"
+                    } else {
+                        "${visibleIds.size} shown · " +
+                            "${selectedTransferIds.intersect(visibleIds).size} selected"
+                    },
+                    headerCountsLabel = if (state.activeTotal > 0) {
+                        headerCounts.label(transferConcurrency)
+                    } else {
+                        null
+                    },
+                    progressCounts = progressCounts,
+                    hasSelection = selectedTransfers.isNotEmpty(),
+                    canPauseSelected = selectedTransfers.any {
+                        it.state == TransferState.QUEUED || it.state == TransferState.RUNNING
+                    },
+                    canResumeSelected = selectedTransfers.any {
+                        it.state == TransferState.PAUSED
+                    },
+                    canRetrySelected = selectedTransfers.any {
+                        it.state == TransferState.FAILED
+                    },
+                    canCancelSelected = selectedTransfers.any { !it.state.isTerminal },
+                    canRemoveSelected = selectedTransfers.any { it.state.isTerminal },
+                    onPauseSelected = {
+                        viewModel.pauseSelected(selectedTransfers.map { it.id })
+                    },
+                    onResumeSelected = {
+                        viewModel.resumeSelected(selectedTransfers.map { it.id })
+                    },
+                    onRetrySelected = {
+                        viewModel.retrySelected(
+                            selectedTransfers
+                                .filter { it.state == TransferState.FAILED }
+                                .map { it.id }
                         )
-                        Box {
-                            TextButton(onClick = { showFilterMenu = true }) {
-                                Text(
-                                    when (typeFilter) {
-                                        TransferTypeFilter.DOWNLOADS -> "Downloads"
-                                        TransferTypeFilter.UPLOADS -> "Uploads"
-                                        TransferTypeFilter.FAILED -> "Failed"
-                                        TransferTypeFilter.COMPLETED -> "Completed"
-                                        TransferTypeFilter.ALL -> "All files"
-                                    }
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showFilterMenu,
-                                onDismissRequest = { showFilterMenu = false }
-                            ) {
-                                listOf(
-                                    TransferTypeFilter.ALL to "All files",
-                                    TransferTypeFilter.DOWNLOADS to "Downloads",
-                                    TransferTypeFilter.UPLOADS to "Uploads",
-                                    TransferTypeFilter.FAILED to "Failed",
-                                    TransferTypeFilter.COMPLETED to "Completed"
-                                ).forEach { (value, label) ->
-                                    DropdownMenuItem(
-                                        text = { Text(label) },
-                                        onClick = {
-                                            viewModel.setTypeFilter(value)
-                                            showFilterMenu = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                        Box {
-                            TextButton(onClick = { showSortMenu = true }) {
-                                Text(
-                                    when (sortOrder) {
-                                        "PRIORITY" -> "Priority"
-                                        "LARGEST" -> "Largest"
-                                        "SMALLEST" -> "Smallest"
-                                        "NEWEST" -> "Newest"
-                                        "OLDEST" -> "Oldest"
-                                        "NAME" -> "Name A–Z"
-                                        else -> "By status"
-                                    }
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showSortMenu,
-                                onDismissRequest = { showSortMenu = false }
-                            ) {
-                                listOf("STATUS" to "By status", "PRIORITY" to "By priority",
-                                    "LARGEST" to "Largest first", "SMALLEST" to "Smallest first",
-                                    "NEWEST" to "Newest first", "OLDEST" to "Oldest first",
-                                    "NAME" to "Name A–Z").forEach { (value, label) ->
-                                    DropdownMenuItem(
-                                        text = { Text(label) },
-                                        onClick = {
-                                            viewModel.setSortOrder(value)
-                                            showSortMenu = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(space.sm),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(
-                            checked = allVisibleSelected,
-                            onCheckedChange = { checked ->
-                                selectedTransferIds = if (checked) selectedTransferIds + visibleIds
-                                    else selectedTransferIds - visibleIds
-                            },
-                            enabled = visibleIds.isNotEmpty()
+                    },
+                    onCancelSelected = {
+                        viewModel.cancelSelected(
+                            selectedTransfers.filter { !it.state.isTerminal }.map { it.id }
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                if (matchedTotal > visibleIds.size) {
-                                    "${visibleIds.size} of $matchedTotal shown · " +
-                                        "${selectedTransferIds.intersect(visibleIds).size} selected"
-                                } else {
-                                    "${visibleIds.size} shown · " +
-                                        "${selectedTransferIds.intersect(visibleIds).size} selected"
-                                }
-                            )
-                            if (state.activeTotal > 0) {
-                                Text(
-                                    headerCounts.label(transferConcurrency),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            // vc234: true batch counts while work runs —
-                            // done climbing, left falling — the same numbers
-                            // the bubble shows. No bare overall percent.
-                            if (progressCounts.uploading.hasWork) {
-                                Text(
-                                    stringResource(
-                                        Res.string.bubble_counts_uploaded,
-                                        progressCounts.uploading.done,
-                                        progressCounts.uploading.total,
-                                        progressCounts.uploading.left
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (progressCounts.downloading.hasWork) {
-                                Text(
-                                    stringResource(
-                                        Res.string.bubble_counts_downloaded,
-                                        progressCounts.downloading.done,
-                                        progressCounts.downloading.total,
-                                        progressCounts.downloading.left
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        TextButton(onClick = {
-                            selectedTransferIds = if (allVisibleSelected) {
-                                selectedTransferIds - visibleIds
-                            } else {
-                                selectedTransferIds + visibleIds
-                            }
-                        }, enabled = visibleIds.isNotEmpty()) {
-                            Text(if (allVisibleSelected) "Deselect visible" else "Select visible")
-                        }
-                    }
-                    if (selectedTransfers.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (selectedTransfers.any { it.state == TransferState.QUEUED || it.state == TransferState.RUNNING }) {
-                                TextButton(onClick = { viewModel.pauseSelected(selectedTransfers.map { it.id }) }) {
-                                    Text("Pause")
-                                }
-                            }
-                            if (selectedTransfers.any { it.state == TransferState.PAUSED }) {
-                                TextButton(onClick = { viewModel.resumeSelected(selectedTransfers.map { it.id }) }) {
-                                    Text("Resume")
-                                }
-                            }
-                            if (selectedTransfers.any { it.state == TransferState.FAILED }) {
-                                TextButton(onClick = { viewModel.retrySelected(selectedTransfers.filter { it.state == TransferState.FAILED }.map { it.id }) }) {
-                                    Text("Retry failed")
-                                }
-                            }
-                            TextButton(onClick = {
-                                viewModel.cancelSelected(selectedTransfers.filter { !it.state.isTerminal }.map { it.id })
-                                selectedTransferIds = selectedTransferIds - visibleIds
-                            }, enabled = selectedTransfers.any { !it.state.isTerminal }) {
-                                Text("Cancel")
-                            }
-                            if (selectedTransfers.any { it.state.isTerminal }) {
-                                // Terminal records (FAILED above all) cannot be
-                                // cancelled — they are REMOVED (field note 3).
-                                // Until now a selection of only failed rows had
-                                // no working action at all.
-                                TextButton(onClick = {
-                                    val terminalIds = selectedTransfers
-                                        .filter { it.state.isTerminal }
-                                        .map { it.id }
-                                    viewModel.removeSelected(terminalIds)
-                                    selectedTransferIds =
-                                        selectedTransferIds - terminalIds.toSet()
-                                }) {
-                                    Text("Remove")
-                                }
-                            }
-                            TextButton(onClick = { selectedTransferIds = emptySet() }) { Text("Clear") }
-                        }
-                    }
-                }
+                        selectedTransferIds = selectedTransferIds - visibleIds
+                    },
+                    onRemoveSelected = {
+                        // Terminal records (FAILED above all) cannot be
+                        // cancelled — they are REMOVED (field note 3).
+                        val terminalIds = selectedTransfers
+                            .filter { it.state.isTerminal }
+                            .map { it.id }
+                        viewModel.removeSelected(terminalIds)
+                        selectedTransferIds = selectedTransferIds - terminalIds.toSet()
+                    },
+                    onClearSelection = { selectedTransferIds = emptySet() }
+                )
             }
             if (state.error != null) {
                 item(key = "transfer-error") {
@@ -994,6 +884,321 @@ fun TransfersScreen(
     }
 }
 
+/**
+ * vc260: top content padding so the first item (the toolbar) rests fully
+ * clear of the scroll edge pill, the Files pattern
+ * (FILES_SCROLL_PILL_TOP_CLEARANCE). The pill is anchored TopEnd with
+ * padding(top = 8.dp, end = 14.dp) and is 48 dp tall, so its bottom edge
+ * floats 56 dp below the viewport top; 64 dp clears it with 8 dp of air.
+ * The viewport itself starts below the TopAppBar (Box top padding), so
+ * this clearance is measured from below the bar, never under it.
+ */
+internal val TRANSFERS_SCROLL_PILL_TOP_CLEARANCE = 64.dp
+
+/**
+ * vc260: below this content width the search field gets its own full-width
+ * row and filter/sort share the row under it. At 360 dp the old single row
+ * left the search field about 110 dp beside the two buttons and cut its
+ * placeholder; landscape/desktop widths keep the one-row layout.
+ */
+internal val TRANSFERS_TOOLBAR_STACK_BELOW = 560.dp
+
+@Composable
+internal fun TransfersSectionHeader(
+    title: String,
+    headerActions: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            // vc260: a long section title (or large font) ellipsizes on
+            // one line instead of wrapping into / pushing the header
+            // actions off the row.
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(top = space.sm, bottom = 2.dp)
+                .semantics { heading() }
+                .testTag("transfers-section-title")
+        )
+        headerActions?.invoke()
+    }
+}
+
+/**
+ * The Transfers toolbar: search/filter/sort, select-visible, the counts
+ * lines and the selection actions. Extracted (vc260) so the phone-width
+ * layout is render/bounds-testable without the ViewModel. Behaviour and
+ * strings are unchanged; only the arrangement at narrow widths is new:
+ * search full-width, counts full-width under the checkbox row (they were
+ * squeezed between the checkbox and "Select visible"), and selection
+ * actions wrap instead of clipping.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun TransfersToolbar(
+    speedLimitDirection: Int,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    typeFilter: TransferTypeFilter,
+    onTypeFilterChange: (TransferTypeFilter) -> Unit,
+    sortOrder: String,
+    onSortOrderChange: (String) -> Unit,
+    allVisibleSelected: Boolean,
+    selectionEnabled: Boolean,
+    onSelectVisibleChange: (Boolean) -> Unit,
+    shownText: String,
+    headerCountsLabel: String?,
+    progressCounts: TransferProgressCounts,
+    hasSelection: Boolean,
+    canPauseSelected: Boolean,
+    canResumeSelected: Boolean,
+    canRetrySelected: Boolean,
+    canCancelSelected: Boolean,
+    canRemoveSelected: Boolean,
+    onPauseSelected: () -> Unit,
+    onResumeSelected: () -> Unit,
+    onRetrySelected: () -> Unit,
+    onCancelSelected: () -> Unit,
+    onRemoveSelected: () -> Unit,
+    onClearSelection: () -> Unit
+) {
+    var showFilterMenu by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
+        if (speedLimitDirection >= 0) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = if (speedLimitDirection == 0) {
+                        "Telegram has signalled an account-level download speed limit. Pranto Drive cannot remove this server-side restriction. Check Telegram Premium eligibility; TDLib exposes a premium download speed-up option."
+                    } else {
+                        "Telegram has signalled an account-level upload speed limit. This is applied by Telegram, not by Pranto Drive."
+                    },
+                    modifier = Modifier.padding(space.md),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val stacked = maxWidth < TRANSFERS_TOOLBAR_STACK_BELOW
+            val searchField: @Composable (Modifier) -> Unit = { modifier ->
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    modifier = modifier.testTag("transfers-search"),
+                    singleLine = true,
+                    placeholder = {
+                        Text(
+                            "Search downloads and transfers",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                )
+            }
+            val filterButton: @Composable (Modifier, Boolean) -> Unit = { modifier, fill ->
+                Box(modifier = modifier) {
+                    TextButton(
+                        onClick = { showFilterMenu = true },
+                        modifier = if (fill) Modifier.fillMaxWidth() else Modifier
+                    ) {
+                        Text(
+                            when (typeFilter) {
+                                TransferTypeFilter.DOWNLOADS -> "Downloads"
+                                TransferTypeFilter.UPLOADS -> "Uploads"
+                                TransferTypeFilter.FAILED -> "Failed"
+                                TransferTypeFilter.COMPLETED -> "Completed"
+                                TransferTypeFilter.ALL -> "All files"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showFilterMenu,
+                        onDismissRequest = { showFilterMenu = false }
+                    ) {
+                        listOf(
+                            TransferTypeFilter.ALL to "All files",
+                            TransferTypeFilter.DOWNLOADS to "Downloads",
+                            TransferTypeFilter.UPLOADS to "Uploads",
+                            TransferTypeFilter.FAILED to "Failed",
+                            TransferTypeFilter.COMPLETED to "Completed"
+                        ).forEach { (value, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    onTypeFilterChange(value)
+                                    showFilterMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            val sortButton: @Composable (Modifier, Boolean) -> Unit = { modifier, fill ->
+                Box(modifier = modifier) {
+                    TextButton(
+                        onClick = { showSortMenu = true },
+                        modifier = if (fill) Modifier.fillMaxWidth() else Modifier
+                    ) {
+                        Text(
+                            when (sortOrder) {
+                                "PRIORITY" -> "Priority"
+                                "LARGEST" -> "Largest"
+                                "SMALLEST" -> "Smallest"
+                                "NEWEST" -> "Newest"
+                                "OLDEST" -> "Oldest"
+                                "NAME" -> "Name A–Z"
+                                else -> "By status"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showSortMenu,
+                        onDismissRequest = { showSortMenu = false }
+                    ) {
+                        listOf(
+                            "STATUS" to "By status", "PRIORITY" to "By priority",
+                            "LARGEST" to "Largest first", "SMALLEST" to "Smallest first",
+                            "NEWEST" to "Newest first", "OLDEST" to "Oldest first",
+                            "NAME" to "Name A–Z"
+                        ).forEach { (value, label) ->
+                            DropdownMenuItem(
+                                text = { Text(label) },
+                                onClick = {
+                                    onSortOrderChange(value)
+                                    showSortMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            if (stacked) {
+                Column(verticalArrangement = Arrangement.spacedBy(space.sm)) {
+                    searchField(Modifier.fillMaxWidth())
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(space.sm),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        filterButton(Modifier.weight(1f), true)
+                        sortButton(Modifier.weight(1f), true)
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(space.sm),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    searchField(Modifier.weight(1f))
+                    filterButton(Modifier, false)
+                    sortButton(Modifier, false)
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = allVisibleSelected,
+                onCheckedChange = onSelectVisibleChange,
+                enabled = selectionEnabled
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            TextButton(
+                onClick = { onSelectVisibleChange(!allVisibleSelected) },
+                enabled = selectionEnabled,
+                modifier = Modifier.testTag("transfers-select-visible")
+            ) {
+                Text(
+                    if (allVisibleSelected) "Deselect visible" else "Select visible",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        // vc260: counts get the full content width under the checkbox
+        // row, so every line is fully readable (wrapping if it must)
+        // instead of being squeezed between checkbox and button.
+        Column(
+            modifier = Modifier.fillMaxWidth().testTag("transfers-counts")
+        ) {
+            Text(shownText, modifier = Modifier.fillMaxWidth())
+            if (headerCountsLabel != null) {
+                Text(
+                    headerCountsLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            // vc234: true batch counts while work runs — done climbing,
+            // left falling — the same numbers the bubble shows. No bare
+            // overall percent.
+            if (progressCounts.uploading.hasWork) {
+                Text(
+                    stringResource(
+                        Res.string.bubble_counts_uploaded,
+                        progressCounts.uploading.done,
+                        progressCounts.uploading.total,
+                        progressCounts.uploading.left
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (progressCounts.downloading.hasWork) {
+                Text(
+                    stringResource(
+                        Res.string.bubble_counts_downloaded,
+                        progressCounts.downloading.done,
+                        progressCounts.downloading.total,
+                        progressCounts.downloading.left
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        if (hasSelection) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (canPauseSelected) {
+                    TextButton(onClick = onPauseSelected) { Text("Pause") }
+                }
+                if (canResumeSelected) {
+                    TextButton(onClick = onResumeSelected) { Text("Resume") }
+                }
+                if (canRetrySelected) {
+                    TextButton(onClick = onRetrySelected) { Text("Retry failed") }
+                }
+                TextButton(onClick = onCancelSelected, enabled = canCancelSelected) {
+                    Text("Cancel")
+                }
+                if (canRemoveSelected) {
+                    // Terminal records (FAILED above all) cannot be
+                    // cancelled — they are REMOVED (field note 3).
+                    TextButton(onClick = onRemoveSelected) { Text("Remove") }
+                }
+                TextButton(onClick = onClearSelection) { Text("Clear") }
+            }
+        }
+    }
+}
+
 @Composable
 private fun TransferDetailsDialog(
     transfer: TransferTask,
@@ -1060,20 +1265,7 @@ private fun LazyListScope.section(
 ) {
     if (transfers.isEmpty()) return
     item(key = "header-$sectionKey", contentType = "section-header") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(top = space.sm, bottom = 2.dp)
-                    .semantics { heading() }
-            )
-            headerActions?.invoke()
-        }
+        TransfersSectionHeader(title = title, headerActions = headerActions)
     }
     itemsIndexed(
         transfers,
@@ -1131,6 +1323,7 @@ private fun transferRate(transfer: TransferTask): String {
     if (stage != null) {
         return stringResource(
             when (stage) {
+                TransferStage.PREPARING -> Res.string.transfer_stage_preparing
                 TransferStage.SEALING -> Res.string.transfer_stage_sealing
                 TransferStage.JOINING -> Res.string.transfer_stage_joining
                 TransferStage.VERIFYING -> Res.string.transfer_stage_verifying
@@ -1229,6 +1422,30 @@ private fun TransferRow(
                             append(
                                 when {
                                     transfer.state == TransferState.QUEUED -> "Queued"
+                                    // vc260: claimed but still preparing
+                                    // locally, then send-issued with no
+                                    // bytes yet — neither is a bare
+                                    // "Running" at 0%.
+                                    runningProgressLabel(
+                                        type = transfer.type,
+                                        state = transfer.state,
+                                        transferredBytes = transfer.transferredBytes,
+                                        sizeBytes = transfer.sizeBytes,
+                                        updatedAt = transfer.updatedAt,
+                                        nowMillis = System.currentTimeMillis(),
+                                        stage = transfer.stage
+                                    ) == RunningProgressLabel.PREPARING ->
+                                        "Preparing…"
+                                    runningProgressLabel(
+                                        type = transfer.type,
+                                        state = transfer.state,
+                                        transferredBytes = transfer.transferredBytes,
+                                        sizeBytes = transfer.sizeBytes,
+                                        updatedAt = transfer.updatedAt,
+                                        nowMillis = System.currentTimeMillis(),
+                                        stage = transfer.stage
+                                    ) == RunningProgressLabel.WAITING_FOR_TELEGRAM ->
+                                        "Waiting for Telegram…"
                                     // vc259: near-end quiet upload is the
                                     // server finishing the file, not a
                                     // stall; "No recent progress" needs a

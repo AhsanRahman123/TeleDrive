@@ -38,15 +38,23 @@ class BackupDrivesViewModel(
     private val channelRepository: ChannelRepository
 ) : ViewModel() {
 
+    // vc260: Retry after a timed-out first load re-subscribes the
+    // drive flows instead of leaving Loading… up forever.
+    private val loadRetryGeneration = MutableStateFlow(0)
+
+    fun retryLoad() {
+        loadRetryGeneration.update { it + 1 }
+    }
+
     /** Null until the first emission, so "loading" never reads as "empty". */
     val mainDrives: StateFlow<List<BackupDriveInfo>?> =
-        backupDriveRepository.observeMainDrives()
+        loadRetryGeneration.flatMapLatest { backupDriveRepository.observeMainDrives() }
             .map { it as List<BackupDriveInfo>? }
             .catch { e -> logFlowFailure("main drives", e); emit(null) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     val backupDrives: StateFlow<List<BackupDriveInfo>?> =
-        backupDriveRepository.observeBackupDrives()
+        loadRetryGeneration.flatMapLatest { backupDriveRepository.observeBackupDrives() }
             .map { it as List<BackupDriveInfo>? }
             .catch { e -> logFlowFailure("backup drives", e); emit(null) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)

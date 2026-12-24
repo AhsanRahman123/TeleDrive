@@ -24,6 +24,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -63,6 +66,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.semantics.Role
@@ -75,7 +79,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.drdisagree.teledrive.domain.model.DriveChannel
 import com.drdisagree.teledrive.presentation.common.CollectSnackbarMessages
 import com.drdisagree.teledrive.presentation.common.Formatters
-import com.drdisagree.teledrive.presentation.common.add
 import com.drdisagree.teledrive.presentation.common.resolve
 import com.drdisagree.teledrive.presentation.components.BlockingProgressDialog
 import com.drdisagree.teledrive.presentation.components.ChannelAvatar
@@ -229,14 +232,31 @@ fun ChannelsScreen(
             onRename = { index -> channels.getOrNull(index)?.let { renameTarget = it } },
             onBack = onBack
         )
-        Box(modifier = Modifier.fillMaxSize()) {
+        // vc260: same latent viewport bug as Transfers — the Box (list,
+        // scroll pill, scrollbar) starts below the TopAppBar instead of
+        // running under it with only contentPadding carrying the inset.
+        val layoutDirection = LocalLayoutDirection.current
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = padding.calculateTopPadding())
+        ) {
                 LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
                         .padding(end = 10.dp)
                 .keyboardCollection(keyboard, channels.size, shortcuts),
-            contentPadding = padding.add(horizontal = 16.dp, top = 8.dp, bottom = 96.dp),
+            // Explicit: Scaffold top inset is on the Box, not repeated.
+            // Top is the 64 dp scroll-pill clearance (Files pattern:
+            // pill 8 dp offset + 48 dp tall + 8 dp air); bottom keeps
+            // the old 96 dp plus the Scaffold bottom inset.
+            contentPadding = PaddingValues(
+                start = padding.calculateStartPadding(layoutDirection) + 16.dp,
+                end = padding.calculateEndPadding(layoutDirection) + 16.dp,
+                top = 64.dp,
+                bottom = 96.dp + padding.calculateBottomPadding()
+            ),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             itemsIndexed(channels, key = { _, it -> it.chatId }) { index, channel ->

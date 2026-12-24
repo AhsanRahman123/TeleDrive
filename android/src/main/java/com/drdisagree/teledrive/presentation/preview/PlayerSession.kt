@@ -100,6 +100,21 @@ class PlayerSession {
         return null
     }
 
+    /**
+     * vc260 slice D: the shuffle-history target Previous would pop,
+     * without consuming it. The background advance peeks first and
+     * consumes only after the swap lands, so a failed/aborted advance
+     * does not eat the history entry.
+     */
+    fun peekShuffleHistory(current: Int, count: Int): Int? =
+        shuffleHistory.lastOrNull { it in 0 until count && it != current }
+
+    /** Consumes the history entry [peekShuffleHistory] returned. */
+    fun consumeShuffleHistory(target: Int) {
+        val index = shuffleHistory.lastIndexOf(target)
+        if (index >= 0) shuffleHistory.removeAt(index)
+    }
+
     /** Whether Previous has a shuffle-history file to return to. */
     fun hasShuffleHistory(current: Int, count: Int): Boolean =
         shuffleHistory.any { it in 0 until count && it != current }

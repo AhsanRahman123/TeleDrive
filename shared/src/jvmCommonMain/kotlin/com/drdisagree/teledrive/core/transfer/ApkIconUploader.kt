@@ -31,11 +31,23 @@ class ApkIconUploader(
         entity: FileEntity,
         chatId: Long,
         encrypt: Boolean,
-        checkControl: (suspend () -> Unit)? = null
+        checkControl: (suspend () -> Unit)? = null,
+        // vc260: the executor already resolved the upload thumbnail
+        // under a bounded wait; reuse that exact file instead of
+        // generating a second time. [iconLookupDone] distinguishes
+        // "resolved to nothing / wait gave up" (skip the icon, never
+        // re-enter unbounded generation) from "not resolved yet"
+        // (legacy callers, resolve here as before).
+        preResolvedIconPath: String? = null,
+        iconLookupDone: Boolean = false
     ): String? {
         if (!MimeTypes.isApk(entity.mimeType, entity.name)) return null
 
-        val rawIconPath = thumbnailStore.uploadThumbnailFile(entity.id)?.absolutePath ?: return null
+        val rawIconPath = if (iconLookupDone) {
+            preResolvedIconPath ?: return null
+        } else {
+            thumbnailStore.uploadThumbnailFile(entity.id)?.absolutePath ?: return null
+        }
 
         val iconUploadPath: String
         val iconFileName: String

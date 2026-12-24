@@ -46,7 +46,13 @@ class PartUploader(
         manifest: RemoteFileManifest,
         encrypt: Boolean,
         thumbnailPath: String? = null,
-        checkControl: (suspend () -> Unit)? = null
+        checkControl: (suspend () -> Unit)? = null,
+        // vc260: the executor attempts the APK icon during preparation
+        // (before the manifest is built), so part 0 must not upload a
+        // second icon — that duplicate blocked part 0's send for up to
+        // the icon timeout and left an orphan icon message per split
+        // APK. Only a caller that never attempted it lets part 0 try.
+        iconUploadAttempted: Boolean = false
     ): Flow<PartUploadEvent> = flow {
         val totalSize = source.length()
         val partCount = FileParts.countFor(totalSize)
@@ -76,7 +82,7 @@ class PartUploader(
                 val partHash = partHasher.result() ?: error("Could not calculate part hash")
                 if (encrypt) emit(PartUploadEvent.PartDone(index, partCount))
 
-                val iconFileId = if (index == 0) {
+                val iconFileId = if (index == 0 && !iconUploadAttempted) {
                     apkIconUploader.uploadIconIfApk(entity, chatId, encrypt, checkControl)
                 } else null
 

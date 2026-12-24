@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -137,6 +138,9 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import com.drdisagree.teledrive.core.files.MimeTypes
@@ -358,6 +362,16 @@ fun PreviewScreen(
     // and returns false when it is already at the zip root with nothing active.
     var archiveBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
 
+    // vc260 slice C: the settled Pdf/PlainText page registers its
+    // go-to-top/bottom actions here (the archiveBackHandler
+    // pattern, identity-checked unregister) and the top bar below
+    // shows them in its empty action space. HTML/media/list pages
+    // register nothing, so the buttons exist only on documents.
+    var docGoToActions by remember { mutableStateOf<DocGoToActions?>(null) }
+    val docGoToRegistrar = remember {
+        docGoToRegistrar({ docGoToActions }, { docGoToActions = it })
+    }
+
     // The ONE step-back for this screen, used by the top-bar back arrow, the in-zip
     // preview's back arrow and the system back button (BackHandler below) alike, so
     // they can never drift apart. It walks the viewer's internal state in the
@@ -503,6 +517,145 @@ fun PreviewScreen(
         }
     }
     val previewQueue = remember(state.files) { state.files.map { it.name } }
+
+    // vc260 slice D: controller-owned background advance. This screen
+    // registers the queue handler (files, session, terminal-content
+    // resolver); the controller executes it in its own scope on
+    // ENDED / notification / MediaSession / mini Next-Previous, so
+    // HOME, screen-off and parked all advance without pager frames
+    // or lifecycle collection. The handler is deliberately not
+    // unregistered on disposal — a parked track advances through it
+    // after this screen is gone — and every request re-validates it
+    // against the live player identity.
+    val backgroundController = koinInject<BackgroundPlaybackController>()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val advanceFiles = state.files
+    val advanceState = remember(advanceFiles) {
+        QueueAdvanceState(chromeOwnerPage)
+    }
+    // While the pager is the truth (no advance in flight, no pending
+    // sync), the settled page is the queue position. During a
+    // background advance the handler moves first; this must not
+    // drag it back to the unsynced page.
+    LaunchedEffect(chromeOwnerPage) {
+        if (!backgroundController.advancePending &&
+            backgroundController.pendingPagerFileId == null
+        ) {
+            advanceState.currentIndex = chromeOwnerPage
+        }
+    }
+    val advanceHandler = remember(
+        advanceFiles, advanceState, playerSession, backgroundPlayback
+    ) {
+        QueueAdvanceHandler(
+            queueFileIds = advanceFiles.map { it.id }.toSet(),
+            currentFileId = {
+                advanceFiles.getOrNull(advanceState.currentIndex)?.id
+            },
+            advance = { direction ->
+                executeQueueAdvance(
+                    direction = direction,
+                    files = advanceFiles,
+                    state = advanceState,
+                    session = playerSession,
+                    controller = backgroundController,
+                    // Application context: the handler outlives this
+                    // screen while parked, an activity context must not.
+                    context = context.applicationContext,
+                    dataSourceFactory = dataSourceFactory,
+                    resolveContent = { file ->
+                        viewModel.terminalContentForAdvance(file)
+                    },
+                    isStarted = {
+                        lifecycleOwner.lifecycle.currentState
+                            .isAtLeast(Lifecycle.State.STARTED)
+                    },
+                    syncPager = { index, animate ->
+                        previewScope.launch {
+                            if (animate) {
+                                pagerState.animateScrollToPage(index)
+                            } else {
+                                pagerState.scrollToPage(index)
+                            }
+                        }
+                    }
+                )
+            },
+            // Pre-resolve the predicted next track while this one
+            // plays, only under the background toggle (the case that
+            // needs it); shuffle is unpredictable and skipped inside.
+            preResolveNext = if (backgroundPlayback) {
+                {
+                    preResolvePredictedNext(
+                        files = advanceFiles,
+                        state = advanceState,
+                        session = playerSession,
+                        controller = backgroundController,
+                        resolveContent = { file ->
+                            viewModel.terminalContentForAdvance(file)
+                        }
+                    )
+                }
+            } else {
+                null
+            },
+            hasNext = {
+                val index = advanceState.currentIndex
+                index < advanceFiles.lastIndex ||
+                    (playerSession.shuffle && advanceFiles.size > 1) ||
+                    (playerSession.repeatAll && advanceFiles.size > 1)
+            },
+            hasPrevious = {
+                // Previous always works (restart fallback), so the
+                // notification/session action is offered whenever an
+                // audio queue handler is live.
+                advanceFiles.isNotEmpty()
+            }
+        )
+    }
+    DisposableEffect(advanceHandler) {
+        backgroundController.registerAdvanceHandler(advanceHandler)
+        // No unregister: parked advance outlives this screen (see
+        // BackgroundPlaybackController.registerAdvanceHandler).
+        onDispose { }
+    }
+    // Predicted-next warming also follows shuffle/repeat changes and
+    // page settles while a track plays.
+    LaunchedEffect(
+        chromeOwnerPage,
+        playerSession.shuffle,
+        playerSession.repeatAll,
+        backgroundPlayback
+    ) {
+        if (backgroundPlayback) backgroundController.preResolvePredictedNext()
+    }
+    // Pending pager sync: an advance that landed while stopped left
+    // the pager on the old page. On ON_START (and once on first
+    // composition, for a screen recreated over a pending target)
+    // scroll straight to the playing file; its page reclaims the
+    // same player from the transferred parked record.
+    val syncPendingPager: () -> Unit = {
+        val pendingFileId = backgroundController.pendingPagerFileId
+        if (pendingFileId != null) {
+            val index = advanceFiles.indexOfFirst { it.id == pendingFileId }
+            if (index >= 0) {
+                backgroundController.consumePendingPagerTarget()
+                if (pagerState.currentPage != index) {
+                    previewScope.launch { pagerState.scrollToPage(index) }
+                }
+            }
+            // Not in this queue: leave it pending for the queue that
+            // owns it; never scroll this pager to a foreign index.
+        }
+    }
+    DisposableEffect(lifecycleOwner, advanceFiles) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) syncPendingPager()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(advanceFiles) { syncPendingPager() }
     val inPipMode by koinInject<PipController>().inPipMode.collectAsStateWithLifecycle()
     val chromeShown = (chromeVisible || !immersive) && !inPipMode
 
@@ -720,30 +873,52 @@ fun PreviewScreen(
                     // auto-advance are the same step, and a shuffle
                     // step pushes the file it leaves onto the history.
                     onPreviousFile = {
-                        val target = playerSession.previousFileTarget(
-                            current = page,
-                            count = state.files.size,
-                            repeatAll = playerSession.repeatAll
-                        )
-                        if (target != null) previewScope.launch { pagerState.animateScrollToPage(target) }
+                        // vc260 slice D: audio Previous goes through
+                        // the controller advance (same lambda the
+                        // notification/session/mini use); video and
+                        // every other type keep the pager step.
+                        val handled = file.category == FileCategory.AUDIO &&
+                            backgroundController.requestPrevious().let {
+                                it == AdvanceRequestResult.ACCEPTED ||
+                                    it == AdvanceRequestResult.ALREADY_PENDING
+                            }
+                        if (!handled) {
+                            val target = playerSession.previousFileTarget(
+                                current = page,
+                                count = state.files.size,
+                                repeatAll = playerSession.repeatAll
+                            )
+                            if (target != null) previewScope.launch { pagerState.animateScrollToPage(target) }
+                        }
                     },
                     onNextFile = {
-                        val target = nextQueueTarget(
-                            position = page,
-                            count = state.files.size,
-                            shuffle = playerSession.shuffle,
-                            repeatAll = playerSession.repeatAll,
-                            candidate = if (state.files.size > 1) {
-                                Random.nextInt(state.files.size - 1)
-                            } else {
-                                0
+                        // vc260 slice D: audio Next is the controller
+                        // advance (same-player swap + pager sync);
+                        // shuffle history is pushed once, inside the
+                        // advance, only after the swap lands.
+                        val handled = file.category == FileCategory.AUDIO &&
+                            backgroundController.requestNext().let {
+                                it == AdvanceRequestResult.ACCEPTED ||
+                                    it == AdvanceRequestResult.ALREADY_PENDING
                             }
-                        )
-                        if (target != null) {
-                            if (playerSession.shuffle && state.files.size > 1) {
-                                playerSession.pushShuffleHistory(page)
+                        if (!handled) {
+                            val target = nextQueueTarget(
+                                position = page,
+                                count = state.files.size,
+                                shuffle = playerSession.shuffle,
+                                repeatAll = playerSession.repeatAll,
+                                candidate = if (state.files.size > 1) {
+                                    Random.nextInt(state.files.size - 1)
+                                } else {
+                                    0
+                                }
+                            )
+                            if (target != null) {
+                                if (playerSession.shuffle && state.files.size > 1) {
+                                    playerSession.pushShuffleHistory(page)
+                                }
+                                previewScope.launch { pagerState.animateScrollToPage(target) }
                             }
-                            previewScope.launch { pagerState.animateScrollToPage(target) }
                         }
                     },
                     hasPreviousFile = page > 0 ||
@@ -755,7 +930,12 @@ fun PreviewScreen(
                     queueItems = previewQueue,
                     currentQueueIndex = page,
                     onSelectQueueItem = { index ->
-                        if (index in state.files.indices) {
+                        // vc260 slice D: a queue pick mid-advance would
+                        // fight the swap for the pager/player; the
+                        // advance settles in moments, then picks work.
+                        if (index in state.files.indices &&
+                            !backgroundController.advancePending
+                        ) {
                             // vc238 item 12: a queue pick while shuffle
                             // is on leaves this file the same way a
                             // shuffle Next does — Previous returns here.
@@ -766,22 +946,34 @@ fun PreviewScreen(
                         }
                     },
                     onPlaybackFinished = onNextFileForPage@{
-                        val target = nextQueueTarget(
-                            position = page,
-                            count = state.files.size,
-                            shuffle = playerSession.shuffle,
-                            repeatAll = playerSession.repeatAll,
-                            candidate = if (state.files.size > 1) {
-                                Random.nextInt(state.files.size - 1)
-                            } else {
-                                0
+                        // vc260 slice D: audio ENDED is the controller
+                        // advance — the root fix. It runs without
+                        // pager frames or lifecycle collection, so
+                        // HOME/screen-off/parked advance identically;
+                        // the pager syncs on ON_START. Video ENDED
+                        // keeps the pager step, untouched.
+                        val handled = file.category == FileCategory.AUDIO &&
+                            backgroundController.requestAdvance(
+                                AdvanceDirection.FINISHED
+                            ) != AdvanceRequestResult.NO_HANDLER
+                        if (!handled) {
+                            val target = nextQueueTarget(
+                                position = page,
+                                count = state.files.size,
+                                shuffle = playerSession.shuffle,
+                                repeatAll = playerSession.repeatAll,
+                                candidate = if (state.files.size > 1) {
+                                    Random.nextInt(state.files.size - 1)
+                                } else {
+                                    0
+                                }
+                            )
+                            if (target != null) {
+                                if (playerSession.shuffle && state.files.size > 1) {
+                                    playerSession.pushShuffleHistory(page)
+                                }
+                                previewScope.launch { pagerState.animateScrollToPage(target) }
                             }
-                        )
-                        if (target != null) {
-                            if (playerSession.shuffle && state.files.size > 1) {
-                                playerSession.pushShuffleHistory(page)
-                            }
-                            previewScope.launch { pagerState.animateScrollToPage(target) }
                         }
                     },
                     chromeVisible = chromeVisible,
@@ -814,6 +1006,7 @@ fun PreviewScreen(
                     archiveSortDirection = archiveSort.second,
                     onArchiveSortChange = viewModel::setArchiveSort,
                     onRegisterArchiveBackStep = { handler -> archiveBackHandler = handler },
+                    goToRegistrar = docGoToRegistrar,
                     onBack = stepBack,
                     lyricsState = lyricsState,
                     onLoadLyrics = viewModel::loadLyrics,
@@ -893,6 +1086,7 @@ fun PreviewScreen(
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
                 PreviewPagerTopBar(
+                    docGoTo = docGoToActions,
                     currentFile = currentFile,
                     subtitle = "$previewFolderName · ${chromeOwnerPage + 1}/${state.files.size}",
                     onBack = stepBack,
@@ -1177,6 +1371,9 @@ fun PreviewScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PreviewPagerTopBar(
+    // vc260 slice C: go-to-top/bottom on settled Pdf/PlainText
+    // pages only (registered by the page); null elsewhere.
+    docGoTo: DocGoToActions? = null,
     currentFile: DriveFile,
     subtitle: String,
     onBack: () -> Unit,
@@ -1250,6 +1447,11 @@ internal fun PreviewPagerTopBar(
             }
         },
         actions = {
+            // vc260 slice C: document go-to-top/bottom in the
+            // bar's empty action space (Pdf/PlainText settled
+            // pages only; the title ellipsises, nothing cramps —
+            // document pages carry no other header icon but ⋮).
+            docGoTo?.let { DocGoToButtons(it) }
             // vc183 item 8: a top-bar Download beside the menu, matching
             // the in-zip viewer's Download+Info pair (vc182 item 3).
             // This top bar is the ONE viewer chrome for photos and
@@ -1568,6 +1770,8 @@ private fun PreviewPage(
     archiveSortDirection: SortDirection,
     onArchiveSortChange: (FileSortField, SortDirection) -> Unit,
     onRegisterArchiveBackStep: ((() -> Boolean)?) -> Unit = {},
+    // vc260 slice C: settled-page go-to registration (top bar).
+    goToRegistrar: DocGoToRegistrar? = null,
     /** vc218: back affordance for the alternate player's own header. */
     onBack: () -> Unit = {},
     /** Note 37: embedded-lyrics state + loader for this page's audio file. */
@@ -1619,6 +1823,27 @@ private fun PreviewPage(
     // the large-text renderer, whose lazy chunks cannot transform-pan
     // (see DocZoom.kt's honest limit).
     val docZoom = rememberDocZoomState(key = file.id, baseScale = textScale)
+    // vc260 slice C: this page's go-to registration. DocZoom
+    // branches (small text + saved-link card) register here;
+    // LargeText/Pdf register themselves through the same
+    // registrar. Only the settled (chrome-owner) page registers,
+    // and unregister is identity-checked, so a neighbour page can
+    // never clear the settled page's buttons.
+    val pageScope = rememberCoroutineScope()
+    val docZoomGoToActions = remember(docZoom, pageScope) {
+        DocGoToActions(
+            goToTop = { docZoom.goToTop(pageScope) },
+            goToBottom = { docZoom.goToBottom(pageScope) }
+        )
+    }
+    val docZoomBranch = content is PreviewContent.PlainText &&
+        (soleUrlOf(content.text) != null || !isLargeText(content.text))
+    DisposableEffect(isActivePage, docZoomBranch, goToRegistrar, docZoomGoToActions) {
+        if (isActivePage && docZoomBranch) {
+            goToRegistrar?.register(docZoomGoToActions)
+        }
+        onDispose { goToRegistrar?.unregister(docZoomGoToActions) }
+    }
     // Written once the pinch settles, not on every frame of the gesture.
     LaunchedEffect(textScale) {
         if (textScale != storedTextScale) {
@@ -1818,9 +2043,14 @@ private fun PreviewPage(
         // vc218 ITEM B: the pager is full-bleed under this screen's
         // opaque TopAppBar (PreviewTopBarHeight below the status
         // bar) — the PDF viewer's Engine row clears exactly that.
+        // vc260 slice C: chromeTopPadding carries status + bar so
+        // the first page and the scrollbar track clear both.
         is PreviewContent.Pdf -> PdfPreview(
             path = content.path,
-            chromeTopPadding = PreviewTopBarHeight
+            chromeTopPadding = with(LocalDensity.current) {
+                WindowInsets.statusBars.getTop(this).toDp()
+            } + PreviewTopBarHeight,
+            goToRegistrar = if (isActivePage) goToRegistrar else null
         )
         // vc208: HTML gets the SAME zoom buttons as TXT (Pranto's ask) —
         // same pill, same bottom-end placement, same textScale state and
@@ -1861,9 +2091,9 @@ private fun PreviewPage(
                 // transform surface as the document below.
                 DocZoomSurface(
                     state = docZoom,
-                    contentPadding = previewTextContentPadding(),
-                    bottomInsetPx = WindowInsets.navigationBars
-                        .getBottom(LocalDensity.current).toFloat()
+                    contentPadding = previewDocPagePadding(),
+                    topInsetPx = docTopInsetPx(PreviewTopBarHeight),
+                    bottomInsetPx = docBottomInsetPx()
                 ) {
                     SavedLink(
                         textScale = textScale,
@@ -1889,11 +2119,9 @@ private fun PreviewPage(
                     pinch = textPinch,
                     contentPadding = previewTextContentPadding(),
                     onOpenUrl = { url -> openUrl(largeLinkContext, url) },
-                    headerInsetPx = with(LocalDensity.current) {
-                        PreviewTopBarHeight.toPx()
-                    },
-                    bottomInsetPx = WindowInsets.navigationBars
-                        .getBottom(LocalDensity.current).toFloat()
+                    topInsetPx = docTopInsetPx(PreviewTopBarHeight),
+                    bottomInsetPx = docBottomInsetPx(),
+                    goToRegistrar = if (isActivePage) goToRegistrar else null
                 )
             } else {
                 val linkContext = LocalContext.current
@@ -1906,12 +2134,9 @@ private fun PreviewPage(
                 // through the zoom.
                 DocZoomSurface(
                     state = docZoom,
-                    contentPadding = previewTextContentPadding(),
-                    headerInsetPx = with(LocalDensity.current) {
-                        PreviewTopBarHeight.toPx()
-                    },
-                    bottomInsetPx = WindowInsets.navigationBars
-                        .getBottom(LocalDensity.current).toFloat()
+                    contentPadding = previewDocPagePadding(),
+                    topInsetPx = docTopInsetPx(PreviewTopBarHeight),
+                    bottomInsetPx = docBottomInsetPx()
                 ) {
                     // vc238 item 15: app-owned selection (DocSelection);
                     // the truncated notice is not a selectable node.
@@ -2002,7 +2227,13 @@ private fun PreviewPage(
             thumbnailSize = archiveThumbnailSize,
             onThumbnailSizeChange = onArchiveThumbnailSizeChange,
             registerBackStep = onRegisterArchiveBackStep,
-            isActivePage = isActivePage
+            isActivePage = isActivePage,
+            // vc260 slice C: this host's list sits full-bleed
+            // under the opaque top bar — pill/scrollbar start
+            // below status + bar.
+            scrollChromeTopInset = with(LocalDensity.current) {
+                WindowInsets.statusBars.getTop(this).toDp()
+            } + PreviewTopBarHeight
         )
         // vc235 items 13/14: kind card from metadata, nothing downloaded
         // by opening; Download is his explicit tap.
@@ -2229,6 +2460,29 @@ internal fun ArchiveEntryPreviewOverlay(
         key = (preview as? ArchiveEntryPreview.Text)?.entryIndex ?: -1,
         baseScale = overlayTextScale
     )
+    // vc260 slice C: the settled document entry registers its
+    // go-to-top/bottom into this overlay's header (the Files
+    // route's pattern, separate holder — the Files top bar under
+    // the overlay keeps its own page's registration).
+    var overlayGoToActions by remember { mutableStateOf<DocGoToActions?>(null) }
+    val overlayGoToRegistrar = remember {
+        docGoToRegistrar({ overlayGoToActions }, { overlayGoToActions = it })
+    }
+    val overlayScope = rememberCoroutineScope()
+    val overlayDocZoomGoToActions = remember(overlayDocZoom, overlayScope) {
+        DocGoToActions(
+            goToTop = { overlayDocZoom.goToTop(overlayScope) },
+            goToBottom = { overlayDocZoom.goToBottom(overlayScope) }
+        )
+    }
+    val overlayDocZoomBranch = preview is ArchiveEntryPreview.Text &&
+        !preview.isHtml && !isLargeText(preview.text)
+    DisposableEffect(overlayDocZoomBranch, overlayGoToRegistrar, overlayDocZoomGoToActions) {
+        if (overlayDocZoomBranch) {
+            overlayGoToRegistrar.register(overlayDocZoomGoToActions)
+        }
+        onDispose { overlayGoToRegistrar.unregister(overlayDocZoomGoToActions) }
+    }
     val pagerState = rememberPagerState(
         initialPage = pagerPosition,
         pageCount = { pagerCount }
@@ -2536,7 +2790,11 @@ internal fun ArchiveEntryPreviewOverlay(
                     // the PDF viewer's Engine row clears exactly that.
                     is ArchiveEntryPreview.Pdf -> PdfPreview(
                         path = preview.path,
-                        chromeTopPadding = 56.dp
+                        // vc260 slice C: status + overlay header.
+                        chromeTopPadding = with(LocalDensity.current) {
+                            WindowInsets.statusBars.getTop(this).toDp()
+                        } + ArchiveOverlayHeaderHeight,
+                        goToRegistrar = overlayGoToRegistrar
                     )
 
                     // In-archive video (vc181 B11): the audio branch with
@@ -2745,18 +3003,18 @@ internal fun ArchiveEntryPreviewOverlay(
                                 truncated = preview.truncated,
                                 textScale = overlayTextScale,
                                 pinch = entryPinch,
-                                contentPadding = previewTextContentPadding(),
+                                contentPadding = previewTextContentPadding(
+                                    ArchiveOverlayHeaderHeight
+                                ),
                                 onOpenUrl = { url -> openUrl(largeOverlayContext, url) },
                                 // The overlay's small path renders plain
                                 // text with a bare Text (no link annotation);
                                 // markdown ignores this flag (its own
                                 // branch renders first, as above).
                                 renderLinks = false,
-                                headerInsetPx = with(LocalDensity.current) {
-                                    PreviewTopBarHeight.toPx()
-                                },
-                                bottomInsetPx = WindowInsets.navigationBars
-                                    .getBottom(LocalDensity.current).toFloat()
+                                topInsetPx = docTopInsetPx(ArchiveOverlayHeaderHeight),
+                                bottomInsetPx = docBottomInsetPx(),
+                                goToRegistrar = overlayGoToRegistrar
                             )
                         } else {
                         val overlayContext = LocalContext.current
@@ -2765,12 +3023,9 @@ internal fun ArchiveEntryPreviewOverlay(
                         // transform, selection glued inside the layer.
                         DocZoomSurface(
                             state = overlayDocZoom,
-                            contentPadding = previewTextContentPadding(),
-                            headerInsetPx = with(LocalDensity.current) {
-                                PreviewTopBarHeight.toPx()
-                            },
-                            bottomInsetPx = WindowInsets.navigationBars
-                                .getBottom(LocalDensity.current).toFloat()
+                            contentPadding = previewDocPagePadding(),
+                            topInsetPx = docTopInsetPx(ArchiveOverlayHeaderHeight),
+                            bottomInsetPx = docBottomInsetPx()
                         ) {
                         // vc212: in-archive small documents get the
                         // same selection as the Files route — copy OUT
@@ -3031,13 +3286,26 @@ internal fun ArchiveEntryPreviewOverlay(
                         )
                     }
                 }
+                // vc260 slice C: document go-to-top/bottom. On a
+                // document entry (Pdf/Text, the only ones that
+                // register) back + title + go-to pair + download +
+                // info + share + overflow would cramp the title to
+                // nothing on a phone, so download/info/share move
+                // into the overflow for exactly those entries —
+                // same actions, same gating, one tap deeper.
+                // Media entries keep their header icons unchanged.
+                val docGoTo = overlayGoToActions
+                if (docGoTo != null) {
+                    DocGoToButtons(docGoTo)
+                }
                 // vc225 ITEM 2: for IMAGE entries the overlay
                 // header's Download icon is removed — the action now
                 // sits in ZoomableImage's bottom control bar (same
                 // onDownload, same !downloadBusy gating). Non-image
                 // entries have no such bar, so their header button
-                // stays exactly as before.
-                if (preview !is ArchiveEntryPreview.Image) {
+                // stays exactly as before (document entries: in the
+                // overflow below, vc260 slice C).
+                if (docGoTo == null && preview !is ArchiveEntryPreview.Image) {
                     IconButton(onClick = onDownload, enabled = !downloadBusy) {
                         Icon(
                             Icons.Filled.Download,
@@ -3045,25 +3313,30 @@ internal fun ArchiveEntryPreviewOverlay(
                         )
                     }
                 }
-                IconButton(onClick = onInfo) {
-                    Icon(
-                        Icons.Filled.Info,
-                        contentDescription = stringResource(Res.string.preview_file_info)
-                    )
-                }
-                if (onShare != null) {
-                    IconButton(onClick = onShare) {
+                if (docGoTo == null) {
+                    IconButton(onClick = onInfo) {
                         Icon(
-                            Icons.Filled.Share,
-                            contentDescription = stringResource(Res.string.common_share)
+                            Icons.Filled.Info,
+                            contentDescription = stringResource(Res.string.preview_file_info)
                         )
+                    }
+                    if (onShare != null) {
+                        IconButton(onClick = onShare) {
+                            Icon(
+                                Icons.Filled.Share,
+                                contentDescription = stringResource(Res.string.common_share)
+                            )
+                        }
                     }
                 }
                 // vc191 S2 (Note 7): the in-zip header had no file menu at
                 // all; this overflow carries the one Drive-side file action
                 // that applies to an entry preview — "Open containing
-                // folder" of the archive file.
-                if (onOpenContainingFolder != null) {
+                // folder" of the archive file. vc260 slice C: on
+                // document entries it also carries download/info/
+                // share (moved out of the cramped header row), so
+                // it shows whenever either applies.
+                if (onOpenContainingFolder != null || docGoTo != null) {
                     Box {
                         IconButton(onClick = { showArchiveOverflow = true }) {
                             Icon(
@@ -3075,15 +3348,67 @@ internal fun ArchiveEntryPreviewOverlay(
                             expanded = showArchiveOverflow,
                             onDismissRequest = { showArchiveOverflow = false }
                         ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(stringResource(Res.string.search_open_folder))
-                                },
-                                onClick = {
-                                    showArchiveOverflow = false
-                                    onOpenContainingFolder()
+                            if (docGoTo != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(stringResource(Res.string.common_download))
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Filled.Download,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    enabled = !downloadBusy,
+                                    onClick = {
+                                        showArchiveOverflow = false
+                                        onDownload()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(stringResource(Res.string.preview_file_info))
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Filled.Info,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showArchiveOverflow = false
+                                        onInfo()
+                                    }
+                                )
+                                if (onShare != null) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(stringResource(Res.string.common_share))
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.Share,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showArchiveOverflow = false
+                                            onShare()
+                                        }
+                                    )
                                 }
-                            )
+                            }
+                            if (onOpenContainingFolder != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(stringResource(Res.string.search_open_folder))
+                                    },
+                                    onClick = {
+                                        showArchiveOverflow = false
+                                        onOpenContainingFolder()
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -3130,16 +3455,46 @@ private fun previewContentPadding(): PaddingValues =
  * the width was not). Do NOT re-add space.lg here.
  */
 @Composable
-private fun previewTextContentPadding(): PaddingValues =
+private fun previewTextContentPadding(
+    headerHeight: Dp = PreviewTopBarHeight
+): PaddingValues =
     WindowInsets.systemBars
         .asPaddingValues()
         .add(
             horizontal = TextArrowInsetPolicy.textInsetDp().dp,
-            top = PreviewTopBarHeight + space.sm,
+            top = headerHeight + space.sm,
             // vc259: clear the zoom pill so last lines are never
             // covered by it.
             bottom = 96.dp
         )
+
+/**
+ * vc260 slice C: DocZoom in-layer padding is page margins ONLY
+ * (arrow band horizontally, a breath top/bottom). Header and
+ * nav+pill clearance moved into the clamp insets
+ * ([docTopInsetPx]/[docBottomInsetPx]) — inside the scaled layer
+ * the old header padding shrank with zoom and top lines slid
+ * under the opaque bar at 70%.
+ */
+@Composable
+internal fun previewDocPagePadding(): PaddingValues = PaddingValues(
+    start = TextArrowInsetPolicy.textInsetDp().dp,
+    end = TextArrowInsetPolicy.textInsetDp().dp,
+    top = space.sm,
+    bottom = space.lg
+)
+
+/** Status bar + host bar height, px — the DocZoom top inset. */
+@Composable
+internal fun docTopInsetPx(barHeight: Dp): Float =
+    WindowInsets.statusBars.getTop(LocalDensity.current) +
+        with(LocalDensity.current) { barHeight.toPx() }
+
+/** Navigation bar + zoom-pill clearance, px — the bottom inset. */
+@Composable
+internal fun docBottomInsetPx(): Float =
+    WindowInsets.navigationBars.getBottom(LocalDensity.current) +
+        with(LocalDensity.current) { DocZoomPillClearance.toPx() }
 
 @Composable
 internal fun ArchiveList(
@@ -3168,7 +3523,12 @@ internal fun ArchiveList(
     thumbnailSize: ThumbnailSize = ThumbnailSize.MEDIUM,
     onThumbnailSizeChange: (ThumbnailSize) -> Unit = {},
     registerBackStep: ((() -> Boolean)?) -> Unit = {},
-    isActivePage: Boolean = true
+    isActivePage: Boolean = true,
+    // vc260 slice C: host header band over the list top (Files:
+    // status + top bar, full-bleed; local: 0, its stage already
+    // sits below the header). The go-to pill and the scrollbar
+    // track start below it instead of under the opaque bar.
+    scrollChromeTopInset: Dp = 0.dp
 ) {
     var query by remember(archive) { mutableStateOf("") }
     var expanded by remember(archive) { mutableStateOf(emptySet<String>()) }
@@ -4107,7 +4467,8 @@ internal fun ArchiveList(
         // this list's own scroll state.
         DesktopScrollEdgeControls(
             state = listState,
-            modifier = Modifier.align(Alignment.TopEnd).padding(end = 14.dp, top = 8.dp)
+            modifier = Modifier.align(Alignment.TopEnd)
+                .padding(end = 14.dp, top = scrollChromeTopInset + 8.dp)
         )
 
         // vc258: draggable scrollbar for archive/zip listings. The
@@ -4116,6 +4477,8 @@ internal fun ArchiveList(
         DesktopVerticalScrollbar(
             state = listState,
             modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+                .padding(top = scrollChromeTopInset)
+                .navigationBarsPadding()
         )
 
         // The touch selection action bar, mirroring the main browser's: a floating
@@ -4791,6 +5154,16 @@ private fun shareFile(
 }
 
 val PreviewTopBarHeight = 64.dp
+
+/** In-archive overlay header band below the status bar (48dp button + 2x4dp). */
+val ArchiveOverlayHeaderHeight = 56.dp
+
+/**
+ * Zoom-pill clearance over the viewport bottom: 16dp pill padding
+ * + 48dp pill + 16dp breathing gap. With the navigation inset it
+ * forms the document bottom inset (clamp, scrollbar track).
+ */
+val DocZoomPillClearance = 80.dp
 
 /**
  * vc183 item 8: which viewer pages carry the top-bar Download button — photos

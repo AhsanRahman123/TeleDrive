@@ -11,6 +11,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -57,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
@@ -70,7 +74,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.drdisagree.teledrive.presentation.common.AppBackHandler
 import com.drdisagree.teledrive.presentation.common.CollectSnackbarMessages
 import com.drdisagree.teledrive.presentation.common.Formatters
-import com.drdisagree.teledrive.presentation.common.add
 import com.drdisagree.teledrive.presentation.common.resolve
 import com.drdisagree.teledrive.presentation.components.BlockingProgressDialog
 import com.drdisagree.teledrive.presentation.components.CollectionShortcuts
@@ -381,9 +384,14 @@ fun TrashScreen(
             return@Scaffold
         }
         val commandFocusRequester = rememberCollectionCommandFocusRequester()
+        // vc260: same latent viewport bug as Transfers — the Box (grid,
+        // scroll pill, scrollbar) starts below the TopAppBar instead of
+        // running under it with only contentPadding carrying the inset.
+        val layoutDirection = LocalLayoutDirection.current
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .padding(top = padding.calculateTopPadding())
                 .collectionCommandShortcuts(
                     focusRequester = commandFocusRequester,
                     onSelectAll = {
@@ -400,11 +408,17 @@ fun TrashScreen(
                     .padding(end = 10.dp)
                     .keyboardCollection(keyboard, state.rows.size, shortcuts)
                     .then(dragSelect),
-                // Checker fix: nav-hidden list the bubble floats over.
-                contentPadding = padding.add(
-                    horizontal = 12.dp,
-                    top = 12.dp,
-                    bottom = 12.dp + LocalBottomBarInset.current +
+                // Explicit: Scaffold top inset is on the Box, not
+                // repeated. Top is the 64 dp scroll-pill clearance
+                // (Files pattern: pill 8 dp offset + 48 dp tall + 8 dp
+                // air). Bottom keeps the checker fix (nav-hidden list
+                // the bubble floats over) plus the Scaffold bottom inset.
+                contentPadding = PaddingValues(
+                    start = padding.calculateStartPadding(layoutDirection) + 12.dp,
+                    end = padding.calculateEndPadding(layoutDirection) + 12.dp,
+                    top = 64.dp,
+                    bottom = 12.dp + padding.calculateBottomPadding() +
+                        LocalBottomBarInset.current +
                         transferBubbleDockClearanceNow()
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)

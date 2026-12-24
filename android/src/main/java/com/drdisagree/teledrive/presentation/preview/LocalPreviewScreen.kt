@@ -42,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -189,6 +188,30 @@ fun LocalPreviewScreen(
         key = localPath,
         baseScale = localPrefs.textPreviewScale
     )
+    // vc260 slice C: settled Pdf/PlainText go-to registration
+    // into this screen's top bar (the archiveBackHandler pattern).
+    // The stage below already sits under status + bar, so the
+    // document top inset is 0 here; the bottom inset is nav +
+    // zoom pill, as on the other routes.
+    var localGoToActions by remember { mutableStateOf<DocGoToActions?>(null) }
+    val localGoToRegistrar = remember {
+        docGoToRegistrar({ localGoToActions }, { localGoToActions = it })
+    }
+    val localDocZoomGoToActions = remember(localDocZoom, localScope) {
+        DocGoToActions(
+            goToTop = { localDocZoom.goToTop(localScope) },
+            goToBottom = { localDocZoom.goToBottom(localScope) }
+        )
+    }
+    val localContent = content
+    val localDocZoomBranch = localContent is PreviewContent.PlainText &&
+        !isLargeText(localContent.text)
+    DisposableEffect(localDocZoomBranch, localGoToRegistrar, localDocZoomGoToActions) {
+        if (localDocZoomBranch) {
+            localGoToRegistrar.register(localDocZoomGoToActions)
+        }
+        onDispose { localGoToRegistrar.unregister(localDocZoomGoToActions) }
+    }
     val localTextPinch = rememberTextPinchModifiers(
         key = localPath,
         currentScale = { localPrefs.textPreviewScale },
@@ -439,7 +462,11 @@ fun LocalPreviewScreen(
                 // header (statusBars inset + 64.dp top padding above,
                 // which also consumes the status inset), so the PDF
                 // viewer's Engine row needs no extra chrome clearance.
-                is PreviewContent.Pdf -> PdfPreview(path = current.path, chromeTopPadding = 0.dp)
+                is PreviewContent.Pdf -> PdfPreview(
+                    path = current.path,
+                    chromeTopPadding = 0.dp,
+                    goToRegistrar = localGoToRegistrar
+                )
 
                 // vc208: the local HTML view gets the same zoom pill as
                 // every other route, stepping the same persisted
@@ -492,19 +519,28 @@ fun LocalPreviewScreen(
                             truncated = current.truncated,
                             textScale = localPrefs.textPreviewScale,
                             pinch = localTextPinch,
-                            contentPadding = PaddingValues(space.lg),
+                            contentPadding = PaddingValues(
+                                start = space.lg, end = space.lg,
+                                top = space.lg, bottom = 96.dp
+                            ),
                             onOpenUrl = { url -> openLocalUrl(context, url) },
-                            bottomInsetPx = WindowInsets.navigationBars
-                                .getBottom(LocalDensity.current).toFloat()
+                            topInsetPx = 0f,
+                            bottomInsetPx = docBottomInsetPx(),
+                            goToRegistrar = localGoToRegistrar
                         )
                     } else {
                         // Single-page route: this surface is the one
                         // chrome owner (viewerPageShowsChrome 0 of 1).
                         DocZoomSurface(
                             state = localDocZoom,
-                            contentPadding = PaddingValues(space.lg),
-                            bottomInsetPx = WindowInsets.navigationBars
-                                .getBottom(LocalDensity.current).toFloat()
+                            // Page margins only (slice C); clearance
+                            // is the insets. No side arrows here.
+                            contentPadding = PaddingValues(
+                                start = space.lg, end = space.lg,
+                                top = space.sm, bottom = space.lg
+                            ),
+                            topInsetPx = 0f,
+                            bottomInsetPx = docBottomInsetPx()
                         ) {
                             // vc238 item 15: app-owned selection;
                             // notice outside selection.
@@ -640,6 +676,12 @@ fun LocalPreviewScreen(
                         overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium
                     )
+                },
+                actions = {
+                    // vc260 slice C: document go-to-top/bottom in
+                    // the bar's empty action space (Pdf/PlainText
+                    // only, registered by the settled content).
+                    localGoToActions?.let { DocGoToButtons(it) }
                 },
                 navigationIcon = {
                     IconButton(

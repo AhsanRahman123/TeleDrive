@@ -8,6 +8,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import kotlin.math.abs
 import org.junit.Test
+import com.drdisagree.teledrive.presentation.components.scrollbarScrollOffsetForThumb
+import com.drdisagree.teledrive.presentation.components.scrollbarThumbGeometry
 
 /**
  * vc237 — the pure core behind the document viewers' browser-grade zoom
@@ -515,5 +517,215 @@ class DocZoomTest {
         // (never past the document end, never floating).
         assertEquals(0f, state.offset.x, 0f)
         assertTrue(state.offset.y in -6000f..0f)
+    }
+
+    // ---- vc260 slice C: inset-aware clamp / reset / go-to / scrollbar ----
+
+    // Status+bar over the top, nav+zoom-pill over the bottom.
+    private val topInset = 300f
+    private val bottomInset = 200f
+    // Visible band: 2000 - 300 - 200 = 1500px.
+
+    @Test
+    fun `inset clamp keeps tall document below header at 0_7 1 and 5`() {
+        // PLANTED FAILURE: the old clamp (offset.y max 0, header
+        // clearance as in-layer padding) lets the top lines sit
+        // under the opaque bar at 70% — max y here must be the
+        // top inset at EVERY scale, and the bottom bound must
+        // keep the content end above the bottom inset.
+        for (scale in listOf(0.7f, 1f, 5f)) {
+            val atTop = docClampOffset(
+                Offset(0f, 10_000f), scale, content, viewport,
+                null, topInset, bottomInset
+            )
+            assertEquals("scale $scale top", topInset, atTop.y, 0.01f)
+            val atBottom = docClampOffset(
+                Offset(0f, -100_000f), scale, content, viewport,
+                null, topInset, bottomInset
+            )
+            assertEquals(
+                "scale $scale bottom",
+                viewport.height - bottomInset - content.height * scale,
+                atBottom.y, 0.01f
+            )
+            // A pan past the top spends nothing once at the bound.
+            val past = docZoomStep(
+                scale, atTop,
+                event(pressed = 1, prev = 1, pan = Offset(0f, 500f)),
+                baseScale = 1f, contentSize = content,
+                viewportSize = viewport,
+                topInsetPx = topInset, bottomInsetPx = bottomInset
+            )
+            assertEquals("scale $scale past top", topInset, past.offset.y, 0.01f)
+        }
+    }
+
+    @Test
+    fun `inset clamp short document rests below header and centres in visible band`() {
+        val short = IntSize(1000, 200)
+        // At fit (transform 1, whatever the base total — 0.7
+        // included): first line below the bar, exactly topInset.
+        assertEquals(
+            topInset,
+            docClampOffset(
+                Offset.Zero, 1f, short, viewport, null, topInset, bottomInset
+            ).y,
+            0.01f
+        )
+        // Zoomed out to 0.7 transform and in to 5: still short
+        // (140 / 1000 scaled vs 1500 visible), centred in the
+        // VISIBLE band, never under the bar.
+        for (scale in listOf(0.7f, 5f)) {
+            val y = docClampOffset(
+                Offset.Zero, scale, short, viewport, null, topInset, bottomInset
+            ).y
+            val centre = topInset + (1500f - short.height * scale) / 2f
+            assertEquals("scale $scale centre", centre, y, 0.01f)
+            assertTrue("scale $scale below header", y >= topInset)
+        }
+        // Continuity across fit with insets (vc239 slice B law).
+        val below = docClampOffset(
+            Offset.Zero, 0.999f, short, viewport, null, topInset, bottomInset
+        )
+        val above = docClampOffset(
+            Offset.Zero, 1.001f, short, viewport, null, topInset, bottomInset
+        )
+        assertTrue(abs(below.y - topInset) < 1f)
+        assertTrue(abs(above.y - topInset) < 1f)
+    }
+
+    @Test
+    fun `inset reset lands short at visible top and tall in visible range`() {
+        val short = IntSize(1000, 600)
+        assertEquals(
+            topInset,
+            docResetOffset(
+                Offset(-300f, 400f), short, viewport, null, topInset, bottomInset
+            ).y,
+            0.01f
+        )
+        val tallReset = docResetOffset(
+            Offset(0f, -100_000f), content, viewport, null, topInset, bottomInset
+        )
+        assertEquals(
+            viewport.height - bottomInset - content.height,
+            tallReset.y, 0.01f
+        )
+        // State path: reset-to-fit with insets reported.
+        val state = DocZoomState(initialBaseScale = 0.7f)
+        state.viewportSize = viewport
+        state.contentSize = short
+        state.topInsetPx = topInset
+        state.bottomInsetPx = bottomInset
+        state.scale = 2f
+        state.offset = Offset(-300f, 400f)
+        state.resetToFit()
+        assertEquals(1f, state.scale, 0f)
+        assertEquals(topInset, state.offset.y, 0.01f)
+    }
+
+    @Test
+    fun `go-to targets are the clamp bounds tall and short`() {
+        for (scale in listOf(0.7f, 1f, 5f)) {
+            val top = docGoToTopOffset(
+                Offset(-100f, -3000f), scale, content, viewport,
+                null, topInset, bottomInset
+            )
+            assertEquals("scale $scale go top", topInset, top.y, 0.01f)
+            val bottom = docGoToBottomOffset(
+                Offset(-100f, -3000f), scale, content, viewport,
+                null, topInset, bottomInset
+            )
+            assertEquals(
+                "scale $scale go bottom",
+                viewport.height - bottomInset - content.height * scale,
+                bottom.y, 0.01f
+            )
+        }
+        // Short: both targets are the resting position.
+        val short = IntSize(1000, 200)
+        val rest = docClampOffset(
+            Offset.Zero, 1f, short, viewport, null, topInset, bottomInset
+        )
+        assertEquals(
+            rest.y,
+            docGoToTopOffset(
+                Offset.Zero, 1f, short, viewport, null, topInset, bottomInset
+            ).y,
+            0.01f
+        )
+        assertEquals(
+            rest.y,
+            docGoToBottomOffset(
+                Offset.Zero, 1f, short, viewport, null, topInset, bottomInset
+            ).y,
+            0.01f
+        )
+    }
+
+    @Test
+    fun `scrollbar fraction maps offset range through shared geometry`() {
+        val scale = 1f
+        val range = docVerticalOffsetRange(
+            scale, content, viewport, topInset, bottomInset
+        )
+        assertEquals(topInset, range.endInclusive, 0.01f)
+        assertEquals(
+            viewport.height - bottomInset - content.height,
+            range.start, 0.01f
+        )
+        val span = range.endInclusive - range.start
+        // Top / middle / bottom scroll distances.
+        assertEquals(0f, docScrollOffsetPx(range.endInclusive, range), 0.01f)
+        assertEquals(span, docScrollOffsetPx(range.start, range), 0.01f)
+        assertEquals(
+            span / 2f,
+            docScrollOffsetPx(range.endInclusive - span / 2f, range),
+            0.01f
+        )
+        // Inverse is exact and clamps outside the range.
+        assertEquals(
+            range.start, docOffsetYForScrollPx(span + 999f, range), 0.01f
+        )
+        assertEquals(
+            range.endInclusive, docOffsetYForScrollPx(-999f, range), 0.01f
+        )
+        // Shared thumb geometry over the visible band: thumb at
+        // track top at scroll 0, at track bottom at full scroll,
+        // sized visible/scaled-content.
+        val visible = 1500
+        val scaledContent = content.height
+        val atTop = scrollbarThumbGeometry(scaledContent, visible, 0)
+        assertTrue(atTop.visible)
+        assertEquals(0f, atTop.offsetFraction, 0.001f)
+        assertEquals(
+            visible.toFloat() / scaledContent, atTop.sizeFraction, 0.001f
+        )
+        val atBottom = scrollbarThumbGeometry(
+            scaledContent, visible, span.toInt()
+        )
+        assertEquals(
+            1f - atBottom.sizeFraction, atBottom.offsetFraction, 0.001f
+        )
+        // Drag inverse: thumb at half travel -> half the scroll
+        // range -> offset.y halfway between the bounds.
+        val halfScroll = scrollbarScrollOffsetForThumb(
+            thumbOffsetFraction = (1f - atTop.sizeFraction) / 2f,
+            sizeFraction = atTop.sizeFraction,
+            contentSize = scaledContent,
+            viewportSize = visible
+        )
+        assertEquals(span / 2f, halfScroll, 1f)
+        assertEquals(
+            range.endInclusive - span / 2f,
+            docOffsetYForScrollPx(halfScroll, range),
+            1f
+        )
+        // Short document: no scroll range, scrollbar hidden.
+        val shortRange = docVerticalOffsetRange(
+            1f, IntSize(1000, 200), viewport, topInset, bottomInset
+        )
+        assertEquals(shortRange.start, shortRange.endInclusive, 0.01f)
+        assertFalse(scrollbarThumbGeometry(200, visible, 0).visible)
     }
 }

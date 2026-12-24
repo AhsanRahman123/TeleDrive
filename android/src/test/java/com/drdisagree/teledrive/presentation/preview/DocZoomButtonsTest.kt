@@ -112,7 +112,7 @@ class DocZoomButtonsTest {
         val state = DocZoomState(1f)
         state.viewportSize = viewport
         state.contentSize = tall
-        state.headerInsetPx = 200f
+        state.topInsetPx = 200f
         val focal = state.buttonFocal()
         assertEquals(500f, focal.x, 0.01f)
         assertEquals(200f + (2000f - 200f) / 2f, focal.y, 0.01f)

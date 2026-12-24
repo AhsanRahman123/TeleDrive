@@ -1,6 +1,7 @@
 package com.drdisagree.teledrive.presentation.backupdrives
 
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
+import com.drdisagree.teledrive.presentation.components.rememberLoadTimedOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -90,6 +91,12 @@ fun BackupDrivesScreen(
     val expandedChatId by viewModel.expandedChatId.collectAsStateWithLifecycle()
     val expandedLinks by viewModel.expandedLinks.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
+    // vc260: Loading… must not spin forever (vc259 wedge).
+    var loadRetryKey by remember { mutableStateOf(0) }
+    val loadTimedOut = rememberLoadTimedOut(
+        loading = mainDrives == null || backupDrives == null,
+        retryKey = loadRetryKey
+    )
     val snackbarHostState = remember { SnackbarHostState() }
 
     var confirmCancelQueue by remember { mutableStateOf(false) }
@@ -224,6 +231,12 @@ fun BackupDrivesScreen(
                 item(key = "main-header", contentType = "header") { SectionHeader("Main Drives") }
                 val mains = mainDrives
                 when {
+                    mains == null && loadTimedOut -> item(key = "main-load-failed") {
+                        LoadFailedRow(onRetry = {
+                            loadRetryKey++
+                            viewModel.retryLoad()
+                        })
+                    }
                     mains == null -> item(key = "main-loading") { LoadingRow() }
                     mains.isEmpty() -> item(key = "main-empty") {
                         EmptyCard(
@@ -248,6 +261,12 @@ fun BackupDrivesScreen(
                 item(key = "backup-header", contentType = "header") { SectionHeader("Backup Drives") }
                 val backups = backupDrives
                 when {
+                    backups == null && loadTimedOut -> item(key = "backup-load-failed") {
+                        LoadFailedRow(onRetry = {
+                            loadRetryKey++
+                            viewModel.retryLoad()
+                        })
+                    }
                     backups == null -> item(key = "backup-loading") { LoadingRow() }
                     backups.isEmpty() -> item(key = "backup-empty") {
                         EmptyCard(
@@ -322,6 +341,21 @@ private fun SectionHeader(title: String) {
             .padding(top = space.sm)
             .semantics { heading() }
     )
+}
+
+@Composable
+private fun LoadFailedRow(onRetry: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = space.lg),
+        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally
+    ) {
+        Text(
+            "This is taking too long to open. Your files are safe — try again.",
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.height(space.sm))
+        Button(onClick = onRetry) { Text("Retry") }
+    }
 }
 
 @Composable

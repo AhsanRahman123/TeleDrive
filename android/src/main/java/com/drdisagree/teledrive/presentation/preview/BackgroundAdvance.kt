@@ -1,0 +1,433 @@
+package com.drdisagree.teledrive.presentation.preview
+
+import android.content.Context
+import android.net.Uri
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import com.drdisagree.teledrive.core.media.TelegramDataSourceFactory
+import com.drdisagree.teledrive.domain.model.DriveFile
+import com.drdisagree.teledrive.domain.model.FileCategory
+import java.io.File
+import kotlin.random.Random
+
+/**
+ * vc260 slice D: the same-player advance execution the
+ * [BackgroundPlaybackController] runs in its own scope, plus the
+ * shared media-source recipe and parked/active record factories the
+ * two player engines and the advance all use — one construction
+ * site per shape, so a transferred player is indistinguishable from
+ * a parked/reclaimed one.
+ *
+ * The advance never touches the pager, composition, or lifecycle:
+ * it resolves the target's terminal content through the caller's
+ * [resolveContent] (PreviewScreen wires it to
+ * PreviewViewModel.terminalContentForAdvance — contentFor().first
+ * terminal, bypassing lifecycle collection), swaps the SAME
+ * player's media source via [buildMediaSource], prepares and plays,
+ * and leaves a pending pager target for the ON_START sync. Video is
+ * never swapped: a non-audio target pauses here and the pager sync
+ * on return opens it through the ordinary page path (PiP and the
+ * video player are untouched).
+ */
+
+/**
+ * The one media recipe, extracted from MediaPlayer/AltAudioPlayer:
+ * local files play from their path, streamed files through the
+ * Telegram data source (parted when the file has parts), audio
+ * streamed sources ride through router restarts with more load
+ * retries (vc258; streamed video keeps the default policy — locked
+ * path). Returns null for non-media content.
+ */
+@OptIn(UnstableApi::class)
+internal fun buildMediaSource(
+    context: Context,
+    content: PreviewContent,
+    title: String,
+    dataSourceFactory: TelegramDataSourceFactory
+): MediaSource? = when (content) {
+    is PreviewContent.LocalMedia -> ProgressiveMediaSource.Factory(
+        DefaultDataSource.Factory(context)
+    ).createMediaSource(
+        MediaItem.Builder()
+            .setUri(Uri.fromFile(File(content.path)))
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
+            .build()
+    )
+
+    is PreviewContent.StreamedMedia -> {
+        val factory = if (content.parts.isNotEmpty()) {
+            dataSourceFactory.createParted(
+                parts = content.parts,
+                encrypted = content.encrypted
+            )
+        } else {
+            dataSourceFactory.create(
+                content.remoteFileId,
+                content.chatId,
+                content.messageId
+            )
+        }
+        val sourceFactory = ProgressiveMediaSource.Factory(factory)
+        if (content.isAudio) {
+            sourceFactory.setLoadErrorHandlingPolicy(
+                DefaultLoadErrorHandlingPolicy(6)
+            )
+        }
+        sourceFactory.createMediaSource(
+            MediaItem.Builder()
+                .setUri("telegram://stream")
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
+                .build()
+        )
+    }
+
+    else -> null
+}
+
+/** Whether [content] is playable audio for a same-player swap. */
+internal fun PreviewContent.isAudioMedia(): Boolean = when (this) {
+    is PreviewContent.LocalMedia -> isAudio
+    is PreviewContent.StreamedMedia -> isAudio
+    else -> false
+}
+
+/**
+ * The parked record for [player] under [fileId]'s identity — the
+ * exact lambdas MediaPlayer/AltAudioPlayer used to build inline at
+ * their dispose sites, shared with the advance transfer.
+ */
+internal fun parkedPlaybackFor(
+    context: Context,
+    player: ExoPlayer,
+    fileId: String,
+    title: String,
+    isAudio: Boolean,
+    session: PlayerSession
+): BackgroundPlaybackController.ParkedPlayback =
+    BackgroundPlaybackController.ParkedPlayback(
+        fileId = fileId,
+        title = title,
+        isAudio = isAudio,
+        player = player,
+        isPlaying = { player.isPlaying },
+        play = {
+            // vc240 item 4: ended + play() is a dead button.
+            if (parkedPlayAction(
+                    player.playbackState == Player.STATE_ENDED
+                ) == ParkedPlayAction.SEEK_ZERO_AND_PLAY
+            ) {
+                player.seekTo(0)
+            }
+            player.play()
+        },
+        pause = { player.pause() },
+        release = { player.release() },
+        restart = {
+            executePrevious(
+                player = exoPreviousPlayer(player),
+                hasPreviousTarget = false,
+                clearResume = { PlaybackResumeStore.clear(context, fileId) },
+                onPreviousFile = {}
+            )
+        },
+        isBuffering = {
+            player.playbackState == Player.STATE_BUFFERING ||
+                (player.playWhenReady &&
+                    player.playbackState != Player.STATE_READY &&
+                    player.playbackState != Player.STATE_ENDED &&
+                    player.playerError == null)
+        },
+        playbackError = { player.playerError?.errorCodeName },
+        retry = {
+            player.prepare()
+            player.playWhenReady = true
+        },
+        // vc241: parked sleep/AB enforcement reads this session.
+        session = session,
+        currentPositionMs = { player.currentPosition },
+        seekToMs = { target -> player.seekTo(target) },
+        // vc257: mini-player volume drives this same player.
+        volume = { player.volume },
+        setVolume = { value -> player.volume = value.coerceIn(0f, 1f) },
+        isEnded = { player.playbackState == Player.STATE_ENDED }
+    )
+
+/** The active registration for an on-screen audio [player]. */
+internal fun activePlaybackFor(
+    player: ExoPlayer,
+    fileId: String,
+    title: String
+): BackgroundPlaybackController.ActivePlayback =
+    BackgroundPlaybackController.ActivePlayback(
+        fileId = fileId,
+        title = title,
+        isAudio = true,
+        player = player,
+        isPlaying = { player.isPlaying },
+        playWhenReady = { player.playWhenReady },
+        isBuffering = { player.playbackState == Player.STATE_BUFFERING },
+        play = { player.play() },
+        pause = { player.pause() },
+        isEnded = { player.playbackState == Player.STATE_ENDED }
+    )
+
+/**
+ * The advance handler's mutable queue position. PreviewScreen syncs
+ * it from the settled pager page while the pager is the truth; a
+ * background advance moves it first and the pager follows on
+ * ON_START. [adoptIdentity] re-seats it from the live player
+ * identity whenever they disagree (files list refreshed, screen
+ * recreated), so the handler can never advance from a stale index.
+ */
+internal class QueueAdvanceState(initialIndex: Int) {
+    var currentIndex: Int = initialIndex
+
+    fun adoptIdentity(files: List<DriveFile>, liveFileId: String?) {
+        if (liveFileId == null) return
+        if (files.getOrNull(currentIndex)?.id == liveFileId) return
+        val found = files.indexOfFirst { it.id == liveFileId }
+        if (found >= 0) currentIndex = found
+    }
+}
+
+/**
+ * Executes one advance for the Files-pager queue. Called only
+ * through [BackgroundPlaybackController.requestAdvance], in the
+ * controller scope.
+ *
+ * Preserved rules: repeat-one never reaches here on FINISHED (the
+ * player loops in place; a manual skip clears it, matching the old
+ * new-player-per-page semantics), repeat-all wraps, shuffle history
+ * is pushed/consumed exactly once and only after the swap lands,
+ * the sleep deadline carries across tracks (and if it fell due
+ * during resolution the next track loads paused), per-file AB /
+ * end-timer state resets, the last track stops (paused, so the FGS
+ * poll can retire the service), and a non-audio target is never
+ * swapped into the audio player.
+ */
+internal suspend fun executeQueueAdvance(
+    direction: AdvanceDirection,
+    files: List<DriveFile>,
+    state: QueueAdvanceState,
+    session: PlayerSession,
+    controller: BackgroundPlaybackController,
+    context: Context,
+    dataSourceFactory: TelegramDataSourceFactory,
+    resolveContent: suspend (DriveFile) -> PreviewContent,
+    isStarted: () -> Boolean,
+    syncPager: (index: Int, animate: Boolean) -> Unit,
+    candidate: () -> Int = {
+        if (files.size > 1) Random.nextInt(files.size - 1) else 0
+    }
+): AdvanceOutcome {
+    val liveFileId = controller.active?.takeIf { it.isAudio }?.fileId
+        ?: controller.parked?.takeIf { it.isAudio }?.fileId
+    state.adoptIdentity(files, liveFileId)
+    val currentIndex = state.currentIndex
+    val current = files.getOrNull(currentIndex) ?: return AdvanceOutcome.FAILED
+    if (liveFileId != current.id) return AdvanceOutcome.FAILED
+    val player = (controller.active?.player ?: controller.parked?.player)
+        as? ExoPlayer ?: return AdvanceOutcome.FAILED
+    if (!controller.isCurrentPlaybackPlayer(player)) return AdvanceOutcome.FAILED
+
+    var shuffleHistoryTarget: Int? = null
+    val targetIndex: Int? = when (direction) {
+        AdvanceDirection.NEXT, AdvanceDirection.FINISHED -> nextQueueTarget(
+            position = currentIndex,
+            count = files.size,
+            shuffle = session.shuffle,
+            repeatAll = session.repeatAll,
+            candidate = candidate()
+        )
+
+        AdvanceDirection.PREVIOUS -> {
+            // The shared Previous seam decides restart vs navigate
+            // with the live position/ended state, exactly as the
+            // in-player button does.
+            val historyTarget = session.peekShuffleHistory(currentIndex, files.size)
+            val hasPreviousTarget = historyTarget != null || currentIndex > 0 ||
+                (session.repeatAll && files.size > 1)
+            val action = executePrevious(
+                player = exoPreviousPlayer(player),
+                hasPreviousTarget = hasPreviousTarget,
+                clearResume = { PlaybackResumeStore.clear(context, current.id) },
+                onPreviousFile = {}
+            )
+            if (action == PreviousAction.RESTART_CURRENT) {
+                return AdvanceOutcome.RESTARTED
+            }
+            shuffleHistoryTarget = historyTarget
+            historyTarget ?: previousQueueTarget(
+                position = currentIndex,
+                count = files.size,
+                repeatAll = session.repeatAll,
+                shuffleHistoryTop = null
+            )
+        }
+    }
+
+    if (targetIndex == null) {
+        if (direction == AdvanceDirection.FINISHED) {
+            // Last track: stop for real. Pausing clears playWhenReady
+            // so the FGS policy retires the service instead of
+            // lingering on an ended player.
+            PlaybackResumeStore.clear(context, current.id)
+            player.pause()
+        }
+        return AdvanceOutcome.NO_TARGET
+    }
+    val target = files.getOrNull(targetIndex) ?: return AdvanceOutcome.FAILED
+
+    val content = resolveContent(target)
+
+    // The user may have moved on while content resolved (pager swipe
+    // built a new player, mini close released this one): never swap
+    // a player that is no longer the live playback.
+    if (!controller.isCurrentPlaybackPlayer(player)) return AdvanceOutcome.FAILED
+    if (controller.playbackFileIdFor(player) != current.id) {
+        return AdvanceOutcome.FAILED
+    }
+
+    if (!content.isAudioMedia()) {
+        // Next file is video/image/document: stop audio here, leave
+        // the pager target pending, and let the return sync open it
+        // through its ordinary page. Video/PiP untouched.
+        if (direction == AdvanceDirection.FINISHED) {
+            PlaybackResumeStore.clear(context, current.id)
+        } else {
+            saveResume(context, current.id, player)
+        }
+        player.pause()
+        state.currentIndex = targetIndex
+        controller.noteAdvanceNotAudio(player, targetIndex, target.id)
+        if (isStarted()) {
+            controller.consumePendingPagerTarget()
+            syncPager(targetIndex, true)
+        }
+        return AdvanceOutcome.NOT_AUDIO
+    }
+
+    val source = buildMediaSource(context, content, target.name, dataSourceFactory)
+        ?: return AdvanceOutcome.FAILED
+
+    // Resume bookkeeping for the track being left, mirroring the old
+    // page-dispose saves: finished clears, a manual skip remembers.
+    if (direction == AdvanceDirection.FINISHED) {
+        PlaybackResumeStore.clear(context, current.id)
+    } else {
+        saveResume(context, current.id, player)
+    }
+
+    // Per-file state does not carry to the next track (the same reset
+    // MediaPlayer's fileId effect runs on a pager switch); the sleep
+    // deadline, shuffle and repeat-all are session state and carry.
+    session.abRepeatA = -1L
+    session.abRepeatB = -1L
+    session.endOfVideoTimer = false
+    session.arcStateFileId = target.id
+    if (direction != AdvanceDirection.FINISHED &&
+        player.repeatMode == Player.REPEAT_MODE_ONE
+    ) {
+        // A manual skip leaves repeat-one behind, as it did when the
+        // next page built a fresh player. (FINISHED never fires
+        // under repeat-one — the player loops in place.)
+        player.repeatMode = Player.REPEAT_MODE_OFF
+    }
+
+    // A sleep deadline that fell due while resolving wins over
+    // autoplay: load the next track paused, deadline consumed.
+    val sleepDue = sleepTimerDue(
+        session.sleepTimerDeadlineMillis,
+        System.currentTimeMillis()
+    )
+    if (sleepDue) {
+        session.sleepTimerDeadlineMillis = 0L
+        session.sleepTimerPresetMinutes = 0
+    }
+
+    player.setMediaSource(source)
+    val resumePosition = PlaybackResumeStore.load(context, target.id)
+    if (resumePosition > 0L) player.seekTo(resumePosition)
+    player.prepare()
+    player.playWhenReady = !sleepDue
+    if (!sleepDue) player.play()
+
+    // Shuffle history moves exactly once, after the swap has landed.
+    if (direction != AdvanceDirection.PREVIOUS &&
+        session.shuffle && files.size > 1
+    ) {
+        session.pushShuffleHistory(currentIndex)
+    }
+    shuffleHistoryTarget?.let { session.consumeShuffleHistory(it) }
+
+    state.currentIndex = targetIndex
+    controller.noteAdvanceTransferred(
+        player = player,
+        fileId = target.id,
+        title = target.name,
+        pagerIndex = targetIndex,
+        parkedPlayback = parkedPlaybackFor(
+            context = context,
+            player = player,
+            fileId = target.id,
+            title = target.name,
+            isAudio = true,
+            session = session
+        )
+    )
+    if (isStarted()) {
+        controller.consumePendingPagerTarget()
+        syncPager(targetIndex, true)
+    }
+    return AdvanceOutcome.ADVANCED
+}
+
+private fun saveResume(context: Context, fileId: String, player: ExoPlayer) {
+    if (player.playbackState == Player.STATE_READY ||
+        player.playbackState == Player.STATE_BUFFERING
+    ) {
+        PlaybackResumeStore.save(
+            context,
+            fileId,
+            player.currentPosition,
+            player.duration
+        )
+    }
+}
+
+/**
+ * Warms the predicted next track's content while the current one
+ * plays. Prediction is exact only without shuffle (a shuffle draw
+ * cannot be known ahead), and only audio targets are resolved — a
+ * predicted video/image is left for its page, never pre-fetched.
+ */
+internal suspend fun preResolvePredictedNext(
+    files: List<DriveFile>,
+    state: QueueAdvanceState,
+    session: PlayerSession,
+    controller: BackgroundPlaybackController,
+    resolveContent: suspend (DriveFile) -> PreviewContent
+) {
+    if (session.shuffle) return
+    val liveFileId = controller.active?.takeIf { it.isAudio }?.fileId
+        ?: controller.parked?.takeIf { it.isAudio }?.fileId
+        ?: return
+    state.adoptIdentity(files, liveFileId)
+    val targetIndex = nextQueueTarget(
+        position = state.currentIndex,
+        count = files.size,
+        shuffle = false,
+        repeatAll = session.repeatAll,
+        candidate = 0
+    ) ?: return
+    val target = files.getOrNull(targetIndex) ?: return
+    if (target.category != FileCategory.AUDIO) return
+    resolveContent(target)
+}

@@ -106,6 +106,8 @@ import com.drdisagree.teledrive.presentation.components.DriveAvatarSwitcher
 import com.drdisagree.teledrive.presentation.components.FileThumbnail
 import com.drdisagree.teledrive.presentation.components.GroupedList
 import com.drdisagree.teledrive.presentation.components.LoadingState
+import com.drdisagree.teledrive.presentation.components.ErrorState
+import com.drdisagree.teledrive.presentation.components.rememberLoadTimedOut
 import com.drdisagree.teledrive.presentation.components.PermissionWarningCard
 import com.drdisagree.teledrive.presentation.components.chartColor
 import com.drdisagree.teledrive.presentation.components.iconFor
@@ -309,7 +311,16 @@ fun HomeScreen(
         }
     ) { padding ->
         if (state.loading) {
-            LoadingState(modifier = Modifier.padding(padding))
+            if (rememberLoadTimedOut(state.loading)) {
+                ErrorState(
+                    message = "Home is taking too long to open. " +
+                        "Your files are safe — try again.",
+                    modifier = Modifier.padding(padding),
+                    onRetry = viewModel::retryLoad
+                )
+            } else {
+                LoadingState(modifier = Modifier.padding(padding))
+            }
             return@Scaffold
         }
         Box(modifier = Modifier.fillMaxSize()) {

@@ -534,6 +534,7 @@
     <plurals name="trash_restoring_items"><item quantity="other">正在恢复 %1$d 项…</item></plurals>
 
     <!-- Transfers -->
+    <string name="transfer_stage_preparing">正在准备…</string>
     <string name="transfer_stage_joining">正在合并分片</string>
     <string name="transfer_stage_sealing">正在加密分片</string>
     <string name="transfer_stage_verifying">正在校验文件</string>

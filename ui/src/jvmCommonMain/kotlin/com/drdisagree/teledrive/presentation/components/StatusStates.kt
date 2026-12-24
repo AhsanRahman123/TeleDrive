@@ -14,6 +14,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -117,4 +123,33 @@ fun ErrorState(
             ) { Text(stringResource(Res.string.common_retry)) }
         }
     }
+}
+
+/**
+ * vc260: a first load that has not produced anything after this long
+ * is treated as failed, not as "still opening". The vc259 folder-count
+ * query could wedge Files/Gallery/Backup/Home on an endless Opening /
+ * Loading screen with no way out; every section now swaps the spinner
+ * for a plain error with Retry once this passes. Generous on purpose:
+ * a cold start rebuilding the index on a slow phone is legitimately
+ * slow, but it is not fifteen-seconds-with-nothing slow.
+ */
+const val LOAD_TIMEOUT_MS: Long = 15_000L
+
+/** True once [loading] has stayed true for [LOAD_TIMEOUT_MS]. */
+fun loadTimedOut(loading: Boolean, elapsedMs: Long): Boolean =
+    loading && elapsedMs >= LOAD_TIMEOUT_MS
+
+@Composable
+fun rememberLoadTimedOut(loading: Boolean, retryKey: Any? = Unit): Boolean {
+    var timedOut by remember(retryKey) { mutableStateOf(false) }
+    LaunchedEffect(loading, retryKey) {
+        if (loading) {
+            delay(LOAD_TIMEOUT_MS)
+            timedOut = true
+        } else {
+            timedOut = false
+        }
+    }
+    return timedOut && loading
 }

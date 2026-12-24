@@ -338,6 +338,10 @@ class TransferQueueDrainer(
      * re-claiming would hammer Telegram inside its flood window.
      */
     private suspend fun awaitFloodWait(transferId: String, seconds: Int): Boolean {
+        // vc260: waiting out a flood-wait/backoff is not preparation —
+        // clear any stage so the row does not read "Preparing…" while
+        // the slot is only waiting to retry.
+        transferDao.setStage(transferId, null, System.currentTimeMillis())
         var remainingMs = seconds.coerceAtLeast(0) * 1000L
         while (remainingMs > 0) {
             val slice = minOf(remainingMs, CONTROL_POLL_MS)

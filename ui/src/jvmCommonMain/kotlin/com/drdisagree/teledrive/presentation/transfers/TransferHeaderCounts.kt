@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.presentation.transfers
 
+import com.drdisagree.teledrive.domain.model.TransferStage
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTask
 import com.drdisagree.teledrive.domain.model.TransferTotals
@@ -23,12 +24,19 @@ import com.drdisagree.teledrive.domain.model.TransferTotals
 data class TransferHeaderCounts(
     val uploading: Int,
     val downloading: Int,
-    val queued: Int
+    val queued: Int,
+    /**
+     * vc260: claimed upload slots still preparing locally (hash /
+     * thumbnail / icon / encrypt), counted apart from [uploading] so
+     * the header never claims bytes are moving before a send exists.
+     */
+    val preparing: Int = 0
 ) {
-    /** The header line, e.g. "2 uploading · 3 queued · max 2". */
+    /** The header line, e.g. "2 uploading · 1 preparing · 3 queued · max 2". */
     fun label(maxConcurrency: Int): String {
         val parts = mutableListOf<String>()
         if (uploading > 0) parts += "$uploading uploading"
+        if (preparing > 0) parts += "$preparing preparing"
         if (downloading > 0) parts += "$downloading downloading"
         parts += "$queued queued"
         parts += "max $maxConcurrency"
@@ -40,15 +48,22 @@ fun transferHeaderCounts(active: List<TransferTask>): TransferHeaderCounts {
     var uploading = 0
     var downloading = 0
     var queued = 0
+    var preparing = 0
     for (task in active) {
         when (task.state) {
-            TransferState.RUNNING ->
-                if (task.type.isIncoming || task.type.isReportOnly) downloading++ else uploading++
+            TransferState.RUNNING -> when {
+                task.stage == TransferStage.PREPARING -> preparing++
+                task.type.isIncoming || task.type.isReportOnly -> downloading++
+                else -> uploading++
+            }
             TransferState.QUEUED -> queued++
             else -> Unit
         }
     }
-    return TransferHeaderCounts(uploading = uploading, downloading = downloading, queued = queued)
+    return TransferHeaderCounts(
+        uploading = uploading, downloading = downloading,
+        queued = queued, preparing = preparing
+    )
 }
 
 
@@ -59,7 +74,11 @@ fun transferHeaderCounts(active: List<TransferTask>): TransferHeaderCounts {
  */
 fun transferHeaderCounts(totals: TransferTotals): TransferHeaderCounts =
     TransferHeaderCounts(
-        uploading = totals.runningUploadingCount,
+        // Preparing slots are a subset of running uploads in the
+        // aggregate; subtract so each slot is named exactly once.
+        uploading = (totals.runningUploadingCount - totals.preparingCount)
+            .coerceAtLeast(0),
         downloading = totals.runningDownloadingCount,
-        queued = totals.queuedCount
+        queued = totals.queuedCount,
+        preparing = totals.preparingCount
     )

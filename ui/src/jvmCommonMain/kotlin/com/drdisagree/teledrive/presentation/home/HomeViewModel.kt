@@ -145,7 +145,15 @@ class HomeViewModel(
         backupRepository.observeLastBackupAt()
     ) { totals, slices, lastBackupAt -> Triple(totals, slices, lastBackupAt) }
 
-    val uiState: StateFlow<HomeUiState> = combine(
+    // vc260: Retry after a timed-out first load re-subscribes Home's
+    // queries instead of leaving Opening up forever.
+    private val loadRetryGeneration = MutableStateFlow(0)
+
+    fun retryLoad() {
+        loadRetryGeneration.value += 1
+    }
+
+    private val homeState: Flow<HomeUiState> = combine(
         countsAndStorage,
         fileRepository.observeRecent(12),
         fileRepository.observeFavoriteFolders(),
@@ -213,7 +221,12 @@ class HomeViewModel(
             offlineBytes = counts.offlineBytes,
             backupHold = misc.backupHold
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val uiState: StateFlow<HomeUiState> = loadRetryGeneration
+        .flatMapLatest { homeState }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState())
 
     /** A folder scan never reaches files added by hand, or canceled or failed on their way up. */
     fun backUpPending() {

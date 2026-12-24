@@ -515,6 +515,13 @@ fun PlayerControls(
                 subtitlesOn = current.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }
             }
 
+            override fun onRepeatModeChanged(repeatMode: Int) {
+                // vc260 slice D: a manual advance clears repeat-one
+                // on the same player; the glyph follows the player
+                // instead of the remember(player) initial value.
+                repeatOne = repeatMode == Player.REPEAT_MODE_ONE
+            }
+
             override fun onVolumeChanged(volumeNow: Float) {
                 volume = volumeNow.coerceIn(0f, 1f)
                 muted = volumeIsMuted(volumeNow)

@@ -334,14 +334,14 @@ class FileRepositoryImpl(
 
     override fun observeFavoriteFolders(): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
-            combine(folderDao.observeFavorites(chatId), folderDao.observeFolderDownloadCounts(chatId)) { list, counts ->
+            combine(folderDao.observeFavorites(chatId), folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) }) { list, counts ->
                 list.map { it.toDomain() }.withDownloadCounts(counts)
             }.distinctUntilChanged()
         }
 
     override fun observeAvailableOfflineFolders(): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
-            combine(folderDao.observeAvailableOffline(chatId), folderDao.observeFolderDownloadCounts(chatId)) { list, counts ->
+            combine(folderDao.observeAvailableOffline(chatId), folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) }) { list, counts ->
                 list.map { it.toDomain() }.withDownloadCounts(counts)
             }
         }
@@ -353,14 +353,14 @@ class FileRepositoryImpl(
 
     override fun observeArchivedFolders(): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
-            combine(folderDao.observeArchived(chatId), folderDao.observeFolderDownloadCounts(chatId)) { list, counts ->
+            combine(folderDao.observeArchived(chatId), folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) }) { list, counts ->
                 list.map { it.toDomain() }.withDownloadCounts(counts)
             }
         }
 
     override fun observeHiddenFolders(): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
-            combine(folderDao.observeHidden(chatId), folderDao.observeFolderDownloadCounts(chatId)) { list, counts ->
+            combine(folderDao.observeHidden(chatId), folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) }) { list, counts ->
                 list.map { it.toDomain() }.withDownloadCounts(counts)
             }
         }
@@ -1281,14 +1281,18 @@ class FileRepositoryImpl(
     override suspend fun importLocalFileAsNew(
         localPath: String,
         folderId: String?,
-        displayName: String?
-    ): AppResult<DriveFile> = importLocalFileInternal(localPath, folderId, displayName, forceNew = true)
+        displayName: String?,
+        contentHash: String?
+    ): AppResult<DriveFile> = importLocalFileInternal(
+        localPath, folderId, displayName, forceNew = true, contentHash = contentHash
+    )
 
     private suspend fun importLocalFileInternal(
         localPath: String,
         folderId: String?,
         displayName: String?,
-        forceNew: Boolean
+        forceNew: Boolean,
+        contentHash: String? = null
     ): AppResult<DriveFile> {
         val source = File(localPath)
         if (!source.exists() || !source.isFile) return AppResult.Failure(AppError.NotFound)
@@ -1319,7 +1323,7 @@ class FileRepositoryImpl(
             mimeType = effectiveMime,
             category = effectiveCategory,
             localPath = source.absolutePath,
-            contentHash = null,
+            contentHash = contentHash,
             messageId = null,
             remoteFileId = null,
             remoteUniqueId = null,

@@ -6,8 +6,10 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.core.net.toUri
 import com.drdisagree.teledrive.core.common.SafeLog
+import com.drdisagree.teledrive.core.files.HashAccumulator
 import com.drdisagree.teledrive.core.files.Hashing
 import java.io.File
+import java.io.InputStream
 
 /**
  * Every import is copied into app-owned local storage. A selected external file or SAF source is
@@ -40,13 +42,16 @@ class AndroidFileImporter(
         val target = newManagedTarget(displayName) ?: return null
 
         return runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                target.outputStream().buffered().use { output -> input.copyTo(output) }
+            // vc260: hash during the copy when the provider size is
+            // known and within the eager-hash limit; unknown size
+            // (metadata 0) leaves hashing to the executor.
+            val contentHash = context.contentResolver.openInputStream(uri)?.use { input ->
+                copyHashing(input, target, metadata.second.takeIf { it > 0 })
             } ?: error("The provider refused to open the selected document")
             if (metadata.second > 0 && target.length() != metadata.second) {
                 error("Imported copy size does not match the provider metadata")
             }
-            ImportedFile(target.absolutePath, displayName, target.length())
+            ImportedFile(target.absolutePath, displayName, target.length(), contentHash)
         }.getOrElse {
             SafeLog.w(TAG, "Import failed", it)
             target.delete()
@@ -58,18 +63,35 @@ class AndroidFileImporter(
         val displayName = FileNameUtils.sanitize(source.name)
         val target = newManagedTarget(displayName) ?: return null
         return runCatching {
-            source.inputStream().buffered().use { input ->
-                target.outputStream().buffered().use { output -> input.copyTo(output) }
+            val contentHash = source.inputStream().buffered().use { input ->
+                copyHashing(input, target, source.length())
             }
             if (target.length() != source.length()) {
                 error("Imported copy size does not match the selected source")
             }
-            ImportedFile(target.absolutePath, displayName, target.length())
+            ImportedFile(target.absolutePath, displayName, target.length(), contentHash)
         }.getOrElse {
             SafeLog.w(TAG, "Import failed", it)
             target.delete()
             null
         }
+    }
+
+    /**
+     * Copies [input] into [target], returning the SHA-256 of the bytes
+     * copied when [expectedSize] is known and within
+     * [IMPORT_HASH_LIMIT_BYTES] — the same bytes, read once. Larger or
+     * unknown-size imports return null and hash later, in parallel
+     * upload slots or while sealing parts.
+     */
+    private fun copyHashing(input: InputStream, target: File, expectedSize: Long?): String? {
+        val accumulator = expectedSize
+            ?.takeIf { it in 0..IMPORT_HASH_LIMIT_BYTES }
+            ?.let { HashAccumulator() }
+        target.outputStream().buffered().use { output ->
+            input.copyTo(accumulator?.wrap(output) ?: output)
+        }
+        return accumulator?.result()
     }
 
     private fun newManagedTarget(displayName: String): File? {

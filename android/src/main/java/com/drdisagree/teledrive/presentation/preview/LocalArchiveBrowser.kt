@@ -430,7 +430,11 @@ internal fun LocalArchiveBrowser(
                 onPrefsChange { it.copy(archiveThumbnailSize = size) }
             },
             registerBackStep = { handler -> archiveBackStep = handler },
-            isActivePage = true
+            isActivePage = true,
+            // vc260 slice C: this host's stage already sits below
+            // status + header, so the list pill/scrollbar need no
+            // extra top inset (the Files host passes status + bar).
+            scrollChromeTopInset = 0.dp
         )
 
         if (preview == null && loadingName != null) {

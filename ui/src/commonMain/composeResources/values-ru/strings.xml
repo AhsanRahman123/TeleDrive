@@ -570,6 +570,7 @@
     <plurals name="trash_restoring_items"><item quantity="one">Восстановление %1$d элемента…</item><item quantity="few">Восстановление %1$d элементов…</item><item quantity="many">Восстановление %1$d элементов…</item><item quantity="other">Восстановление %1$d элементов…</item></plurals>
 
     <!-- Transfers -->
+    <string name="transfer_stage_preparing">Подготовка…</string>
     <string name="transfer_stage_joining">Объединение частей</string>
     <string name="transfer_stage_sealing">Шифрование части</string>
     <string name="transfer_stage_verifying">Проверка файла</string>

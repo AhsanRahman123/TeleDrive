@@ -2,6 +2,7 @@ package com.drdisagree.teledrive.presentation.preview
 
 import com.drdisagree.teledrive.presentation.common.plainTextViewerStyle
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +15,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEvent
@@ -42,6 +45,8 @@ import com.drdisagree.teledrive.presentation.common.scaledBy
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.preview_truncated_download_view
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -105,9 +110,16 @@ fun LargeTextPreview(
     contentPadding: PaddingValues,
     onOpenUrl: (String) -> Unit,
     renderLinks: Boolean = true,
-    headerInsetPx: Float = 0f,
-    // vc239 slice B: navigation inset for the selection pill clamp.
+    // vc260 slice C: status + host bar over the viewport top and
+    // navigation + zoom-pill clearance over the bottom — the
+    // scrollbar track and selection pill live in that band. The
+    // list's own contentPadding carries the same clearance for
+    // the text itself (unscaled dp, so no DocZoom-style shrink).
+    topInsetPx: Float = 0f,
     bottomInsetPx: Float = 0f,
+    // vc260 slice C: settled-page go-to registration into the
+    // host top bar (null = no buttons, e.g. a neighbour page).
+    goToRegistrar: DocGoToRegistrar? = null,
     modifier: Modifier = Modifier
 ) {
     var chunks by remember(text) { mutableStateOf<List<String>?>(null) }
@@ -125,6 +137,37 @@ fun LargeTextPreview(
     val plainStyle = plainTextViewerStyle(fileName, textScale)
 
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var scrollbarScrollJob by remember(text) { mutableStateOf<Job?>(null) }
+
+    // vc260 slice C: go-to-top/bottom for the host top bar. Jumps
+    // are instant scrollToItem (the list edge-controls pattern):
+    // animating through a huge document would compose every chunk
+    // on the way. Bottom lands on the true end, past the last
+    // chunk's top, so the final lines clear nav + zoom pill via
+    // the content padding.
+    val lastItemIndex = ready.lastIndex + if (truncated) 1 else 0
+    val goToActions = remember(listState, lastItemIndex, scope) {
+        DocGoToActions(
+            goToTop = {
+                scrollbarScrollJob?.cancel()
+                scope.launch { listState.scrollToItem(0, 0) }
+            },
+            goToBottom = {
+                scrollbarScrollJob?.cancel()
+                scope.launch {
+                    if (lastItemIndex >= 0) {
+                        listState.scrollToItem(lastItemIndex, 0)
+                        listState.scroll { scrollBy(1_000_000f) }
+                    }
+                }
+            }
+        )
+    }
+    DisposableEffect(goToRegistrar, goToActions) {
+        goToRegistrar?.register(goToActions)
+        onDispose { goToRegistrar?.unregister(goToActions) }
+    }
 
     // vc238 item 14: track the first visible chunk + fraction while
     // the scale is stable; on a scale change restore the same chunk
@@ -334,10 +377,61 @@ fun LargeTextPreview(
                 }
             }
         }
+        // vc260 slice C: fraction scrollbar (isolated below so
+        // scroll frames recompose only the bar, not the chunks).
+        LargeTextScrollbar(
+            listState = listState,
+            topInsetPx = topInsetPx,
+            bottomInsetPx = bottomInsetPx,
+            modifier = Modifier.align(Alignment.CenterEnd)
+        )
         DocSelectionOverlay(
             controller = selection,
-            headerInsetPx = headerInsetPx,
+            headerInsetPx = topInsetPx,
             bottomInsetPx = bottomInsetPx
         )
     }
+}
+
+/**
+ * vc260 slice C: the large-text fraction scrollbar, reading the
+ * list's own scroll indicator (content/viewport/offset px,
+ * content padding included) in its own composition so a scroll
+ * frame recomposes only the bar. Track below the header / above
+ * nav + zoom pill; dragging scrolls by the exact delta through
+ * the list's scroll mutex, which cancels any fling.
+ */
+@Composable
+private fun LargeTextScrollbar(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    topInsetPx: Float,
+    bottomInsetPx: Float,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    var scrollJob by remember(listState) { mutableStateOf<Job?>(null) }
+    val indicator = listState.scrollIndicatorState ?: return
+    FractionVerticalScrollbar(
+        // Shift both by the insets so the thumb fraction is of
+        // the visible band; the scroll range is unchanged.
+        contentSizePx = indicator.contentSize - topInsetPx - bottomInsetPx,
+        viewportSizePx = indicator.viewportSize - topInsetPx - bottomInsetPx,
+        scrollOffsetPx = indicator.scrollOffset.toFloat(),
+        topInsetPx = topInsetPx,
+        bottomInsetPx = bottomInsetPx,
+        onDragStart = { scrollJob?.cancel() },
+        onScrollOffsetChange = { target ->
+            val current = listState.scrollIndicatorState
+            if (current != null) {
+                val delta = target - current.scrollOffset
+                if (delta != 0f) {
+                    scrollJob?.cancel()
+                    scrollJob = scope.launch {
+                        listState.scroll { scrollBy(delta) }
+                    }
+                }
+            }
+        },
+        modifier = modifier
+    )
 }

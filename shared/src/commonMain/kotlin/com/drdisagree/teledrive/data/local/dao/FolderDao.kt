@@ -52,12 +52,19 @@ interface FolderDao {
                   -- vc259: full recursive totals like PC Properties.
                   -- Direct-children counts made a nested folder read
                   -- "6 files" while its tree held far more.
+                  -- vc260: +child.chatId (unary plus) is load-bearing:
+                  -- without it SQLite picks the chatId index for the
+                  -- recursive step and scans every folder in the drive
+                  -- for every tree node, so opening a folder took
+                  -- minutes on a large library and starved every other
+                  -- section's queries. The plus keeps the filter but
+                  -- forces the parentId index.
                   (WITH RECURSIVE tree(id) AS (
                      SELECT folders.id
                      UNION
                      SELECT child.id FROM folders AS child
                      JOIN tree ON child.parentId = tree.id
-                     WHERE child.trashedAt IS NULL AND child.chatId IS :chatId
+                     WHERE child.trashedAt IS NULL AND +child.chatId IS :chatId
                        AND (:showHidden = 1 OR child.isHidden = 0)
                        AND (:showArchived = 1 OR child.isArchived = 0))
                    SELECT COUNT(*) FROM files
@@ -71,12 +78,12 @@ interface FolderDao {
                      UNION
                      SELECT child.id FROM folders AS child
                      JOIN tree ON child.parentId = tree.id
-                     WHERE child.trashedAt IS NULL AND child.chatId IS :chatId
+                     WHERE child.trashedAt IS NULL AND +child.chatId IS :chatId
                        AND (:showHidden = 1 OR child.isHidden = 0)
                        AND (:showArchived = 1 OR child.isArchived = 0))
                    SELECT COUNT(*) - 1 FROM tree) AS folderCount
              FROM folders
-            WHERE parentId IS :parentId AND chatId IS :chatId AND trashedAt IS NULL
+            WHERE parentId IS :parentId AND +chatId IS :chatId AND trashedAt IS NULL
               AND (:showHidden = 1 OR isHidden = 0)
               AND (:showArchived = 1 OR isArchived = 0)
             ORDER BY name COLLATE NOCASE ASC"""
@@ -98,7 +105,7 @@ interface FolderDao {
                      UNION
                      SELECT child.id FROM folders AS child
                      JOIN tree ON child.parentId = tree.id
-                     WHERE child.trashedAt IS NULL AND child.chatId IS :chatId
+                     WHERE child.trashedAt IS NULL AND +child.chatId IS :chatId
                        AND (:showHidden = 1 OR child.isHidden = 0)
                        AND (:showArchived = 1 OR child.isArchived = 0))
                    SELECT COUNT(*) FROM files
@@ -112,7 +119,7 @@ interface FolderDao {
                      UNION
                      SELECT child.id FROM folders AS child
                      JOIN tree ON child.parentId = tree.id
-                     WHERE child.trashedAt IS NULL AND child.chatId IS :chatId
+                     WHERE child.trashedAt IS NULL AND +child.chatId IS :chatId
                        AND (:showHidden = 1 OR child.isHidden = 0)
                        AND (:showArchived = 1 OR child.isArchived = 0))
                    SELECT COUNT(*) - 1 FROM tree) AS folderCount

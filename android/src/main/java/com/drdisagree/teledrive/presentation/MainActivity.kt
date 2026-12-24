@@ -526,11 +526,23 @@ internal fun MiniPlayerBar(
                     modifier = Modifier.padding(horizontal = 12.dp)
                 )
             }
-            // vc238 item 12: Previous for the parked track — the
-            // shared seam's restart branch (no queue while parked).
+            // vc238 item 12: Previous for the parked track. vc260
+            // slice D: a parked track now has its queue — Previous
+            // goes through the controller advance (restart past 3 s,
+            // previous file at/under it); with no queue handler it
+            // is the shared seam's restart branch, as before.
             IconButton(
                 onClick = {
-                    parked.restart()
+                    val result = controller.requestPrevious()
+                    if (result ==
+                        com.drdisagree.teledrive.presentation.preview
+                            .AdvanceRequestResult.NO_HANDLER ||
+                        result ==
+                        com.drdisagree.teledrive.presentation.preview
+                            .AdvanceRequestResult.IGNORED
+                    ) {
+                        parked.restart()
+                    }
                     playing = parked.isPlaying()
                 },
                 modifier = Modifier.testTag("mini-player-prev")
