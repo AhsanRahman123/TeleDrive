@@ -702,7 +702,6 @@ internal fun MiniPlayerBar(
             testTag = "mini-player-seek"
         )
         }
-        }
     }
 }
 
