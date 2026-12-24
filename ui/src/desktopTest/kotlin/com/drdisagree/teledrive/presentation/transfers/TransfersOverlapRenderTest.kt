@@ -206,7 +206,7 @@ class TransfersOverlapRenderTest {
             .fetchSemanticsNode().boundsInRoot
         assertTrue("title right ${title.right} overlaps actions ${removeAll.left}",
             title.right <= removeAll.left + 1f)
-        assertTrue("actions right ${removeAll.right} off screen", removeAll.right <= 360f)
+        assertTrue("actions right ${removeAll.right} off screen", removeAll.right <= viewport.right + 1f)
     }
 
     @Test
