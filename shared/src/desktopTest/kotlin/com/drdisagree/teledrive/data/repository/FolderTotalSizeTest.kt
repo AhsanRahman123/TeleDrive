@@ -30,7 +30,11 @@ class FolderTotalSizeTest {
         files.upsert(file("d", "sibling", size = 50))
         files.upsert(file("e", "leaf", size = 1_000).copy(trashedAt = 5L))
 
-        val totals = folders.folderTotalSizes(TEST_CHAT).associate { it.folderId to it.totalBytes }
+        val totals = computeFolderDecoration(
+            folders.decorationFolders(TEST_CHAT),
+            folders.decorationFileAggregates(TEST_CHAT),
+            folders.decorationUploadingAggregates(TEST_CHAT)
+        ).mapValues { it.value.totalSizeBytes }
 
         assertEquals(700L, totals["root"])
         assertEquals(600L, totals["mid"])

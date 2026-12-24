@@ -323,10 +323,19 @@ class GalleryViewModel(
     private suspend fun labelDuplicateAlbums(albums: List<MediaAlbum>): List<MediaAlbum> {
         val counts = albums.groupingBy { duplicateAlbumKey(it.name) }.eachCount()
         if (counts.values.none { it > 1 }) return albums
+        // vc262: one folder-table read for every duplicate, not one
+        // whole-table read (plus a folder lookup) per duplicate album
+        // — that gated the Albums tab on a large library.
+        val foldersById = fileRepository.observeAllFolders().first().associateBy { it.id }
         return albums.map { album ->
             if ((counts[duplicateAlbumKey(album.name)] ?: 0) < 2) return@map album
-            val parentId = album.folderId?.let { fileRepository.getFolder(it)?.parentId }
-            album.copy(locationLabel = folderPathLabel(parentId))
+            val parentId = album.folderId?.let { foldersById[it]?.parentId }
+            val label = when {
+                parentId == null -> "Drive root"
+                else -> DriveFilePath.folderPath(parentId, foldersById)
+                    .orEmpty().ifBlank { "Unknown folder" }
+            }
+            album.copy(locationLabel = label)
         }
     }
 

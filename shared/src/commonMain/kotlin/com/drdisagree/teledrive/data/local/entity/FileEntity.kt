@@ -18,6 +18,14 @@ import com.drdisagree.teledrive.domain.model.FileCategory
         )
     ],
     indices = [
+        // vc262: every section query filters files by chatId (and usually
+        // folderId); without a chatId-leading index each one scanned the
+        // whole table, and the recursive folder-count CTEs starved the
+        // Room executor so no section painted on a large library.
+        Index(value = ["chatId", "folderId"]),
+        // vc262: Home aggregates / storage / Trash roots filter
+        // chatId + trashedAt.
+        Index(value = ["chatId", "trashedAt"]),
         Index("folderId"),
         Index("name"),
         Index("category"),

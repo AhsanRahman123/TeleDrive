@@ -17,8 +17,11 @@ import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import com.drdisagree.teledrive.domain.repository.TrashRepository
 import com.drdisagree.teledrive.presentation.common.UiText
 import com.drdisagree.teledrive.presentation.common.toUiText
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +34,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class TrashViewModel(
     private val trashRepository: TrashRepository,
     private val settingsRepository: SettingsRepository
@@ -48,9 +52,16 @@ class TrashViewModel(
     private val _messages = MutableSharedFlow<UiText>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
 
-    private val trashTree = trashRepository.observeTrash().map { items ->
-        val folderIds = items.filterIsInstance<TrashItem.Folder>().map { it.folder.id }
-        items to trashRepository.trashedChildCounts(folderIds)
+    // vc262: trash roots paint first; child counts are decoration
+    // and land after, instead of gating the first emission.
+    private val trashTree = trashRepository.observeTrash().flatMapLatest { items ->
+        flow {
+            emit(items to emptyMap())
+            val folderIds = items.filterIsInstance<TrashItem.Folder>().map { it.folder.id }
+            if (folderIds.isNotEmpty()) {
+                emit(items to trashRepository.trashedChildCounts(folderIds))
+            }
+        }
     }
 
     val uiState: StateFlow<TrashUiState> = combine(

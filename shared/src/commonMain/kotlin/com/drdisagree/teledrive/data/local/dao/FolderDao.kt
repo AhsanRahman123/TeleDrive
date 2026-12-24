@@ -47,48 +47,35 @@ interface FolderDao {
     @Query("SELECT * FROM folders WHERE id = :id")
     fun observeById(id: String): Flow<FolderEntity?>
 
+    // ---- vc262: rows first, recursive counts as async decoration ----
+    // First paint must never wait on a recursive tree walk. These
+    // queries return the folder rows with DIRECT child counts only
+    // (indexed lookups per displayed row); the repository merges the
+    // recursive totals in when the shared decoration pass lands.
+    // Direct counts are a lower bound, never a wrong zero for a
+    // folder that visibly holds files.
+
     @Query(
         """SELECT folders.*,
-                  -- vc259: full recursive totals like PC Properties.
-                  -- Direct-children counts made a nested folder read
-                  -- "6 files" while its tree held far more.
-                  -- vc260: +child.chatId (unary plus) is load-bearing:
-                  -- without it SQLite picks the chatId index for the
-                  -- recursive step and scans every folder in the drive
-                  -- for every tree node, so opening a folder took
-                  -- minutes on a large library and starved every other
-                  -- section's queries. The plus keeps the filter but
-                  -- forces the parentId index.
-                  (WITH RECURSIVE tree(id) AS (
-                     SELECT folders.id
-                     UNION
-                     SELECT child.id FROM folders AS child
-                     JOIN tree ON child.parentId = tree.id
-                     WHERE child.trashedAt IS NULL AND +child.chatId IS :chatId
-                       AND (:showHidden = 1 OR child.isHidden = 0)
-                       AND (:showArchived = 1 OR child.isArchived = 0))
-                   SELECT COUNT(*) FROM files
-                    WHERE files.folderId IN (SELECT id FROM tree)
+                  (SELECT COUNT(*) FROM files
+                    WHERE files.folderId = folders.id
                       AND files.trashedAt IS NULL
                       AND files.chatId IS :chatId
                       AND (:showHidden = 1 OR files.isHidden = 0)
                       AND (:showArchived = 1 OR files.isArchived = 0)) AS fileCount,
-                  (WITH RECURSIVE tree(id) AS (
-                     SELECT folders.id
-                     UNION
-                     SELECT child.id FROM folders AS child
-                     JOIN tree ON child.parentId = tree.id
-                     WHERE child.trashedAt IS NULL AND +child.chatId IS :chatId
-                       AND (:showHidden = 1 OR child.isHidden = 0)
-                       AND (:showArchived = 1 OR child.isArchived = 0))
-                   SELECT COUNT(*) - 1 FROM tree) AS folderCount
+                  (SELECT COUNT(*) FROM folders AS child
+                    WHERE child.parentId = folders.id
+                      AND child.trashedAt IS NULL
+                      AND +child.chatId IS :chatId
+                      AND (:showHidden = 1 OR child.isHidden = 0)
+                      AND (:showArchived = 1 OR child.isArchived = 0)) AS folderCount
              FROM folders
             WHERE parentId IS :parentId AND +chatId IS :chatId AND trashedAt IS NULL
               AND (:showHidden = 1 OR isHidden = 0)
               AND (:showArchived = 1 OR isArchived = 0)
             ORDER BY name COLLATE NOCASE ASC"""
     )
-    fun observeChildrenWithCountsScoped(
+    fun observeChildrenRowsScoped(
         parentId: String?,
         chatId: Long?,
         showHidden: Boolean,
@@ -97,32 +84,18 @@ interface FolderDao {
 
     @Query(
         """SELECT folders.*,
-                  -- vc259: full recursive totals like PC Properties.
-                  -- Direct-children counts made a nested folder read
-                  -- "6 files" while its tree held far more.
-                  (WITH RECURSIVE tree(id) AS (
-                     SELECT folders.id
-                     UNION
-                     SELECT child.id FROM folders AS child
-                     JOIN tree ON child.parentId = tree.id
-                     WHERE child.trashedAt IS NULL AND +child.chatId IS :chatId
-                       AND (:showHidden = 1 OR child.isHidden = 0)
-                       AND (:showArchived = 1 OR child.isArchived = 0))
-                   SELECT COUNT(*) FROM files
-                    WHERE files.folderId IN (SELECT id FROM tree)
+                  (SELECT COUNT(*) FROM files
+                    WHERE files.folderId = folders.id
                       AND files.trashedAt IS NULL
                       AND files.chatId IS :chatId
                       AND (:showHidden = 1 OR files.isHidden = 0)
                       AND (:showArchived = 1 OR files.isArchived = 0)) AS fileCount,
-                  (WITH RECURSIVE tree(id) AS (
-                     SELECT folders.id
-                     UNION
-                     SELECT child.id FROM folders AS child
-                     JOIN tree ON child.parentId = tree.id
-                     WHERE child.trashedAt IS NULL AND +child.chatId IS :chatId
-                       AND (:showHidden = 1 OR child.isHidden = 0)
-                       AND (:showArchived = 1 OR child.isArchived = 0))
-                   SELECT COUNT(*) - 1 FROM tree) AS folderCount
+                  (SELECT COUNT(*) FROM folders AS child
+                    WHERE child.parentId = folders.id
+                      AND child.trashedAt IS NULL
+                      AND +child.chatId IS :chatId
+                      AND (:showHidden = 1 OR child.isHidden = 0)
+                      AND (:showArchived = 1 OR child.isArchived = 0)) AS folderCount
              FROM folders
             WHERE chatId IS :chatId AND trashedAt IS NULL
               AND name LIKE :pattern ESCAPE '\'
@@ -131,7 +104,7 @@ interface FolderDao {
             ORDER BY name COLLATE NOCASE ASC
             LIMIT :limit"""
     )
-    fun observeMatchingWithCountsScoped(
+    fun observeMatchingRowsScoped(
         pattern: String,
         chatId: Long?,
         showHidden: Boolean,
@@ -139,15 +112,12 @@ interface FolderDao {
         limit: Int
     ): Flow<List<FolderWithCount>>
 
-    @Query("UPDATE folders SET chatId = :chatId WHERE chatId IS NULL")
-    suspend fun claimUnownedRows(chatId: Long)
-
-    @Query(
-        """SELECT * FROM folders
-           WHERE parentId IS :parentId AND chatId IS :chatId AND trashedAt IS NULL"""
-    )
-    suspend fun childrenOf(parentId: String?, chatId: Long?): List<FolderEntity>
-
+    /**
+     * Collection rows (favorites / offline / archived / hidden): the
+     * covering-folder rule stays (a flagged folder under a flagged
+     * ancestor is represented by the ancestor), but counts are direct
+     * only — recursive totals arrive via decoration.
+     */
     @Query(
         """WITH RECURSIVE covering_folders(id) AS (
                SELECT id FROM folders WHERE isFavorite = 1
@@ -156,29 +126,18 @@ interface FolderDao {
                JOIN covering_folders ON folders.parentId = covering_folders.id
            )
            SELECT folders.*,
-                  (WITH RECURSIVE tree(id) AS (
-                     SELECT folders.id
-                     UNION
-                     SELECT child.id FROM folders AS child
-                     JOIN tree ON child.parentId = tree.id
-                     WHERE child.trashedAt IS NULL)
-                   SELECT COUNT(*) FROM files
-                    WHERE files.folderId IN (SELECT id FROM tree)
-                      AND files.trashedAt IS NULL
+                  (SELECT COUNT(*) FROM files
+                    WHERE files.folderId = folders.id AND files.trashedAt IS NULL
+                      AND files.chatId IS :chatId
                       AND files.isHidden = 0 AND files.isArchived = 0) AS fileCount,
-                  (WITH RECURSIVE tree(id) AS (
-                     SELECT folders.id
-                     UNION
-                     SELECT child.id FROM folders AS child
-                     JOIN tree ON child.parentId = tree.id
-                     WHERE child.trashedAt IS NULL)
-                   SELECT COUNT(*) - 1 FROM tree) AS folderCount
+                  (SELECT COUNT(*) FROM folders AS child
+                    WHERE child.parentId = folders.id AND child.trashedAt IS NULL) AS folderCount
              FROM folders
             WHERE trashedAt IS NULL AND isFavorite = 1 AND chatId IS :chatId
               AND (parentId IS NULL OR parentId NOT IN (SELECT id FROM covering_folders))
             ORDER BY name COLLATE NOCASE ASC"""
     )
-    fun observeFavorites(chatId: Long?): Flow<List<FolderWithCount>>
+    fun observeFavoriteRows(chatId: Long?): Flow<List<FolderWithCount>>
 
     @Query(
         """WITH RECURSIVE covering_folders(id) AS (
@@ -190,6 +149,7 @@ interface FolderDao {
            SELECT folders.*,
                   (SELECT COUNT(*) FROM files
                     WHERE files.folderId = folders.id AND files.trashedAt IS NULL
+                      AND files.chatId IS :chatId
                       AND files.isHidden = 0 AND files.isArchived = 0) AS fileCount,
                   (SELECT COUNT(*) FROM folders AS child
                     WHERE child.parentId = folders.id AND child.trashedAt IS NULL) AS folderCount
@@ -198,7 +158,8 @@ interface FolderDao {
               AND (parentId IS NULL OR parentId NOT IN (SELECT id FROM covering_folders))
             ORDER BY name COLLATE NOCASE ASC"""
     )
-    fun observeAvailableOffline(chatId: Long?): Flow<List<FolderWithCount>>
+    fun observeAvailableOfflineRows(chatId: Long?): Flow<List<FolderWithCount>>
+
     @Query(
         """WITH RECURSIVE covering_folders(id) AS (
                SELECT id FROM folders WHERE isArchived = 1
@@ -208,7 +169,8 @@ interface FolderDao {
            )
            SELECT folders.*,
                   (SELECT COUNT(*) FROM files
-                    WHERE files.folderId = folders.id AND files.trashedAt IS NULL) AS fileCount,
+                    WHERE files.folderId = folders.id AND files.trashedAt IS NULL
+                      AND files.chatId IS :chatId) AS fileCount,
                   (SELECT COUNT(*) FROM folders AS child
                     WHERE child.parentId = folders.id AND child.trashedAt IS NULL) AS folderCount
              FROM folders
@@ -216,7 +178,8 @@ interface FolderDao {
               AND (parentId IS NULL OR parentId NOT IN (SELECT id FROM covering_folders))
             ORDER BY name COLLATE NOCASE ASC"""
     )
-    fun observeArchived(chatId: Long?): Flow<List<FolderWithCount>>
+    fun observeArchivedRows(chatId: Long?): Flow<List<FolderWithCount>>
+
     @Query(
         """WITH RECURSIVE covering_folders(id) AS (
                SELECT id FROM folders WHERE isHidden = 1
@@ -226,7 +189,8 @@ interface FolderDao {
            )
            SELECT folders.*,
                   (SELECT COUNT(*) FROM files
-                    WHERE files.folderId = folders.id AND files.trashedAt IS NULL) AS fileCount,
+                    WHERE files.folderId = folders.id AND files.trashedAt IS NULL
+                      AND files.chatId IS :chatId) AS fileCount,
                   (SELECT COUNT(*) FROM folders AS child
                     WHERE child.parentId = folders.id AND child.trashedAt IS NULL) AS folderCount
              FROM folders
@@ -234,7 +198,57 @@ interface FolderDao {
               AND (parentId IS NULL OR parentId NOT IN (SELECT id FROM covering_folders))
             ORDER BY name COLLATE NOCASE ASC"""
     )
-    fun observeHidden(chatId: Long?): Flow<List<FolderWithCount>>
+    fun observeHiddenRows(chatId: Long?): Flow<List<FolderWithCount>>
+
+    // ---- vc262: one-pass decoration inputs (see FolderDecorationRows) ----
+
+    @Query(
+        """SELECT id, parentId, trashedAt, isHidden, isArchived
+             FROM folders WHERE chatId IS :chatId"""
+    )
+    suspend fun decorationFolders(chatId: Long?): List<DecorationFolderRow>
+
+    @Query(
+        """SELECT folderId,
+                  COALESCE(SUM(CASE WHEN isHidden = 0 AND isArchived = 0
+                                    THEN 1 ELSE 0 END), 0) AS visibleFiles,
+                  COALESCE(SUM(CASE WHEN isHidden = 1 AND isArchived = 0
+                                    THEN 1 ELSE 0 END), 0) AS hiddenFiles,
+                  COALESCE(SUM(CASE WHEN isHidden = 0 AND isArchived = 1
+                                    THEN 1 ELSE 0 END), 0) AS archivedFiles,
+                  COALESCE(SUM(CASE WHEN isHidden = 1 AND isArchived = 1
+                                    THEN 1 ELSE 0 END), 0) AS hiddenArchivedFiles,
+                  COALESCE(SUM(CASE WHEN localPath IS NOT NULL THEN 1 ELSE 0 END), 0)
+                      AS localFiles,
+                  COALESCE(SUM(sizeBytes), 0) AS totalBytes
+             FROM files
+            WHERE chatId IS :chatId AND trashedAt IS NULL
+            GROUP BY folderId"""
+    )
+    suspend fun decorationFileAggregates(chatId: Long?): List<DecorationFileAggregate>
+
+    @Query(
+        """SELECT files.folderId AS folderId,
+                  COUNT(DISTINCT transfers.id) AS uploadingFiles
+             FROM files
+             JOIN transfers ON transfers.fileId = files.id
+               AND transfers.type IN ('UPLOAD', 'BACKUP')
+               AND transfers.state IN ('QUEUED', 'RUNNING', 'PAUSED')
+            WHERE files.chatId IS :chatId AND files.trashedAt IS NULL
+            GROUP BY files.folderId"""
+    )
+    suspend fun decorationUploadingAggregates(
+        chatId: Long?
+    ): List<DecorationUploadingAggregate>
+
+    @Query("UPDATE folders SET chatId = :chatId WHERE chatId IS NULL")
+    suspend fun claimUnownedRows(chatId: Long)
+
+    @Query(
+        """SELECT * FROM folders
+           WHERE parentId IS :parentId AND chatId IS :chatId AND trashedAt IS NULL"""
+    )
+    suspend fun childrenOf(parentId: String?, chatId: Long?): List<FolderEntity>
 
     @Query(
         """SELECT name FROM folders
@@ -354,119 +368,6 @@ interface FolderDao {
 
     @Query("UPDATE folders SET chatId = :chatId WHERE id = :id")
     suspend fun setChatId(id: String, chatId: Long?)
-
-    /**
-     * Recursive per-folder totals: for every folder in the drive, the sum of
-     * files.sizeBytes over the folder itself and all descendant folders.
-     * Trashed files and trashed folders are excluded (matching the counts).
-     * UNION (not UNION ALL) keeps a parent cycle from recursing forever.
-     */
-    @Query(
-        """WITH RECURSIVE folder_tree(rootId, id) AS (
-               SELECT id, id FROM folders WHERE chatId IS :chatId AND trashedAt IS NULL
-               UNION
-               SELECT folder_tree.rootId, child.id FROM folders AS child
-               JOIN folder_tree ON child.parentId = folder_tree.id
-               WHERE child.trashedAt IS NULL
-           )
-           SELECT folder_tree.rootId AS folderId,
-                  COALESCE(SUM(files.sizeBytes), 0) AS totalBytes
-             FROM folder_tree
-             LEFT JOIN files ON files.folderId = folder_tree.id
-               AND files.trashedAt IS NULL AND files.chatId IS :chatId
-            GROUP BY folder_tree.rootId"""
-    )
-    fun observeFolderTotalSizes(chatId: Long?): Flow<List<FolderTotalSize>>
-
-    @Query(
-        """WITH RECURSIVE folder_tree(rootId, id) AS (
-               SELECT id, id FROM folders WHERE chatId IS :chatId AND trashedAt IS NULL
-               UNION
-               SELECT folder_tree.rootId, child.id FROM folders AS child
-               JOIN folder_tree ON child.parentId = folder_tree.id
-               WHERE child.trashedAt IS NULL
-           )
-           SELECT folder_tree.rootId AS folderId,
-                  COALESCE(SUM(files.sizeBytes), 0) AS totalBytes
-             FROM folder_tree
-             LEFT JOIN files ON files.folderId = folder_tree.id
-               AND files.trashedAt IS NULL AND files.chatId IS :chatId
-            GROUP BY folder_tree.rootId"""
-    )
-    suspend fun folderTotalSizes(chatId: Long?): List<FolderTotalSize>
-
-    /**
-     * vc224: ONE recursive query returning, for every folder, the number of
-     * non-trashed files in its whole subtree (totalFiles) and how many of
-     * them have a recorded local copy (localFiles, localPath IS NOT NULL —
-     * the exact predicate the vc222 file badge reads). Same folder_tree CTE
-     * shape as observeFolderTotalSizes: a single Room query over indexed
-     * folderId/parentId columns, observed once per screen and joined in
-     * memory by folder id — no per-row queries and no disk I/O during
-     * scroll. Room re-emits when files/folders change, so badges flip live
-     * as downloads complete or local copies are deleted. UNION (not UNION
-     * ALL) keeps a parent cycle from recursing forever.
-     */
-    @Query(
-        """WITH RECURSIVE folder_tree(rootId, id) AS (
-               SELECT id, id FROM folders WHERE chatId IS :chatId AND trashedAt IS NULL
-               UNION
-               SELECT folder_tree.rootId, child.id FROM folders AS child
-               JOIN folder_tree ON child.parentId = folder_tree.id
-               WHERE child.trashedAt IS NULL
-           )
-           SELECT folder_tree.rootId AS folderId,
-                  COUNT(files.id) AS totalFiles,
-                  COALESCE(SUM(CASE WHEN files.localPath IS NOT NULL THEN 1 ELSE 0 END), 0) AS localFiles
-             FROM folder_tree
-             LEFT JOIN files ON files.folderId = folder_tree.id
-               AND files.trashedAt IS NULL AND files.chatId IS :chatId
-            GROUP BY folder_tree.rootId"""
-    )
-    fun observeFolderDownloadCounts(chatId: Long?): Flow<List<FolderDownloadCounts>>
-
-    @Query(
-        """WITH RECURSIVE folder_tree(rootId, id) AS (
-               SELECT id, id FROM folders WHERE chatId IS :chatId AND trashedAt IS NULL
-               UNION
-               SELECT folder_tree.rootId, child.id FROM folders AS child
-               JOIN folder_tree ON child.parentId = folder_tree.id
-               WHERE child.trashedAt IS NULL
-           )
-           SELECT folder_tree.rootId AS folderId,
-                  COUNT(files.id) AS totalFiles,
-                  COALESCE(SUM(CASE WHEN files.localPath IS NOT NULL THEN 1 ELSE 0 END), 0) AS localFiles
-             FROM folder_tree
-             LEFT JOIN files ON files.folderId = folder_tree.id
-               AND files.trashedAt IS NULL AND files.chatId IS :chatId
-            GROUP BY folder_tree.rootId"""
-    )
-    suspend fun folderDownloadCounts(chatId: Long?): List<FolderDownloadCounts>
-
-    /**
-     * vc259: files still uploading into each folder's subtree, so a
-     * folder row can say "uploading N" instead of presenting a
-     * partial landed count as the final truth mid-upload.
-     */
-    @Query(
-        """WITH RECURSIVE folder_tree(rootId, id) AS (
-               SELECT id, id FROM folders WHERE chatId IS :chatId AND trashedAt IS NULL
-               UNION
-               SELECT folder_tree.rootId, child.id FROM folders AS child
-               JOIN folder_tree ON child.parentId = folder_tree.id
-               WHERE child.trashedAt IS NULL
-           )
-           SELECT folder_tree.rootId AS folderId,
-                  COUNT(DISTINCT transfers.id) AS uploadingFiles
-             FROM folder_tree
-             JOIN files ON files.folderId = folder_tree.id
-               AND files.trashedAt IS NULL AND files.chatId IS :chatId
-             JOIN transfers ON transfers.fileId = files.id
-               AND transfers.type IN ('UPLOAD', 'BACKUP')
-               AND transfers.state IN ('QUEUED', 'RUNNING', 'PAUSED')
-            GROUP BY folder_tree.rootId"""
-    )
-    fun observeFolderUploadingCounts(chatId: Long?): Flow<List<FolderUploadingCounts>>
 
     // ---- vc255 Properties: aggregate/projected only, never full rows ----
 

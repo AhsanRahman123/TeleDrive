@@ -24,10 +24,9 @@ import org.junit.Test
  * and starved the other sections' queries.
  *
  * This test plants a large "%24bijoy"-shaped tree (5,000 folders,
- * 25,000 files) and opens it repeatedly. Without the unary-plus
- * planner fix in FolderDao each open takes well over the timeout;
- * with it, each open is milliseconds and the recursive counts stay
- * exact.
+ * 25,000 files) and opens it repeatedly. vc262 removed the gating
+ * recursive CTE entirely: rows paint with direct counts and the
+ * exact recursive totals come from the decoration pass.
  */
 class FolderOpenPerformanceTest {
 
@@ -62,39 +61,53 @@ class FolderOpenPerformanceTest {
             repeat(5) { n -> files.upsert(file("$folderId-$n", folderId)) }
         }
 
-        // Cold open of the drive root, then of %24bijoy itself, three
-        // rounds (open / leave / reopen). Each must emit well inside
-        // the timeout — the vc259 query needed tens of seconds here.
+        // vc262: rows paint first (direct counts), recursive totals
+        // come from the decoration pass. Each open must emit well
+        // inside the timeout — the old per-row recursive CTE needed
+        // tens of seconds here and >90 s on the 113k-file fixture.
         repeat(3) {
             val rootRows = withTimeout(5_000) {
-                folders.observeChildrenWithCountsScoped(
+                folders.observeChildrenRowsScoped(
                     parentId = null, chatId = TEST_CHAT,
                     showHidden = false, showArchived = false
                 ).first()
             }
-            val bijoy = rootRows.single { it.folder.id == "bijoy" }
-            assertEquals(25_000, bijoy.fileCount)
-            assertEquals(4_999, bijoy.folderCount)
+            val bijoyRow = rootRows.single { it.folder.id == "bijoy" }
+            assertEquals(5, bijoyRow.fileCount)
+            assertEquals(10, bijoyRow.folderCount)
 
             val childRows = withTimeout(5_000) {
-                folders.observeChildrenWithCountsScoped(
+                folders.observeChildrenRowsScoped(
                     parentId = "bijoy", chatId = TEST_CHAT,
                     showHidden = false, showArchived = false
                 ).first()
             }
             assertEquals(10, childRows.size)
-            assertEquals(25_000 - 5, childRows.sumOf { it.fileCount })
-            assertEquals(4_999 - 10, childRows.sumOf { it.folderCount })
         }
 
-        // Search-shaped open (observeMatchingWithCountsScoped) too.
+        val decoration = withTimeout(5_000) {
+            computeFolderDecoration(
+                folders.decorationFolders(TEST_CHAT),
+                folders.decorationFileAggregates(TEST_CHAT),
+                folders.decorationUploadingAggregates(TEST_CHAT)
+            )
+        }
+        val bijoy = decoration.getValue("bijoy")
+        assertEquals(25_000, bijoy.fileCount(false, false))
+        assertEquals(4_999, bijoy.folderCount(false, false))
+
+        // Search-shaped open (observeMatchingRowsScoped) too.
         val found = withTimeout(5_000) {
-            folders.observeMatchingWithCountsScoped(
+            folders.observeMatchingRowsScoped(
                 pattern = "%bijoy%", chatId = TEST_CHAT,
                 showHidden = false, showArchived = false, limit = 50
             ).first()
         }
-        assertEquals(25_000, found.single { it.folder.id == "bijoy" }.fileCount)
+        assertEquals("bijoy", found.single().folder.id)
+        assertEquals(
+            25_000,
+            decoration.getValue(found.single().folder.id).fileCount(false, false)
+        )
     }
 
     private fun folder(id: String, parentId: String? = null, name: String = id) = FolderEntity(

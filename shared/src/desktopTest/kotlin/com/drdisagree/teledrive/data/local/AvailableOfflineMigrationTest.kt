@@ -45,7 +45,7 @@ class AvailableOfflineMigrationTest {
 
                 assertEquals(
                     listOf("root"),
-                    folders.observeAvailableOffline(7).first().map { it.folder.id }
+                    folders.observeAvailableOfflineRows(7).first().map { it.folder.id }
                 )
                 assertEquals(
                     setOf("a", "b"),

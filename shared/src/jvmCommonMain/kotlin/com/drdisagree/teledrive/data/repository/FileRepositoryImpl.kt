@@ -47,8 +47,6 @@ import com.drdisagree.teledrive.domain.model.DriveFolder
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
 import com.drdisagree.teledrive.domain.model.FolderCopyResult
-import com.drdisagree.teledrive.domain.model.folderDownloadState
-import com.drdisagree.teledrive.data.local.dao.FolderDownloadCounts
 import com.drdisagree.teledrive.domain.model.FileSortField
 import com.drdisagree.teledrive.domain.model.LinkMetadata
 import com.drdisagree.teledrive.domain.model.MediaAlbum
@@ -68,13 +66,21 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.scan
+import kotlinx.coroutines.flow.stateIn
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
 import java.io.File
 import java.net.URI
 import java.util.UUID
@@ -98,7 +104,12 @@ class FileRepositoryImpl(
     private val storagePaths: AppStoragePaths,
     private val mediaMetadataExtractor: MediaMetadataExtractor,
     private val backupDrives: com.drdisagree.teledrive.domain.repository.BackupDriveRepository? = null,
-    private val storageChannelDao: StorageChannelDao? = null
+    private val storageChannelDao: StorageChannelDao? = null,
+    // vc262: only for the invalidation tracker that drives the shared
+    // folder-decoration refresh. Nullable so direct constructions in
+    // tests keep working; without it decoration refreshes on folder
+    // table changes only.
+    private val database: com.drdisagree.teledrive.data.local.database.TeleDriveDatabase? = null
 ) : FileRepository {
 
     /**
@@ -235,20 +246,117 @@ class FileRepositoryImpl(
         }
 
 
-    /** vc224: attach recursive download state from the single counts flow. */
-    private fun List<DriveFolder>.withUploadingCounts(
-        counts: List<com.drdisagree.teledrive.data.local.dao.FolderUploadingCounts>
-    ): List<DriveFolder> {
-        if (counts.isEmpty()) return this
-        val byId = counts.associate { it.folderId to it.uploadingFiles }
-        return map { it.copy(uploadingCount = byId[it.id] ?: 0) }
+    /**
+     * vc262: recursive folder totals (counts, total size, download
+     * state, uploading) as ONE shared, debounced decoration flow per
+     * chat. Folder listings paint from direct rows first and merge
+     * this in when it lands; nothing gates first paint on it.
+     *
+     * Refresh is driven by table invalidation (files / folders /
+     * transfers) with a 400 ms debounce after the first compute, so a
+     * sync write burst coalesces into one aggregate pass instead of
+     * four whole-drive recursive CTEs per screen per write. The pass
+     * itself is three indexed aggregate scans plus an in-memory tree
+     * accumulation (see FolderDecoration.kt), run on Default so the
+     * Room query executor stays free for the rows queries.
+     */
+    private val decorationFlows =
+        HashMap<Long?, StateFlow<Map<String, FolderDecoration>>>()
+
+    @OptIn(FlowPreview::class)
+    private fun folderDecoration(
+        chatId: Long?
+    ): StateFlow<Map<String, FolderDecoration>> =
+        synchronized(decorationFlows) {
+            decorationFlows.getOrPut(chatId) {
+                val firstCompute = AtomicBoolean(true)
+                decorationInvalidations()
+                    .debounce {
+                        // First totals land as soon as they compute;
+                        // only write bursts are coalesced.
+                        if (firstCompute.getAndSet(false)) 0.milliseconds
+                        else DECORATION_DEBOUNCE_MS.milliseconds
+                    }
+                    .scan(emptyMap<String, FolderDecoration>()) { previous, _ ->
+                        runCatching {
+                            withContext(Dispatchers.Default) {
+                                computeFolderDecoration(
+                                    folderDao.decorationFolders(chatId),
+                                    folderDao.decorationFileAggregates(chatId),
+                                    folderDao.decorationUploadingAggregates(chatId)
+                                )
+                            }
+                        }.getOrElse { error ->
+                            if (error is CancellationException) throw error
+                            SafeLog.w(
+                                "FileRepository",
+                                "Folder decoration failed; keeping previous totals",
+                                error
+                            )
+                            previous
+                        }
+                    }
+                    .stateIn(
+                        operationScope,
+                        SharingStarted.WhileSubscribed(DECORATION_KEEP_MS),
+                        emptyMap()
+                    )
+            }
+        }
+
+    /**
+     * Emits once immediately, then on every files/folders/transfers
+     * invalidation. Without a database handle (direct test
+     * constructions) it falls back to folder-table changes.
+     */
+    private fun decorationInvalidations(): Flow<Unit> {
+        val db = database
+        if (db == null) {
+            return folderDao.observeAll().map { }.onStart { emit(Unit) }
+        }
+        return db.invalidationTracker
+            .createFlow("files", "folders", "transfers", emitInitialState = true)
+            .map { }
     }
 
-    private fun List<DriveFolder>.withDownloadCounts(
-        counts: List<FolderDownloadCounts>
-    ): List<DriveFolder> {
-        val byId = counts.associate { it.folderId to folderDownloadState(it.totalFiles, it.localFiles) }
-        return map { it.copy(downloadState = byId[it.id] ?: com.drdisagree.teledrive.domain.model.FolderDownloadState.NONE) }
+    /** Merge landed decoration into direct rows; rows keep direct counts until then. */
+    private fun List<com.drdisagree.teledrive.data.local.dao.FolderWithCount>
+        .withDecoration(
+            decoration: Map<String, FolderDecoration>,
+            showHidden: Boolean,
+            showArchived: Boolean
+        ): List<DriveFolder> = map { row ->
+        val totals = decoration[row.folder.id]
+        if (totals == null) {
+            row.toDomain()
+        } else {
+            row.toDomain().copy(
+                fileCount = totals.fileCount(showHidden, showArchived),
+                folderCount = totals.folderCount(showHidden, showArchived),
+                totalSizeBytes = totals.totalSizeBytes,
+                downloadState = totals.downloadState,
+                uploadingCount = totals.uploadingCount
+            )
+        }
+    }
+
+    /** Favorites keep their old count semantics (see FolderDecoration). */
+    private fun List<com.drdisagree.teledrive.data.local.dao.FolderWithCount>
+        .withFavoriteDecoration(
+            decoration: Map<String, FolderDecoration>
+        ): List<DriveFolder> = map { row ->
+        val totals = decoration[row.folder.id]
+        if (totals == null) {
+            row.toDomain()
+        } else {
+            row.toDomain().copy(
+                fileCount = totals.favoriteFileCount,
+                folderCount = totals.favoriteFolderCount,
+                totalSizeBytes = totals.totalSizeBytes,
+                downloadState = totals.downloadState,
+                uploadingCount = totals.uploadingCount
+            )
+        }
     }
 
     override fun observeFolders(
@@ -259,16 +367,14 @@ class FileRepositoryImpl(
         sortDirection: SortDirection
     ): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
+            // vc262: rows (direct counts) paint first; recursive
+            // totals merge in from the shared decoration flow, whose
+            // StateFlow always has a value, so it never gates rows.
             combine(
-                folderDao.observeChildrenWithCountsScoped(parentId, chatId, showHidden, showArchived),
-                folderDao.observeFolderTotalSizes(chatId).onStart { emit(emptyList()) },
-                folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) },
-                folderDao.observeFolderUploadingCounts(chatId).onStart { emit(emptyList()) }
-            ) { list, sizes, counts, uploading ->
-                val totals = sizes.associate { it.folderId to it.totalBytes }
-                list.map { it.toDomain().copy(totalSizeBytes = totals[it.folder.id] ?: 0L) }
-                    .withDownloadCounts(counts)
-                    .withUploadingCounts(uploading)
+                folderDao.observeChildrenRowsScoped(parentId, chatId, showHidden, showArchived),
+                folderDecoration(chatId)
+            ) { list, decoration ->
+                list.withDecoration(decoration, showHidden, showArchived)
             }
                 .distinctUntilChanged()
                 .map { list -> list.sortedFolders(sortField, sortDirection) }
@@ -283,22 +389,19 @@ class FileRepositoryImpl(
     ): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
             combine(
-                folderDao.observeMatchingWithCountsScoped(
+                folderDao.observeMatchingRowsScoped(
                     pattern = "%${escapeLike(nameQuery)}%",
                     chatId = chatId,
                     showHidden = showHidden,
                     showArchived = showArchived,
                     limit = FOLDER_SEARCH_LIMIT
                 ),
-                folderDao.observeFolderTotalSizes(chatId).onStart { emit(emptyList()) },
-                folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) },
-                folderDao.observeFolderUploadingCounts(chatId).onStart { emit(emptyList()) }
-            ) { list, sizes, counts, uploading ->
-                val totals = sizes.associate { it.folderId to it.totalBytes }
-                list.map { it.toDomain().copy(totalSizeBytes = totals[it.folder.id] ?: 0L) }
-                    .withDownloadCounts(counts)
-                    .withUploadingCounts(uploading)
-            }.map { list -> list.sortedFolders(sortField, sortDirection) }
+                folderDecoration(chatId)
+            ) { list, decoration ->
+                list.withDecoration(decoration, showHidden, showArchived)
+            }
+                .distinctUntilChanged()
+                .map { list -> list.sortedFolders(sortField, sortDirection) }
         }
 
     override fun observeStorageByCategory(): Flow<List<StorageSlice>> =
@@ -334,16 +437,22 @@ class FileRepositoryImpl(
 
     override fun observeFavoriteFolders(): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
-            combine(folderDao.observeFavorites(chatId), folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) }) { list, counts ->
-                list.map { it.toDomain() }.withDownloadCounts(counts)
+            combine(
+                folderDao.observeFavoriteRows(chatId),
+                folderDecoration(chatId)
+            ) { list, decoration ->
+                list.withFavoriteDecoration(decoration)
             }.distinctUntilChanged()
         }
 
     override fun observeAvailableOfflineFolders(): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
-            combine(folderDao.observeAvailableOffline(chatId), folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) }) { list, counts ->
-                list.map { it.toDomain() }.withDownloadCounts(counts)
-            }
+            combine(
+                folderDao.observeAvailableOfflineRows(chatId),
+                folderDecoration(chatId)
+            ) { list, decoration ->
+                list.withDecoration(decoration, showHidden = false, showArchived = false)
+            }.distinctUntilChanged()
         }
 
     override fun observeAvailableOfflineMissingIds(): Flow<List<String>> =
@@ -353,16 +462,24 @@ class FileRepositoryImpl(
 
     override fun observeArchivedFolders(): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
-            combine(folderDao.observeArchived(chatId), folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) }) { list, counts ->
-                list.map { it.toDomain() }.withDownloadCounts(counts)
-            }
+            combine(
+                folderDao.observeArchivedRows(chatId),
+                folderDecoration(chatId)
+            ) { list, decoration ->
+                // vc262: recursive totals like Files (the old direct
+                // counts understated nested archived folders).
+                list.withDecoration(decoration, showHidden = false, showArchived = true)
+            }.distinctUntilChanged()
         }
 
     override fun observeHiddenFolders(): Flow<List<DriveFolder>> =
         activeChannel.observe().flatMapLatest { chatId ->
-            combine(folderDao.observeHidden(chatId), folderDao.observeFolderDownloadCounts(chatId).onStart { emit(emptyList()) }) { list, counts ->
-                list.map { it.toDomain() }.withDownloadCounts(counts)
-            }
+            combine(
+                folderDao.observeHiddenRows(chatId),
+                folderDecoration(chatId)
+            ) { list, decoration ->
+                list.withDecoration(decoration, showHidden = true, showArchived = false)
+            }.distinctUntilChanged()
         }
 
     override suspend fun createFolder(parentId: String?, name: String): AppResult<DriveFolder> {
@@ -1596,6 +1713,12 @@ class FileRepositoryImpl(
         private const val TAG = "FileRepository"
         private const val MAX_FOLDER_DEPTH = 64
         private const val FOLDER_SEARCH_LIMIT = 200
+
+        /** vc262: write-burst coalescing for folder decoration refresh. */
+        private const val DECORATION_DEBOUNCE_MS = 400L
+
+        /** vc262: keep decoration warm across section switches. */
+        private const val DECORATION_KEEP_MS = 30_000L
         private const val NOTE_TITLE_LIMIT = 60
 
         /** TDLib forwards at most 100 messages in one call. */

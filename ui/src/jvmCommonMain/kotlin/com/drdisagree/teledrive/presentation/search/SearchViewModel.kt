@@ -45,6 +45,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -208,6 +209,9 @@ class SearchViewModel(
                 ).map { list -> fileTypeCounts(list) }
             }
         }
+        // vc262: the type-discovery list is decoration; it must not
+        // gate search results (it re-runs the whole section query).
+        .onStart { emit(emptyList()) }
 
     private val folderResults = combine(
         query.debounce(250.milliseconds).distinctUntilChanged(),

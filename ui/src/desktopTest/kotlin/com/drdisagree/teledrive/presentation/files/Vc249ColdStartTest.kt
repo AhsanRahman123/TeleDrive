@@ -27,9 +27,15 @@ class Vc249ColdStartTest {
     }
 
     @Test fun aggregatesDoNotGateFolderChildren() {
+        // vc262: recursive totals are one shared debounced decoration
+        // flow merged into direct rows; the per-screen whole-drive
+        // CTE combines that gated/starved first paint are gone.
         val repo = source("shared/src/jvmCommonMain/kotlin/com/drdisagree/teledrive/data/repository/FileRepositoryImpl.kt")
-        assertTrue(repo.contains("observeFolderTotalSizes(chatId).onStart"))
-        assertTrue(repo.contains("observeFolderDownloadCounts(chatId).onStart"))
+        assertTrue(repo.contains("observeChildrenRowsScoped"))
+        assertTrue(repo.contains("folderDecoration(chatId)"))
+        assertTrue(!repo.contains("observeChildrenWithCountsScoped(parentId"))
+        assertTrue(!repo.contains("observeFolderTotalSizes(chatId).onStart"))
+        assertTrue(!repo.contains("observeFolderDownloadCounts(chatId).onStart"))
     }
 
     @Test fun explorerNoCanonicalStorm() {

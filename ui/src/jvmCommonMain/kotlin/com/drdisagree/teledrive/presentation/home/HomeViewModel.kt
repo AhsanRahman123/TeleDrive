@@ -33,8 +33,9 @@ import com.drdisagree.teledrive.resources.home_nothing_new_to_back_up
 import com.drdisagree.teledrive.resources.home_switched_drive
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -43,7 +44,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -121,10 +121,15 @@ class HomeViewModel(
         }
     }
 
-    @OptIn(FlowPreview::class)
     private val counts: Flow<HomeCounts> = activeChannel.observe().flatMapLatest { chatId ->
         fileDao.observeHomeAggregates(chatId)
-            .debounce(COUNTS_DEBOUNCE_MS.milliseconds)
+            // vc262: never debounce these counts. Debounce waits for a
+            // quiet window, so during a sync write burst (a write more
+            // often than the debounce) the first value never landed
+            // and Home sat on its loading screen. First value emits
+            // at once; later values are throttled to one per window,
+            // always carrying the newest aggregate.
+            .throttleFirstImmediate(COUNTS_THROTTLE_MS)
             .distinctUntilChanged()
             .map { aggregates ->
                 HomeCounts(
@@ -335,6 +340,24 @@ class HomeViewModel(
     }
 
     private companion object {
-        const val COUNTS_DEBOUNCE_MS = 300L
+        const val COUNTS_THROTTLE_MS = 500L
+    }
+}
+
+/**
+ * Emits the first value immediately, then at most one value per
+ * [windowMs], always the newest. Unlike debounce it cannot starve
+ * under a continuous stream: a value lands at least once per window.
+ */
+internal fun <T> Flow<T>.throttleFirstImmediate(windowMs: Long): Flow<T> = flow {
+    var lastEmitAt = Long.MIN_VALUE
+    collect { value ->
+        val now = System.currentTimeMillis()
+        val wait = windowMs - (now - lastEmitAt)
+        if (lastEmitAt != Long.MIN_VALUE && wait > 0) {
+            delay(wait.milliseconds)
+        }
+        emit(value)
+        lastEmitAt = System.currentTimeMillis()
     }
 }

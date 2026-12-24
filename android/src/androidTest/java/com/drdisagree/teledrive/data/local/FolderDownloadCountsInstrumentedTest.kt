@@ -9,8 +9,7 @@ import com.drdisagree.teledrive.data.local.entity.FolderEntity
 import com.drdisagree.teledrive.domain.model.BackupState
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FolderDownloadState
-import com.drdisagree.teledrive.domain.model.folderDownloadState
-import kotlinx.coroutines.flow.first
+import com.drdisagree.teledrive.data.repository.computeFolderDecoration
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -19,7 +18,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * vc224 (integration): the recursive folder download-count query,
+ * vc224/vc262 (integration): recursive folder download counts via
+ * the decoration pass,
  * exercised against a real Room DB on-device. This is the CI-gated
  * twin of the shared desktopTest FolderDownloadCountsTest (whose
  * source set CI does not run — desktop-preview.yml), following the
@@ -43,9 +43,14 @@ class FolderDownloadCountsInstrumentedTest {
         database.close()
     }
 
-    private suspend fun states(): Map<String, FolderDownloadState> =
-        database.folderDao().folderDownloadCounts(TEST_CHAT)
-            .associate { it.folderId to folderDownloadState(it.totalFiles, it.localFiles) }
+    private suspend fun states(): Map<String, FolderDownloadState> {
+        val folders = database.folderDao()
+        return computeFolderDecoration(
+            folders.decorationFolders(TEST_CHAT),
+            folders.decorationFileAggregates(TEST_CHAT),
+            folders.decorationUploadingAggregates(TEST_CHAT)
+        ).mapValues { it.value.downloadState }
+    }
 
     @Test
     fun grandchildLocalMakesAncestorsPartial_allLocalFull_deleteReturnsNone() = runBlocking {
@@ -81,9 +86,13 @@ class FolderDownloadCountsInstrumentedTest {
         folders.upsert(folder("root"))
         files.upsert(file("a", "root", local = true))
         files.upsert(file("t", "root", local = true).copy(trashedAt = 5L))
-        val counts = folders.observeFolderDownloadCounts(TEST_CHAT).first()
-            .associate { it.folderId to (it.totalFiles to it.localFiles) }
-        assertEquals(1 to 1, counts["root"])
+        val decoration = computeFolderDecoration(
+            folders.decorationFolders(TEST_CHAT),
+            folders.decorationFileAggregates(TEST_CHAT),
+            folders.decorationUploadingAggregates(TEST_CHAT)
+        )
+        assertEquals(1, decoration.getValue("root").fileCount(false, false))
+        assertEquals(FolderDownloadState.FULL, decoration.getValue("root").downloadState)
     }
 
     private fun folder(id: String, parentId: String? = null) = FolderEntity(

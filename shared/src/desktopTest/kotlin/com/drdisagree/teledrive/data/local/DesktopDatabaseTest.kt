@@ -117,7 +117,7 @@ class DesktopDatabaseTest {
             // Files separation: the same empty folder is still listed by the
             // Files folder query (FolderDao children), untouched by Note 45.
             val filesChildren = database.folderDao()
-                .observeChildrenWithCountsScoped(
+                .observeChildrenRowsScoped(
                     parentId = null,
                     chatId = 7L,
                     showHidden = false,

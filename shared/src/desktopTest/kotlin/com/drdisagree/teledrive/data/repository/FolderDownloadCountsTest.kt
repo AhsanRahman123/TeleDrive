@@ -5,7 +5,6 @@ import com.drdisagree.teledrive.data.local.entity.FolderEntity
 import com.drdisagree.teledrive.domain.model.BackupState
 import com.drdisagree.teledrive.domain.model.FileCategory
 import com.drdisagree.teledrive.domain.model.FolderDownloadState
-import com.drdisagree.teledrive.domain.model.folderDownloadState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -13,9 +12,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * vc224 — DAO-level test of the recursive folder download counts, using the
- * same real (file-backed, BundledSQLiteDriver) Room DB pattern as
- * FolderTotalSizeTest / SyncHarness — the project's existing DAO test pattern.
+ * vc224/vc262 — recursive folder download counts, now computed by the
+ * shared decoration pass over DAO aggregates instead of a recursive
+ * CTE. Same real (file-backed, BundledSQLiteDriver) Room DB pattern
+ * as FolderTotalSizeTest / SyncHarness.
  */
 class FolderDownloadCountsTest {
 
@@ -26,8 +26,11 @@ class FolderDownloadCountsTest {
     @After fun tearDown() = harness.close()
 
     private suspend fun states(): Map<String, FolderDownloadState> =
-        folders.folderDownloadCounts(TEST_CHAT)
-            .associate { it.folderId to folderDownloadState(it.totalFiles, it.localFiles) }
+        computeFolderDecoration(
+            folders.decorationFolders(TEST_CHAT),
+            folders.decorationFileAggregates(TEST_CHAT),
+            folders.decorationUploadingAggregates(TEST_CHAT)
+        ).mapValues { it.value.downloadState }
 
     @Test
     fun `grandchild local file makes grandparent partial, all local makes full, deleting local copy returns to none`() = runBlocking {
@@ -61,9 +64,13 @@ class FolderDownloadCountsTest {
         folders.upsert(folder("root"))
         files.upsert(file("a", "root", local = true))
         files.upsert(file("t", "root", local = true).copy(trashedAt = 5L))
-        val counts = folders.observeFolderDownloadCounts(TEST_CHAT).first()
-            .associate { it.folderId to (it.totalFiles to it.localFiles) }
-        assertEquals(1 to 1, counts["root"])
+        val decoration = computeFolderDecoration(
+            folders.decorationFolders(TEST_CHAT),
+            folders.decorationFileAggregates(TEST_CHAT),
+            folders.decorationUploadingAggregates(TEST_CHAT)
+        )
+        assertEquals(1, decoration.getValue("root").fileCount(false, false))
+        assertEquals(FolderDownloadState.FULL, decoration.getValue("root").downloadState)
     }
 
     @Test
@@ -76,12 +83,20 @@ class FolderDownloadCountsTest {
         repeat(9) { files.upsert(file("b$it", "sub9", local = false)) }
         repeat(7) { files.upsert(file("c$it", "bijoy", local = false)) }
 
-        val rows = folders.observeChildrenWithCountsScoped(
+        // Rows paint with direct counts; recursive totals are decoration.
+        val rows = folders.observeChildrenRowsScoped(
             parentId = null, chatId = TEST_CHAT, showHidden = false, showArchived = false
         ).first()
-        val bijoy = rows.single { it.folder.id == "bijoy" }
-        assertEquals(40, bijoy.fileCount)
-        assertEquals(3, bijoy.folderCount)
+        val bijoyRow = rows.single { it.folder.id == "bijoy" }
+        assertEquals(7, bijoyRow.fileCount)
+        assertEquals(3, bijoyRow.folderCount)
+        val bijoy = computeFolderDecoration(
+            folders.decorationFolders(TEST_CHAT),
+            folders.decorationFileAggregates(TEST_CHAT),
+            folders.decorationUploadingAggregates(TEST_CHAT)
+        ).getValue("bijoy")
+        assertEquals(40, bijoy.fileCount(false, false))
+        assertEquals(3, bijoy.folderCount(false, false))
 
         // Mid-upload: 5 files still uploading into the subtree.
         val transfers = harness.database.transferDao()
@@ -98,10 +113,13 @@ class FolderDownloadCountsTest {
                 )
             )
         }
-        val uploading = folders.observeFolderUploadingCounts(TEST_CHAT).first()
-            .associate { it.folderId to it.uploadingFiles }
-        assertEquals(5, uploading["bijoy"])
-        assertEquals(5, uploading["sub24"])
+        val uploading = computeFolderDecoration(
+            folders.decorationFolders(TEST_CHAT),
+            folders.decorationFileAggregates(TEST_CHAT),
+            folders.decorationUploadingAggregates(TEST_CHAT)
+        )
+        assertEquals(5, uploading.getValue("bijoy").uploadingCount)
+        assertEquals(5, uploading.getValue("sub24").uploadingCount)
     }
 
     private fun folder(id: String, parentId: String? = null) = FolderEntity(

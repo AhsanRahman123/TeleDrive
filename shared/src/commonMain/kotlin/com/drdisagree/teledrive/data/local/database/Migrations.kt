@@ -5,6 +5,28 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 
 /**
+ * vc262 folder-open hotfix: chatId-leading composite indexes on files.
+ * Every section query filters by chatId (folder children and decoration
+ * aggregates also by folderId; Home/Trash by trashedAt), but files had
+ * no chatId index, so each query scanned the whole table and the
+ * recursive count CTEs starved the Room executor — on a large library
+ * no section painted inside the 15 s load timeout. Index-only change:
+ * no row is touched, moved or deleted.
+ */
+val MIGRATION_25_26 = object : Migration(25, 26) {
+    override fun migrate(connection: SQLiteConnection) {
+        connection.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_files_chatId_folderId` " +
+                "ON `files` (`chatId`, `folderId`)"
+        )
+        connection.execSQL(
+            "CREATE INDEX IF NOT EXISTS `index_files_chatId_trashedAt` " +
+                "ON `files` (`chatId`, `trashedAt`)"
+        )
+    }
+}
+
+/**
  * vc252 safety round: linking-scan checkpoints plus the one-time
  * stale-vc251-queue heal marker. No file, channel, copy or queued job
  * is deleted by this migration; the repository quarantine pauses

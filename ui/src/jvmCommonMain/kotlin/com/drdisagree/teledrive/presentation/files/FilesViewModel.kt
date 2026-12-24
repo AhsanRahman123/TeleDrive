@@ -393,15 +393,38 @@ class FilesViewModel(
             .onStart { emit(emptyList<Pair<FileKind, Int>>() to 0) }
 
     private val folderPathsFlow: Flow<Map<String, String>> =
-        fileRepository.observeAllFolders().map { folders ->
-            val byId = folders.associateBy { it.id }
-            folders.mapNotNull { folder ->
-                DriveFilePath.folderPath(folder.id, byId)?.let { folder.id to it }
-            }.toMap()
-        }
-        .flowOn(kotlinx.coroutines.Dispatchers.Default)
-        // vc248: all-folder paths are decoration for rows, not a gate.
-        .onStart { emit(emptyMap()) }
+        fileRepository.observeAllFolders()
+            // vc262: paths only depend on (id, parentId, name); a
+            // folders-table write that changes none of those (pending
+            // publish flags, clocks) must not recompute every path in
+            // a large library, and the computation itself is memoized
+            // (one walk per folder chain, not one per folder).
+            .map { folders -> folders.map { Triple(it.id, it.parentId, it.name) } }
+            .distinctUntilChanged()
+            .map { rows ->
+                val byId = rows.associateBy { it.first }
+                val memo = HashMap<String, String?>()
+                fun pathOf(id: String, visiting: MutableSet<String>): String? {
+                    memo[id]?.let { return it }
+                    if (id in memo) return null
+                    val row = byId[id] ?: return null
+                    if (!visiting.add(id)) return null
+                    val parentPath = row.second?.let { parentId ->
+                        if (parentId in byId) pathOf(parentId, visiting) else null
+                    }
+                    visiting.remove(id)
+                    val path = if (parentPath == null) row.third
+                    else parentPath + DriveFilePath.SEPARATOR + row.third
+                    memo[id] = path
+                    return path
+                }
+                rows.mapNotNull { row ->
+                    pathOf(row.first, mutableSetOf())?.let { row.first to it }
+                }.toMap()
+            }
+            .flowOn(kotlinx.coroutines.Dispatchers.Default)
+            // vc248: all-folder paths are decoration for rows, not a gate.
+            .onStart { emit(emptyMap()) }
 
     // vc260: Retry after a timed-out first load re-subscribes the
     // folder and paging queries instead of leaving the screen on an
