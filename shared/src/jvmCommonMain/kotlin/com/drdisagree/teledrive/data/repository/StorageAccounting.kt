@@ -133,6 +133,12 @@ fun telegramBoundBytes(
     allocatedBytes: Long,
     excessBytes: Long
 ): Long {
-    val ruler = tdlibStatsBytes ?: allocatedBytes
-    return (ruler - excessBytes).coerceAtLeast(0L)
+    // Bug hunt vc263: a zero/tiny stats reading must never become a
+    // bound of 0 (= clear every downloaded copy). Trust stats only
+    // when it is in the same world as the measured allocated size.
+    val ruler = tdlibStatsBytes?.takeIf {
+        it > 0L && it >= allocatedBytes / 2
+    } ?: allocatedBytes
+    if (ruler <= 0L) return allocatedBytes.coerceAtLeast(0L)
+    return (ruler - excessBytes.coerceIn(0L, ruler)).coerceAtLeast(0L)
 }

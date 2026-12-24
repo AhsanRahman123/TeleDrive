@@ -608,6 +608,9 @@ private fun WidgetSurface(
                 )
                 settleDrag(x, y); true
             })
+            add(CustomAccessibilityAction("Cancel all transfers") {
+                actions.onCancelAll(); true
+            })
             add(CustomAccessibilityAction("Open Transfers") {
                 onOpenTransfers(); true
             })
@@ -758,6 +761,17 @@ private fun WidgetSurface(
                 panelOpen -> Box(
                     Modifier.graphicsLayer {
                         alpha = widgetMorphWordsAlpha(progress)
+                    }.pointerInput(progress < 0.99f) {
+                        // Bug hunt: invisible morph words must not
+                        // swallow taps meant for what is under them.
+                        if (progress < 0.99f) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent().changes
+                                        .forEach { it.consume() }
+                                }
+                            }
+                        }
                     }
                 ) {
                     SpaciousPanel(

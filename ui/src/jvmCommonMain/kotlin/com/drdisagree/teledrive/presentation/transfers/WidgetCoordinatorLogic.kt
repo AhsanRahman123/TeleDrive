@@ -355,9 +355,9 @@ private fun nearestFreeSlot(
             candidates += WidgetRectDp(
                 gridX, gridY, gridX + want.width, gridY + want.height
             )
-            gridX += 24f
+            gridX += 8f
         }
-        gridY += 24f
+        gridY += 8f
     }
     // Edge-aligned slots too, so a full-width panel still fits.
     candidates += WidgetRectDp(

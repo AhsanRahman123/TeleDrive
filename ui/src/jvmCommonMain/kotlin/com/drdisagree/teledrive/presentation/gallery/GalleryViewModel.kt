@@ -251,7 +251,11 @@ fun galleryQueueCategories(
 ): List<FileCategory> {
     // Pranto 2026-12-24: Albums is viewing photos/videos only — audio is
     // hidden there even in a mixed folder, whatever chip state survives.
-    if (isAlbumView) return listOf(FileCategory.IMAGE, FileCategory.VIDEO)
+    if (isAlbumView) return when (mediaType) {
+        GalleryMediaType.PHOTOS -> listOf(FileCategory.IMAGE)
+        GalleryMediaType.VIDEOS -> listOf(FileCategory.VIDEO)
+        else -> listOf(FileCategory.IMAGE, FileCategory.VIDEO)
+    }
     if (mediaType != GalleryMediaType.ALL) {
         return mediaCategories(tab, mediaType)
             .ifEmpty { listOf(FileCategory.IMAGE, FileCategory.VIDEO, FileCategory.AUDIO) }
@@ -1175,7 +1179,7 @@ class GalleryViewModel(
                     tree == null -> emptySet()
                     query.isNotBlank() ->
                         tree.search(query).mapNotNull { it.folderId }.toSet()
-                    else -> tree.byId.keys.toSet()
+                    else -> tree.roots.mapNotNull { it.folderId }.toSet()
                 }
                 selection.update { emptySet() }
                 albumSelection.value = folders
