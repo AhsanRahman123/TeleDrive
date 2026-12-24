@@ -352,11 +352,7 @@ fun widgetHeadline(
         )
         WidgetMoment.PAUSED -> WidgetHeadline(
             title = "Paused",
-            subtitle = if (facts.hasProgress) {
-                "$percent · paused"
-            } else {
-                "Tap play to continue"
-            }
+            subtitle = "Tap play to continue"
         )
         WidgetMoment.ALL_DONE -> WidgetHeadline(
             title = "All done",
