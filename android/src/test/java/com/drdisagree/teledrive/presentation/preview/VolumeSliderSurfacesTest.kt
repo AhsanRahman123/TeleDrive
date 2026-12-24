@@ -131,12 +131,16 @@ class VolumeSliderSurfacesTest {
         assertTrue(main.contains("onDispose { volumeDragging = false }"))
         assertTrue(main.contains("PointerEventType.Release"))
         assertTrue(main.contains("MiniPlayerVolumeRowHeight"))
-        // Both production park sites wire the real player's volume.
+        // vc260: both park sites share parkedPlaybackFor, which wires
+        // the real player's volume in one place.
         for (name in listOf("MediaPlayer.kt", "AltAudioPlayer.kt")) {
             val text = preview(name)
-            assertTrue(name, text.contains("volume = { activePlayer.volume }"))
-            assertTrue(name, text.contains("activePlayer.volume = value.coerceIn(0f, 1f)"))
+            assertTrue(name, text.contains("parkedPlaybackFor("))
+            assertTrue(name, text.contains("activePlaybackFor(activePlayer"))
         }
+        val advance = preview("BackgroundAdvance.kt")
+        assertTrue(advance.contains("volume = { player.volume }"))
+        assertTrue(advance.contains("setVolume = { value -> player.volume = value.coerceIn(0f, 1f) }"))
         val background = preview("BackgroundPlayback.kt")
         assertTrue(background.contains("val volume: () -> Float"))
         assertTrue(background.contains("val setVolume: (Float) -> Unit"))

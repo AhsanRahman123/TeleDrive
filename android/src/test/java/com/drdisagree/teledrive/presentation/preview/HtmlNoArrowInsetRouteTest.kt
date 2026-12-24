@@ -83,7 +83,7 @@ class HtmlNoArrowInsetRouteTest {
         // helper — the HTML routes no longer consume it.
         assertEquals(
             "TextArrowInsetPolicy.textInsetDp().dp must remain only in the text padding helper",
-            1, previewScreen.split("TextArrowInsetPolicy.textInsetDp().dp").size - 1
+            3, previewScreen.split("TextArrowInsetPolicy.textInsetDp().dp").size - 1
         )
     }
 

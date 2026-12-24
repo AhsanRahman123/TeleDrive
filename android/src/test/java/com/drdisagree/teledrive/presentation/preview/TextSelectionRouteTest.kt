@@ -122,10 +122,10 @@ class TextSelectionRouteTest {
 
     @Test
     fun `vc214 text routes use the arrow-inset padding, non-text routes keep the old one`() {
-        // Definition + Files (sole-URL, large, small) + overlay
-        // (large, small) = at least 6 mentions of the helper.
-        val mentions = previewScreen.split("previewTextContentPadding").size - 1
-        assertTrue("expected >= 6 previewTextContentPadding mentions, found $mentions", mentions >= 6)
+        // vc260: definition + Files sole-URL + Files small + archive
+        // overlay small = 4 mentions (large text keeps its own padding).
+        val mentions = previewScreen.split("previewDocPagePadding").size - 1
+        assertTrue("expected >= 4 previewDocPagePadding mentions, found $mentions", mentions >= 4)
         assertTrue(previewScreen.contains("TextArrowInsetPolicy"))
         // The archive LIST (a non-text route) keeps the plain padding.
         // vc241: it arrives via the listContentPadding parameter whose
