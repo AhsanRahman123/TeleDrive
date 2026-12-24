@@ -154,10 +154,32 @@ class CacheRepositoryImpl(
      * thumbnail-only partial writers left the other piles stale while
      * looking fresh, which is how "Currently" froze forever.
      */
-    private fun publishStats(snapshot: CacheSnapshot) {
+    private fun publishStats(
+        snapshot: CacheSnapshot,
+        remainder: StorageRemainder? = null
+    ) {
         // A snapshot that started before one already published is
         // stale however fresh its measuredAt looks — drop it.
         if (!publishGate.tryPublish(snapshot.sequence)) return
+        val previous = stats.value
+        // vc263: when only the piles were re-measured (enforcement,
+        // thumbnail clears), the remainder part of the last full
+        // measure carries over so Settings keeps showing piles AND
+        // total, never piles alone. A full measure replaces it.
+        val otherCache = remainder?.breakdown
+            ?.firstOrNull { it.kind == AppDataKind.OTHER_CACHE }?.bytes
+            ?: previous.otherCacheBytes
+        val codeCache = remainder?.breakdown
+            ?.firstOrNull { it.kind == AppDataKind.CODE_CACHE }?.bytes
+            ?: previous.codeCacheBytes
+        val totalOnPhone = if (remainder != null) {
+            snapshot.totalBytes + remainder.totalBytes
+        } else if (previous.measured && previous.totalOnPhoneBytes > 0L) {
+            snapshot.totalBytes +
+                (previous.totalOnPhoneBytes - previous.totalBytes).coerceAtLeast(0L)
+        } else {
+            0L
+        }
         stats.value = CacheStats(
             thumbnailBytes = snapshot.thumbnailBytes,
             previewBytes = snapshot.previewBytes,
@@ -166,28 +188,107 @@ class CacheRepositoryImpl(
             tdlibBytes = snapshot.untrackedTdlibBytes,
             measured = true,
             measuredAt = snapshot.measuredAt,
-            partial = snapshot.partial
+            // vc263: partial covers both walks.
+            partial = snapshot.partial || (remainder?.partial ?: false),
+            otherCacheBytes = otherCache,
+            codeCacheBytes = codeCache,
+            totalOnPhoneBytes = totalOnPhone
         )
+    }
+
+    /**
+     * vc263: the remainder measured against THIS snapshot — its
+     * measured paths AND inode identities excluded, directory bytes
+     * classified by scope, skips counted. One helper so Settings
+     * (refreshStats) and Free up space (summary) can never disagree.
+     */
+    private suspend fun measuredRemainder(snapshot: CacheSnapshot): StorageRemainder {
+        val breakdownRoots = AppDataRoots(
+            dataDir = storagePaths.dataDir,
+            filesDir = storagePaths.filesDir,
+            cacheDir = storagePaths.cacheDir,
+            codeCacheDir = storagePaths.codeCacheDir,
+            externalCacheDirs = storagePaths.externalCacheDirs,
+            externalFilesDirs = storagePaths.externalFilesDirs,
+            externalMediaDirs = storagePaths.externalMediaDirs
+        )
+        return withContext(Dispatchers.IO) {
+            measureStorageRemainder(
+                remainderRoots = listOf(storagePaths.dataDir) +
+                    storagePaths.externalCacheDirs +
+                    storagePaths.externalFilesDirs +
+                    storagePaths.externalMediaDirs,
+                appCodeFiles = storagePaths.appCodeFiles,
+                alreadyMeasuredPaths = snapshot.files.map { it.path }.toSet(),
+                alreadyMeasuredIdentities = snapshot.countedIdentities,
+                directoryMeasure = ::allocatedBytes,
+                classify = { canonicalPath ->
+                    appDataKindForPath(canonicalPath, breakdownRoots)
+                },
+                classifyDirectory = { canonicalPath ->
+                    appDataKindForDirectory(canonicalPath, breakdownRoots)
+                }
+            )
+        }
+    }
+
+    /** vc263: Android cross-check log; plain statement past the gap threshold. */
+    private fun logPlatformGap(
+        snapshot: CacheSnapshot,
+        remainder: StorageRemainder
+    ): com.drdisagree.teledrive.domain.repository.PlatformStorageStats? {
+        val platform = runCatching { storagePaths.platformStorageStats() }
+            .getOrNull() ?: return null
+        val appTotal = snapshot.totalBytes + remainder.totalBytes
+        val gap = platformStorageGap(platform, appTotal)
+        val rootsLog = (snapshot.rootStats + remainder.rootStats)
+            .joinToString("; ") {
+                "${it.rootPath}=${it.bytes}B/${it.entries}f" +
+                    if (it.skippedNodes > 0) "/${it.skippedNodes}skipped" else ""
+            }
+        if (gap.significant) {
+            SafeLog.w(
+                TAG,
+                "Storage gap vs Android: android=${platform.totalBytes} " +
+                    "(app=${platform.appBytes} data=${platform.dataBytes} " +
+                    "cache=${platform.cacheBytes}) measured=$appTotal " +
+                    "gap=${gap.gapBytes} (compiled code + unreadable) roots=$rootsLog"
+            )
+        } else {
+            SafeLog.d(
+                TAG,
+                "Storage vs Android: android=${platform.totalBytes} " +
+                    "measured=$appTotal gap=${gap.gapBytes} roots=$rootsLog"
+            )
+        }
+        return platform
     }
 
     override suspend fun refreshStats() {
         val snapshot = measuredSnapshot()
-        publishStats(snapshot)
-        // vc244 per-root evidence: which root holds what, and whether
-        // any part could not be read (partial = figures are a floor).
+        // vc263: Settings shows piles AND total, so refresh measures
+        // the remainder too — the piles figure alone beside
+        // Android's total was the reported gap.
+        val remainder = measuredRemainder(snapshot)
+        publishStats(snapshot, remainder)
+        logPlatformGap(snapshot, remainder)
         SafeLog.d(
             TAG,
             "refreshStats at ${snapshot.measuredAt}: total=${snapshot.totalBytes} " +
+                "onPhone=${snapshot.totalBytes + remainder.totalBytes} " +
                 "thumbnails=${snapshot.thumbnailBytes} preview=${snapshot.previewBytes} " +
                 "stream=${snapshot.streamBytes} temp=${snapshot.tempBytes} " +
                 "untracked=${snapshot.untrackedBytes} " +
-                "(tdlib=${snapshot.untrackedTdlibBytes}) partial=${snapshot.partial} " +
-                "roots=" + snapshot.rootStats.joinToString("; ") {
-                    "${it.rootPath}=${it.bytes}B/${it.entries}f" +
-                        if (it.skippedNodes > 0) "/${it.skippedNodes}skipped" else ""
-                }
+                "(tdlib=${snapshot.untrackedTdlibBytes} " +
+                "logical=${snapshot.tdlibLogicalBytes}) " +
+                "partial=${snapshot.partial || remainder.partial} " +
+                "roots=" + (snapshot.rootStats + remainder.rootStats)
+                    .joinToString("; ") {
+                        "${it.rootPath}=${it.bytes}B/${it.entries}f" +
+                            if (it.skippedNodes > 0) "/${it.skippedNodes}skipped" else ""
+                    }
         )
-        if (snapshot.partial) {
+        if (snapshot.partial || remainder.partial) {
             SafeLog.w(TAG, "refreshStats partial: unreadable nodes skipped, figures are a floor")
         }
     }
@@ -308,7 +409,8 @@ class CacheRepositoryImpl(
             unfinishedTransfers = { unfinishedTransferCount() },
             enforceTelegramLimit = { bound -> telegramClient.enforceStorageLimit(bound) },
             scheduleRetry = { attempt -> maintenanceScheduler.scheduleCacheLimitRetry(attempt) },
-            publish = { snapshot -> publishStats(snapshot) }
+            publish = { snapshot -> publishStats(snapshot) },
+            telegramStatsBytes = { telegramClient.storageStatisticsBytes() }
         ).enforce(maxBytes, retryAttempt, userInitiated)
     }
 
@@ -373,8 +475,37 @@ class CacheRepositoryImpl(
                         .map { it.path }
                         .toSet()
                 ).forEach { File(it).delete() }
+                // vc263 byte caps: local-archive-thumbs (full extracted
+                // images, was count-only) and edited-preview (full-size
+                // copies, was uncapped) each get 64 MB LRU. They are
+                // excluded from the 32 MB other-cache pool below so the
+                // caps are real, not shadowed.
+                for ((dirName, cap) in listOf(
+                    "local-archive-thumbs" to LOCAL_ARCHIVE_THUMB_CAP_BYTES,
+                    "edited-preview" to EDITED_PREVIEW_CAP_BYTES
+                )) {
+                    val capped = dirFilesLruFirst(File(storagePaths.cacheDir, dirName))
+                    planCapEviction(
+                        entriesLruFirst = capped,
+                        totalBytes = capped.sumOf { it.sizeBytes },
+                        capBytes = cap,
+                        protectedPaths = capped
+                            .filter { isRecentlyUsed(it.lastAccessAt, now) }
+                            .map { it.path }
+                            .toSet()
+                    ).forEach { File(it).delete() }
+                }
+                // vc263: loose cache-root temps are in maintenance
+                // scope now (aged, or known-prefix with no transfers).
+                storagePaths.cacheDir.listFiles()
+                    ?.filter { isClearableCacheRootTemp(it, now, transfersActive) }
+                    ?.forEach { it.delete() }
                 val otherFiles = otherCacheDirs()
                     .filterNot { transfersActive && it.name == "upload-thumbs" }
+                    .filterNot {
+                        it.name == "local-archive-thumbs" ||
+                            it.name == "edited-preview"
+                    }
                     .flatMap { dirFilesLruFirst(it) }
                     .sortedBy { it.lastAccessAt }
                 val otherVictims = (
@@ -403,65 +534,53 @@ class CacheRepositoryImpl(
     override suspend fun cacheManagerSummary(): CacheManagerSummary {
         val startedAt = System.currentTimeMillis()
         val snapshot = measuredSnapshot()
-        // vc191 Note 18: the remainder is measured against THIS snapshot —
-        // its measured paths are excluded from the remainder walk, so the
-        // page total (piles + remainder) counts every file exactly once
-        // and can reconcile with Android App info.
-        val breakdownRoots = AppDataRoots(
-            dataDir = storagePaths.dataDir,
-            filesDir = storagePaths.filesDir,
-            cacheDir = storagePaths.cacheDir,
-            codeCacheDir = storagePaths.codeCacheDir,
-            externalCacheDirs = storagePaths.externalCacheDirs,
-            externalFilesDirs = storagePaths.externalFilesDirs,
-            externalMediaDirs = storagePaths.externalMediaDirs
-        )
-        val remainder = withContext(Dispatchers.IO) {
-            measureStorageRemainder(
-                // vc200: EVERY app-owned root Android App info counts, not
-                // just dataDir + external cache. The external FILES dirs
-                // (Android/data/<pkg>/files, all volumes) and external media
-                // dirs (Android/media/<pkg>) are app data to Android but were
-                // never walked here — the vc194 residual (~0.29 GB short of
-                // App info). They land in the remainder ("App & account
-                // data") only: no cache pile gains them and nothing here
-                // deletes them. Public shared storage (e.g. the MediaStore
-                // Download/TeleDrive folder) is deliberately NOT a root:
-                // Android does not attribute shared-storage files to the
-                // app, so counting them would overshoot App info.
-                remainderRoots = listOf(storagePaths.dataDir) +
-                    storagePaths.externalCacheDirs +
-                    storagePaths.externalFilesDirs +
-                    storagePaths.externalMediaDirs,
-                appCodeFiles = storagePaths.appCodeFiles,
-                alreadyMeasuredPaths = snapshot.files.map { it.path }.toSet(),
-                // vc202 (note 5): folder entries count too — Android's
-                // App-info accounting includes the blocks a folder itself
-                // occupies, and the old file-only walks missed every
-                // folder inside and around the TDLib tree.
-                directoryMeasure = ::allocatedBytes,
-                // vc242: bucket the same walk into the breakdown rows
-                // (Telegram database, Drive index, local copies, other
-                // cache, code cache, ...) so the rows sum exactly to
-                // App & account data. vc243: roots are canonicalised
-                // ONCE here; classify is a string-prefix test on the
-                // path the walk already canonicalised for dedupe.
-                classify = { canonicalPath ->
-                    appDataKindForPath(canonicalPath, breakdownRoots)
-                }
-            )
-        }
+        val remainder = measuredRemainder(snapshot)
         val reconciliation = reconcileStorage(snapshot, remainder)
-        // vc244: a landed summary also refreshes the Settings figures
-        // in full, so "Currently" can never lag behind this page.
-        publishStats(snapshot)
-        // vc243 timing evidence: summary must land in well under 2 s on
-        // a 5,588-file tree; the log line proves it on his phone too.
+        publishStats(snapshot, remainder)
+        val platform = logPlatformGap(snapshot, remainder)
+        val unfinished = unfinishedTransferCount()
+        // vc263: stranded local copies listed for clear (never
+        // silent-deleted). Confirmed-upload knowledge lives in the
+        // index: a copy whose file is BACKED_UP with remote ids, or
+        // any copy older than 7 days while no transfer is live.
+        val stranded = withContext(Dispatchers.IO) {
+            val copiesDir = File(storagePaths.filesDir, "local-copies")
+            val files = if (copiesDir.isDirectory) {
+                copiesDir.walkTopDown().onFail { _, _ -> }
+                    .filter { it.isFile }.toList()
+            } else {
+                emptyList()
+            }
+            if (files.isEmpty()) {
+                emptyList()
+            } else {
+                val backedUpPaths = runCatching {
+                    fileDao.backedUpLocalPaths()
+                        .map { runCatching { File(it).canonicalPath }.getOrElse { _ -> it } }
+                        .toSet()
+                }.getOrDefault(emptySet())
+                planStrandedLocalCopies(
+                    candidates = files.map { file ->
+                        val canonical = runCatching { file.canonicalPath }
+                            .getOrElse { file.absolutePath }
+                        LocalCopyCandidate(
+                            path = canonical,
+                            bytes = allocatedBytes(file),
+                            lastModified = file.lastModified(),
+                            confirmedUpload = canonical in backedUpPaths,
+                            liveTransfer = unfinished > 0
+                        )
+                    },
+                    nowMs = System.currentTimeMillis()
+                )
+            }
+        }
         SafeLog.d(
             TAG,
             "cacheManagerSummary took ${System.currentTimeMillis() - startedAt} ms " +
                 "(${snapshot.files.size} cache files, " +
-                "${remainder.appDataEntries} app-data entries)"
+                "${remainder.appDataEntries} app-data entries, " +
+                "skipped=${remainder.skippedNodes})"
         )
         return CacheManagerSummary(
             totalBytes = snapshot.totalBytes,
@@ -484,8 +603,27 @@ class CacheRepositoryImpl(
             archiveThumbnailBytes = snapshot.archiveThumbnailBytes,
             archiveThumbnailEntries = snapshot.archiveThumbnailEntries,
             measuredAt = snapshot.measuredAt,
-            partial = snapshot.partial
+            // vc263: partial covers BOTH walks.
+            partial = snapshot.partial || remainder.partial,
+            downloadedAllocatedBytes = snapshot.untrackedTdlibBytes,
+            downloadedLogicalBytes = snapshot.tdlibLogicalBytes,
+            workingBytes = snapshot.untrackedWorkingBytes,
+            platformStats = platform,
+            unfinishedTransfers = unfinished,
+            strandedLocalCopyBytes = stranded.sumOf { it.bytes },
+            strandedLocalCopyCount = stranded.size
         )
+    }
+
+    /**
+     * vc263: Free up space opened — maintenance + limit enforcement
+     * run now. Enforcement itself runs other-cache maintenance
+     * first and defers the Telegram pile honestly while transfers
+     * are unfinished; uploads are never blocked by this.
+     */
+    override suspend fun onFreeUpSpaceOpened(limitBytes: Long) {
+        if (limitBytes > 0L) enforceLimit(limitBytes)
+        else runCacheMaintenance()
     }
 
     override suspend fun cacheFolders(
@@ -690,7 +828,16 @@ class CacheRepositoryImpl(
         return CacheRemovalResult(
             removedEntries = (before.untrackedEntries - after.untrackedEntries)
                 .coerceAtLeast(0),
-            removedBytes = freed
+            removedBytes = freed,
+            // vc263: name any remainder TDLib kept instead of
+            // claiming the whole measured pile was freed.
+            note = if (after.untrackedBytes > 0L) {
+                "Telegram kept ${after.untrackedBytes} bytes of downloaded " +
+                    "files (still in use or recreated); they stay counted " +
+                    "in the pile above."
+            } else {
+                null
+            }
         )
     }
 
@@ -706,31 +853,72 @@ class CacheRepositoryImpl(
      * Upload thumbnails stay while transfers are unfinished (vc240).
      */
     override suspend fun clearAppDataCache(kind: AppDataKind): CacheRemovalResult {
+        if (kind != AppDataKind.OTHER_CACHE && kind != AppDataKind.CODE_CACHE) {
+            // Protected rows (Telegram database, Drive index, local
+            // copies, imports/notes, settings/keys, external files,
+            // other): asking to clear them is a no-op, never a
+            // deletion. No delete route exists for them here.
+            return CacheRemovalResult()
+        }
         val transfersActive = hasUnfinishedTransfers()
-        val result = withContext(Dispatchers.IO) {
+        // vc263: freed is the row's before/after re-measure through
+        // the same remainder walk that produced the row, so Clear
+        // frees exactly its measured scope — loose cache-root temps
+        // included (they were measured but unclearable before).
+        val beforeSnapshot = measuredSnapshot()
+        val beforeRow = measuredRemainder(beforeSnapshot).breakdown
+            .firstOrNull { it.kind == kind }
+        withContext(Dispatchers.IO) {
             when (kind) {
                 AppDataKind.OTHER_CACHE -> {
-                    var removedEntries = 0
-                    var removedBytes = 0L
                     for (dir in otherCacheDirs()) {
                         if (transfersActive && dir.name == "upload-thumbs") continue
-                        val (entries, bytes) = deleteChildren(dir)
-                        removedEntries += entries
-                        removedBytes += bytes
+                        deleteChildren(dir)
+                        // The subdir itself is part of the measured
+                        // scope; external cache roots stay (Android
+                        // owns the root, we clear its contents).
+                        if (dir.parentFile == storagePaths.cacheDir) dir.delete()
                     }
-                    CacheRemovalResult(removedEntries, removedBytes)
+                    val now = System.currentTimeMillis()
+                    storagePaths.cacheDir.listFiles()
+                        ?.filter { isClearableCacheRootTemp(it, now, transfersActive) }
+                        ?.forEach { it.delete() }
                 }
                 AppDataKind.CODE_CACHE -> {
                     val dir = storagePaths.codeCacheDir
                         ?: File(storagePaths.dataDir, "code_cache")
-                    val (entries, bytes) = deleteChildren(dir)
-                    CacheRemovalResult(entries, bytes)
+                    deleteChildren(dir)
                 }
-                else -> CacheRemovalResult()
+                else -> Unit
             }
         }
-        refreshStats()
-        return result
+        val afterSnapshot = measuredSnapshot()
+        val afterRemainder = measuredRemainder(afterSnapshot)
+        publishStats(afterSnapshot, afterRemainder)
+        val afterRow = afterRemainder.breakdown.firstOrNull { it.kind == kind }
+        val freed = ((beforeRow?.bytes ?: 0L) - (afterRow?.bytes ?: 0L))
+            .coerceAtLeast(0L)
+        val removedEntries = ((beforeRow?.entries ?: 0) - (afterRow?.entries ?: 0))
+            .coerceAtLeast(0)
+        SafeLog.d(
+            TAG,
+            "Cleared $kind: ${beforeRow?.bytes ?: 0} -> ${afterRow?.bytes ?: 0} " +
+                "(freed $freed, transfersActive=$transfersActive)"
+        )
+        return CacheRemovalResult(
+            removedEntries = removedEntries,
+            removedBytes = freed,
+            note = when {
+                kind == AppDataKind.OTHER_CACHE && transfersActive &&
+                    (afterRow?.bytes ?: 0L) > 0L ->
+                    "Upload thumbnails and fresh working files were kept " +
+                        "while transfers are running; the rest was cleared."
+                (afterRow?.bytes ?: 0L) > 0L ->
+                    "Some of this cache is in use and was kept; it stays " +
+                        "counted in the row above."
+                else -> null
+            }
+        )
     }
 
     /**
@@ -805,7 +993,10 @@ class CacheRepositoryImpl(
             .orEmpty()
         // Named forgotten piles are included even before they exist on
         // disk as directories (deleteChildren tolerates absence).
-        val named = listOf("upload-thumbs", "local-archive-thumbs", "settings-backup", "image_cache")
+        val named = listOf(
+            "upload-thumbs", "local-archive-thumbs", "edited-preview",
+            "settings-backup", "image_cache", "lyrics"
+        )
             .map { File(storagePaths.cacheDir, it) }
         return (internal + named + storagePaths.externalCacheDirs)
             .distinctBy { runCatching { it.canonicalPath }.getOrElse { _ -> it.absolutePath } }
@@ -885,9 +1076,21 @@ class CacheRepositoryImpl(
     ): List<ThumbnailFolderUsage> {
         val folders = folderDao.allFoldersAnyOwner()
         val byId = folders.associateBy { it.id }
-        val direct = thumbnailDao.folderAggregates()
-            .filter { it.folderId != null }
-            .associateBy { it.folderId!! }
+        // vc263 ruler honesty: folder rows are MEASURED from the
+        // same snapshot as the headline, not DB SUM(sizeBytes)
+        // recorded sums that disagreed with the disk. A stale row
+        // (file gone) contributes nothing.
+        val snapshot = measuredSnapshot()
+        publishStats(snapshot)
+        val direct = snapshot.files
+            .filter {
+                it.bucket == CacheBucket.THUMBNAIL && !it.archiveThumbnail &&
+                    it.folderId != null
+            }
+            .groupBy { it.folderId!! }
+            .mapValues { (_, files) ->
+                files.sumOf { it.sizeBytes } to files.size
+            }
         val statusDirect = thumbnailDao.folderStatusAggregates()
             .filter { it.folderId != null }
             .associateBy { it.folderId!! }
@@ -897,8 +1100,8 @@ class CacheRepositoryImpl(
             var current: String? = folderId
             while (current != null) {
                 val previous = totals[current] ?: (0L to 0)
-                totals[current] = (previous.first + aggregate.totalBytes) to
-                    (previous.second + aggregate.cachedFiles)
+                totals[current] = (previous.first + aggregate.first) to
+                    (previous.second + aggregate.second)
                 current = byId[current]?.parentId
             }
         }
@@ -926,8 +1129,8 @@ class CacheRepositoryImpl(
                     parentId = folder.parentId,
                     totalBytes = usage.first,
                     cachedFiles = usage.second,
-                    directBytes = own?.totalBytes ?: 0L,
-                    directCachedFiles = own?.cachedFiles ?: 0,
+                    directBytes = own?.first ?: 0L,
+                    directCachedFiles = own?.second ?: 0,
                     eligibleFiles = status.first,
                     generatedFiles = status.second,
                     missingFiles = (status.first - status.second).coerceAtLeast(0),

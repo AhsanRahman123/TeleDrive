@@ -193,6 +193,34 @@ fun cacheOverLimitVisible(overBytes: Long, settingsLoading: Boolean): Boolean =
  * per platform. Android schedules a background retry; desktop has
  * no background scheduler, so the card must not promise one.
  */
+/**
+ * vc263: breakdown expanded by default when any non-pile row is
+ * over 50 MB — where the GBs sit is never one tap deep again.
+ */
+fun breakdownExpandedByDefault(
+    rows: List<com.drdisagree.teledrive.domain.repository.AppDataBreakdownRow>
+): Boolean = rows.any { it.bytes > 50L * 1024 * 1024 }
+
+/**
+ * vc263: gap between Android's accounting and the app's measured
+ * total; significant past 5% or 100 MB, stated plainly on the page.
+ */
+fun androidStorageGapSignificant(platformTotal: Long, appTotal: Long): Boolean {
+    val gap = platformTotal - appTotal
+    return gap > 100L * 1024 * 1024 ||
+        (platformTotal > 0 && gap * 20 > platformTotal)
+}
+
+/** vc263: deferred-by-transfers line for the over-limit card. */
+fun cacheLimitDeferredText(unfinishedTransfers: Int): String? =
+    if (unfinishedTransfers > 0) {
+        "Bringing it down is waiting for $unfinishedTransfers unfinished " +
+            "transfer(s) to finish — Telegram's downloaded copies are kept " +
+            "until then, and the limit is enforced when they drain."
+    } else {
+        null
+    }
+
 fun cacheOverLimitRetryText(android: Boolean): String = if (android) {
     "while transfers are running, Telegram's downloaded copies are " +
         "kept and the cleanup retries on its own."
@@ -241,7 +269,11 @@ private fun cachePiles(summary: CacheManagerSummary): List<CachePile> = listOf(
     CachePile(
         key = "DOWNLOADED",
         name = "Downloaded & streamed files",
-        description = "Copies Telegram kept of files you opened or played, plus working files from unfinished jobs",
+        // vc263 ruler honesty: allocated on disk, and logical
+        // counting unfinished downloads at full size.
+        description = "Copies Telegram kept of files you opened or played, plus working files from unfinished jobs. " +
+            "${Formatters.bytes(summary.downloadedAllocatedBytes)} on disk " +
+            "(${Formatters.bytes(summary.downloadedLogicalBytes)} counting unfinished downloads at full size)",
         bytes = summary.untrackedBytes,
         countLabel = "${summary.untrackedEntries} files"
     ),
@@ -310,7 +342,9 @@ fun CacheManagerScreen(
     var confirmClearPile by remember { mutableStateOf<String?>(null) }
     var confirmClearSelectedPiles by remember { mutableStateOf(false) }
     // vc242: App & account data breakdown expand + row actions.
-    var showAppDataBreakdown by remember { mutableStateOf(false) }
+    // vc263: null = automatic (expanded when a non-pile row is
+    // large); the user's tap overrides for this visit.
+    var breakdownOverride by remember { mutableStateOf<Boolean?>(null) }
     var confirmClearAppData by remember { mutableStateOf<AppDataKind?>(null) }
     var confirmCompactIndex by remember { mutableStateOf(false) }
     // vc242: backup-channel leave+forget confirm flow (never automatic).
@@ -444,6 +478,22 @@ fun CacheManagerScreen(
         refreshSummary()
     }
 
+    // vc263: opening Free up space runs other-cache maintenance +
+    // limit enforcement (deferred honestly while transfers run),
+    // once per visit and only against the real loaded limit.
+    var freeUpOpenEnforced by remember { mutableStateOf(false) }
+    LaunchedEffect(settingsState.loading) {
+        if (!settingsState.loading && !freeUpOpenEnforced) {
+            freeUpOpenEnforced = true
+            val limitBytes =
+                settingsState.preferences.maxCacheSizeMb.toLong() * 1024 * 1024
+            scope.launch {
+                runCatching { repository.onFreeUpSpaceOpened(limitBytes) }
+                refreshKey++
+            }
+        }
+    }
+
     // Keep the queue estimate live on this page as well as on Thumbnail Manager
     // and View Queue. The rate is based on completed queue rows, not guessed network KB/s.
     LaunchedEffect(folderId) {
@@ -543,8 +593,9 @@ fun CacheManagerScreen(
                     "DOWNLOADED" -> {
                         val result = repository.clearUntrackedCache()
                         message = result.skippedReason
-                            ?: "Downloaded & streamed files cleared · freed " +
-                                Formatters.bytes(result.removedBytes)
+                            ?: ("Downloaded & streamed files cleared · freed " +
+                                Formatters.bytes(result.removedBytes) +
+                                (result.note?.let { " $it" } ?: ""))
                     }
                 }
                 selectedPiles = selectedPiles - key
@@ -821,7 +872,12 @@ fun CacheManagerScreen(
                         style = MaterialTheme.typography.headlineSmall
                     )
                     Text(
-                        "${Formatters.bytes(summary.totalBytes)} of it is cache — the piles below add up to that number, " +
+                        // vc263: "cache" means everything clearable —
+                        // piles plus other-cache and code-cache rows.
+                        "${Formatters.bytes(summary.clearableCacheBytes)} of it is cache you can clear here " +
+                            "(${Formatters.bytes(summary.totalBytes)} in the piles below, " +
+                            "${Formatters.bytes(summary.otherCacheBytes)} other cache, " +
+                            "${Formatters.bytes(summary.codeCacheBytes)} code cache), " +
                             "across ${summary.previewEntries + summary.streamEntries + summary.tempEntries + summary.thumbnailEntries + summary.untrackedEntries} files " +
                             "(${summary.entryCount} of them tracked in the index" +
                             (if (summary.staleIndexRows > 0) {
@@ -853,7 +909,59 @@ fun CacheManagerScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    TextButton(onClick = { showAppDataBreakdown = !showAppDataBreakdown }) {
+                    // vc263: Android's own number beside ours, gap named.
+                    val platform = summary.platformStats
+                    if (platform != null) {
+                        val gap = platform.totalBytes - summary.totalOnPhoneBytes
+                        Text(
+                            "Android counts ${Formatters.bytes(platform.totalBytes)} for this app " +
+                                "(app ${Formatters.bytes(platform.appBytes)}, data " +
+                                "${Formatters.bytes(platform.dataBytes)}, cache " +
+                                "${Formatters.bytes(platform.cacheBytes)}). " +
+                                when {
+                                    androidStorageGapSignificant(
+                                        platform.totalBytes, summary.totalOnPhoneBytes
+                                    ) -> "That is ${Formatters.bytes(gap)} more than counted here — " +
+                                        "compiled code and files the app cannot read. " +
+                                        "The breakdown below names everything the app can see."
+                                    gap > 0L -> "The ${Formatters.bytes(gap)} difference is compiled " +
+                                        "code and files the app cannot read."
+                                    gap < 0L -> "Counted here is ${Formatters.bytes(-gap)} more — " +
+                                        "folder structure Android attributes differently."
+                                    else -> "The two counts agree."
+                                },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (androidStorageGapSignificant(
+                                    platform.totalBytes, summary.totalOnPhoneBytes
+                                )
+                            ) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    } else if (androidLayout) {
+                        Text(
+                            "Android's own storage count could not be read just now, " +
+                                "so there is no cross-check number this visit.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (summary.strandedLocalCopyCount > 0) {
+                        Text(
+                            "${summary.strandedLocalCopyCount} local cop" +
+                                (if (summary.strandedLocalCopyCount == 1) "y" else "ies") +
+                                " (${Formatters.bytes(summary.strandedLocalCopyBytes)}) " +
+                                "finished uploading or sat over a week — listed in " +
+                                "Copies for you to clear. Nothing is deleted on its own.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    val showAppDataBreakdown = breakdownOverride
+                        ?: breakdownExpandedByDefault(summary.appDataBreakdown)
+                    TextButton(onClick = { breakdownOverride = !showAppDataBreakdown }) {
                         Text(if (showAppDataBreakdown) "Hide breakdown" else "Show breakdown")
                     }
                     if (showAppDataBreakdown) {
@@ -957,7 +1065,9 @@ fun CacheManagerScreen(
                                     Formatters.bytes(landed.thumbnailBytes) +
                                     ") have their own limit and are not counted here. " +
                                     "Bringing it down removes the oldest copies first; " +
-                                    cacheOverLimitRetryText(androidLayout),
+                                    cacheOverLimitRetryText(androidLayout) +
+                                    (cacheLimitDeferredText(landed.unfinishedTransfers)
+                                        ?.let { " $it" } ?: ""),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1522,8 +1632,9 @@ fun CacheManagerScreen(
                         try {
                             val result = repository.clearUntrackedCache()
                             message = result.skippedReason
-                                ?: "Downloaded & streamed files cleared · freed " +
-                                    Formatters.bytes(result.removedBytes)
+                                ?: ("Downloaded & streamed files cleared · freed " +
+                                    Formatters.bytes(result.removedBytes) +
+                                    (result.note?.let { " $it" } ?: ""))
                             // Summary + Manage cache + entries re-read
                             // together; last good numbers stay while
                             // measuring (vc243).
@@ -1567,7 +1678,8 @@ fun CacheManagerScreen(
                             busy = true
                             try {
                                 val result = repository.clearAppDataCache(kind)
-                                message = "Cleared $rowName · freed ${Formatters.bytes(result.removedBytes)}"
+                                message = "Cleared $rowName · freed ${Formatters.bytes(result.removedBytes)}" +
+                                    (result.note?.let { " $it" } ?: "")
                                 refreshKey++
                             } finally {
                                 busy = false
@@ -1751,17 +1863,21 @@ fun CacheManagerScreen(
  */
 internal fun appDataRowText(kind: AppDataKind): Pair<String, String> = when (kind) {
     AppDataKind.TELEGRAM_DATABASE -> "Telegram database" to
-        "Telegram's message database — grows with your drives and with hidden backup " +
-            "channels. It is never deleted; Check backups above can leave those " +
-            "channels on this account and forget their history here."
+        "Telegram's message database and its folder structure — grows with your " +
+            "drives and with hidden backup channels. It is never deleted; Check " +
+            "backups above can leave those channels on this account and forget " +
+            "their history here."
     AppDataKind.DRIVE_INDEX -> "Pranto Drive index" to
         "The app's own list of your files and folders. Compact gives back its empty space."
     AppDataKind.LOCAL_COPIES -> "Local copies" to
-        "Copies of files kept on this phone. Open Copies to check or remove them."
+        "Copies of files kept on this phone for upload. Open Copies to check " +
+            "or remove them — originals in their real place are never touched."
     AppDataKind.IMPORTS_NOTES -> "Imports and notes" to
         "Staged imports and your notes. Not cache."
     AppDataKind.OTHER_CACHE -> "Other cache" to
-        "Small working caches: upload and archive thumbnails, backup staging, image cache. Safe to clear."
+        "Working caches outside the piles: archive and edited-image previews, " +
+            "upload thumbnails, backup staging, image cache, loose temp files " +
+            "and external cache. Safe to clear."
     AppDataKind.CODE_CACHE -> "Code cache" to
         "Compiled code Android keeps to start the app faster. Android makes it again. Safe to clear."
     AppDataKind.EXTERNAL_APP_FILES -> "External app files" to

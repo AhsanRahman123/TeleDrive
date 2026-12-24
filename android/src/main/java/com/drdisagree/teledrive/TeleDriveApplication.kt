@@ -15,6 +15,7 @@ import com.drdisagree.teledrive.core.telegram.TelegramClient
 import com.drdisagree.teledrive.core.telegram.TelegramConnectionState
 import com.drdisagree.teledrive.core.transfer.MaintenanceScheduler
 import com.drdisagree.teledrive.core.transfer.MediaStoreWatcher
+import com.drdisagree.teledrive.core.transfer.TransferQueueDrainer
 import com.drdisagree.teledrive.core.transfer.UploadCopyCleanupService
 import com.drdisagree.teledrive.di.appModules
 import com.drdisagree.teledrive.data.repository.FolderOwnershipRepair
@@ -51,6 +52,8 @@ class TeleDriveApplication : Application(), SingletonImageLoader.Factory {
     private val fileRepository: FileRepository by inject()
 
     private val uploadCopyCleanup: UploadCopyCleanupService by inject()
+
+    private val transferQueueDrainer: TransferQueueDrainer by inject()
 
     private val telegramClient: TelegramClient by inject()
 
@@ -98,6 +101,18 @@ class TeleDriveApplication : Application(), SingletonImageLoader.Factory {
                 throwable
             )
         }
+        // vc263: enforce the cache limit when the transfer queue
+        // drains — async in the application scope, so uploads are
+        // never blocked or stalled by enforcement.
+        transferQueueDrainer.onQueueDrained = {
+            applicationScope.launch {
+                runCatching {
+                    val maxMb = settingsRepository.preferences.first()
+                        .maxCacheSizeMb
+                    cacheRepository.enforceLimit(maxMb.toLong() * 1024 * 1024)
+                }
+            }
+        }
         appNotifications.createChannels()
         mediaStoreWatcher.start()
         // vc188 Note 6 §3: TDLib becoming ready is a retry trigger — the
@@ -136,10 +151,16 @@ class TeleDriveApplication : Application(), SingletonImageLoader.Factory {
             // temp is deleted on dismiss/swap, but process death mid-preview
             // orphans it in the cache dir — and a video temp can be gigabytes.
             // At app start no preview is open yet, so every zip-entry- temp
-            // present is an orphan. Best-effort only.
+            // present is an orphan. vc263: local-entry-*/td-duplicate-*
+            // orphans join the sweep age-gated (an hour-old temp is
+            // nobody's live job). Best-effort only.
             runCatching {
+                val now = System.currentTimeMillis()
                 cacheDir.listFiles()
-                    ?.filter { it.isFile && it.name.startsWith("zip-entry-") }
+                    ?.filter {
+                        com.drdisagree.teledrive.data.repository
+                            .isStartupSweepTemp(it, now)
+                    }
                     ?.forEach { it.delete() }
             }
             transferRepository.recoverOrphanedTransfers()

@@ -98,6 +98,25 @@ private enum class StorageExplorerSort(val label: String) {
 fun storageSelectionEnabled(rescanning: Boolean, busy: Boolean): Boolean =
     !rescanning && !busy
 
+/** vc263: what the Explorer headline may claim. */
+enum class ExplorerHeadline { MEASURING, PARTIAL_SO_FAR, LAST_SCAN, LANDED }
+
+/**
+ * vc263 honest measuring: a partial snapshot is "Measuring… X so
+ * far", never the headline total; a landed scan shown while
+ * rescanning is the last scan, labelled with its time.
+ */
+fun explorerHeadline(
+    hasSnapshot: Boolean,
+    complete: Boolean,
+    loading: Boolean
+): ExplorerHeadline = when {
+    !hasSnapshot -> ExplorerHeadline.MEASURING
+    !complete -> ExplorerHeadline.PARTIAL_SO_FAR
+    loading -> ExplorerHeadline.LAST_SCAN
+    else -> ExplorerHeadline.LANDED
+}
+
 @Composable
 fun StorageExplorerScreen(modifier: Modifier = Modifier) {
     val repository = koinInject<StorageExplorerRepository>()
@@ -185,7 +204,12 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
     LaunchedEffect(loading) {
         while (loading) {
             repository.partialSnapshot()?.let { partial ->
-                if ((snapshotState?.scannedAt ?: 0L) < partial.scannedAt) {
+                // vc263: partial progress may replace an older
+                // partial or nothing, never a landed scan — the
+                // landed numbers stay as "last scan" while the
+                // rescan climbs.
+                val current = snapshotState
+                if (current == null || !current.complete) {
                     snapshotState = partial
                 }
             }
@@ -327,41 +351,74 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text("Physical storage found", style = MaterialTheme.typography.labelLarge)
-                if (snapshotState == null) {
-                    // vc244: measuring state, never 0 B as fact.
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
+                when (explorerHeadline(snapshotState != null, snapshot.complete, loading)) {
+                    ExplorerHeadline.MEASURING -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Measuring storage…",
+                                style = MaterialTheme.typography.headlineMedium
+                            )
+                        }
+                    }
+                    ExplorerHeadline.PARTIAL_SO_FAR -> {
+                        // vc263: unfinished numbers are never the total.
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Measuring… " + Formatters.bytes(snapshot.totalBytes) +
+                                    " so far",
+                                style = MaterialTheme.typography.headlineMedium
+                            )
+                        }
                         Text(
-                            "Measuring storage…",
-                            style = MaterialTheme.typography.headlineMedium
+                            snapshot.fileCount.toString() + " files counted so far across " +
+                                snapshot.roots.size + " locations — the total appears " +
+                                "when the scan finishes.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                } else {
-                    Text(
-                        Formatters.bytes(snapshot.totalBytes),
-                        style = MaterialTheme.typography.headlineMedium
-                    )
-                    Text(
-                        snapshot.fileCount.toString() + " files · " +
-                            snapshot.directoryCount + " folders across " + snapshot.roots.size + " locations",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        when {
-                            loading ->
-                                "Showing the last scan (" +
-                                    Formatters.dateTime(snapshot.scannedAt) +
-                                    ") — rescanning now…"
-                            snapshot.scannedAt > 0L ->
-                                "Scanned " + Formatters.dateTime(snapshot.scannedAt)
-                            else ->
-                                "Scan to inspect files stored by Pranto Drive on this device."
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    ExplorerHeadline.LAST_SCAN, ExplorerHeadline.LANDED -> {
+                        Text(
+                            Formatters.bytes(snapshot.totalBytes),
+                            style = MaterialTheme.typography.headlineMedium
+                        )
+                        Text(
+                            snapshot.fileCount.toString() + " files · " +
+                                snapshot.directoryCount + " folders across " +
+                                snapshot.roots.size + " locations",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            when {
+                                loading ->
+                                    "Showing the last scan (" +
+                                        Formatters.dateTime(snapshot.scannedAt) +
+                                        ") — rescanning now…"
+                                snapshot.scannedAt > 0L ->
+                                    "Scanned " + Formatters.dateTime(snapshot.scannedAt)
+                                else ->
+                                    "Scan to inspect files stored by Pranto Drive on this device."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                // vc263: a failed/unreadable root warning is always
+                // visible — never hidden behind search or folder state.
+                if (snapshot.warnings.isNotEmpty()) {
+                    snapshot.warnings.forEach { warning ->
+                        Text(
+                            warning,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
                 }
             }
         }
@@ -549,20 +606,6 @@ fun StorageExplorerScreen(modifier: Modifier = Modifier) {
             )
         }
 
-        if (snapshot.warnings.isNotEmpty() && search.isBlank() && currentRootId == null) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("Some locations could not be fully inspected", style = MaterialTheme.typography.labelLarge)
-                    snapshot.warnings.forEach { warning ->
-                        Text(
-                            warning,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
 
         when {
             (loading || sorting) && snapshotState == null -> Box(

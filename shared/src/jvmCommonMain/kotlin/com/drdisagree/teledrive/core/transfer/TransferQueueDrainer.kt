@@ -38,6 +38,16 @@ class TransferQueueDrainer(
     private val uploadCopyCleanup: UploadCopyCleanupService? = null
 ) {
 
+    /**
+     * vc263: cache-limit enforcement on transfer drain. Set by the
+     * platform entry point (Application / desktop Main) to a
+     * fire-and-forget launcher, so enforcement never blocks or
+     * stalls uploads — the queue has already drained when it runs,
+     * and the hook itself only schedules the work.
+     */
+    @Volatile
+    var onQueueDrained: (() -> Unit)? = null
+
     private val claimLock = Mutex()
     private val executing = mutableMapOf<String, TransferType>()
 
@@ -98,6 +108,9 @@ class TransferQueueDrainer(
             } catch (_: Exception) {
                 // Best-effort only; the obligation stays recorded for the next trigger.
             }
+            // vc263: the pile grew freely while transfers ran and
+            // enforcement deferred; drain is the moment it can hold.
+            runCatching { onQueueDrained?.invoke() }
         }
         return result
     }

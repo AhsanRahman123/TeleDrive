@@ -35,7 +35,14 @@ data class StorageExplorerSnapshot(
     val directoryCount: Int = 0,
     val roots: List<StorageExplorerRoot> = emptyList(),
     val entries: List<StorageExplorerEntry> = emptyList(),
-    val warnings: List<String> = emptyList()
+    val warnings: List<String> = emptyList(),
+    /**
+     * vc263: false for an in-progress partial scan. A partial
+     * snapshot renders as "Measuring… X so far", never as the
+     * headline total — that rendering path showed 57 MB while GBs
+     * existed. Only a landed scan is complete.
+     */
+    val complete: Boolean = true
 )
 
 data class StorageExplorerDeleteResult(

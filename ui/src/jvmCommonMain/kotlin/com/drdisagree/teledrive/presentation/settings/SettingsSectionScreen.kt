@@ -828,14 +828,17 @@ private fun StorageSection(
                 title = "Manage cache",
                 // vc243: never 0 B as fact before the first measure lands.
                 subtitle = if (state.cacheStats.measured) {
-                    stringResource(
-                        Res.string.settings_cache_current_size,
-                        Formatters.bytes(state.cacheStats.totalBytes)
-                    ) + if (state.cacheStats.partial) {
-                        " (partial count — part could not be read)"
-                    } else {
-                        ""
-                    }
+                    // vc263: piles AND total — never the piles figure
+                    // alone beside Android's App-info total. Cache
+                    // here is everything clearable (piles + other
+                    // cache + code cache).
+                    "${Formatters.bytes(state.cacheStats.clearableCacheBytes)} cache · " +
+                        "${Formatters.bytes(state.cacheStats.totalOnPhoneBytes)} on this phone" +
+                        if (state.cacheStats.partial) {
+                            " (partial count — part could not be read)"
+                        } else {
+                            ""
+                        }
                 } else {
                     "Measuring storage…"
                 },

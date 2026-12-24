@@ -1634,12 +1634,24 @@ class DesktopTelegramClient(
             File(File(storagePaths.filesDir, "tdlib"), "files").deleteRecursively()
             return
         }
-        send(TdApi.OptimizeStorage(0, 0, 0, 0, null, null, null, false, 0))
+        send(TdApi.OptimizeStorage(0, 0, 0, 0, ALL_FILE_TYPES, null, null, false, 0))
     }
 
     override suspend fun enforceStorageLimit(maxBytes: Long) {
         if (client == null) return
-        send(TdApi.OptimizeStorage(maxBytes, 0, 0, 0, null, null, null, false, 0))
+        send(TdApi.OptimizeStorage(maxBytes, 0, 0, 0, ALL_FILE_TYPES, null, null, false, 0))
+    }
+
+    /**
+     * vc263: TDLib's own pile accounting (logical ruler). Null when
+     * no client is live — the caller falls back to the allocated
+     * bound and logs both.
+     */
+    override suspend fun storageStatisticsBytes(): Long? {
+        if (client == null) return null
+        return runCatching {
+            send<TdApi.StorageStatistics>(TdApi.GetStorageStatistics(0)).size
+        }.getOrNull()
     }
 
     override suspend fun deleteLocalCopy(remoteFileId: String) {
@@ -1951,6 +1963,38 @@ class DesktopTelegramClient(
 
     companion object {
         private const val TAG = "DesktopTelegramClient"
+        /**
+         * vc263: OptimizeStorage fileTypes=null EXCLUDES thumbnails,
+         * profile photos, stickers and wallpapers — those stayed in
+         * tdlib/files, measured in the pile, surviving every clear.
+         * The explicit list names every type TDLib can hold, so a
+         * clear frees exactly the measured pile.
+         */
+        private val ALL_FILE_TYPES: Array<TdApi.FileType> = arrayOf(
+            TdApi.FileTypeNone(),
+            TdApi.FileTypeAnimation(),
+            TdApi.FileTypeAudio(),
+            TdApi.FileTypeDocument(),
+            TdApi.FileTypeNotificationSound(),
+            TdApi.FileTypePhoto(),
+            TdApi.FileTypePhotoStory(),
+            TdApi.FileTypeProfilePhoto(),
+            TdApi.FileTypeSecret(),
+            TdApi.FileTypeSecretThumbnail(),
+            TdApi.FileTypeSecure(),
+            TdApi.FileTypeSelfDestructingPhoto(),
+            TdApi.FileTypeSelfDestructingVideo(),
+            TdApi.FileTypeSelfDestructingVideoNote(),
+            TdApi.FileTypeSelfDestructingVoiceNote(),
+            TdApi.FileTypeSticker(),
+            TdApi.FileTypeThumbnail(),
+            TdApi.FileTypeUnknown(),
+            TdApi.FileTypeVideo(),
+            TdApi.FileTypeVideoNote(),
+            TdApi.FileTypeVideoStory(),
+            TdApi.FileTypeVoiceNote(),
+            TdApi.FileTypeWallpaper()
+        )
         private const val CLIENT_WAIT_LIMIT_MS = 5_000
         private const val REQUEST_TIMEOUT_MS = 45_000L
         private const val PROXY_TEST_DC = 2

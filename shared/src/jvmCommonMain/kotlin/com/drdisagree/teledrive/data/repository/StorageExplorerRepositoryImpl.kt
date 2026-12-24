@@ -82,6 +82,9 @@ class StorageExplorerRepositoryImpl(
         // vc244: keep the last landed scan for the process so reopening
         // the Explorer shows real numbers while it rescans, never 0 B.
         lastSnapshotCache = snapshot
+        // vc263: a landed scan replaces any partial; the partial
+        // must never be re-installed over it on reopen.
+        partialSnapshotCache = null
         return snapshot
     }
 
@@ -117,13 +120,16 @@ class StorageExplorerRepositoryImpl(
             entries += scanned.entries
             // vc249: publish partial progress so the screen shows climbing
             // real counts instead of a blank measuring list.
+            // vc263: complete=false — the screen renders this as
+            // "Measuring… X so far", never as the headline total.
             partialSnapshotCache = StorageExplorerSnapshot(
                 scannedAt = System.currentTimeMillis(),
                 totalBytes = roots.sumOf { it.sizeBytes },
                 fileCount = roots.sumOf { it.fileCount },
                 directoryCount = roots.sumOf { it.directoryCount },
                 roots = roots.toList(), entries = entries.toList(),
-                warnings = warnings.distinct().take(MAX_WARNINGS)
+                warnings = warnings.distinct().take(MAX_WARNINGS),
+                complete = false
             )
         }
 
@@ -185,6 +191,24 @@ class StorageExplorerRepositoryImpl(
                         name = label,
                         file = directory,
                         kind = RootKind.EXTERNAL_CACHE,
+                        isDirectory = true
+                    )
+                )
+            }
+            // vc263: external media dirs (Android/media/<pkg>) are
+            // app data Android counts; the Explorer missed them.
+            storagePaths.externalMediaDirs.forEachIndexed { index, directory ->
+                val label = if (index == 0) {
+                    "External media files"
+                } else {
+                    "External media files (" + (index + 1) + ")"
+                }
+                add(
+                    RootSpec(
+                        id = "EXTERNAL_MEDIA_" + index,
+                        name = label,
+                        file = directory,
+                        kind = RootKind.EXTERNAL_FILES,
                         isDirectory = true
                     )
                 )

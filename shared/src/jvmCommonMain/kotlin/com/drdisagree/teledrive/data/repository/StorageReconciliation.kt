@@ -52,9 +52,19 @@ data class StorageRemainder(
      * Σ row bytes == [appDataBytes] and Σ row entries == [appDataEntries]
      * by construction (directory-entry bytes land in their folder's row).
      */
-    val breakdown: List<AppDataBreakdownRow> = emptyList()
+    val breakdown: List<AppDataBreakdownRow> = emptyList(),
+    /**
+     * vc263: unreadable nodes skipped by the remainder walk. The
+     * old walk swallowed them with no count and no partial flag —
+     * a silent-undercount channel. Summary partial covers BOTH
+     * walks now.
+     */
+    val skippedNodes: Int = 0,
+    /** vc263: per-root bytes/entries/skips, for the gap log line. */
+    val rootStats: List<CacheRootStat> = emptyList()
 ) {
     val totalBytes: Long get() = appItselfBytes + appDataBytes
+    val partial: Boolean get() = skippedNodes > 0
 }
 
 /** Cache piles + remainder: the page total that is compared with Android App info. */
@@ -110,6 +120,17 @@ data class AppDataRoots(
     internal val externalAppFilesPrefixes: List<String> =
         externalFilesDirs.map { canonicalPrefix(it) } +
             externalMediaDirs.map { canonicalPrefix(it) }
+    internal val tdlibFilesPrefix: String =
+        canonicalPrefix(File(File(filesDir, "tdlib"), "files"))
+    // vc263: measured-pile directories. Their own directory-entry
+    // bytes are NOT other-cache clearable scope (Clear other cache
+    // never deletes the previews/thumbnails/working dirs), so they
+    // must not land in the OTHER_CACHE row — measured = clearable.
+    internal val pileDirPrefixes: List<String> = listOf(
+        "previews", "thumbnails", "archive-thumbs",
+        "staging", "parts", "assembly"
+    ).map { canonicalPrefix(File(cacheDir, it)) }
+    internal val cacheRootPath: String = cacheDir.canonicalOrAbsolute()
     internal val settingsKeysPrefixes: List<String> = listOf(
         canonicalPrefix(File(dataDir, "shared_prefs")),
         canonicalPrefix(File(filesDir, "datastore")),
@@ -165,6 +186,24 @@ fun appDataKindFor(file: File, roots: AppDataRoots): AppDataKind =
     appDataKindForPath(file.canonicalOrAbsolute(), roots)
 
 /**
+ * vc263: classify a DIRECTORY entry's own bytes. Directory bytes
+ * under tdlib/files are Telegram folder structure (protected, named
+ * in the Telegram database row wording), never other-cache; pile
+ * directory bytes and the cache root itself are Other, because no
+ * Clear button removes them and the OTHER_CACHE row must equal its
+ * clearable scope.
+ */
+fun appDataKindForDirectory(canonicalPath: String, roots: AppDataRoots): AppDataKind =
+    when {
+        isUnderPrefix(canonicalPath, roots.tdlibFilesPrefix) ->
+            AppDataKind.TELEGRAM_DATABASE
+        roots.pileDirPrefixes.any { isUnderPrefix(canonicalPath, it) } ->
+            AppDataKind.OTHER
+        canonicalPath == roots.cacheRootPath -> AppDataKind.OTHER
+        else -> appDataKindForPath(canonicalPath, roots)
+    }
+
+/**
  * Measures the remainder.
  *
  * @param remainderRoots roots walked for app data: every app-owned root
@@ -204,13 +243,21 @@ fun measureStorageRemainder(
     directoryMeasure: (File) -> Long = { 0L },
     // vc243: classify receives the canonical path countOnce already
     // computed — a pure string test, never another canonicalPath call.
-    classify: (canonicalPath: String) -> AppDataKind = { AppDataKind.OTHER }
+    classify: (canonicalPath: String) -> AppDataKind = { AppDataKind.OTHER },
+    /**
+     * vc263: inode identities the snapshot already counted. Seeding
+     * the identity set with them stops a hardlink's second name
+     * under a remainder root being counted again.
+     */
+    alreadyMeasuredIdentities: Set<String> = emptySet(),
+    /** vc263: directory-entry classifier; defaults to [classify]. */
+    classifyDirectory: (canonicalPath: String) -> AppDataKind = classify
 ): StorageRemainder {
     fun canonical(file: File): String =
         runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
 
     val seenPaths = mutableSetOf<String>()
-    val countedIdentities = mutableSetOf<String>()
+    val countedIdentities = alreadyMeasuredIdentities.toMutableSet()
 
     // Returns (measured size, canonical path) when this call is the one
     // that counts the file, or null when the file must contribute
@@ -232,7 +279,8 @@ fun measureStorageRemainder(
     val breakdownBytes = mutableMapOf<AppDataKind, Long>()
     val breakdownEntries = mutableMapOf<AppDataKind, Int>()
     fun bucket(canonicalPath: String, bytes: Long, isEntry: Boolean) {
-        val kind = classify(canonicalPath)
+        val kind = if (isEntry) classify(canonicalPath)
+            else classifyDirectory(canonicalPath)
         breakdownBytes[kind] = (breakdownBytes[kind] ?: 0L) + bytes
         if (isEntry) breakdownEntries[kind] = (breakdownEntries[kind] ?: 0) + 1
     }
@@ -254,10 +302,24 @@ fun measureStorageRemainder(
             bucket(path, bytes, isEntry = false)
         }
     }
+    var skippedNodes = 0
+    val rootStats = mutableListOf<CacheRootStat>()
     for (root in remainderRoots) {
-        if (!root.exists()) continue
+        val rootBytesBefore = appDataBytes
+        val rootEntriesBefore = appDataEntries
+        val rootSkippedBefore = skippedNodes
+        if (!root.exists()) {
+            rootStats += CacheRootStat(canonical(root), 0L, 0, 0)
+            continue
+        }
         if (root.isFile) {
             countFile(root)
+            rootStats += CacheRootStat(
+                canonical(root),
+                appDataBytes - rootBytesBefore,
+                appDataEntries - rootEntriesBefore,
+                skippedNodes - rootSkippedBefore
+            )
             continue
         }
         // vc243: walkFileTree with continue-on-fail, like the Explorer's
@@ -296,15 +358,32 @@ fun measureStorageRemainder(
                     override fun visitFileFailed(
                         file: Path,
                         exc: IOException
-                    ): FileVisitResult = FileVisitResult.CONTINUE
+                    ): FileVisitResult {
+                        // vc263: counted, never swallowed — the
+                        // summary partial flag covers this walk too.
+                        skippedNodes++
+                        return FileVisitResult.CONTINUE
+                    }
 
                     override fun postVisitDirectory(
                         dir: Path,
                         exc: IOException?
-                    ): FileVisitResult = FileVisitResult.CONTINUE
+                    ): FileVisitResult {
+                        if (exc != null) skippedNodes++
+                        return FileVisitResult.CONTINUE
+                    }
                 }
             )
+        }.onFailure {
+            // Whole-root failure is a skip too, never a silent zero.
+            skippedNodes++
         }
+        rootStats += CacheRootStat(
+            canonical(root),
+            appDataBytes - rootBytesBefore,
+            appDataEntries - rootEntriesBefore,
+            skippedNodes - rootSkippedBefore
+        )
     }
 
     var appItselfBytes = 0L
@@ -327,6 +406,8 @@ fun measureStorageRemainder(
                 )
             }
             .filter { it.bytes > 0L || it.entries > 0 }
-            .sortedByDescending { it.bytes }
+            .sortedByDescending { it.bytes },
+        skippedNodes = skippedNodes,
+        rootStats = rootStats
     )
 }

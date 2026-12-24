@@ -40,6 +40,13 @@ internal const val LOCAL_ARCHIVE_THUMB_MAX_ENTRY_BYTES = 32L * 1024 * 1024
 /** At most this many cached local thumbnails are kept on disk. */
 private const val LOCAL_ARCHIVE_THUMB_MAX_FILES = 500
 
+/**
+ * vc263: byte cap beside the count cap — 500 full-size extracted
+ * images can be GBs. Mirrors LOCAL_ARCHIVE_THUMB_CAP_BYTES in
+ * CacheMaintenance enforcement; the writer prunes to it directly.
+ */
+private const val LOCAL_ARCHIVE_THUMB_MAX_BYTES = 64L * 1024 * 1024
+
 /** Bounded concurrent extractions, however fast the list scrolls. */
 private val localThumbSemaphore = Semaphore(2)
 
@@ -166,14 +173,27 @@ internal fun LocalArchiveEntryThumbnail(
     }
 }
 
-/** Keeps the cache bounded: oldest files go first past the cap. */
+/**
+ * Keeps the cache bounded: oldest files go first past the count
+ * cap AND the vc263 byte cap, whichever bites first.
+ */
 private fun pruneLocalThumbCache(dir: File?) {
     val files = dir?.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") }
         ?: return
-    if (files.size <= LOCAL_ARCHIVE_THUMB_MAX_FILES) return
-    files.sortedBy { it.lastModified() }
-        .take(files.size - LOCAL_ARCHIVE_THUMB_MAX_FILES)
-        .forEach { it.delete() }
+    var remainingBytes = files.sumOf { it.length() }
+    var remainingFiles = files.size
+    for (file in files.sortedBy { it.lastModified() }) {
+        if (remainingFiles <= LOCAL_ARCHIVE_THUMB_MAX_FILES &&
+            remainingBytes <= LOCAL_ARCHIVE_THUMB_MAX_BYTES
+        ) {
+            break
+        }
+        val size = file.length()
+        if (file.delete()) {
+            remainingBytes -= size
+            remainingFiles--
+        }
+    }
 }
 
 /** Pure loaded rule, host-testable: real thumb showing = ready and not failed. */
