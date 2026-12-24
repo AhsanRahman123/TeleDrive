@@ -267,15 +267,18 @@ class BackgroundPlaybackController(
         val session: PlayerSession? = null,
         /** vc241: live position for the parked AB watcher. */
         val currentPositionMs: () -> Long = { -1L },
-        /** vc241: seek for the parked AB watcher (back to A). */
+        /** vc241: seek for the parked AB watcher (back to A);
+         * vc263: also the mini/floating seek bar's commit. */
         val seekToMs: (Long) -> Unit = {},
+        /** vc263: live duration for the mini/floating seek bar;
+         * <= 0 (ExoPlayer TIME_UNSET) = unknown, bar disabled. */
+        val durationMs: () -> Long = { -1L },
         /**
-         * vc257: live player volume (0..1) for the mini-player's
-         * slider — the SAME ExoPlayer.volume the full player drives,
-         * so parking/reclaiming never resets or forks the level.
-         * Defaults keep fakes and old call sites compiling; both
-         * production park sites (stock MediaPlayer, alt
-         * AltAudioPlayer) wire the real player.
+         * vc257: live player volume (0..1) — the SAME
+         * ExoPlayer.volume the full player drives, so parking/
+         * reclaiming never resets or forks the level. vc263: the
+         * mini bar no longer renders a volume slider (seek took
+         * its row); the wiring stays for the parked record.
          */
         val volume: () -> Float = { 1f },
         /** vc257: set the parked player's volume (clamped by caller). */

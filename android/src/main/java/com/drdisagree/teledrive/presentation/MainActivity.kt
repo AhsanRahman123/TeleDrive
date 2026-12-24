@@ -39,9 +39,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeDown
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forward5
 import androidx.compose.material.icons.filled.Fullscreen
@@ -60,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -79,8 +77,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color as ComposeColor
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -98,12 +94,19 @@ import com.drdisagree.teledrive.presentation.components.LocalAndroidLayout
 import com.drdisagree.teledrive.presentation.components.LocalReducedMotion
 import com.drdisagree.teledrive.presentation.components.miniShowsLoading
 import com.drdisagree.teledrive.presentation.navigation.MiniPlayerHeight
-import com.drdisagree.teledrive.presentation.navigation.MiniPlayerVolumeRowHeight
+import com.drdisagree.teledrive.presentation.navigation.MiniPlayerSeekRowHeight
 import com.drdisagree.teledrive.presentation.navigation.miniPlayerBottomPadding
 import com.drdisagree.teledrive.presentation.preview.FloatingWindowLayout
-import com.drdisagree.teledrive.presentation.preview.volumeIsMuted
-import com.drdisagree.teledrive.presentation.preview.volumePercentLabel
 import com.drdisagree.teledrive.presentation.preview.FloatingWindowPolicy
+import com.drdisagree.teledrive.presentation.preview.PendingScrub
+import com.drdisagree.teledrive.presentation.preview.miniSeekCommittedSettled
+import com.drdisagree.teledrive.presentation.preview.miniSeekDurationLabel
+import com.drdisagree.teledrive.presentation.preview.miniSeekDurationMs
+import com.drdisagree.teledrive.presentation.preview.miniSeekEnabled
+import com.drdisagree.teledrive.presentation.preview.miniSeekFraction
+import com.drdisagree.teledrive.presentation.preview.miniSeekPositionLabel
+import com.drdisagree.teledrive.presentation.preview.miniSeekShownMs
+import com.drdisagree.teledrive.presentation.preview.miniSeekTargetMs
 import com.drdisagree.teledrive.presentation.transfers.MiniPlayerPresence
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_expand
@@ -420,10 +423,121 @@ class MainActivity : FragmentActivity() {
     }
 }
 
+
+/**
+ * vc263: THE mini seek row, shared by the mini bar (audio, and
+ * video when the floating window is off) and the floating video
+ * window — one scrubber, the full players' contract: Material
+ * slider over the track fraction (Arc audio), tap lands at the
+ * tapped fraction, drag follows the finger with the position
+ * label live, release commits exactly one seek through
+ * [PendingScrub] (stock/Arc video), paused or playing. Unknown
+ * duration = disabled slider and an honest "--:--" total, never a
+ * fake one. The committed target holds the thumb until the poll
+ * catches up (or a short timeout), so it never jumps back.
+ * TalkBack gets the slider's native adjustable seek actions.
+ */
+@Composable
+internal fun MiniSeekRow(
+    positionMs: Long,
+    rawDurationMs: Long,
+    onSeekTo: (Long) -> Unit,
+    resetKey: Any,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    contentColor: ComposeColor = MaterialTheme.colorScheme.onSurface,
+    mutedColor: ComposeColor = MaterialTheme.colorScheme.onSurfaceVariant,
+    accentColor: ComposeColor = MaterialTheme.colorScheme.primary,
+    horizontalPaddingDp: Int = 20
+) {
+    val durationMs = miniSeekDurationMs(rawDurationMs)
+    val enabled = miniSeekEnabled(durationMs)
+    var scrubMs by remember(resetKey) { mutableStateOf<Long?>(null) }
+    var committedMs by remember(resetKey) { mutableStateOf<Long?>(null) }
+    val pendingScrub = remember(resetKey) { PendingScrub() }
+    // Settle the committed hold when the poll lands near it.
+    LaunchedEffect(positionMs, committedMs) {
+        val committed = committedMs
+        if (committed != null &&
+            miniSeekCommittedSettled(committed, positionMs)
+        ) {
+            committedMs = null
+        }
+    }
+    // A seek the player could not honour must not pin the thumb.
+    LaunchedEffect(committedMs) {
+        if (committedMs != null) {
+            kotlinx.coroutines.delay(2_500L)
+            committedMs = null
+        }
+    }
+    // A cancelled gesture / disposal mid-drag clears the scrub so
+    // the thumb returns to the live position (vc257's lesson).
+    DisposableEffect(resetKey) {
+        onDispose { scrubMs = null }
+    }
+    val shownMs = miniSeekShownMs(scrubMs, committedMs, positionMs, durationMs)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(MiniPlayerSeekRowHeight)
+            .padding(horizontal = horizontalPaddingDp.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = miniSeekPositionLabel(shownMs),
+            style = MaterialTheme.typography.bodySmall,
+            color = contentColor,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            modifier = Modifier.width(44.dp)
+        )
+        Slider(
+            value = miniSeekFraction(shownMs, durationMs),
+            onValueChange = { fraction ->
+                miniSeekTargetMs(fraction, durationMs)?.let { target ->
+                    pendingScrub.onValueChange(target)
+                    scrubMs = target
+                }
+            },
+            onValueChangeFinished = {
+                pendingScrub.finish()?.let { target ->
+                    committedMs = target
+                    onSeekTo(target)
+                }
+                scrubMs = null
+            },
+            valueRange = 0f..1f,
+            enabled = enabled,
+            colors = SliderDefaults.colors(
+                thumbColor = accentColor,
+                activeTrackColor = accentColor,
+                inactiveTrackColor = mutedColor.copy(alpha = 0.35f),
+                disabledThumbColor = mutedColor,
+                disabledActiveTrackColor = mutedColor,
+                disabledInactiveTrackColor = mutedColor.copy(alpha = 0.35f)
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 8.dp)
+                .semantics { contentDescription = "Seek" }
+        )
+        Text(
+            text = miniSeekDurationLabel(durationMs),
+            style = MaterialTheme.typography.bodySmall,
+            color = mutedColor,
+            maxLines = 1,
+            modifier = Modifier.width(44.dp)
+        )
+    }
+}
+
 /**
  * vc200 Item 8, vc238 stack: the persistent now-playing bar for a
  * parked track — title, play/pause, close (stop + release), and
- * (vc257) a live volume slider row under them. It is
+ * (vc263, replacing vc257's volume row on Pranto's order) a
+ * draggable seek row under them. It is
  * an OVERLAY above the permanent nav pill (8dp gap, 104dp tall,
  * same 12dp side margins as the pill), or at system-inset+12dp on
  * nav-hidden screens; the app content behind it never resizes, so
@@ -444,25 +558,22 @@ internal fun MiniPlayerBar(
     // the play state (the parked player is an opaque handle here).
     var buffering by remember(parked) { mutableStateOf(parked.isBuffering()) }
     var playbackError by remember(parked) { mutableStateOf(parked.playbackError()) }
-    // vc257: mini volume — the parked player's own volume, polled
-    // with the rest (hardware keys / a reclaim change it elsewhere)
-    // but never while the finger is on the slider.
-    var volume by remember(parked) { mutableFloatStateOf(parked.volume()) }
-    var volumeDragging by remember(parked) { mutableStateOf(false) }
-    // vc257: never let a cancelled gesture (or this bar leaving
-    // composition mid-drag) strand volumeDragging=true — the poll
-    // below would stop tracking the parked player's volume for
-    // good. The slider's pointer observer clears it on release/
-    // cancel; disposal clears it here.
-    DisposableEffect(parked) {
-        onDispose { volumeDragging = false }
+    // vc263: mini seek — the parked player's own position/duration,
+    // polled with the rest. While scrubbing the row shows the
+    // finger, not this poll (MiniSeekRow owns that state).
+    var positionMs by remember(parked) {
+        mutableLongStateOf(parked.currentPositionMs().coerceAtLeast(0L))
+    }
+    var durationMs by remember(parked) {
+        mutableLongStateOf(parked.durationMs())
     }
     LaunchedEffect(parked) {
         while (true) {
             playing = parked.isPlaying()
             buffering = parked.isBuffering()
             playbackError = parked.playbackError()
-            if (!volumeDragging) volume = parked.volume()
+            positionMs = parked.currentPositionMs().coerceAtLeast(0L)
+            durationMs = parked.durationMs()
             kotlinx.coroutines.delay(500L)
         }
     }
@@ -483,19 +594,19 @@ internal fun MiniPlayerBar(
             .height(MiniPlayerHeight)
             .testTag("mini-player")
     ) {
-        // vc257: two rows — the title/transport row (60dp; the
-        // 48dp buttons keep their targets) on top, a 44dp live
-        // volume row under it (the Material slider's thumb height). At
-        // 360dp wide the bar's inner width is ~304dp; the title and
-        // three 48dp buttons already claim it, so an inline slider
-        // would crush the title to nothing — volume gets its own
-        // row and MiniPlayerHeight (104dp) is the one constant
+        // vc263: two rows — the title/transport row (56dp; the
+        // 48dp buttons keep their targets) on top, a 48dp seek
+        // row under it (full touch target). At 360dp wide the
+        // bar's inner width is ~304dp; the title and three 48dp
+        // buttons already claim it, so an inline slider would
+        // crush the title to nothing — seek gets its own row and
+        // MiniPlayerHeight (104dp, unchanged) is the one constant
         // every inset/lift derives from.
         Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(MiniPlayerHeight - MiniPlayerVolumeRowHeight)
+                .height(MiniPlayerHeight - MiniPlayerSeekRowHeight)
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -578,79 +689,18 @@ internal fun MiniPlayerBar(
                 )
             }
         }
-        // vc257 volume row: live while dragging, outside the title
-        // row's clickable so a drag can never open the full player
-        // (the slider consumes its own gesture). Same parked player
-        // volume the full player drives — reclaim keeps the level.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(MiniPlayerVolumeRowHeight)
-                .padding(horizontal = 20.dp)
-                .testTag("mini-player-volume"),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = if (volumeIsMuted(volume)) {
-                    Icons.AutoMirrored.Filled.VolumeOff
-                } else {
-                    Icons.AutoMirrored.Filled.VolumeDown
-                },
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
-            Slider(
-                value = volume.coerceIn(0f, 1f),
-                onValueChange = {
-                    volumeDragging = true
-                    volume = it.coerceIn(0f, 1f)
-                    parked.setVolume(volume)
-                },
-                onValueChangeFinished = { volumeDragging = false },
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(
-                    thumbColor = MaterialTheme.colorScheme.primary,
-                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                    inactiveTrackColor =
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp)
-                    .semantics { contentDescription = "Volume" }
-                    // Observe only (Final pass, nothing consumed):
-                    // a gesture the slider never finishes — cancel,
-                    // parent intercept — still clears the drag flag
-                    // so the volume poll resumes.
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent(
-                                    PointerEventPass.Final
-                                )
-                                if (event.type == PointerEventType.Release ||
-                                    event.changes.none { it.pressed }
-                                ) {
-                                    volumeDragging = false
-                                }
-                            }
-                        }
-                    }
-            )
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = volumePercentLabel(volume),
-                style = MaterialTheme.typography.bodySmall,
-                textAlign = TextAlign.End,
-                maxLines = 1,
-                modifier = Modifier.width(40.dp)
-            )
+        // vc263 seek row: outside the title row's clickable so a
+        // drag can never open the full player (the slider consumes
+        // its own gesture). Same parked player the full player
+        // drives — reclaim keeps the seeked position; lyrics and
+        // queue follow the player, untouched here.
+        MiniSeekRow(
+            positionMs = positionMs,
+            rawDurationMs = durationMs,
+            onSeekTo = { target -> parked.seekToMs(target) },
+            resetKey = parked,
+            testTag = "mini-player-seek"
+        )
         }
         }
     }
@@ -667,6 +717,10 @@ internal fun MiniPlayerBar(
  * the status bar, clear of the side gesture strip, bottom above
  * the nav clearance), double-tap toggles default<->large.
  * Aspect comes from the actual video size (16:9 until known).
+ * vc263: a seek row (position, draggable slider, duration) sits
+ * under the picture — the window grows by it, so it never covers
+ * the centre/corner controls; scrubbing seeks through the parked
+ * seam only, the loading/streaming path is untouched.
  * Size/spot live on the controller, so they survive
  * park -> expand -> Back and reset on close / app restart. Corner
  * buttons (expand, close, -5s/+5s) and the centre play/pause keep
@@ -684,11 +738,20 @@ internal fun FloatingVideoPlayer(
     var playing by remember(parked) { mutableStateOf(parked.isPlaying()) }
     var buffering by remember(parked) { mutableStateOf(parked.isBuffering()) }
     var playbackError by remember(parked) { mutableStateOf(parked.playbackError()) }
+    // vc263: seek row state, polled with the rest.
+    var positionMs by remember(parked) {
+        mutableLongStateOf(parked.currentPositionMs().coerceAtLeast(0L))
+    }
+    var durationMs by remember(parked) {
+        mutableLongStateOf(parked.durationMs())
+    }
     LaunchedEffect(parked) {
         while (true) {
             playing = parked.isPlaying()
             buffering = parked.isBuffering()
             playbackError = parked.playbackError()
+            positionMs = parked.currentPositionMs().coerceAtLeast(0L)
+            durationMs = parked.durationMs()
             kotlinx.coroutines.delay(500L)
         }
     }
@@ -764,7 +827,8 @@ internal fun FloatingVideoPlayer(
             animCentre = null
         }
         val windowWidthDp = displayFraction * screenWidthDp
-        val windowHeightDp = FloatingWindowLayout.heightFor(windowWidthDp, aspect)
+        val windowHeightDp = FloatingWindowLayout
+            .windowHeightFor(windowWidthDp, aspect)
 
         val settledPosition = if (
             controller.floatingXDp != null && controller.floatingYDp != null
@@ -834,7 +898,7 @@ internal fun FloatingVideoPlayer(
             controller.floatingWidthFraction = target
             val targetWidth = target * screenWidthDp
             val targetHeight = FloatingWindowLayout
-                .heightFor(targetWidth, aspect)
+                .windowHeightFor(targetWidth, aspect)
             val targetPosition = FloatingWindowLayout
                 .clampPosition(
                     x = centreX - targetWidth / 2f,
@@ -864,15 +928,20 @@ internal fun FloatingVideoPlayer(
             playing = parked.isPlaying()
         }
 
-        Box(
+        Column(
             modifier = Modifier
                 .offset(x = position.x.dp, y = position.y.dp)
                 .width(windowWidthDp.dp)
-                .aspectRatio(aspect)
+                .height(windowHeightDp.dp)
                 .shadow(12.dp, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                 .clip(androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                 .background(ComposeColor.Black)
                 .testTag("arc-floating-player")
+        ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(aspect)
         ) {
             AndroidView(
                 factory = { context ->
@@ -1084,6 +1153,23 @@ internal fun FloatingVideoPlayer(
                     modifier = Modifier.size(36.dp)
                 )
             }
+        }
+        // vc263 seek row under the picture: white-on-black like the
+        // corner buttons, outside the gesture layer so pinch/drag/
+        // double-tap on the video are untouched.
+        MiniSeekRow(
+            positionMs = positionMs,
+            rawDurationMs = durationMs,
+            onSeekTo = { target -> parked.seekToMs(target) },
+            resetKey = parked,
+            testTag = "floating-player-seek",
+            contentColor = ComposeColor.White,
+            mutedColor = ComposeColor.White.copy(alpha = 0.75f),
+            accentColor = ComposeColor.White,
+            // Pinch-minimum window is 212dp wide; the slider keeps
+            // every spare dp.
+            horizontalPaddingDp = 8
+        )
         }
     }
 }

@@ -28,6 +28,19 @@ class FloatingWindowLayoutTest {
     }
 
     @Test
+    fun windowHeightIsPicturePlusSeekRow() {
+        // vc263: the seek row sits under the picture; the window
+        // (and every clamp/position derived from it) grows by it,
+        // the picture geometry itself is unchanged.
+        assertEquals(48f, FloatingWindowLayout.SEEK_ROW_DP, 0.001f)
+        assertEquals(
+            FloatingWindowLayout.heightFor(252f, aspect169) + 48f,
+            FloatingWindowLayout.windowHeightFor(252f, aspect169),
+            0.001f
+        )
+    }
+
+    @Test
     fun pinchWidthClampsToControlsFloorAnd92Percent() {
         // vc241: the old 40% floor (144dp on this phone) was smaller
         // than the window's own controls; 16:9 now floors at the
@@ -58,21 +71,23 @@ class FloatingWindowLayoutTest {
     fun heightCapLimitsWidthForTallVideo() {
         // Portrait 9:16 video on a 360x800 screen: 92% width would be
         // 331dp wide x 589dp tall = 74% of height. Cap ~60% (480dp)
-        // limits width to 480 * 9/16 = 270dp = 75% of screen width.
+        // covers picture + vc263 seek row (48dp), limiting width to
+        // (480 - 48) * 9/16 = 243dp.
         val tall = 9f / 16f
         val fraction = FloatingWindowLayout.clampWidthFraction(0.92f, w, h, tall)
-        assertEquals(270f / 360f, fraction, 0.01f)
-        val height = FloatingWindowLayout.heightFor(fraction * w, tall)
+        assertEquals(243f / 360f, fraction, 0.01f)
+        val height = FloatingWindowLayout.windowHeightFor(fraction * w, tall)
         assertTrue("height $height <= 60% of $h", height <= 0.60f * h + 0.5f)
     }
 
     @Test
     fun heightCapWinsOverMinimumWidthOnShortScreens() {
         // Landscape 800x360, square video: 40% width = 320dp tall,
-        // over the 60% cap (216dp). The cap wins; the window stays
-        // fully usable instead of covering the frame.
+        // over the 60% cap (216dp incl. the vc263 seek row, so
+        // 168dp of picture). The cap wins; the window stays fully
+        // usable instead of covering the frame.
         val fraction = FloatingWindowLayout.clampWidthFraction(0.40f, 800f, 360f, 1f)
-        assertEquals(216f / 800f, fraction, 0.01f)
+        assertEquals(168f / 800f, fraction, 0.01f)
     }
 
     @Test

@@ -14,6 +14,10 @@ import java.io.File
  * back to sheet-only volume (the pre-vc257 state: Classic/
  * Expressive More-sheet only, Immersive Lyrics/Queue none at all,
  * Arc overflow only, stock adjustments sheet only, mini none).
+ * vc263 supersedes the mini part ONLY (Pranto 2026-12-24): the
+ * mini bar and floating video window carry a draggable SEEK bar
+ * instead of volume; every full-player surface above keeps its
+ * volume row unchanged.
  * The band/landscape arithmetic itself is pinned in
  * AudioPlayerLayoutTest; the mini height/insets in
  * BottomStackInsetTest.
@@ -121,28 +125,29 @@ class VolumeSliderSurfacesTest {
     }
 
     @Test
-    fun miniPlayerAndParkSitesWireVolume() {
+    fun miniSurfacesSeekAndParkSitesWirePosition() {
         val main = source("com/drdisagree/teledrive/presentation/MainActivity.kt")
-        assertTrue(main.contains("mini-player-volume"))
-        assertTrue(main.contains("parked.setVolume(volume)"))
-        // vc257 hunter fix: a cancelled mini-slider gesture (or
-        // disposal mid-drag) clears the drag flag so the volume
-        // poll resumes instead of stranding on a stale value.
-        assertTrue(main.contains("onDispose { volumeDragging = false }"))
-        assertTrue(main.contains("PointerEventType.Release"))
-        assertTrue(main.contains("MiniPlayerVolumeRowHeight"))
-        // vc260: both park sites share parkedPlaybackFor, which wires
-        // the real player's volume in one place.
+        // vc263: mini bar + floating video window seek, no volume.
+        assertTrue(main.contains("mini-player-seek"))
+        assertTrue(main.contains("floating-player-seek"))
+        assertFalse(main.contains("mini-player-volume"))
+        assertFalse(main.contains("parked.setVolume"))
+        assertTrue(main.contains("MiniPlayerSeekRowHeight"))
+        assertTrue(main.contains("parked.seekToMs"))
+        assertTrue(main.contains("parked.durationMs()"))
+        // Both park sites share parkedPlaybackFor, which wires the
+        // real player's position/duration/seek in one place.
         for (name in listOf("MediaPlayer.kt", "AltAudioPlayer.kt")) {
             val text = preview(name)
             assertTrue(name, text.contains("parkedPlaybackFor("))
             assertTrue(name, text.contains("activePlaybackFor(activePlayer"))
         }
         val advance = preview("BackgroundAdvance.kt")
-        assertTrue(advance.contains("volume = { player.volume }"))
-        assertTrue(advance.contains("setVolume = { value -> player.volume = value.coerceIn(0f, 1f) }"))
+        assertTrue(advance.contains("currentPositionMs = { player.currentPosition }"))
+        assertTrue(advance.contains("durationMs = { player.duration }"))
+        assertTrue(advance.contains("seekToMs = { target -> player.seekTo(target) }"))
         val background = preview("BackgroundPlayback.kt")
-        assertTrue(background.contains("val volume: () -> Float"))
-        assertTrue(background.contains("val setVolume: (Float) -> Unit"))
+        assertTrue(background.contains("val durationMs: () -> Long"))
+        assertTrue(background.contains("val seekToMs: (Long) -> Unit"))
     }
 }
