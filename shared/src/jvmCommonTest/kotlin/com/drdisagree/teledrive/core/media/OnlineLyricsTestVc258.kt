@@ -189,7 +189,9 @@ class OnlineLyricsTestVc258 {
 
     @Test
     fun cacheVersionBumpedToThree() {
-        assertEquals(3, OnlineLyricsCacheKey.VERSION)
+        // vc263 bumped v3 -> v4 (duration-priority selection);
+        // the vc263 fixture pins the current version.
+        assertEquals(4, OnlineLyricsCacheKey.VERSION)
     }
 
     // ---- rejection + cache ----

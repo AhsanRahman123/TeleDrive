@@ -5,6 +5,7 @@ import com.drdisagree.teledrive.core.media.EmbeddedLyrics
 import com.drdisagree.teledrive.core.media.LYRICS_SOURCE_FILE
 import com.drdisagree.teledrive.core.media.LocalFileByteSource
 import com.drdisagree.teledrive.core.media.LyricsCandidateOption
+import com.drdisagree.teledrive.core.media.LYRICS_CANDIDATE_OPTION_ORDER
 import com.drdisagree.teledrive.core.media.LyricsChoiceRecord
 import com.drdisagree.teledrive.core.media.LyricsChoiceSnapshot
 import com.drdisagree.teledrive.core.media.LyricsChoiceStore
@@ -336,10 +337,7 @@ internal class LocalLyricsController(
             _pickerState.value = _pickerState.value.copy(
                 candidatesLoading = false,
                 candidates = merged.distinctBy { it.fingerprint }
-                    .sortedWith(
-                        compareByDescending<LyricsCandidateOption> { it.acceptable }
-                            .thenByDescending { it.score }
-                    )
+                    .sortedWith(LYRICS_CANDIDATE_OPTION_ORDER)
                     .take(30)
             )
             refreshPicker()

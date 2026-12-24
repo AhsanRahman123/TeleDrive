@@ -4,6 +4,18 @@ import java.security.MessageDigest
 import java.text.Normalizer
 
 /**
+ * vc263 (lyrics sync regression vc257 -> vc262): duration closeness
+ * is restored as the priority inside an identity tier. vc258's
+ * weighted score let quality/coverage bonuses (up to ~28) outweigh
+ * duration closeness (max penalty 11), so a clean wrong cut 8-10 s
+ * off — or with unknown duration — beat the correct-duration
+ * candidate and every line landed late with wrong intervals.
+ * Ranking is now (acceptable, identity tier, known-gap bucket with
+ * unknown last, quality score): quality only breaks near-equal
+ * gaps (same ~2 s bucket), never a >2 s gap difference. Embedded
+ * lyrics fall through only for true junk (boilerplate/caption
+ * dominated), not repeated-chorus unique-line heuristics.
+ *
  * vc258: lyrics content quality + candidate identity scoring.
  *
  * The vc257 phone test (SHEESH by BABYMONSTER) showed junk lyrics —
@@ -125,7 +137,9 @@ data class LyricsQualityAssessment(
     val realLines: Int,
     val uniqueRealLines: Int,
     val strippedBoilerplate: Boolean,
-    val strippedCaptionTags: Boolean
+    val strippedCaptionTags: Boolean,
+    /** Lines stripped as boilerplate/caption junk (blanks excluded). */
+    val junkLines: Int = 0
 ) {
     val fillerRatio: Double
         get() = if (totalLines == 0) 1.0 else fillerLines.toDouble() / totalLines
@@ -134,16 +148,20 @@ data class LyricsQualityAssessment(
     val usable: Boolean get() = cleanedContent != null && realLines > 0
 
     /**
-     * Junk-dominated: nothing real, mostly filler, or one/two lines
-     * repeated as the whole song. Such content must never win over a
-     * clean candidate, and embedded junk like this falls through to
-     * the online sources (staying pickable as "From file").
+     * True-junk-dominated (vc263): nothing real survives, or the
+     * stripped boilerplate/caption junk is at least as much as the
+     * real content. Such content must never win over a clean
+     * candidate, and embedded junk like this falls through to the
+     * online sources (staying pickable as "From file").
+     *
+     * Deliberately NOT the vc258 unique-line heuristics: a
+     * repeated-chorus song (few unique lines, many repeats) is real
+     * lyrics, and judging it filler-dominated made correct embedded
+     * synced lyrics fall through to a wrong-cut online candidate.
+     * Blank separator lines are not junk either.
      */
     val fillerDominated: Boolean
-        get() = !usable ||
-            fillerRatio >= 0.5 ||
-            (uniqueRealLines <= 1 && realLines >= 6) ||
-            (uniqueRealLines <= 2 && realLines >= 12)
+        get() = !usable || (junkLines > 0 && junkLines >= realLines)
 
     /** True when cleaning removed something (shown as a quality flag). */
     val hadJunk: Boolean get() = strippedBoilerplate || strippedCaptionTags
@@ -189,18 +207,21 @@ object LyricsJunkFilter {
         val keep = BooleanArray(lines.size) { true }
         var strippedBoilerplate = false
         var strippedCaptionTags = false
+        var junkLines = 0
 
         // Boilerplate: consecutive exact matches at each edge only.
         var start = 0
         while (start < lines.size && isBoilerplate(lines[start].text)) {
             keep[start] = false
             strippedBoilerplate = true
+            junkLines++
             start++
         }
         var end = lines.lastIndex
         while (end >= start && isBoilerplate(lines[end].text)) {
             keep[end] = false
             strippedBoilerplate = true
+            junkLines++
             end--
         }
         // Caption tags: whole-line only, anywhere.
@@ -208,6 +229,7 @@ object LyricsJunkFilter {
             if (keep[index] && isCaptionTag(lines[index].text)) {
                 keep[index] = false
                 strippedCaptionTags = true
+                junkLines++
             }
         }
 
@@ -229,7 +251,8 @@ object LyricsJunkFilter {
             realLines = keptLines.size,
             uniqueRealLines = uniqueReal,
             strippedBoilerplate = strippedBoilerplate,
-            strippedCaptionTags = strippedCaptionTags
+            strippedCaptionTags = strippedCaptionTags,
+            junkLines = junkLines
         )
     }
 
@@ -276,7 +299,41 @@ data class LyricsCandidateAssessment(
     val rejectReasons: List<String>,
     val score: Double,
     val fingerprint: String?
-)
+) {
+    /** vc263 identity tier: 2 exact, 1 strong, 0 weak/unverified. */
+    val identityTier: Int
+        get() = lyricsIdentityTier(titleSimilarity, artistSimilarity)
+
+    /**
+     * vc263 duration-gap bucket (~2 s wide); unknown duration is
+     * last, below every known accepted gap. Quality ([score]) only
+     * breaks ties inside one bucket, so it can never outweigh a
+     * >2 s gap difference.
+     */
+    val durationGapBucket: Int
+        get() = durationGapSeconds?.let { (it / 2.0).toInt() }
+            ?: Int.MAX_VALUE
+}
+
+/**
+ * vc263: coarse identity tier for ranking. Exact title+artist is
+ * tier 2; a strong containment/variant match ("Song (Japanese
+ * ver)") is tier 1; anything merely above the acceptance floor —
+ * including self-certifying identity, scored 0.5 — is tier 0.
+ * Duration priority applies INSIDE a tier, so a different song
+ * with a lucky duration never beats the right song, and quality
+ * bonuses never beat duration closeness within the tier.
+ */
+internal fun lyricsIdentityTier(
+    titleSimilarity: Double,
+    artistSimilarity: Double?
+): Int = when {
+    titleSimilarity >= 0.95 &&
+        (artistSimilarity == null || artistSimilarity >= 0.95) -> 2
+    titleSimilarity >= 0.65 &&
+        (artistSimilarity == null || artistSimilarity >= 0.5) -> 1
+    else -> 0
+}
 
 object LyricsCandidateScorer {
 
@@ -368,7 +425,11 @@ object LyricsCandidateScorer {
         )
     }
 
-    /** Ranked best-first; acceptable candidates always above rejected. */
+    /**
+     * Ranked best-first (vc263): acceptable, then identity tier,
+     * then known duration-gap bucket ascending with unknown last,
+     * then quality score — quality only breaks near-equal gaps.
+     */
     fun rank(
         candidates: List<OnlineLyricsCandidate>,
         query: LyricsQuery
@@ -376,7 +437,10 @@ object LyricsCandidateScorer {
         candidates.map { assess(it, query) }
             .sortedWith(
                 compareByDescending<LyricsCandidateAssessment> { it.acceptable }
+                    .thenByDescending { it.identityTier }
+                    .thenBy { it.durationGapBucket }
                     .thenByDescending { it.score }
+                    .thenBy { it.durationGapSeconds ?: Double.MAX_VALUE }
             )
 
     private fun coverageBonus(content: LyricsContent?, query: LyricsQuery): Double {

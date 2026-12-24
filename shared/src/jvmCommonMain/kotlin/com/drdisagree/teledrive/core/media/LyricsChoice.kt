@@ -36,8 +36,29 @@ data class LyricsCandidateOption(
     val rejectReasons: List<String>,
     val hadJunk: Boolean,
     val identityVerified: Boolean,
-    val score: Double
-)
+    val score: Double,
+    /** vc263 ranking keys, mirroring [LyricsCandidateScorer.rank]. */
+    val identityTier: Int = 0,
+    val durationGapSeconds: Double? = null
+) {
+    /** vc263 ~2 s gap bucket; unknown duration last. */
+    val durationGapBucket: Int
+        get() = durationGapSeconds?.let { (it / 2.0).toInt() }
+            ?: Int.MAX_VALUE
+}
+
+/**
+ * vc263: picker candidate order = automatic selection order
+ * (acceptable, identity tier, duration-gap bucket unknown-last,
+ * quality score), so the merged multi-source list cannot put a
+ * clean wrong cut above the correct-duration candidate.
+ */
+val LYRICS_CANDIDATE_OPTION_ORDER: Comparator<LyricsCandidateOption> =
+    compareByDescending<LyricsCandidateOption> { it.acceptable }
+        .thenByDescending { it.identityTier }
+        .thenBy { it.durationGapBucket }
+        .thenByDescending { it.score }
+        .thenBy { it.durationGapSeconds ?: Double.MAX_VALUE }
 
 internal fun LyricsCandidateAssessment.toOption(sourceLabel: String): LyricsCandidateOption {
     val cleaned = content ?: LyricsContent(emptyList(), synced = false)
@@ -57,7 +78,9 @@ internal fun LyricsCandidateAssessment.toOption(sourceLabel: String): LyricsCand
         rejectReasons = rejectReasons,
         hadJunk = quality?.hadJunk == true,
         identityVerified = candidate.identityVerified,
-        score = score
+        score = score,
+        identityTier = identityTier,
+        durationGapSeconds = durationGapSeconds
     )
 }
 

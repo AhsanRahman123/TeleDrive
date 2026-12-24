@@ -48,6 +48,7 @@ import com.drdisagree.teledrive.core.media.MediaMetadataExtractor
 import com.drdisagree.teledrive.core.media.InMemoryLyricsChoiceStore
 import com.drdisagree.teledrive.core.media.LYRICS_SOURCE_FILE
 import com.drdisagree.teledrive.core.media.LyricsCandidateOption
+import com.drdisagree.teledrive.core.media.LYRICS_CANDIDATE_OPTION_ORDER
 import com.drdisagree.teledrive.core.media.LyricsChoiceRecord
 import com.drdisagree.teledrive.core.media.LyricsChoiceSnapshot
 import com.drdisagree.teledrive.core.media.LyricsChoiceStore
@@ -1030,10 +1031,7 @@ class PreviewViewModel(
             if (lyricsKey != key) return@launch
             val ranked = merged
                 .distinctBy { it.fingerprint }
-                .sortedWith(
-                    compareByDescending<LyricsCandidateOption> { it.acceptable }
-                        .thenByDescending { it.score }
-                )
+                .sortedWith(LYRICS_CANDIDATE_OPTION_ORDER)
                 .take(30)
             _lyricsPickerState.value = _lyricsPickerState.value.copy(
                 candidatesLoading = false,
