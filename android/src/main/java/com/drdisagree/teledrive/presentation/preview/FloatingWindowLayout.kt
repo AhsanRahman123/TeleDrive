@@ -40,6 +40,14 @@ object FloatingWindowLayout {
     /** Previous sits this far from the start edge, beside Back-5. */
     const val PREVIOUS_OFFSET_DP = 40f
 
+    /**
+     * vc263: seek row under the video (position, slider, duration)
+     * — the window grows by this instead of overlaying the bar on
+     * the picture, so it can never cover the centre/corner
+     * controls at pinch-minimum. Full 48dp touch target.
+     */
+    const val SEEK_ROW_DP = 48f
+
     /** Bottom clearance: nav inset + 84dp (mini-player bottom line). */
     const val BOTTOM_CLEARANCE_DP = 84f
 
@@ -51,8 +59,13 @@ object FloatingWindowLayout {
         val y: Float
     )
 
+    /** Video picture height for [widthDp] at [aspect]. */
     fun heightFor(widthDp: Float, aspect: Float): Float =
         if (aspect > 0f) widthDp / aspect else widthDp * 9f / 16f
+
+    /** Whole window height: picture + vc263 seek row under it. */
+    fun windowHeightFor(widthDp: Float, aspect: Float): Float =
+        heightFor(widthDp, aspect) + SEEK_ROW_DP
 
     /** Displayed aspect from the real video size; 16:9 until known. */
     fun aspectOrFallback(
@@ -108,8 +121,10 @@ object FloatingWindowLayout {
         aspect: Float
     ): Float {
         if (screenWidthDp <= 0f || screenHeightDp <= 0f) return fraction
+        // vc263: the cap covers picture + seek row together.
         val heightCapFraction =
-            (MAX_HEIGHT_FRACTION * screenHeightDp * aspect) / screenWidthDp
+            ((MAX_HEIGHT_FRACTION * screenHeightDp - SEEK_ROW_DP)
+                .coerceAtLeast(0f) * aspect) / screenWidthDp
         val controlsMinFraction =
             minWidthDpForControls(aspect) / screenWidthDp
         val maxFraction = maxOf(
@@ -246,7 +261,7 @@ object FloatingWindowLayout {
             screenWidthDp = screenWidthDp,
             screenHeightDp = screenHeightDp,
             windowWidthDp = newWidth,
-            windowHeightDp = heightFor(newWidth, aspect),
+            windowHeightDp = windowHeightFor(newWidth, aspect),
             statusInsetDp = statusInsetDp,
             navInsetDp = navInsetDp,
             navLeftInsetDp = navLeftInsetDp,

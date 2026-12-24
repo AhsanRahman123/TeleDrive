@@ -24,8 +24,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -126,8 +128,8 @@ class MiniFloatingStackTest {
         // Nav never jumps.
         assertEquals(navBefore.top, navAfter.top, 1f)
         assertEquals(navBefore.bottom, navAfter.bottom, 1f)
-        // Mini bottom = nav top - 8dp; mini is 104dp tall (vc257:
-        // 60dp title/transport row + 44dp volume row — the extra
+        // Mini bottom = nav top - 8dp; mini is 104dp tall (vc263:
+        // 56dp title/transport row + 48dp seek row — the extra
         // height grows upward, so the 8dp gap is unchanged).
         assertEquals(8f, (navAfter.top - mini.bottom) / density, 1.5f)
         assertEquals(104f, mini.height / density, 1.5f)
@@ -166,7 +168,7 @@ class MiniFloatingStackTest {
             .fetchSemanticsNode().boundsInRoot
         // Root is 800dp tall; bottom gap is nav inset + 12dp. The
         // test activity may report a gesture inset, so assert the
-        // gap is at least 12dp and the bar is 104dp (vc257 volume
+        // gap is at least 12dp and the bar is 104dp (vc263 seek
         // row included; bottom padding is still inset + 12dp).
         val bottomGapDp = (800f * density - mini.bottom) / density
         assertTrue("bottom gap ${bottomGapDp}dp >= 12", bottomGapDp >= 11f)
@@ -351,5 +353,66 @@ class MiniFloatingStackTest {
         windowSize.value = DpSize(360.dp, 800.dp)
         composeRule.waitForIdle()
         assertEquals(largeWidth, windowWidthDp(), 3f)
+    }
+
+    /**
+     * vc263: the mini bar carries a seek bar, not volume — tapping
+     * at a fraction seeks the parked player to that fraction of
+     * the duration (the full player's tap contract), paused or
+     * playing alike.
+     */
+    @Test
+    fun miniSeekTapSeeksParkedPlayerAndNoVolumeRow() {
+        val controller = BackgroundPlaybackController()
+        var seekTarget: Long? = null
+        controller.park(
+            BackgroundPlaybackController.ParkedPlayback(
+                fileId = "file-a",
+                title = "Test Song.mp3",
+                isAudio = true,
+                player = Any(),
+                isPlaying = { false },
+                play = { },
+                pause = { },
+                release = { },
+                currentPositionMs = { 30_000L },
+                seekToMs = { seekTarget = it },
+                durationMs = { 200_000L }
+            )
+        )
+        composeRule.setContent {
+            MaterialTheme {
+                Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                    ) {
+                        MiniPlayerBar(
+                            controller = controller,
+                            navVisible = true,
+                            onOpen = { }
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("mini-player-volume")
+            .assertCountEquals(0)
+        composeRule.onAllNodesWithTag("mini-player-seek")
+            .assertCountEquals(1)
+        // Tap at 75% of the slider: lands near 150s of 200s.
+        composeRule.onNodeWithContentDescription("Seek")
+            .performTouchInput {
+                click(Offset(width * 0.75f, height / 2f))
+            }
+        composeRule.waitForIdle()
+        val target = seekTarget
+        assertTrue("tap seeked, got $target", target != null)
+        assertTrue(
+            "tap at 75% landed near 150000, got $target",
+            target!! in 130_000L..170_000L
+        )
     }
 }

@@ -30,17 +30,19 @@ val BottomBarHeight: Dp = 88.dp
 val FabBottomBarInset: Dp = BottomBarHeight - 20.dp
 
 /**
- * vc238: the mini-player bar's fixed height. vc257: 60dp title/
- * transport row + a 44dp live volume-slider row under
- * it — at 360dp wide an inline slider would crush the title between
- * the three 48dp buttons, so volume gets its own row and this one
- * constant grows; [MiniPlayerStackHeight] and every inset/lift
- * derived from it follow from here.
+ * vc238: the mini-player bar's fixed height. vc257 gave the second
+ * row to a volume slider; vc263 (Pranto 2026-12-24) gives that row
+ * to a draggable seek bar instead — 56dp title/transport row (the
+ * 48dp buttons keep their targets) + a 48dp seek row (full 48dp
+ * touch target) = the same 104dp total, so [MiniPlayerStackHeight]
+ * and every inset/lift derived from it are unchanged. At 360dp
+ * wide an inline slider would crush the title between the three
+ * 48dp buttons, so seek gets its own row.
  */
 val MiniPlayerHeight: Dp = 104.dp
 
-/** vc257: the mini-player's volume row height inside [MiniPlayerHeight]. */
-val MiniPlayerVolumeRowHeight: Dp = 44.dp
+/** vc263: the mini-player's seek row height inside [MiniPlayerHeight]. */
+val MiniPlayerSeekRowHeight: Dp = 48.dp
 
 /** vc238: gap between the nav pill top and the mini-player above it. */
 val MiniPlayerGap: Dp = 8.dp
@@ -55,7 +57,7 @@ val MiniPlayerStackHeight: Dp = MiniPlayerHeight + MiniPlayerGap
  * selection bar and snackbars inset by both. On nav-hidden screens
  * the mini-player sits at system-inset+12dp and content insets by
  * its own shape (12 margin + mini height + 12 clear; vc257: the
- * mini is 104dp with its volume row, so 128dp — it no longer
+ * mini is 104dp with its seek row, so 128dp — it no longer
  * matches the nav's 88dp shape).
  * With no mini-player (always the case on desktop) the values are
  * exactly the pre-vc238 ones.

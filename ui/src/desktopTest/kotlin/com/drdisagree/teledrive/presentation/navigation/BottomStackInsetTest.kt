@@ -22,7 +22,7 @@ class BottomStackInsetTest {
 
     @Test
     fun `nav plus mini adds the 112dp mini stack`() {
-        // 88 (nav) + 104 (mini, vc257 volume row) + 8 (gap) = 200.
+        // 88 (nav) + 104 (mini, seek row since vc263) + 8 (gap) = 200.
         assertEquals(200.dp, bottomStackContentInset(navVisible = true, miniVisible = true))
     }
 
@@ -52,9 +52,9 @@ class BottomStackInsetTest {
 
     @Test
     fun `mini height and stack constants`() {
-        // vc257: 60 title/transport row + 44 volume row.
+        // vc263: 56 title/transport row + 48 seek row (48dp touch).
         assertEquals(104.dp, MiniPlayerHeight)
-        assertEquals(44.dp, MiniPlayerVolumeRowHeight)
+        assertEquals(48.dp, MiniPlayerSeekRowHeight)
         assertEquals(8.dp, MiniPlayerGap)
         assertEquals(112.dp, MiniPlayerStackHeight)
         assertEquals(MiniPlayerHeight + MiniPlayerGap, MiniPlayerStackHeight)

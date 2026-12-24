@@ -160,7 +160,8 @@ internal fun parkedPlaybackFor(
         session = session,
         currentPositionMs = { player.currentPosition },
         seekToMs = { target -> player.seekTo(target) },
-        // vc257: mini-player volume drives this same player.
+        // vc263: mini/floating seek bar reads this same player.
+        durationMs = { player.duration },
         volume = { player.volume },
         setVolume = { value -> player.volume = value.coerceIn(0f, 1f) },
         isEnded = { player.playbackState == Player.STATE_ENDED }
