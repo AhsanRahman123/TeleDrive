@@ -109,8 +109,8 @@ data class AudioFolderTree(
         val hits = byId.values
             .filter { it.name.contains(needle, ignoreCase = true) }
             .sortedWith(
-                compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.parentPathLabel }
+                compareBy<AudioFolderNode, String>(String.CASE_INSENSITIVE_ORDER) { it.name }
+                    .thenBy<AudioFolderNode, String>(String.CASE_INSENSITIVE_ORDER) { it.parentPathLabel }
                     .thenBy { it.folderId.orEmpty() }
             )
         return listOfNotNull(rootHit) + hits
