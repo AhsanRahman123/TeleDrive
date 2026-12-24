@@ -292,18 +292,88 @@ object LyricsSourcePrefs {
 // (the old [^a-z0-9] form erased Hangul titles entirely).
 
 /**
- * vc258: order a source's raw hits by identity similarity BEFORE the
- * bounded lyric-fetch truncation, so the first-3 window holds the
- * likeliest songs instead of whatever the source listed first.
+ * vc263: order a source's raw hits BEFORE the bounded lyric-fetch
+ * truncation, duration-aware. vc258 ranked by identity only, so
+ * the duration-correct hit could fall out of the first-3 window
+ * behind exact-identity wrong cuts. Ranking is now (identity
+ * tier, known duration-gap bucket with unknown last, identity
+ * score) — the same order [LyricsCandidateScorer.rank] applies
+ * after fetching — and the fetch window additionally guarantees
+ * a place for the best known-duration hit (and for [alsoInclude],
+ * Lrc.Red's duration-window pick), so truncation can never drop
+ * the one hit whose timestamps fit this recording.
  */
-internal fun <T> List<T>.rankedByIdentity(
+internal fun <T> List<T>.lyricsFetchOrder(
     query: LyricsQuery,
-    identity: (T) -> Pair<String, String>
-): List<T> = sortedByDescending { item ->
-    val (title, artist) = identity(item)
-    lyricsTextSimilarity(title, query.track) * 2.0 +
-        if (query.artist.isBlank() || artist.isBlank()) 0.5
-        else lyricsTextSimilarity(artist, query.artist)
+    limit: Int,
+    identity: (T) -> Pair<String, String>,
+    durationSeconds: (T) -> Double? = { null },
+    alsoInclude: T? = null
+): List<T> {
+    fun titleSimilarity(item: T): Double =
+        lyricsTextSimilarity(identity(item).first, query.track)
+
+    fun artistSimilarity(item: T): Double? {
+        val artist = identity(item).second
+        return if (query.artist.isBlank() || artist.isBlank()) {
+            null
+        } else {
+            lyricsTextSimilarity(artist, query.artist)
+        }
+    }
+
+    fun identityScore(item: T): Double =
+        titleSimilarity(item) * 2.0 + (artistSimilarity(item) ?: 0.5)
+
+    fun gapSeconds(item: T): Double? {
+        val queryDuration = query.durationSeconds ?: return null
+        val hitDuration = durationSeconds(item) ?: return null
+        return kotlin.math.abs(hitDuration - queryDuration.toDouble())
+    }
+
+    fun gapBucket(item: T): Int =
+        gapSeconds(item)?.let { (it / 2.0).toInt() } ?: Int.MAX_VALUE
+
+    val rankedIndices = indices.sortedWith(
+        compareByDescending<Int> {
+            lyricsIdentityTier(titleSimilarity(this[it]), artistSimilarity(this[it]))
+        }.thenBy { gapBucket(this[it]) }
+            .thenByDescending { identityScore(this[it]) }
+    )
+    if (limit <= 0 || rankedIndices.size <= limit) {
+        return rankedIndices.map { this[it] }
+    }
+    val window = rankedIndices.take(limit).toMutableList()
+    // Hits that must survive truncation: the caller's pick
+    // (Lrc.Red duration window) and the closest known-duration
+    // hit that plausibly is this song.
+    val mustInclude = mutableListOf<Int>()
+    if (alsoInclude != null) {
+        val index = indexOfFirst { it === alsoInclude || it == alsoInclude }
+        if (index >= 0) mustInclude += index
+    }
+    indices
+        .filter { index ->
+            val gap = gapSeconds(this[index])
+            gap != null && gap <= LrcLibMatch.MAX_DURATION_GAP_SECONDS &&
+                titleSimilarity(this[index]) >=
+                LyricsCandidateScorer.MIN_TITLE_SIMILARITY
+        }
+        .minWithOrNull(
+            compareBy<Int> { gapSeconds(this[it]) ?: Double.MAX_VALUE }
+                .thenByDescending { identityScore(this[it]) }
+        )
+        ?.let { if (it !in mustInclude) mustInclude += it }
+    for (index in mustInclude) {
+        if (index in window) continue
+        // Replace the last window slot that is not itself a
+        // must-include, keeping the window size bounded.
+        val slot = window.indices.lastOrNull { window[it] !in mustInclude }
+            ?: break
+        window[slot] = index
+    }
+    val rest = rankedIndices.filter { it !in window }
+    return (window + rest).map { this[it] }
 }
 
 /** One candidate from an online source; either text may be absent. */
@@ -647,7 +717,7 @@ class NetEaseSource(
         val body = fetcher.get(searchUrl, HEADERS) ?: return emptyList()
         val hits = NetEaseLyricsParser.parseSearchResponse(body)
         val candidates = mutableListOf<OnlineLyricsCandidate>()
-        for (hit in hits.rankedByIdentity(query) { it.name to it.artistName }.take(MAX_LYRIC_FETCHES)) {
+        for (hit in hits.lyricsFetchOrder(query, MAX_LYRIC_FETCHES, { it.name to it.artistName }, { it.durationSeconds }).take(MAX_LYRIC_FETCHES)) {
             val lyricUrl = "$BASE_URL/api/song/lyric?id=${hit.id}&lv=-1&kv=-1&tv=-1"
             val lyricBody = fetcher.get(lyricUrl, HEADERS) ?: continue
             val lyric = NetEaseLyricsParser.parseLyricResponse(lyricBody) ?: continue
@@ -757,7 +827,7 @@ class KuGouSource(
         val body = fetcher.get(searchUrl) ?: return emptyList()
         val refs = KuGouLyricsParser.parseSearchResponse(body)
         val candidates = mutableListOf<OnlineLyricsCandidate>()
-        for (ref in refs.rankedByIdentity(query) { it.song to it.singer }.take(MAX_DOWNLOADS)) {
+        for (ref in refs.lyricsFetchOrder(query, MAX_DOWNLOADS, { it.song to it.singer }, { it.durationSeconds }).take(MAX_DOWNLOADS)) {
             val downloadUrl = "$BASE_URL/download?ver=1&client=pc&id=${encode(ref.id)}" +
                 "&accesskey=${encode(ref.accessKey)}&fmt=lrc&charset=utf8"
             val downloadBody = fetcher.get(downloadUrl) ?: continue
@@ -857,7 +927,7 @@ class QQMusicSource(
         val body = fetcher.get(searchUrl, SEARCH_HEADERS) ?: return emptyList()
         val hits = QQMusicLyricsParser.parseSearchResponse(body)
         val candidates = mutableListOf<OnlineLyricsCandidate>()
-        for (hit in hits.rankedByIdentity(query) { it.name to it.singer }.take(MAX_LYRIC_FETCHES)) {
+        for (hit in hits.lyricsFetchOrder(query, MAX_LYRIC_FETCHES, { it.name to it.singer }).take(MAX_LYRIC_FETCHES)) {
             val lyricUrl = "$BASE_URL/lyric/fcgi-bin/fcg_query_lyric_new.fcg" +
                 "?songmid=${encode(hit.mid)}&format=json&nobase64=1"
             val lyricBody = fetcher.get(lyricUrl, LYRIC_HEADERS) ?: continue
@@ -1471,12 +1541,25 @@ class LrcRedSource(
             .filter { it.isNotBlank() }.joinToString(" ")
         val searchBody = fetcher.get("$BASE_URL/search.json?q=${encode(keyword)}", HEADERS)
             ?: return emptyList()
-        // vc258: not duration-only any more — the best-identity hits
-        // (up to MAX_LYRIC_FETCHES) become candidates and the scorer
+        // vc258: not duration-only any more — the best hits (up to
+        // MAX_LYRIC_FETCHES) become candidates and the scorer
         // decides; a hit with no title/artist of its own is marked
         // identity-unverified instead of borrowing the query's.
-        val hits = LrcRedLyricsParser.parseSearchResponse(searchBody)
-            .rankedByIdentity(query) { it.title to it.artist }
+        // vc263: the fetch order is duration-aware and the
+        // duration-window pick (pickHit, ±5 s) is guaranteed a
+        // candidate slot, so identity ranking cannot truncate
+        // away the cut whose timestamps fit.
+        val parsedHits = LrcRedLyricsParser.parseSearchResponse(searchBody)
+        val hits = parsedHits
+            .lyricsFetchOrder(
+                query,
+                MAX_LYRIC_FETCHES,
+                { it.title to it.artist },
+                { it.durationSeconds },
+                alsoInclude = LrcRedLyricsParser.pickHit(
+                    parsedHits, query.durationSeconds
+                )
+            )
             .take(MAX_LYRIC_FETCHES)
         val candidates = mutableListOf<OnlineLyricsCandidate>()
         for (hit in hits) {
@@ -1668,7 +1751,7 @@ class YouTubeMusicSource(
         ) ?: return emptyList()
         val hits = YouTubeLyricsParser.parseSearchResponse(searchBody)
         val candidates = mutableListOf<OnlineLyricsCandidate>()
-        for (hit in hits.rankedByIdentity(query) { it.title to it.artist }.take(MAX_LYRIC_FETCHES)) {
+        for (hit in hits.lyricsFetchOrder(query, MAX_LYRIC_FETCHES, { it.title to it.artist }, { it.durationSeconds }).take(MAX_LYRIC_FETCHES)) {
             val nextBody = fetcher.post(
                 "$BASE_URL/next?prettyPrint=false",
                 requestBody(WEB_REMIX_CONTEXT) {
@@ -1772,13 +1855,14 @@ class YouTubeMusicSource(
 object OnlineLyricsCacheKey {
 
     /**
-     * vc258: v3. vc257's v2 orphaned pre-vc257 entries; v3 orphans
-     * vc257 entries the same way, because vc258 selection (identity
-     * threshold + junk filtering + unicode normalisation) can return
-     * different lyrics for the same query — including for SHEESH,
-     * whose junk may sit in a v2 entry. Each song refetches once.
+     * vc263: v4. vc258's v3 orphaned vc257 entries; v4 orphans
+     * vc258-vc262 entries the same way, because vc263 selection
+     * (duration priority inside identity tier) can return a
+     * different — correct-duration — candidate for the same query
+     * than the clean wrong cut vc258's weighted score cached.
+     * Each song refetches once.
      */
-    const val VERSION = 3
+    const val VERSION = 4
 
     fun of(query: LyricsQuery): String {
         val raw = buildString {
@@ -1997,7 +2081,14 @@ class OnlineLyricsLookup(
             val cachedContent = cached.toContent()
             val cachedFingerprint = cachedContent?.let { lyricsFingerprint(it) }
             if (cachedContent != null && cachedFingerprint !in rejectedFingerprints) {
-                SafeLog.w(TAG, "lookup outcome=Found source=${cached.sourceLabel} via=cache")
+                logFound(
+                    prefix = "lookup",
+                    sourceLabel = cached.sourceLabel,
+                    match = null,
+                    query = cleanQuery,
+                    content = cachedContent,
+                    viaCache = true
+                )
                 return OnlineLyricsOutcome.Found(
                     cachedContent, cached.sourceLabel,
                     fingerprint = cachedFingerprint
@@ -2039,11 +2130,7 @@ class OnlineLyricsLookup(
                     credit = match.credit
                 )
             )
-            SafeLog.w(
-                TAG,
-                "lookup outcome=Found source=${source.label} " +
-                    "matched='${match.trackName}' by '${match.artistName}' synced=${content.synced}"
-            )
+            logFound("lookup", source.label, match, cleanQuery, content)
             return OnlineLyricsOutcome.Found(
                 content, source.label,
                 fingerprint = lyricsFingerprint(content),
@@ -2126,11 +2213,7 @@ class OnlineLyricsLookup(
                 credit = match.credit
             )
         )
-        SafeLog.w(
-            TAG,
-            "manual lookup outcome=Found source=${source.label} " +
-                "matched='${match.trackName}' by '${match.artistName}' synced=${content.synced}"
-        )
+        logFound("manual lookup", source.label, match, cleanQuery, content)
         return OnlineLyricsOutcome.Found(
             content, source.label,
             fingerprint = lyricsFingerprint(content),
@@ -2188,6 +2271,47 @@ class OnlineLyricsLookup(
     /** vc258: delete the cached entry for [query] (reject / search again). */
     suspend fun removeCached(query: LyricsQuery) {
         cache.remove(OnlineLyricsCacheKey.of(LyricsQuerySanitizer.sanitize(query)))
+    }
+
+
+    /**
+     * vc263: one Found line with the numbers that prove sync
+     * direction on a phone log — source, matched title/artist,
+     * candidate duration, query duration, gap, first line time.
+     * A wrong-cut pick shows up as a multi-second gap and a first
+     * line shifted against the recording.
+     */
+    private fun logFound(
+        prefix: String,
+        sourceLabel: String,
+        match: OnlineLyricsCandidate?,
+        query: LyricsQuery,
+        content: LyricsContent,
+        viaCache: Boolean = false
+    ) {
+        val candidateDurationMs = match
+            ?.takeIf { it.identityVerified }
+            ?.durationSeconds
+            ?.let { (it * 1000).toLong() }
+        val queryDurationMs = query.durationSeconds?.let { it * 1000L }
+        val gapMs = if (candidateDurationMs != null && queryDurationMs != null) {
+            kotlin.math.abs(candidateDurationMs - queryDurationMs)
+        } else {
+            null
+        }
+        val firstLineMs = content.lines.firstOrNull { it.timeMs != null }?.timeMs
+        SafeLog.w(
+            TAG,
+            "$prefix outcome=Found source=$sourceLabel " +
+                "matched='${match?.trackName ?: "unknown"}' " +
+                "by '${match?.artistName ?: "unknown"}' " +
+                "candidateDurationMs=${candidateDurationMs ?: "unknown"} " +
+                "queryDurationMs=${queryDurationMs ?: "unknown"} " +
+                "gapMs=${gapMs ?: "unknown"} " +
+                "firstLineMs=${firstLineMs ?: "none"} " +
+                "synced=${content.synced}" +
+                if (viaCache) " via=cache" else ""
+        )
     }
 
     /** A source that used up its whole per-source budget in one lookup. */
