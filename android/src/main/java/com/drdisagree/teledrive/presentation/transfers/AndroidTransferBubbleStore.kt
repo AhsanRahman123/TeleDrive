@@ -6,6 +6,17 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.drdisagree.teledrive.domain.model.TransferWidgetKind
+import com.drdisagree.teledrive.domain.model.WidgetColourSpec
+import com.drdisagree.teledrive.domain.model.WidgetPlacement
+import com.drdisagree.teledrive.domain.model.decodeEnabledWidgets
+import com.drdisagree.teledrive.domain.model.decodeWidgetPlacements
+import com.drdisagree.teledrive.domain.model.encodeEnabledWidgets
+import com.drdisagree.teledrive.domain.model.matchAllWidgetColours
+import com.drdisagree.teledrive.domain.model.widgetColourFor
+import com.drdisagree.teledrive.domain.model.widgetPlacementFor
+import com.drdisagree.teledrive.domain.model.withWidgetColour
+import com.drdisagree.teledrive.domain.model.withWidgetPlacement
 import com.drdisagree.teledrive.presentation.platform.TransferBubblePreference
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetColor
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetStyle
@@ -59,6 +70,33 @@ class AndroidTransferBubbleStore(
     private val _panelDelta = MutableStateFlow<BubbleOffset?>(null)
     val panelDelta: StateFlow<BubbleOffset?> = _panelDelta.asStateFlow()
 
+    // vc261 widget family (Clean Card / Capsule / Pranto Island):
+    // enabled set, per-widget colours and per-widget placements,
+    // stored in the same encoded strings the PC family uses.
+    // Empty enabled = migrate the legacy single style; "NONE" =
+    // explicitly all off. The legacy keys stay untouched so the
+    // migration source is never destroyed.
+    private val _familyEnabled = MutableStateFlow("")
+    val familyEnabled: StateFlow<String> = _familyEnabled.asStateFlow()
+
+    private val _familyColours = MutableStateFlow("")
+    val familyColours: StateFlow<String> = _familyColours.asStateFlow()
+
+    private val _familyPlacements = MutableStateFlow("")
+    val familyPlacements: StateFlow<String> = _familyPlacements.asStateFlow()
+
+    /**
+     * False until the first DataStore emission lands. The family
+     * renders nothing before that: a first frame from defaults
+     * would flash the wrong widget at the wrong place, then jump
+     * to the saved set (the PC cold-start lesson).
+     */
+    private val _loaded = MutableStateFlow(false)
+    val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+
+    private val _familyRevision = MutableStateFlow(0)
+    val familyRevision: StateFlow<Int> = _familyRevision.asStateFlow()
+
     init {
         scope.launch {
             dataStore.data.collect { prefs ->
@@ -97,6 +135,10 @@ class AndroidTransferBubbleStore(
                 } else {
                     null
                 }
+                _familyEnabled.value = prefs[KEY_FAMILY_ENABLED] ?: ""
+                _familyColours.value = prefs[KEY_FAMILY_COLOURS] ?: ""
+                _familyPlacements.value = prefs[KEY_FAMILY_PLACEMENTS] ?: ""
+                _loaded.value = true
             }
         }
     }
@@ -164,6 +206,89 @@ class AndroidTransferBubbleStore(
         }
     }
 
+    // ---- vc261 family API (settings + overlay share these) ----
+
+    override fun supportsWidgetFamily(): Boolean = true
+
+    override fun enabledWidgetKinds(): Set<TransferWidgetKind> = enabledKinds()
+
+    override fun setWidgetKindEnabled(kind: TransferWidgetKind, enabled: Boolean) =
+        setKindEnabled(kind, enabled)
+
+    override fun widgetColour(kind: TransferWidgetKind): WidgetColourSpec =
+        colourFor(kind)
+
+    override fun setWidgetColour(kind: TransferWidgetKind, spec: WidgetColourSpec) =
+        setColour(kind, spec)
+
+    override fun setWidgetColourForAll(spec: WidgetColourSpec) =
+        setColourForAll(spec)
+
+    override fun widgetFamilyRevision(): StateFlow<Int> = familyRevision
+
+    /** Enabled kinds, legacy style migrated when never chosen. */
+    fun enabledKinds(): Set<TransferWidgetKind> =
+        decodeEnabledWidgets(_familyEnabled.value, legacyWidgetKind(_style.value))
+
+    fun setKindEnabled(kind: TransferWidgetKind, enabled: Boolean) {
+        val next = if (enabled) enabledKinds() + kind else enabledKinds() - kind
+        val encoded = encodeEnabledWidgets(next)
+        _familyEnabled.value = encoded
+        _familyRevision.value++
+        scope.launch { dataStore.edit { it[KEY_FAMILY_ENABLED] = encoded } }
+    }
+
+    /** The colour [kind] actually uses (own, migrated legacy, default). */
+    fun colourFor(kind: TransferWidgetKind): WidgetColourSpec = widgetColourFor(
+        _familyColours.value, kind,
+        legacySpec = legacyWidgetColourSpec(_color.value),
+        legacyKind = legacyWidgetKind(_style.value)
+    )
+
+    fun setColour(kind: TransferWidgetKind, spec: WidgetColourSpec) {
+        val encoded = withWidgetColour(_familyColours.value, kind, spec)
+        _familyColours.value = encoded
+        _familyRevision.value++
+        scope.launch { dataStore.edit { it[KEY_FAMILY_COLOURS] = encoded } }
+    }
+
+    /** "Match all colours": one spec written for every kind. */
+    fun setColourForAll(spec: WidgetColourSpec) {
+        val encoded = matchAllWidgetColours(spec)
+        _familyColours.value = encoded
+        _familyRevision.value++
+        scope.launch { dataStore.edit { it[KEY_FAMILY_COLOURS] = encoded } }
+    }
+
+    /** The placement [kind] actually rests at (own, migrated, default). */
+    fun placementFor(kind: TransferWidgetKind): WidgetPlacement =
+        widgetPlacementFor(
+            _familyPlacements.value, kind,
+            legacyAnchor = legacyWidgetAnchor(
+                _style.value, _position.value, _stripPosition.value
+            ),
+            legacyKind = legacyWidgetKind(_style.value)
+        )
+
+    /**
+     * Persist one widget's placement. The legacy kind's migrated
+     * anchor is seeded first when another widget is placed, so
+     * persisting one widget can never move the migrated one back
+     * to its default.
+     */
+    fun savePlacement(kind: TransferWidgetKind, placement: WidgetPlacement) {
+        var encoded = _familyPlacements.value
+        val legacyKind = legacyWidgetKind(_style.value)
+        if (kind != legacyKind && legacyKind !in decodeWidgetPlacements(encoded)) {
+            encoded = withWidgetPlacement(encoded, legacyKind, placementFor(legacyKind))
+        }
+        encoded = withWidgetPlacement(encoded, kind, placement)
+        _familyPlacements.value = encoded
+        scope.launch {
+            dataStore.edit { it[KEY_FAMILY_PLACEMENTS] = encoded }
+        }
+    }
+
     companion object {
         internal val KEY_ENABLED = booleanPreferencesKey("transfer_bubble_enabled")
         internal val KEY_STYLE = stringPreferencesKey("transfer_bubble_style")
@@ -174,6 +299,9 @@ class AndroidTransferBubbleStore(
         internal val KEY_STRIP_POSITION_Y = floatPreferencesKey("transfer_strip_position_y_dp")
         internal val KEY_PANEL_DELTA_X = floatPreferencesKey("transfer_panel_delta_x_dp")
         internal val KEY_PANEL_DELTA_Y = floatPreferencesKey("transfer_panel_delta_y_dp")
+        internal val KEY_FAMILY_ENABLED = stringPreferencesKey("transfer_widgets_enabled")
+        internal val KEY_FAMILY_COLOURS = stringPreferencesKey("transfer_widget_colours")
+        internal val KEY_FAMILY_PLACEMENTS = stringPreferencesKey("transfer_widget_placements")
         internal const val DEFAULT_ENABLED = true
     }
 }

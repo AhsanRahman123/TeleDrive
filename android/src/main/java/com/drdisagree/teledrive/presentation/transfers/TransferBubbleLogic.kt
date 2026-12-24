@@ -1,10 +1,14 @@
 package com.drdisagree.teledrive.presentation.transfers
 
 import androidx.compose.ui.graphics.Color
+import com.drdisagree.teledrive.domain.model.TransferStage
 import com.drdisagree.teledrive.domain.model.TransferState
 import com.drdisagree.teledrive.domain.model.TransferTask
+import com.drdisagree.teledrive.domain.model.TransferWidgetKind
+import com.drdisagree.teledrive.domain.model.WidgetColourSpec
 import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetColor
+import com.drdisagree.teledrive.presentation.platform.TransferWidgetStyle
 
 /**
  * Pure logic for the Android transfer widget — a direct port of the Windows widget's
@@ -809,7 +813,18 @@ data class TransferBubbleSummary(
     val uploadedTotalBytes: Long,
     val downloadedTotalBytes: Long,
     val anyRunning: Boolean,
-    val anyQueued: Boolean
+    val anyQueued: Boolean,
+    /**
+     * vc261 widget family: exact counts for the honest chips —
+     * running is rows actually running, failed is the DB failed
+     * count, never capped-list sizes when the aggregate landed.
+     */
+    val runningCount: Int = 0,
+    val failedCount: Int = 0,
+    /** Completed history rows (Clear done enablement), exact. */
+    val completedHistoryCount: Int = 0,
+    /** Plain stage word while running work moves no bytes yet. */
+    val stageLabel: String? = null
 ) {
     val anyCancellable: Boolean
         get() = anyRunning || anyQueued || pausedCount > 0
@@ -853,6 +868,61 @@ fun summarizeTransfers(
     // Counts and speeds still derive from the visible rows (they are state
     // counts, exact for what is shown); only byte totals switch source.
     val totals = state.unfinishedTotals
+    // vc261: exact state counts from the same DB aggregate (vc240
+    // header counts / vc241 global counts), so the family chips
+    // stay honest past the 200-row list cap and under a Transfers
+    // search filter. Older totals constructions carry zero counts;
+    // only trust the aggregate counts when it carries any, else
+    // fall back to the visible rows exactly as before.
+    val totalsCountsPresent = totals != null && (
+        totals.runningUploadingCount + totals.runningDownloadingCount +
+            totals.queuedCount + totals.pausedCount + totals.failedCount +
+            totals.completedCount + totals.uploadingUnfinishedCount +
+            totals.downloadingUnfinishedCount > 0
+        )
+    val runningUploading = if (totalsCountsPresent) {
+        totals!!.runningUploadingCount
+    } else {
+        uploading.running().size
+    }
+    val runningDownloading = if (totalsCountsPresent) {
+        totals!!.runningDownloadingCount
+    } else {
+        downloading.running().size
+    }
+    val queuedExact = if (totalsCountsPresent) {
+        totals!!.queuedCount
+    } else {
+        state.active.count { it.state == TransferState.QUEUED }
+    }
+    val pausedExact = if (totalsCountsPresent) {
+        totals!!.pausedCount
+    } else {
+        state.paused.size
+    }
+    val failedExact = if (totalsCountsPresent) {
+        totals!!.failedCount
+    } else {
+        state.failed.size
+    }
+    // Stage word only while nothing is actually moving bytes:
+    // a preparing/sealing row beside a moving one must not
+    // relabel the whole widget as waiting.
+    val anySpeed = uploading.speed() + downloading.speed() > 0
+    val stageLabel = if (anySpeed) {
+        null
+    } else {
+        state.active.firstOrNull {
+            it.state == TransferState.RUNNING && it.stage != null
+        }?.stage?.let { stage ->
+            when (stage) {
+                TransferStage.PREPARING -> "Preparing…"
+                TransferStage.SEALING -> "Sealing…"
+                TransferStage.JOINING -> "Joining…"
+                TransferStage.VERIFYING -> "Verifying…"
+            }
+        }
+    }
 
     return TransferBubbleSummary(
         hasUnfinishedWork = unfinished.isNotEmpty() || (totals != null && totals.totalBytes > 0),
@@ -866,26 +936,34 @@ fun summarizeTransfers(
         // ([TransferBubbleSummary.hasOverallProgress]); the counts session
         // also resets to empty at idle, so this is 0f there by construction.
         overallProgress = counts.overall.progress,
-        uploadingActive = uploading.running().size,
+        uploadingActive = runningUploading,
         uploadingSpeedBytesPerSecond = uploading.speed(),
         uploadingTransferredBytes = totals?.uploadingTransferredBytes
             ?: uploading.sumOf { it.transferredBytes },
         uploadingTotalBytes = totals?.uploadingTotalBytes ?: uploading.sumOf { it.sizeBytes },
-        downloadingActive = downloading.running().size,
+        downloadingActive = runningDownloading,
         downloadingSpeedBytesPerSecond = downloading.speed(),
         downloadingTransferredBytes = totals?.downloadingTransferredBytes
             ?: downloading.sumOf { it.transferredBytes },
         downloadingTotalBytes = totals?.downloadingTotalBytes ?: downloading.sumOf { it.sizeBytes },
-        queuedCount = state.active.count { it.state == TransferState.QUEUED },
-        pausedCount = state.paused.size,
+        queuedCount = queuedExact,
+        pausedCount = pausedExact,
         uploadedTotalBytes = state.completed
             .filter { !it.type.isIncoming && !it.type.isReportOnly }
             .sumOf { it.transferredBytes },
         downloadedTotalBytes = state.completed
             .filter { it.type.isIncoming || it.type.isReportOnly }
             .sumOf { it.transferredBytes },
-        anyRunning = state.active.any { it.state == TransferState.RUNNING },
-        anyQueued = state.active.any { it.state == TransferState.QUEUED }
+        anyRunning = runningUploading + runningDownloading > 0,
+        anyQueued = queuedExact > 0,
+        runningCount = runningUploading + runningDownloading,
+        failedCount = failedExact,
+        completedHistoryCount = if (totalsCountsPresent) {
+            totals!!.completedCount
+        } else {
+            state.completed.size
+        },
+        stageLabel = stageLabel
     )
 }
 
@@ -933,4 +1011,87 @@ fun transferRunningWaitingLabel(
     waiting > 0 -> "$waiting waiting"
     paused > 0 -> "$paused paused"
     else -> "No active transfers"
+}
+
+/**
+ * vc261: the family faces' plain facts from this summary. Done is
+ * the current batch's finished count (vc234 session), percent is
+ * the batch count fraction, speeds stay per-direction apart for
+ * the Island. Byte totals are unfinished-only (queue included)
+ * and feed only the ETA / panel totals line.
+ */
+fun TransferBubbleSummary.toWidgetFacts(): WidgetSummaryFacts =
+    WidgetSummaryFacts(
+        activeCount = runningCount + queuedCount,
+        runningCount = runningCount,
+        queuedCount = queuedCount,
+        pausedCount = pausedCount,
+        failedCount = failedCount,
+        doneCount = counts.overall.done,
+        uploadingRunning = uploadingActive,
+        downloadingRunning = downloadingActive,
+        progress = overallProgress,
+        hasProgress = hasOverallProgress && counts.overall.hasWork,
+        transferredBytes = uploadingTransferredBytes + downloadingTransferredBytes,
+        totalBytes = uploadingTotalBytes + downloadingTotalBytes,
+        speedBytesPerSecond =
+            uploadingSpeedBytesPerSecond + downloadingSpeedBytesPerSecond,
+        uploadSpeedBytesPerSecond = uploadingSpeedBytesPerSecond,
+        downloadSpeedBytesPerSecond = downloadingSpeedBytesPerSecond,
+        stageLabel = stageLabel
+    )
+
+/** Legacy single style -> the family kind it migrates to. */
+fun legacyWidgetKind(style: TransferWidgetStyle): TransferWidgetKind =
+    when (style) {
+        TransferWidgetStyle.BOTTOM_STRIP -> TransferWidgetKind.CLEAN_CARD
+        TransferWidgetStyle.BUBBLE -> TransferWidgetKind.CAPSULE
+    }
+
+/**
+ * Legacy single colour -> the sixteen presets, so an existing
+ * colour choice survives the family upgrade. APP_ACCENT followed
+ * the theme, so it becomes the kind's default accent (null).
+ */
+fun legacyWidgetColourSpec(color: TransferWidgetColor): WidgetColourSpec? =
+    when (color) {
+        TransferWidgetColor.APP_ACCENT -> null
+        TransferWidgetColor.ORANGE -> WidgetColourSpec(preset = 0)
+        TransferWidgetColor.BLUE -> WidgetColourSpec(preset = 7)
+        TransferWidgetColor.GREEN -> WidgetColourSpec(preset = 4)
+        TransferWidgetColor.PURPLE -> WidgetColourSpec(preset = 9)
+        TransferWidgetColor.GRAPHITE -> WidgetColourSpec(preset = 13)
+    }
+
+/**
+ * Legacy dragged spot -> centre-fraction anchor for the migrated
+ * kind. The bubble stored an absolute dp top-left, the strip a
+ * delta from its centred home; both are approximated against a
+ * nominal phone content rect for one restart, then the first
+ * drag/snap writes an exact centre. Null = never dragged, the
+ * kind's default anchor applies.
+ */
+fun legacyWidgetAnchor(
+    style: TransferWidgetStyle,
+    bubblePosition: BubbleOffset?,
+    stripDelta: BubbleOffset?,
+    contentWidthDp: Float = 400f,
+    contentHeightDp: Float = 700f
+): Pair<Float, Float>? {
+    val width = contentWidthDp.coerceAtLeast(1f)
+    val height = contentHeightDp.coerceAtLeast(1f)
+    return when (style) {
+        TransferWidgetStyle.BUBBLE -> bubblePosition?.let { pos ->
+            val size = TransferBubbleLayout.BUBBLE_SIZE_DP
+            ((pos.x + size / 2f) / width).coerceIn(0f, 1f) to
+                ((pos.y + size / 2f) / height).coerceIn(0f, 1f)
+        }
+        TransferWidgetStyle.BOTTOM_STRIP -> stripDelta?.let { delta ->
+            val home = TransferStripLayout.stripOffset(width, height)
+            val barWidth = TransferStripLayout.stripWidth(width)
+            ((home.x + delta.x + barWidth / 2f) / width).coerceIn(0f, 1f) to
+                ((home.y + delta.y + TransferStripLayout.BAR_HEIGHT_DP / 2f) /
+                    height).coerceIn(0f, 1f)
+        }
+    }
 }

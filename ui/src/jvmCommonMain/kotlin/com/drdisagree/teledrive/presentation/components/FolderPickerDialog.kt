@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -107,7 +107,14 @@ fun FolderPickerDialog(
         text = {
             // vc259: list fills the sheet between breadcrumb and the
             // pinned buttons; no 280 dp box with dead space below.
-            Column(modifier = Modifier.heightIn(min = 360.dp, max = 560.dp)) {
+            // vc261: the dialog also hugs — height follows the
+            // folder count (capped), so one folder is not a tall
+            // sheet of empty space under a single row.
+            Column(
+                modifier = Modifier.height(
+                    folderPickerColumnHeightDp(children.size).dp
+                )
+            ) {
                 Row(
                     modifier = Modifier.padding(bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -248,4 +255,15 @@ fun FolderPickerDialog(
             }
         )
     }
+}
+/**
+ * Picker sheet height: breadcrumb + one 64 dp row per folder,
+ * capped at 560 dp (the list then scrolls and fills the whole
+ * section), floored so the empty state still reads as a sheet.
+ * [extraDp] covers fixed rows a picker variant adds (quick
+ * chips, path line, SAF button). Pure, pinned by tests.
+ */
+fun folderPickerColumnHeightDp(childCount: Int, extraDp: Float = 36f): Float {
+    val rows = childCount.coerceAtLeast(0) * 64f
+    return (extraDp + rows).coerceIn(160f, 560f)
 }

@@ -1,6 +1,10 @@
 package com.drdisagree.teledrive.presentation.platform
 
 import androidx.compose.runtime.staticCompositionLocalOf
+import kotlinx.coroutines.flow.StateFlow
+import com.drdisagree.teledrive.domain.model.TransferWidgetKind
+import com.drdisagree.teledrive.domain.model.WidgetColourSpec
+import com.drdisagree.teledrive.domain.model.defaultWidgetColour
 
 /** The transfer widget's shell (round 6): the floating bubble, or the bottom strip. */
 enum class TransferWidgetStyle { BUBBLE, BOTTOM_STRIP }
@@ -34,6 +38,33 @@ interface TransferBubblePreference {
     /** Widget colour preset; defaults keep non-desktop platforms inert. */
     fun widgetColor(): TransferWidgetColor = TransferWidgetColor.APP_ACCENT
     fun setWidgetColor(color: TransferWidgetColor) {}
+
+    /**
+     * vc261 widget family (Clean Card / Capsule / Pranto Island).
+     * [supportsWidgetFamily] gates the family settings rows: a
+     * platform whose overlay still renders the legacy single
+     * shell leaves it false and keeps the style/colour rows.
+     */
+    fun supportsWidgetFamily(): Boolean = false
+
+    /** Enabled kinds (one, two or all three; empty = all off). */
+    fun enabledWidgetKinds(): Set<TransferWidgetKind> = emptySet()
+    fun setWidgetKindEnabled(kind: TransferWidgetKind, enabled: Boolean) {}
+
+    /** One widget's colour (preset/own/fade/tone). */
+    fun widgetColour(kind: TransferWidgetKind): WidgetColourSpec =
+        defaultWidgetColour(kind)
+    fun setWidgetColour(kind: TransferWidgetKind, spec: WidgetColourSpec) {}
+
+    /** "Match all colours": the same spec for every widget. */
+    fun setWidgetColourForAll(spec: WidgetColourSpec) {}
+
+    /**
+     * Bumps on every family change (enable/colour), so settings
+     * rows re-read instead of showing a stale swatch after a
+     * match-all from another widget's dialog. Null = no live rows.
+     */
+    fun widgetFamilyRevision(): StateFlow<Int>? = null
 }
 
 val LocalTransferBubblePreference = staticCompositionLocalOf<TransferBubblePreference?> { null }

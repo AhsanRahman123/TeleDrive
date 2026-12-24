@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -164,7 +163,19 @@ fun FileSystemFolderPickerDialog(
             }
         },
         text = {
-            Column(modifier = Modifier.heightIn(min = 360.dp, max = 560.dp)) {
+            // vc261: dialog hugs the folder count (capped); the
+            // list fills the section and scrolls past the cap.
+            // Extra covers quick chips + path line + SAF button.
+            val pickerChildCount =
+                (resultState as? FolderListResult.Success)?.items?.size ?: 0
+            Column(
+                modifier = Modifier.height(
+                    folderPickerColumnHeightDp(
+                        pickerChildCount,
+                        extraDp = 150f
+                    ).dp
+                )
+            ) {
                 if (quickChips.isNotEmpty()) {
                     DesktopHorizontalScrollContainer(
                         state = quickChipsScrollState,

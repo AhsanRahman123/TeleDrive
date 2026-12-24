@@ -630,7 +630,21 @@ private fun navigateTopLevel(
     destination: TopLevelDestination
 ) {
     navController.navigateOnce(destination.route) {
-        popUpTo(Route.Home) { inclusive = destination.route == Route.Home }
+        // vc261 section-switch heaviness: save the section being
+        // left and restore the one being entered, so switching
+        // sections does not destroy and rebuild each screen (and
+        // its list state) from scratch every time. Home keeps the
+        // old inclusive pop — restoring into Home could resurrect
+        // the popped stack above it.
+        if (destination.route == Route.Home) {
+            popUpTo(Route.Home) { inclusive = true }
+        } else {
+            popUpTo(Route.Home) { saveState = true }
+            // Collection types share one destination; restoring
+            // could resurrect a different collection's saved
+            // entry over the one asked for, so they stay fresh.
+            restoreState = destination.route !is Route.Collection
+        }
         launchSingleTop = true
     }
 }

@@ -1345,9 +1345,19 @@ private fun AppearanceSection(state: SettingsUiState, viewModel: SettingsViewMod
                 }
             )
         }
+        // vc261 widget family: enable one/two/all three + per-widget
+        // colours, when the platform overlay renders the family.
+        // The legacy single-shell rows below stay for platforms
+        // that do not. Applies live either way.
+        if (transferBubblePreference?.supportsWidgetFamily() == true) {
+            transferWidgetFamilyRows(transferBubblePreference)
+        }
         // Which shell the transfer widget uses — the floating bubble or the bottom
         // strip. Applies live.
-        add(visible = transferBubblePreference != null) {
+        add(
+            visible = transferBubblePreference != null &&
+                !transferBubblePreference.supportsWidgetFamily()
+        ) {
             SettingsClickRow(
                 title = stringResource(Res.string.settings_transfer_widget_style),
                 subtitle = when (widgetStyle) {
@@ -1360,7 +1370,10 @@ private fun AppearanceSection(state: SettingsUiState, viewModel: SettingsViewMod
             )
         }
         // The transfer widget's colour preset, applied to both shells. Applies live.
-        add(visible = transferBubblePreference != null) {
+        add(
+            visible = transferBubblePreference != null &&
+                !transferBubblePreference.supportsWidgetFamily()
+        ) {
             SettingsClickRow(
                 title = stringResource(Res.string.settings_transfer_widget_color),
                 subtitle = when (widgetColor) {
