@@ -31,6 +31,15 @@ sealed interface Route {
     @Serializable
     data class GalleryAlbum(val folderId: String?, val title: String) : Route
 
+    /**
+     * vc263: one audio folder (subfolders + its direct songs). Deliberately
+     * NOT GalleryAlbum: that route's queue is image+video-guarded and its
+     * tab is stuck at ALL; this route is audio-only by construction.
+     * folderId null = Drive root audio.
+     */
+    @Serializable
+    data class GalleryAudioFolder(val folderId: String?, val title: String) : Route
+
     @Serializable
     /**
      * The fields besides [fileId] reproduce the grid's list, so paging sideways keeps the order the
