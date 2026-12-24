@@ -377,11 +377,11 @@ class TransferWidgetFamilyTest {
         val all = TransferWidgetKind.entries.toSet()
         assertEquals(all, visibleWidgetKinds(true, all))
         assertTrue(visibleWidgetKinds(false, all).isEmpty())
-        // Phone width: every face keeps its words inside.
-        assertEquals(336f, cleanCardWidthDp(360f), 0.001f)
-        assertEquals(336f, widgetPanelWidthDp(360f), 0.001f)
-        assertEquals(336f, pillWidthDp(360f), 0.001f)
-        assertEquals(520f, cleanCardWidthDp(1200f), 0.001f)
+        // vc263 phone width: per-kind widths, never 336dp bars.
+        assertEquals(328f, cleanCardWidthDp(360f), 0.001f)
+        assertEquals(328f, widgetPanelWidthDp(360f), 0.001f)
+        assertEquals(300f, pillWidthDp(360f), 0.001f)
+        assertEquals(340f, cleanCardWidthDp(1200f), 0.001f)
         assertEquals(0f, settledTextAlpha(0.3f), 0.001f)
         assertEquals(1f, settledTextAlpha(1f), 0.001f)
         assertTrue(settledTextAlpha(0.8f) in 0f..1f)
