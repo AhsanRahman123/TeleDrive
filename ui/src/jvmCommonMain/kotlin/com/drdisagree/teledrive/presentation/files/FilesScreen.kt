@@ -1460,12 +1460,21 @@ fun FilesScreen(
                                 }
                             )
                     ) {
-                        val loadTimedOut = rememberLoadTimedOut(isLoading)
+                        // Retry counter (Backup pattern): without it
+                        // a retry while still loading keeps the
+                        // timed-out error up — no spinner feedback.
+                        var loadRetryKey by remember { mutableStateOf(0) }
+                        val loadTimedOut = rememberLoadTimedOut(
+                            isLoading, retryKey = loadRetryKey
+                        )
                         if (isLoading && loadTimedOut) {
                             ErrorState(
                                 message = "This folder is taking too long to open. " +
                                     "Your files are safe — try again.",
-                                onRetry = viewModel::retryLoad
+                                onRetry = {
+                                    loadRetryKey++
+                                    viewModel.retryLoad()
+                                }
                             )
                         } else if (isLoading) {
                             LoadingState()

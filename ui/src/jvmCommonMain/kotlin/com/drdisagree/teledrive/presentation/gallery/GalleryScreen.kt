@@ -1584,13 +1584,21 @@ fun GalleryScreen(
                     )
             ) {
                 val galleryLoading = media.isInitialLoad || !state.loaded
-                val galleryLoadTimedOut = rememberLoadTimedOut(galleryLoading)
+                // Retry counter (Backup pattern): spinner returns
+                // on retry instead of the timed-out error sticking.
+                var loadRetryKey by remember { mutableStateOf(0) }
+                val galleryLoadTimedOut = rememberLoadTimedOut(
+                    galleryLoading, retryKey = loadRetryKey
+                )
                 when {
                     galleryLoading && galleryLoadTimedOut ->
                         ErrorState(
                             message = "This section is taking too long to open. " +
                                 "Your files are safe — try again.",
-                            onRetry = { media.refresh() }
+                            onRetry = {
+                                loadRetryKey++
+                                media.refresh()
+                            }
                         )
                     galleryLoading -> LoadingState()
 

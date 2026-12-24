@@ -397,8 +397,18 @@ class BackgroundPlaybackController(
             supersededByNewerPlayer = fullPlayerFileId != null && fullPlayerFileId != fileId
         )
 
-    /** Adopts [playback]; a previously parked playback is released first. */
-    fun park(playback: ParkedPlayback) {
+    /**
+     * Adopts [playback]; a previously parked playback is released
+     * first. [startService] is false only for a foreground advance
+     * with the background toggle OFF (guardian finding): the parked
+     * record is still required — the page the pager syncs to
+     * reclaims this same player from it, and without it that page
+     * would build a second player over the still-playing first —
+     * but parking must not conjure the foreground service /
+     * notification the user turned off. The mini-player already
+     * stays hidden under toggle OFF (miniPlayerVisible).
+     */
+    fun park(playback: ParkedPlayback, startService: Boolean = true) {
         stopGuard()
         val old = parked
         // vc260 slice D: a background advance re-parks the SAME player
@@ -411,7 +421,9 @@ class BackgroundPlaybackController(
         startGuard(playback)
         // vc258: parking implies the toggle was ON; make sure the
         // foreground service protects the parked session.
-        serviceStarter?.start(playback.title, playback.isAudio)
+        if (startService) {
+            serviceStarter?.start(playback.title, playback.isAudio)
+        }
     }
 
     /**
@@ -481,6 +493,12 @@ class BackgroundPlaybackController(
 
     private var advanceHandler: QueueAdvanceHandler? = null
     private var advanceJob: Job? = null
+    // Identity of the in-flight advance, set BEFORE launch: the
+    // handler can complete without ever suspending (cached/local
+    // content resolve), and on Dispatchers.Main.immediate that runs
+    // the whole launch body — finally included — before launch
+    // returns, so the finally must never reference the Job itself.
+    private var advanceToken: Any? = null
     private var preResolveJob: Job? = null
 
     /**
@@ -584,8 +602,9 @@ class BackgroundPlaybackController(
             return AdvanceRequestResult.IGNORED
         }
         advancePending = true
-        lateinit var job: Job
-        job = guardScope.launch {
+        val token = Any()
+        advanceToken = token
+        val job = guardScope.launch {
             try {
                 val outcome = handler.advance(direction)
                 if (outcome == AdvanceOutcome.ADVANCED) {
@@ -603,13 +622,21 @@ class BackgroundPlaybackController(
             } finally {
                 // Identity-checked: a cancelled advance's finally
                 // must not clear a newer advance's pending/job.
-                if (advanceJob === job) {
+                // Token, not the Job: a handler that never suspends
+                // reaches here before launch has returned the Job
+                // (the vc260 emulator failure — finally threw on the
+                // unassigned lateinit, advancePending stuck true,
+                // and the next track's ENDED coalesced forever).
+                if (advanceToken === token) {
+                    advanceToken = null
                     advancePending = false
                     advanceJob = null
                 }
             }
         }
-        advanceJob = job
+        // A synchronously-completed advance already cleared itself
+        // above; do not resurrect its finished Job as in-flight.
+        if (!job.isCompleted) advanceJob = job
         return AdvanceRequestResult.ACCEPTED
     }
 
@@ -622,6 +649,7 @@ class BackgroundPlaybackController(
     fun cancelAdvance() {
         advanceJob?.cancel()
         advanceJob = null
+        advanceToken = null
         advancePending = false
         preResolveJob?.cancel()
         preResolveJob = null
@@ -664,9 +692,22 @@ class BackgroundPlaybackController(
         fileId: String,
         title: String,
         pagerIndex: Int,
-        parkedPlayback: ParkedPlayback
+        parkedPlayback: ParkedPlayback,
+        // Master background toggle. The service starts only under
+        // it, or for an already-parked background session (parked
+        // record for this player, no full player on screen — that
+        // session parked under toggle ON and still needs its
+        // protection). A foreground advance under toggle OFF
+        // records the transfer for reclaim and starts nothing,
+        // including chained advances before the pager sync lands
+        // (full player still on screen then). See park.
+        backgroundToggleOn: Boolean = true
     ) {
-        park(parkedPlayback)
+        park(
+            parkedPlayback,
+            startService = backgroundToggleOn ||
+                (parked?.player === player && fullPlayerFileId == null)
+        )
         active?.takeIf { it.player === player }?.let { old ->
             active = ActivePlayback(
                 fileId = fileId,
@@ -700,6 +741,19 @@ class BackgroundPlaybackController(
             if (active?.player !== player) current.release()
             parked = null
         }
+    }
+
+    /**
+     * Advance resolution timed out (guardian finding): the player
+     * is left paused/ended under its old identity — never released,
+     * never swapped — and the target stays as the pending pager
+     * page, so the return sync (or the immediate foreground sync)
+     * opens it through the ordinary page path with its own loading
+     * surface instead of the advance hanging forever.
+     */
+    fun noteAdvanceResolveTimedOut(pagerIndex: Int, fileId: String) {
+        pendingPagerIndex = pagerIndex
+        pendingPagerFileId = fileId
     }
 
     /** Takes the pending pager target, if any, clearing it. */

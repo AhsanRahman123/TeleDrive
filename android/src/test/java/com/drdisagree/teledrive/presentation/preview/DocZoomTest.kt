@@ -728,4 +728,35 @@ class DocZoomTest {
         assertEquals(shortRange.start, shortRange.endInclusive, 0.01f)
         assertFalse(scrollbarThumbGeometry(200, visible, 0).visible)
     }
+
+    @Test
+    fun `opening landing puts tall document top below header`() {
+        // vc260 emulator failure (DocScrollChromeHostTest): the
+        // opening effect bare-clamped the fresh offset, and 0 is
+        // already inside the tall clamp range (max = topInset), so
+        // the document opened at offset.y 0 with its first lines
+        // under the opaque bar. The landing must place the top at
+        // the inset; later inset changes keep a top-sitting
+        // document glued to the top and never yank a mid-document
+        // reading position.
+        val state = DocZoomState(initialBaseScale = 0.7f)
+        state.viewportSize = viewport
+        state.contentSize = content
+        assertEquals(0f, state.offset.y, 0f)
+        state.landInVisibleBand(topInset, bottomInset)
+        assertEquals(topInset, state.offset.y, 0.01f)
+        // Bar grows while sitting at the top: follows the bound.
+        state.landInVisibleBand(topInset + 100f, bottomInset)
+        assertEquals(topInset + 100f, state.offset.y, 0.01f)
+        // Mid-document: an inset change clamps, never re-tops.
+        state.offset = Offset(0f, -3000f)
+        state.landInVisibleBand(topInset, bottomInset)
+        assertEquals(-3000f, state.offset.y, 0.01f)
+        // Short document lands at its resting position below the bar.
+        val short = DocZoomState(initialBaseScale = 0.7f)
+        short.viewportSize = viewport
+        short.contentSize = IntSize(1000, 200)
+        short.landInVisibleBand(topInset, bottomInset)
+        assertEquals(topInset, short.offset.y, 0.01f)
+    }
 }
