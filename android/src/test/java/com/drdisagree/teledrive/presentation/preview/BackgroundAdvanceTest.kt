@@ -229,7 +229,7 @@ class BackgroundAdvanceTest {
         var releases = 0
         controller.noteFullPlayerStarted("a")
         controller.registerActive(active("a", player), toggleOn = true)
-        controller.park(parked("a", player) { releases++; Unit })
+        controller.park(parked("a", player) { releases++; true })
 
         // Advance lands on b: same player, new identity everywhere.
         controller.noteAdvanceTransferred(
@@ -237,7 +237,7 @@ class BackgroundAdvanceTest {
             fileId = "b",
             title = "b",
             pagerIndex = 1,
-            parkedPlayback = parked("b", player) { releases++; Unit }
+            parkedPlayback = parked("b", player) { releases++; true }
         )
         assertEquals(0, releases)
         assertEquals("b", controller.parked?.fileId)
@@ -273,7 +273,7 @@ class BackgroundAdvanceTest {
             fileId = "b",
             title = "b",
             pagerIndex = 1,
-            parkedPlayback = parked("b", player) { releases++; Unit }
+            parkedPlayback = parked("b", player) { releases++; true }
         )
         // User opens a different file instead of returning to the
         // pending page: the transferred player must not leak.
@@ -288,7 +288,7 @@ class BackgroundAdvanceTest {
         val controller = BackgroundPlaybackController(scope = this)
         val player = Any()
         var releases = 0
-        controller.park(parked("a", player, { releases++; Unit }) { true })
+        controller.park(parked("a", player, { releases++; true }) { true })
         val gate = CompletableDeferred<Unit>()
         var handlerFinished = false
         controller.registerAdvanceHandler(
@@ -320,7 +320,7 @@ class BackgroundAdvanceTest {
         val controller = BackgroundPlaybackController(scope = this)
         val player = Any()
         var releases = 0
-        controller.park(parked("a", player) { releases++; Unit })
+        controller.park(parked("a", player) { releases++; true })
         controller.noteAdvanceNotAudio(player, pagerIndex = 1, fileId = "v")
         assertEquals(1, releases)
         assertNull(controller.parked)
