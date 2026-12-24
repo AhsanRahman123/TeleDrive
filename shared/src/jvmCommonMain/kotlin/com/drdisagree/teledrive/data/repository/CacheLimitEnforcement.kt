@@ -19,6 +19,8 @@ data class CacheEnforcementOutcome(
     val unfinishedTransfers: Int = 0,
     /** The bound handed to TDLib's storage control, when it was called. */
     val telegramBoundBytes: Long? = null,
+    /** vc263: TDLib's own pile accounting at enforcement time, when read. */
+    val telegramStatsBytes: Long? = null,
     val retryScheduled: Boolean = false
 ) {
     val stillOverLimit: Boolean get() = afterBytes > limitBytes
@@ -57,7 +59,13 @@ class CacheLimitEnforcer(
     private val enforceTelegramLimit: suspend (Long) -> Unit,
     /** True only when a retry was actually scheduled (desktop: never). */
     private val scheduleRetry: (attempt: Int) -> Boolean,
-    private val publish: (CacheSnapshot) -> Unit
+    private val publish: (CacheSnapshot) -> Unit,
+    /**
+     * vc263: TDLib's own pile accounting (GetStorageStatistics).
+     * The OptimizeStorage bound is computed in that ruler when
+     * available; allocated is the fallback. Both are logged.
+     */
+    private val telegramStatsBytes: suspend () -> Long? = { null }
 ) {
 
     suspend fun enforce(maxBytes: Long, retryAttempt: Int = 0, userInitiated: Boolean = false): CacheEnforcementOutcome {
@@ -87,12 +95,32 @@ class CacheLimitEnforcer(
         var deferred = false
         var unfinished = 0
         var telegramBound: Long? = null
+        var tdlibStats: Long? = null
         if (plan.needsTelegramLimit || before.untrackedTdlibBytes > maxBytes) {
             // TDLib storage optimisation bound: size only, the proven
             // OptimizeStorage semantics; no TTL/count option is guessed.
             // vc243: hand TDLib the plan's bound (pile minus the excess
             // over the whole-cache limit), not the limit itself.
-            val bound = if (plan.needsTelegramLimit) plan.telegramLimitBytes else maxBytes
+            // vc263: that excess is applied in TDLib's own accounting
+            // when GetStorageStatistics answers — the allocated ruler
+            // undercounts sparse partials TDLib counts at full size.
+            val allocatedBound =
+                if (plan.needsTelegramLimit) plan.telegramLimitBytes else maxBytes
+            val excess = (before.untrackedTdlibBytes - allocatedBound)
+                .coerceAtLeast(0L)
+            tdlibStats = runCatching { telegramStatsBytes() }.getOrNull()
+            val bound = telegramBoundBytes(
+                tdlibStatsBytes = tdlibStats,
+                allocatedBytes = before.untrackedTdlibBytes,
+                excessBytes = excess
+            )
+            SafeLog.d(
+                TAG,
+                "Cache limit bound: tdlibStats=$tdlibStats " +
+                    "allocated=${before.untrackedTdlibBytes} " +
+                    "logical=${before.tdlibLogicalBytes} excess=$excess " +
+                    "allocatedBound=$allocatedBound bound=$bound"
+            )
             unfinished = unfinishedTransfers()
             if (unfinished > 0 && !userInitiated) {
                 deferred = true
@@ -178,6 +206,7 @@ class CacheLimitEnforcer(
             deferredByTransfers = deferred,
             unfinishedTransfers = unfinished,
             telegramBoundBytes = telegramBound,
+            telegramStatsBytes = tdlibStats,
             retryScheduled = retryScheduled
         )
     }

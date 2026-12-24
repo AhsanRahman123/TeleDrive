@@ -117,9 +117,28 @@ private fun bakeEditedFileCopy(
         val exif = ExifInterface(target)
         exif.setAttribute(ExifInterface.TAG_ORIENTATION, composed.toString())
         exif.saveAttributes()
+        pruneEditedPreviewCache(dir, keep = target)
     }
     target
 }.getOrNull()
+
+/**
+ * vc263: edited previews are full-size copies; the pile gets a
+ * 64 MB byte cap (mirrors EDITED_PREVIEW_CAP_BYTES maintenance).
+ * Oldest go first; the just-baked file is never pruned.
+ */
+private const val EDITED_PREVIEW_MAX_BYTES = 64L * 1024 * 1024
+
+private fun pruneEditedPreviewCache(dir: File, keep: File) {
+    val files = dir.listFiles()?.filter { it.isFile } ?: return
+    var remaining = files.sumOf { it.length() }
+    for (file in files.sortedBy { it.lastModified() }) {
+        if (remaining <= EDITED_PREVIEW_MAX_BYTES) break
+        if (file.absolutePath == keep.absolutePath) continue
+        val size = file.length()
+        if (file.delete()) remaining -= size
+    }
+}
 
 private fun readExifOrientation(file: File): Int = runCatching {
     ExifInterface(file)

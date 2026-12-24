@@ -335,6 +335,14 @@ interface TelegramClient {
      */
     suspend fun enforceStorageLimit(maxBytes: Long)
 
+    /**
+     * vc263: TDLib's own accounting of its downloaded-file pile
+     * (GetStorageStatistics size, logical ruler), or null when no
+     * client is live / the platform cannot answer. The cache-limit
+     * bound is computed in this ruler when available.
+     */
+    suspend fun storageStatisticsBytes(): Long? = null
+
     suspend fun deleteLocalCopy(remoteFileId: String)
 
     fun fileUpdates(fileId: Int): Flow<TelegramFileInfo>

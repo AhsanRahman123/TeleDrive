@@ -56,7 +56,9 @@ data class MeasuredCacheFile(
     /** vc244: false when the index row's file no longer exists in the drive index. */
     val fileKnown: Boolean = true,
     /** vc244: true for in-zip thumbnails (part of the THUMBNAIL bucket). */
-    val archiveThumbnail: Boolean = false
+    val archiveThumbnail: Boolean = false,
+    /** vc263: logical length; [sizeBytes] stays the allocated ruler. */
+    val logicalBytes: Long = 0L
 )
 
 /** vc244: one measured root's contribution, for the per-root measure log. */
@@ -113,7 +115,14 @@ class CacheSnapshot(
      * its figures; publishers compare this instead (see
      * [SnapshotPublishGate]). 0 = unsequenced (tests/fixtures).
      */
-    val sequence: Long = 0L
+    val sequence: Long = 0L,
+    /**
+     * vc263: inode identities counted here. The remainder walk seeds
+     * its identity set with these, so a hardlink's second name under
+     * a remainder root is not counted again (the old fresh set
+     * double-counted and mislabelled it).
+     */
+    val countedIdentities: Set<String> = emptySet()
 ) {
     /** vc244: true when any root had unreadable nodes; figures are a floor. */
     val partial: Boolean get() = rootStats.any { it.skippedNodes > 0 }
@@ -172,6 +181,15 @@ class CacheSnapshot(
     val untrackedWorkingBytes: Long get() = bucketBytes(CacheBucket.UNTRACKED_WORKING)
     val untrackedTdlibBytes: Long get() = bucketBytes(CacheBucket.UNTRACKED_TDLIB)
     val untrackedBytes: Long get() = untrackedWorkingBytes + untrackedTdlibBytes
+
+    /**
+     * vc263: the tdlib pile counting unfinished downloads at full
+     * (logical) size, beside [untrackedTdlibBytes] allocated. The
+     * row shows both; neither ruler hides the other.
+     */
+    val tdlibLogicalBytes: Long
+        get() = files.filter { it.bucket == CacheBucket.UNTRACKED_TDLIB }
+            .sumOf { it.logicalBytes }
 
     /** Distinct measured files in the tracked buckets (cache entries + thumbnails). */
     val entryCount: Int get() = files.count { it.bucket.isTracked }
@@ -372,7 +390,8 @@ fun buildCacheSnapshot(
                     fileId = indexEntry?.fileId,
                     folderId = indexEntry?.folderId,
                     fileKnown = indexEntry?.fileKnown ?: true,
-                    archiveThumbnail = isArchiveThumb
+                    archiveThumbnail = isArchiveThumb,
+                    logicalBytes = file.length()
                 )
             }
         rootStats += CacheRootStat(canonical(root), rootBytes, rootEntries, rootSkipped)
@@ -392,7 +411,8 @@ fun buildCacheSnapshot(
         staleThumbnailFileIds = staleThumbnailFileIds,
         rootStats = rootStats,
         measuredAt = System.currentTimeMillis(),
-        sequence = sequence
+        sequence = sequence,
+        countedIdentities = countedIdentities.toSet()
     )
 }
 

@@ -1,5 +1,6 @@
 package com.drdisagree.teledrive.core.files
 
+import com.drdisagree.teledrive.domain.repository.PlatformStorageStats
 import java.io.File
 
 interface AppStoragePaths {
@@ -46,4 +47,13 @@ interface AppStoragePaths {
     /** Installed APK and split APK files; these are inventory-only, never deletable here. */
     val appCodeFiles: List<File>
         get() = emptyList()
+
+    /**
+     * vc263: the platform's own storage accounting for this app
+     * (Android StorageStatsManager). Null where the platform has
+     * no per-app accounting to cross-check against (desktop) —
+     * the Free up space page then names that absence honestly
+     * instead of inventing a number.
+     */
+    fun platformStorageStats(): PlatformStorageStats? = null
 }

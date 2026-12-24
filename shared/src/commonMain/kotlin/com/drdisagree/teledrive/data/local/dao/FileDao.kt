@@ -796,6 +796,17 @@ interface FileDao {
     @Query("SELECT localPath FROM files WHERE localPath IS NOT NULL")
     suspend fun allLocalPaths(): List<String>
 
+    /**
+     * vc263: local copies whose upload is confirmed — the stranded
+     * sweep lists these for clear (never silent-deletes them).
+     */
+    @Query(
+        "SELECT localPath FROM files WHERE localPath IS NOT NULL " +
+            "AND backupState = 'BACKED_UP' AND messageId IS NOT NULL " +
+            "AND remoteFileId IS NOT NULL"
+    )
+    suspend fun backedUpLocalPaths(): List<String>
+
     @Query(
         """WITH RECURSIVE offline_folders(id) AS (
                SELECT id FROM folders WHERE isAvailableOffline = 1

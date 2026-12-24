@@ -19,8 +19,22 @@ data class CacheStats(
      * figures are a floor, not the whole truth. The UI must say so
      * instead of presenting a partial count as exact.
      */
-    val partial: Boolean = false
+    val partial: Boolean = false,
+    /**
+     * vc263: clearable cache outside the piles (other-cache piles +
+     * code cache), measured in the same pass as [totalOnPhoneBytes].
+     * Settings must never show the piles figure alone beside
+     * Android's total again.
+     */
+    val otherCacheBytes: Long = 0L,
+    val codeCacheBytes: Long = 0L,
+    /** vc263: piles + remainder + app itself; 0 until measured. */
+    val totalOnPhoneBytes: Long = 0L
 ) {
+    /** vc263: piles + other-cache + code-cache: all clearable cache. */
+    val clearableCacheBytes: Long
+        get() = totalBytes + otherCacheBytes + codeCacheBytes
+
     /** Cache managed by Storage > Clear cache; thumbnail previews are independent. */
     val nonThumbnailBytes: Long
         get() = previewBytes + streamBytes + tempBytes + tdlibBytes

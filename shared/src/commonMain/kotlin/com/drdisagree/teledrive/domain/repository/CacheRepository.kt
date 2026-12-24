@@ -37,6 +37,15 @@ interface CacheRepository {
 
     suspend fun cacheManagerSummary(): CacheManagerSummary = CacheManagerSummary()
 
+    /**
+     * vc263: Free up space opened. Other-cache maintenance and
+     * cache-limit enforcement run now (not only daily / slider /
+     * process start), so the pile cannot sit over the limit in
+     * session. Non-user-initiated: deferred honestly while
+     * transfers are unfinished, never blocking uploads.
+     */
+    suspend fun onFreeUpSpaceOpened(limitBytes: Long) = Unit
+
     suspend fun cacheFolders(
         parentId: String?,
         sortOrder: String = "LARGEST"
