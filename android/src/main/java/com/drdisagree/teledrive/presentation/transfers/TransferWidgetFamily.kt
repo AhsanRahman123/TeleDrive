@@ -1260,7 +1260,7 @@ private fun WidgetFace(
                             maxLines = 2
                         )
                     }
-                    if (facts.hasProgress && form != WidgetForm.DONE) {
+                    if (facts.hasProgress && form != WidgetForm.DONE && !announcing) {
                         Text(
                             "${facts.percent}%",
                             fontSize = 17.sp,

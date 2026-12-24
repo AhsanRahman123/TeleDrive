@@ -142,7 +142,7 @@ fun widgetFaceWidthDp(
     val cap = (safeWidthDp - 2 * WIDGET_MARGIN_DP).coerceAtLeast(160f)
     val wanted = when (form) {
         WidgetForm.PANEL -> widgetPanelWidthDp(safeWidthDp)
-        WidgetForm.HIDDEN -> 168f
+        WidgetForm.HIDDEN -> 204f
         WidgetForm.IDLE_MINIMAL -> when (kind) {
             TransferWidgetKind.CLEAN_CARD -> 216f
             TransferWidgetKind.CAPSULE -> 184f
