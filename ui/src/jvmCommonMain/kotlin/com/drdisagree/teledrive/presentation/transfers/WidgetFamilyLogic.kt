@@ -428,16 +428,6 @@ fun activityFinished(
 ): Boolean = previousActive > 0 && currentActive == 0 && doneCount > 0
 
 /**
- * Words appear only when the shape has settled (Calm Fade /
- * Calm Grow sequencing): text alpha stays 0 through the first
- * half of the morph, then fades in over the rest.
- */
-fun settledTextAlpha(expansionProgress: Float): Float {
-    val progress = expansionProgress.coerceIn(0f, 1f)
-    return ((progress - 0.55f) / 0.45f).coerceIn(0f, 1f)
-}
-
-/**
  * Where a hidden widget tucks: the nearest corner of the
  * content area, from its resting anchor. The corner tab sits
  * there; one tap returns the widget to its anchor. Hiding
@@ -461,17 +451,6 @@ fun cleanCardWidthDp(contentWidthDp: Float): Float =
 /** Capsule / Island active pill width: content-width, capped. */
 fun pillWidthDp(contentWidthDp: Float): Float =
     minOf(300f, (contentWidthDp - 32f).coerceAtLeast(220f))
-
-/**
- * Which widgets may paint right now. The host gate (master
- * switch, viewer open, preferences loaded) is the caller's;
- * this adds the per-widget enabled set. Hidden widgets paint
- * only their corner tab.
- */
-fun visibleWidgetKinds(
-    gateOpen: Boolean,
-    enabled: Set<TransferWidgetKind>
-): Set<TransferWidgetKind> = if (gateOpen) enabled else emptySet()
 
 enum class WidgetDragOutcome {
     TAP,
