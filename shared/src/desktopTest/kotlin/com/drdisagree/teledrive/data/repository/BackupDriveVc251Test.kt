@@ -283,6 +283,13 @@ class BackupDriveVc251Test {
                     delay(25)
                 }
                 repo.pauseQueue()
+                // Pause lands as a flag the coordinator checks
+                // between jobs (vc252): the one in-flight job may
+                // still finish and leave the queue after Pause
+                // returns, so pending is only frozen once the
+                // coordinator has actually stopped. Wait for that
+                // quiescence, then require exact stability.
+                awaitQueue(repo) { it.paused && !it.running }
                 val frozen = h.database.backupOutboxDao().count()
                 delay(500)
                 assertEquals(frozen, h.database.backupOutboxDao().count())
