@@ -1,5 +1,9 @@
 package com.drdisagree.teledrive.domain.model
 
+/** vc263: Gallery Audio tab mode. ALL = flat song list (default, unchanged
+ * behaviour until chosen); FOLDERS = nested audio folder cards. */
+enum class AudioGalleryMode { ALL, FOLDERS }
+
 data class UserPreferences(
     val onboardingComplete: Boolean = false,
     val storageChatId: Long? = null,
@@ -102,6 +106,11 @@ data class UserPreferences(
      */
     val albumSortField: AlbumSortField = AlbumSortField.DATE_MODIFIED,
     val albumSortDirection: SortDirection = SortDirection.DESCENDING,
+    /** vc263: Audio tab All/Folders toggle, remembered per device. */
+    val audioGalleryMode: AudioGalleryMode = AudioGalleryMode.ALL,
+    /** vc263: audio folder cards' own sort, separate from Albums. */
+    val audioFolderSortField: AlbumSortField = AlbumSortField.DATE_MODIFIED,
+    val audioFolderSortDirection: SortDirection = SortDirection.DESCENDING,
     /** The ZIP viewer's own remembered sort, mirroring the gallery's per-view pair. */
     val archiveSortField: FileSortField = FileSortField.NAME,
     val archiveSortDirection: SortDirection = SortDirection.ASCENDING,

@@ -8,6 +8,7 @@ import kotlin.io.encoding.Base64
 import com.drdisagree.teledrive.core.telegram.TelegramCredentials
 import com.drdisagree.teledrive.data.local.preferences.PreferenceKeys
 import com.drdisagree.teledrive.domain.model.AlbumSortField
+import com.drdisagree.teledrive.domain.model.AudioGalleryMode
 import com.drdisagree.teledrive.domain.model.AppLanguage
 import com.drdisagree.teledrive.domain.model.UserPreferences
 import com.drdisagree.teledrive.domain.model.migrateCacheLimitOnce
@@ -231,6 +232,17 @@ class SettingsRepositoryImpl(
                 this[PreferenceKeys.GALLERY_SORT_DIRECTION],
                 defaults.albumSortDirection
             ),
+            audioGalleryMode = enumOrDefault(
+                this[PreferenceKeys.AUDIO_GALLERY_MODE], defaults.audioGalleryMode
+            ),
+            audioFolderSortField = enumOrDefault(
+                this[PreferenceKeys.AUDIO_FOLDER_SORT_FIELD],
+                defaults.audioFolderSortField
+            ),
+            audioFolderSortDirection = enumOrDefault(
+                this[PreferenceKeys.AUDIO_FOLDER_SORT_DIRECTION],
+                defaults.audioFolderSortDirection
+            ),
             archiveThumbnailSize = enumOrDefault(
                 this[PreferenceKeys.ARCHIVE_THUMBNAIL_SIZE],
                 defaults.archiveThumbnailSize
@@ -358,6 +370,10 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.GALLERY_SORT_DIRECTION] = prefs.gallerySortDirection.name
         this[PreferenceKeys.ALBUM_SORT_FIELD] = prefs.albumSortField.name
         this[PreferenceKeys.ALBUM_SORT_DIRECTION] = prefs.albumSortDirection.name
+        this[PreferenceKeys.AUDIO_GALLERY_MODE] = prefs.audioGalleryMode.name
+        this[PreferenceKeys.AUDIO_FOLDER_SORT_FIELD] = prefs.audioFolderSortField.name
+        this[PreferenceKeys.AUDIO_FOLDER_SORT_DIRECTION] =
+            prefs.audioFolderSortDirection.name
         this[PreferenceKeys.ARCHIVE_THUMBNAIL_SIZE] = prefs.archiveThumbnailSize.name
         this[PreferenceKeys.ARCHIVE_SORT_FIELD] = prefs.archiveSortField.name
         this[PreferenceKeys.ARCHIVE_SORT_DIRECTION] = prefs.archiveSortDirection.name
