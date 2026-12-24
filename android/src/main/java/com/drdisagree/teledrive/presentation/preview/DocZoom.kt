@@ -1,8 +1,10 @@
 package com.drdisagree.teledrive.presentation.preview
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.exponentialDecay
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -715,15 +717,26 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
         cancelAnimation()
         val startOffset = offset
         if (startOffset == targetOffset) return
+        // Frame-clock Animatable, not a delay() loop: the delay
+        // loop froze mid-flight on the emulator (runs 51490875565
+        // and 51495477242 both stopped at the identical offset,
+        // still frozen after a 15s poll) — delay on the
+        // composition scope's frame-clock dispatcher only resumes
+        // when a frame is scheduled, and nothing schedules frames
+        // between its steps once the surface is otherwise idle.
+        // Animatable drives its own frames and lands exactly.
         animationJob = scope.launch {
-            val frames = DOC_ZOOM_ANIMATION_FRAMES
-            for (frame in 1..frames) {
-                kotlinx.coroutines.delay(DOC_ZOOM_ANIMATION_FRAME_MS)
-                val f = frame.toFloat() / frames
-                val eased = f * f * (3f - 2f * f)
+            Animatable(0f).animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = DOC_ZOOM_ANIMATION_FRAMES *
+                        DOC_ZOOM_ANIMATION_FRAME_MS.toInt(),
+                    easing = FastOutSlowInEasing
+                )
+            ) {
                 offset = Offset(
-                    startOffset.x + (targetOffset.x - startOffset.x) * eased,
-                    startOffset.y + (targetOffset.y - startOffset.y) * eased
+                    startOffset.x + (targetOffset.x - startOffset.x) * value,
+                    startOffset.y + (targetOffset.y - startOffset.y) * value
                 )
             }
             offset = targetOffset

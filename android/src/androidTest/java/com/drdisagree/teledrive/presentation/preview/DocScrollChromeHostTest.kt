@@ -196,10 +196,17 @@ class DocScrollChromeHostTest {
     private fun awaitOffsetY(state: DocZoomState, expectedY: Float) {
         val deadline = System.currentTimeMillis() + 15_000
         while (System.currentTimeMillis() < deadline) {
+            // Drive the frame clock the go-to animation runs on;
+            // waitForIdle alone can leave it parked mid-flight.
+            composeRule.mainClock.advanceTimeBy(50)
             composeRule.waitForIdle()
             if (abs(state.offset.y - expectedY) < 2f) return
-            Thread.sleep(100)
+            Thread.sleep(50)
         }
+        println(
+            "DocScrollChrome[await] offset.y=${state.offset.y} " +
+                "expected=$expectedY after deadline"
+        )
     }
 
     @Test
@@ -230,10 +237,14 @@ class DocScrollChromeHostTest {
 
         // Go to bottom: the bottom clamp bound exactly.
         val range = state.verticalOffsetRange()
-        composeRule.onNodeWithContentDescription("Go to bottom").performClick()
+        val preClickOffsetY = state.offset.y
+        composeRule.onNodeWithContentDescription("Go to bottom")
+            .assertIsDisplayed()
+            .performClick()
         awaitOffsetY(state, range.start)
         assertTrue(
-            "go-to-bottom offset.y ${state.offset.y} vs bound ${range.start}",
+            "go-to-bottom offset.y ${state.offset.y} vs bound " +
+                "${range.start} (pre-click $preClickOffsetY)",
             abs(state.offset.y - range.start) < 2f
         )
         screenshot("vc260-doc-bottom.png")
