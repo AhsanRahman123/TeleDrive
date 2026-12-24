@@ -185,6 +185,23 @@ class DocScrollChromeHostTest {
         }
     }
 
+    /**
+     * Poll until the go-to animation lands on [expectedY]. The
+     * animation is 13 delay(16ms) frames; on a loaded emulator
+     * each delay overshoots far past 16ms (run 51490875565: still
+     * mid-flight after a fixed 600ms sleep), so a fixed sleep
+     * asserts the emulator's speed, not the landing. The exact
+     * bound is still asserted, within a generous deadline.
+     */
+    private fun awaitOffsetY(state: DocZoomState, expectedY: Float) {
+        val deadline = System.currentTimeMillis() + 15_000
+        while (System.currentTimeMillis() < deadline) {
+            composeRule.waitForIdle()
+            if (abs(state.offset.y - expectedY) < 2f) return
+            Thread.sleep(100)
+        }
+    }
+
     @Test
     fun topLineBelowBar_scrollbarDrag_goToBottomAndTop() {
         composeRule.setContent { DocHost() }
@@ -212,11 +229,9 @@ class DocScrollChromeHostTest {
         screenshot("vc260-doc-scrollbar-drag.png")
 
         // Go to bottom: the bottom clamp bound exactly.
-        composeRule.onNodeWithContentDescription("Go to bottom").performClick()
-        composeRule.waitForIdle()
-        Thread.sleep(600)
-        composeRule.waitForIdle()
         val range = state.verticalOffsetRange()
+        composeRule.onNodeWithContentDescription("Go to bottom").performClick()
+        awaitOffsetY(state, range.start)
         assertTrue(
             "go-to-bottom offset.y ${state.offset.y} vs bound ${range.start}",
             abs(state.offset.y - range.start) < 2f
@@ -225,9 +240,7 @@ class DocScrollChromeHostTest {
 
         // Go to top: back below the bar exactly.
         composeRule.onNodeWithContentDescription("Go to top").performClick()
-        composeRule.waitForIdle()
-        Thread.sleep(600)
-        composeRule.waitForIdle()
+        awaitOffsetY(state, topInsetPx)
         assertEquals(topInsetPx, state.offset.y, 2f)
 
         // Scrollbar drag back up from mid-document also clamps at
