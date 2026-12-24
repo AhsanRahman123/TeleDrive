@@ -267,7 +267,9 @@ class Vc263StorageAccountingTest {
         // bound in TDLib's ruler is 600, not the allocated 200.
         assertEquals(600L, telegramBoundBytes(tdlibStatsBytes = 900, allocatedBytes = 500, excessBytes = 300))
         assertEquals(200L, telegramBoundBytes(tdlibStatsBytes = null, allocatedBytes = 500, excessBytes = 300))
-        assertEquals(0L, telegramBoundBytes(tdlibStatsBytes = 100, allocatedBytes = 500, excessBytes = 300))
+        // Bug hunt: tiny stats reading is distrusted, allocated ruler wins
+        assertEquals(200L, telegramBoundBytes(tdlibStatsBytes = 100, allocatedBytes = 500, excessBytes = 300))
+        assertEquals(200L, telegramBoundBytes(tdlibStatsBytes = 0, allocatedBytes = 500, excessBytes = 300))
     }
 
     @Test
