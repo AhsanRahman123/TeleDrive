@@ -79,6 +79,7 @@ import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -173,6 +174,7 @@ internal fun TransferWidgetFamily(
     val facts = summary.toWidgetFacts()
     val appDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val selectionLiftDp by SelectionBarPresence.liftDp.collectAsState()
     val miniVisible by MiniPlayerPresence.visible.collectAsState()
     val snackbarLiftDp by WidgetChromePresence.snackbarLiftDp.collectAsState()
@@ -242,9 +244,9 @@ internal fun TransferWidgetFamily(
         val imeBottomDp = with(density) {
             WindowInsets.ime.getBottom(density).toDp().value
         }
-        val insetLeft = with(density) { safeInsets.getLeft(density).toDp().value }
+        val insetLeft = with(density) { safeInsets.getLeft(density, layoutDirection).toDp().value }
         val insetTop = with(density) { safeInsets.getTop(density).toDp().value }
-        val insetRight = with(density) { safeInsets.getRight(density).toDp().value }
+        val insetRight = with(density) { safeInsets.getRight(density, layoutDirection).toDp().value }
         val insetBottom = maxOf(
             with(density) { safeInsets.getBottom(density).toDp().value },
             imeBottomDp
