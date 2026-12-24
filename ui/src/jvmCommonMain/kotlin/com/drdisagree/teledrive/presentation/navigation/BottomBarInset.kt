@@ -6,8 +6,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.drdisagree.teledrive.presentation.transfers.MiniPlayerPresence
-import com.drdisagree.teledrive.presentation.transfers.SelectionBarPresence
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -79,54 +77,23 @@ fun miniPlayerBottomPadding(navVisible: Boolean): Dp =
     if (navVisible) 12.dp + 64.dp + MiniPlayerGap else 12.dp
 
 /**
- * vc238 slice E + checker fix: bottom content clearance a list reserves
- * ABOVE its bottom-bar inset so its last row can scroll fully clear of
- * the transfer bubble at its default dock (bottom-right, above the FAB
- * zone) — the bubble must never rest over row controls or text
- * (Pranto's 2026-12-16 Transfers screenshot).
- *
- * The clearance follows the BUBBLE's presence and lift, never the nav
- * inset: Transfers/Search/Collection/Trash/Recent are nav-hidden, so
- * their inset is 0 while the bubble dock top still sits 252dp above
- * the window bottom (100 shell lift + 88 FAB zone + 64 bubble) — gating
- * on inset>0 reserved nothing exactly where the screenshot was taken.
- * The bubble also lifts by the mini-player (112dp since vc257's
- * volume row) and the Files selection bar, and those lifts do NOT
- * grow the inset by the same amount on nav-hidden screens (mini
- * alone insets 128, not 200), so the
- * reserved total is computed from the actual lift stack:
- * total = 100 lift + mini/selection lifts + 88 FAB zone + 64 bubble
- * + 4 air; clearance above the inset = max(168 floor, total - inset).
- * Nav+no-mini: 256-88=168. Nav+mini: 368-200=168. Hidden+no-mini:
- * 256-0=256. Hidden+mini: 368-128=240. Selection adds its lift.
- * Mirrors TransferBubbleFit.dockClearanceDp on Android, which the
- * geometry tests pin at inset=0 as well as inset=88/200.
+ * vc263: list clearance above the bottom-bar inset is derived
+ * from the transfer widgets' ACTUAL visible bounds, published by
+ * the widget coordinator (WidgetChromePresence.bottomClearanceDp).
+ * The bubble-era fixed 168dp reserve (and its 100dp shell lift /
+ * 88dp FAB zone / 64dp bubble model) is deleted: when no widget
+ * sits in the bottom zone the clearance is zero, and a quiet
+ * idle-minimal widget reserves only its own small height.
  */
-val TransferBubbleDockClearance: Dp = 168.dp
-
-/** Shell lift the Android overlay always applies (BOTTOM_NAV_LIFT_DP). */
-val TransferBubbleShellLift: Dp = 100.dp
-
-/** FAB zone under the bubble's default dock (16 margin + 56 FAB + 16 air). */
-val TransferBubbleFabZone: Dp = 88.dp
-
-/** The bubble itself. */
-val TransferBubbleSize: Dp = 64.dp
-
 fun transferBubbleDockClearance(
     bottomBarInset: Dp,
     bubblePresent: Boolean,
-    miniVisible: Boolean = false,
-    selectionLift: Dp = 0.dp
+    actualClearanceDp: Float = 0f
 ): Dp {
     if (!bubblePresent) return 0.dp
-    val bubbleTopFromWindowBottom = TransferBubbleShellLift +
-        (if (miniVisible) MiniPlayerStackHeight else 0.dp) +
-        selectionLift + TransferBubbleFabZone + TransferBubbleSize + 4.dp
-    return maxOf(
-        TransferBubbleDockClearance,
-        bubbleTopFromWindowBottom - bottomBarInset
-    )
+    // The coordinator already measured against the bottom stack;
+    // the inset argument stays for call-site compatibility.
+    return actualClearanceDp.coerceAtLeast(0f).dp
 }
 
 /**
@@ -159,12 +126,11 @@ object TransferBubblePresence {
 @Composable
 fun transferBubbleDockClearanceNow(): Dp {
     val bubblePresent by TransferBubblePresence.present.collectAsState()
-    val miniVisible by MiniPlayerPresence.visible.collectAsState()
-    val selectionLiftDp by SelectionBarPresence.liftDp.collectAsState()
+    val actual by com.drdisagree.teledrive.presentation.transfers
+        .WidgetChromePresence.bottomClearanceDp.collectAsState()
     return transferBubbleDockClearance(
         bottomBarInset = LocalBottomBarInset.current,
         bubblePresent = bubblePresent,
-        miniVisible = miniVisible,
-        selectionLift = selectionLiftDp.dp
+        actualClearanceDp = actual
     )
 }

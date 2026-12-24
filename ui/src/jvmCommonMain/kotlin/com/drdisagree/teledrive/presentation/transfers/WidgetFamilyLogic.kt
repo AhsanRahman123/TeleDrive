@@ -73,15 +73,23 @@ data class WidgetFaceColours(
     val mutedArgb: Int,
     val accentArgb: Int,
     val fadeArgb: Int,
-    val darkFace: Boolean
+    val darkFace: Boolean,
+    /** Gradient partner of [faceArgb] (two-colour fade paints
+     *  the whole face, not just a chip). Equals [faceArgb]
+     *  when no fade is chosen. */
+    val faceFadeArgb: Int = faceArgb
 )
 
 /**
- * Light face = white card, dark text; dark face = near-black
- * card, light text; AUTO follows the app theme. The accent is
- * the user's colour either way. A white/black preset accent on
- * a same-tone face would vanish, so the accent is nudged to a
- * readable slate/blue in that one clash (the face choice wins).
+ * vc263: the chosen colour PAINTS the face. Light tone mixes the
+ * colour into white, dark tone mixes it into near-black, and a
+ * two-colour fade gradients the whole face between the two
+ * tints. Words are chosen (and the tint deepened if needed) for
+ * WCAG AA contrast on both gradient ends; the ring/bar accent
+ * is pushed until it reads against the painted face. AUTO
+ * follows the app theme. A white/black preset accent on a
+ * same-tone face would vanish, so the accent is nudged to a
+ * readable slate/near-white in that one clash (face choice wins).
  */
 fun widgetFaceColours(
     spec: WidgetColourSpec,
@@ -102,25 +110,78 @@ fun widgetFaceColours(
         accent = 0xFFF8FAFC.toInt()
         if (fade == 0xFF1C1917.toInt()) fade = accent
     }
-    return if (darkFace) {
-        WidgetFaceColours(
-            faceArgb = 0xFF171B22.toInt(),
-            textArgb = 0xFFF3F6FB.toInt(),
-            mutedArgb = 0xFF9AA7B8.toInt(),
-            accentArgb = accent,
-            fadeArgb = fade,
-            darkFace = true
+    val base = if (darkFace) 0xFF10141B.toInt() else 0xFFFFFFFF.toInt()
+    val darkText = 0xFF14202E.toInt()
+    val lightText = 0xFFF3F6FB.toInt()
+    // Deepen the tint toward the base until words read at AA on
+    // both gradient ends. Starts visibly painted; only extreme
+    // colours (yellow on light, white on dark) need extra steps.
+    var mix = if (darkFace) 0.66f else 0.76f
+    var face = mixArgb(accent, base, mix)
+    var faceFade = mixArgb(fade, base, mix)
+    fun bestTextContrast(): Double = maxOf(
+        minOf(
+            contrastRatioArgb(darkText, face),
+            contrastRatioArgb(darkText, faceFade)
+        ),
+        minOf(
+            contrastRatioArgb(lightText, face),
+            contrastRatioArgb(lightText, faceFade)
         )
-    } else {
-        WidgetFaceColours(
-            faceArgb = 0xFFFFFFFF.toInt(),
-            textArgb = 0xFF14202E.toInt(),
-            mutedArgb = 0xFF5B6B7E.toInt(),
-            accentArgb = accent,
-            fadeArgb = fade,
-            darkFace = false
-        )
+    )
+    while (bestTextContrast() < 4.5 && mix < 0.97f) {
+        mix += 0.05f
+        face = mixArgb(accent, base, mix)
+        faceFade = mixArgb(fade, base, mix)
     }
+    val text = if (
+        minOf(
+            contrastRatioArgb(darkText, face),
+            contrastRatioArgb(darkText, faceFade)
+        ) >= minOf(
+            contrastRatioArgb(lightText, face),
+            contrastRatioArgb(lightText, faceFade)
+        )
+    ) {
+        darkText
+    } else {
+        lightText
+    }
+    // Muted words: text softened toward the face, kept readable.
+    var mutedMix = 0.34f
+    var muted = mixArgb(text, face, mutedMix)
+    while (
+        minOf(
+            contrastRatioArgb(muted, face),
+            contrastRatioArgb(muted, faceFade)
+        ) < 3.0 && mutedMix > 0.05f
+    ) {
+        mutedMix -= 0.06f
+        muted = mixArgb(text, face, mutedMix)
+    }
+    // Ring/bar accent must read against the painted face.
+    val pushTarget = if (darkFace) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+    var readableAccent = accent
+    var steps = 0
+    while (contrastRatioArgb(readableAccent, face) < 2.8 && steps < 10) {
+        readableAccent = mixArgb(readableAccent, pushTarget, 0.14f)
+        steps++
+    }
+    var readableFade = fade
+    steps = 0
+    while (contrastRatioArgb(readableFade, faceFade) < 2.8 && steps < 10) {
+        readableFade = mixArgb(readableFade, pushTarget, 0.14f)
+        steps++
+    }
+    return WidgetFaceColours(
+        faceArgb = face,
+        textArgb = text,
+        mutedArgb = muted,
+        accentArgb = readableAccent,
+        fadeArgb = readableFade,
+        darkFace = darkFace,
+        faceFadeArgb = faceFade
+    )
 }
 
 /**
@@ -292,7 +353,7 @@ fun widgetHeadline(
         WidgetMoment.PAUSED -> WidgetHeadline(
             title = "Paused",
             subtitle = if (facts.hasProgress) {
-                "$percent · tap play to continue"
+                "$percent · paused"
             } else {
                 "Tap play to continue"
             }
@@ -367,16 +428,6 @@ fun activityFinished(
 ): Boolean = previousActive > 0 && currentActive == 0 && doneCount > 0
 
 /**
- * Words appear only when the shape has settled (Calm Fade /
- * Calm Grow sequencing): text alpha stays 0 through the first
- * half of the morph, then fades in over the rest.
- */
-fun settledTextAlpha(expansionProgress: Float): Float {
-    val progress = expansionProgress.coerceIn(0f, 1f)
-    return ((progress - 0.55f) / 0.45f).coerceIn(0f, 1f)
-}
-
-/**
  * Where a hidden widget tucks: the nearest corner of the
  * content area, from its resting anchor. The corner tab sits
  * there; one tap returns the widget to its anchor. Hiding
@@ -387,30 +438,19 @@ fun tuckedCorner(placement: WidgetPlacement): Pair<Float, Float> =
         (if (placement.centreY < 0.5f) 0f else 1f)
 
 /**
- * Panel width: spacious, but never wider than the content area
- * minus margins (narrow window keeps every word inside).
+ * Panel width: spacious, capped at 480dp, always leaving side
+ * margins inside the safe rect (vc263: min(480, safe - 32)).
  */
 fun widgetPanelWidthDp(contentWidthDp: Float): Float =
-    minOf(480f, (contentWidthDp - 24f).coerceAtLeast(280f))
+    minOf(480f, (contentWidthDp - 32f).coerceAtLeast(240f))
 
-/** Clean Card width: wide and flat, capped by the content area. */
+/** Clean Card active width: capped card, never a full-width bar. */
 fun cleanCardWidthDp(contentWidthDp: Float): Float =
-    minOf(520f, (contentWidthDp - 24f).coerceAtLeast(280f))
+    minOf(340f, (contentWidthDp - 32f).coerceAtLeast(240f))
 
-/** Capsule / Island pill width: roomy, capped by content area. */
+/** Capsule / Island active pill width: content-width, capped. */
 fun pillWidthDp(contentWidthDp: Float): Float =
-    minOf(380f, (contentWidthDp - 24f).coerceAtLeast(260f))
-
-/**
- * Which widgets may paint right now. The host gate (master
- * switch, viewer open, preferences loaded) is the caller's;
- * this adds the per-widget enabled set. Hidden widgets paint
- * only their corner tab.
- */
-fun visibleWidgetKinds(
-    gateOpen: Boolean,
-    enabled: Set<TransferWidgetKind>
-): Set<TransferWidgetKind> = if (gateOpen) enabled else emptySet()
+    minOf(300f, (contentWidthDp - 32f).coerceAtLeast(220f))
 
 enum class WidgetDragOutcome {
     TAP,
