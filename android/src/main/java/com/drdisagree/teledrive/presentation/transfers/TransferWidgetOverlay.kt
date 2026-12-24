@@ -24,9 +24,11 @@ import org.koin.compose.viewmodel.koinViewModel
  * controls call the very same [TransfersViewModel] functions the
  * Transfers screen calls, over the same [TransfersUiState].
  *
- * The shells lay out above the bottom stack (floating nav, plus
- * the mini-player / selection-bar lifts the family adds itself),
- * and never paint inside a viewer: [MediaViewerPresence] is
+ * vc263: the family coordinator lays out inside a safe rect
+ * from WindowInsets.safeDrawing + IME + reported chrome (nav
+ * pill zone, mini-player, snackbar, top bar), arbitrates the
+ * three widgets so they never overlap each other or the FAB
+ * zone, and never paints inside a viewer: [MediaViewerPresence] is
  * claimed by PreviewScreen / LocalPreviewScreen for exactly as
  * long as any viewer (video, photo, PDF, HTML, TXT, archive)
  * is composed.
@@ -34,12 +36,7 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun TransferWidgetOverlay(
     store: AndroidTransferBubbleStore,
-    onOpenTransfers: () -> Unit = {},
-    // The bottom stack the widgets must clear, as one lift value.
-    // Default is the floating nav alone; a mini-player overlay
-    // above the permanent nav passes nav + mini-player height
-    // here so the widgets rise with it.
-    bottomLiftDp: Float = BOTTOM_NAV_LIFT_DP
+    onOpenTransfers: () -> Unit = {}
 ) {
     val enabled by store.enabled.collectAsState()
     val loaded by store.loaded.collectAsState()
@@ -98,8 +95,7 @@ fun TransferWidgetOverlay(
         nowMillis = nowMillis,
         actions = actions,
         mediaViewerOpen = mediaViewerOpen,
-        onOpenTransfers = onOpenTransfers,
-        bottomLiftDp = bottomLiftDp
+        onOpenTransfers = onOpenTransfers
     )
 }
 
@@ -118,5 +114,3 @@ internal data class TransferWidgetActions(
     val onLoadMore: () -> Unit = {}
 )
 
-/** Height of the floating bottom navigation area the widgets must clear. */
-const val BOTTOM_NAV_LIFT_DP = 100f

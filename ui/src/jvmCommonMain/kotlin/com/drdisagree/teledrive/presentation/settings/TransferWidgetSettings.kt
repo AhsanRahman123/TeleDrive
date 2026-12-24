@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,20 +57,26 @@ import com.drdisagree.teledrive.domain.model.WidgetFaceTone
 import com.drdisagree.teledrive.presentation.components.GroupedListScope
 import com.drdisagree.teledrive.presentation.platform.TransferBubblePreference
 import com.drdisagree.teledrive.presentation.transfers.WIDGET_PRESET_COLOURS
+import com.drdisagree.teledrive.presentation.transfers.WidgetChromePresence
+import com.drdisagree.teledrive.presentation.transfers.WidgetForm
 import com.drdisagree.teledrive.presentation.transfers.widgetAccentArgb
+import com.drdisagree.teledrive.presentation.transfers.widgetFaceColours
 import com.drdisagree.teledrive.presentation.transfers.widgetFadeArgb
 import com.drdisagree.teledrive.presentation.transfers.widgetHasFade
+import com.drdisagree.teledrive.presentation.transfers.widgetSettingsStateLabel
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Transfer-widget family settings (vc261): enable one, two or
- * all three widgets, and per-widget colours — sixteen presets,
+ * Transfer-widget family settings (vc261, vc263 redo): enable
+ * one, two or all three widgets (the coordinator arbitrates so
+ * they never overlap), per-widget colours — sixteen presets,
  * own colour picker, two-colour fade, light/dark/auto face —
- * plus match-all. Choices apply live: the overlay collects the
- * store's flows, and the widgets floating over this Settings
- * screen are the ones being styled. No preview duplicate.
+ * plus match-all. vc263: every row says its live state out loud
+ * (Hidden is never a trap), with Show/Hide and Reset place, and
+ * the colour sheet previews the actual painted face with the
+ * Face control above the fold. Choices apply live.
  */
 
 private fun widgetKindName(kind: TransferWidgetKind): String = when (kind) {
@@ -80,11 +87,11 @@ private fun widgetKindName(kind: TransferWidgetKind): String = when (kind) {
 
 private fun widgetKindSubtitle(kind: TransferWidgetKind): String = when (kind) {
     TransferWidgetKind.CLEAN_CARD ->
-        "Wide card with progress bar and counts"
+        "Bottom card — small and quiet when idle, bar and counts while moving"
     TransferWidgetKind.CAPSULE ->
-        "Round pill with ring and percent, snaps to the edge"
+        "Side pill — small when idle, ring and percent while moving"
     TransferWidgetKind.ISLAND ->
-        "Top pill — quiet dot, speaks up when work moves"
+        "Top pill — quiet dot when idle, percent and speeds while moving"
 }
 
 private fun widgetColourSubtitle(spec: WidgetColourSpec): String {
@@ -110,18 +117,57 @@ fun GroupedListScope.transferWidgetFamilyRows(
         add {
             val revision = preference.widgetFamilyRevision()
                 ?.collectAsState()?.value ?: 0
+            val forms by WidgetChromePresence.forms.collectAsState()
             var enabled by remember(kind, revision) {
                 mutableStateOf(kind in preference.enabledWidgetKinds())
             }
-            SettingsSwitchRow(
-                title = widgetKindName(kind),
-                subtitle = widgetKindSubtitle(kind),
-                checked = enabled,
-                onChange = { value ->
-                    enabled = value
-                    preference.setWidgetKindEnabled(kind, value)
+            val hidden = remember(kind, revision) {
+                preference.widgetHidden(kind)
+            }
+            val form = forms[kind] ?: if (hidden) {
+                WidgetForm.HIDDEN
+            } else {
+                WidgetForm.IDLE_MINIMAL
+            }
+            Column {
+                SettingsSwitchRow(
+                    title = widgetKindName(kind),
+                    subtitle = widgetKindSubtitle(kind) + "\n" +
+                        widgetSettingsStateLabel(enabled, hidden, form),
+                    checked = enabled,
+                    onChange = { value ->
+                        enabled = value
+                        // Re-enabling unhides (store side), so the
+                        // face shows, never a name-only tab.
+                        preference.setWidgetKindEnabled(kind, value)
+                    }
+                )
+                if (enabled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TextButton(
+                            onClick = {
+                                preference.setWidgetHidden(kind, !hidden)
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(if (hidden) "Show" else "Hide")
+                        }
+                        TextButton(
+                            onClick = {
+                                preference.resetWidgetPlacement(kind)
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text("Reset place")
+                        }
+                    }
                 }
-            )
+            }
         }
         add {
             val revision = preference.widgetFamilyRevision()
@@ -129,10 +175,18 @@ fun GroupedListScope.transferWidgetFamilyRows(
             var spec by remember(kind, revision) {
                 mutableStateOf(preference.widgetColour(kind))
             }
+            val kindEnabled = remember(kind, revision) {
+                kind in preference.enabledWidgetKinds()
+            }
             var showDialog by remember(kind) { mutableStateOf(false) }
             SettingsClickRow(
                 title = "${widgetKindName(kind)} colour",
-                subtitle = widgetColourSubtitle(spec),
+                subtitle = if (kindEnabled) {
+                    widgetColourSubtitle(spec)
+                } else {
+                    widgetColourSubtitle(spec) +
+                        " · widget is off, colour applies when on"
+                },
                 trailing = {
                     Box(
                         Modifier
@@ -195,31 +249,59 @@ private fun WidgetColourDialog(
         title = { Text("${widgetKindName(kind)} colour") },
         text = {
             Column(
-                modifier = Modifier
-                    .heightIn(max = 560.dp)
-                    .verticalScroll(rememberScrollState()),
+                modifier = Modifier.heightIn(max = 620.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Live preview strip in the widget's own colours.
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(14.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(
-                                    Color(widgetAccentArgb(spec)),
-                                    Color(widgetFadeArgb(spec))
-                                )
-                            )
-                        )
+                // Live preview of the actual painted face, idle
+                // and moving forms — what he picks is what shows.
+                WidgetFacePreview(kind = kind, spec = spec)
+                // Face control above the fold, never buried under
+                // the swatch grid (vc262 recording defect).
+                Text(
+                    "Face",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
                 )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = spec.tone == WidgetFaceTone.AUTO,
+                        onClick = {
+                            update(spec.copy(tone = WidgetFaceTone.AUTO))
+                        },
+                        label = { Text("App theme") }
+                    )
+                    FilterChip(
+                        selected = spec.tone == WidgetFaceTone.LIGHT,
+                        onClick = {
+                            update(spec.copy(tone = WidgetFaceTone.LIGHT))
+                        },
+                        label = { Text("Light") }
+                    )
+                    FilterChip(
+                        selected = spec.tone == WidgetFaceTone.DARK,
+                        onClick = {
+                            update(spec.copy(tone = WidgetFaceTone.DARK))
+                        },
+                        label = { Text("Dark") }
+                    )
+                }
                 Text(
                     "Colour",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
+                val swatchScroll = rememberScrollState()
+                Box {
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 340.dp)
+                        .verticalScroll(swatchScroll)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
                 PresetSwatches(
                     selectedPreset = spec.preset,
                     onPick = { preset ->
@@ -290,36 +372,36 @@ private fun WidgetColourDialog(
                         Text("Your own fade colour…")
                     }
                 }
-                Text(
-                    "Face",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = spec.tone == WidgetFaceTone.AUTO,
-                        onClick = {
-                            update(spec.copy(tone = WidgetFaceTone.AUTO))
-                        },
-                        label = { Text("App theme") }
-                    )
-                    FilterChip(
-                        selected = spec.tone == WidgetFaceTone.LIGHT,
-                        onClick = {
-                            update(spec.copy(tone = WidgetFaceTone.LIGHT))
-                        },
-                        label = { Text("Light") }
-                    )
-                    FilterChip(
-                        selected = spec.tone == WidgetFaceTone.DARK,
-                        onClick = {
-                            update(spec.copy(tone = WidgetFaceTone.DARK))
-                        },
-                        label = { Text("Dark") }
-                    )
-                }
                 TextButton(onClick = { onMatchAll(spec) }) {
                     Text("Match all colours to this one")
+                }
+                }
+                // Visible scroll indicator for the swatch area.
+                if (swatchScroll.maxValue > 0) {
+                    val fraction = swatchScroll.value.toFloat() /
+                        swatchScroll.maxValue.toFloat()
+                    Box(
+                        Modifier
+                            .align(androidx.compose.ui.Alignment.TopEnd)
+                            .width(4.dp)
+                            .height(340.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                MaterialTheme.colorScheme.surfaceVariant
+                            )
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height(72.dp)
+                                .offset(y = ((340 - 72) * fraction).dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    MaterialTheme.colorScheme.primary
+                                )
+                        )
+                    }
+                }
                 }
             }
         },
@@ -347,6 +429,127 @@ private fun WidgetColourDialog(
             },
             onDismiss = { ownPickerForFade = null }
         )
+    }
+}
+
+
+/**
+ * Live preview of the painted face (vc263): idle-minimal and
+ * moving forms in the exact colours the widget will wear, so a
+ * colour change is visible before he leaves Settings.
+ */
+@Composable
+private fun WidgetFacePreview(
+    kind: TransferWidgetKind,
+    spec: WidgetColourSpec
+) {
+    val appDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val colours = widgetFaceColours(spec, appDark)
+    val faceBrush = Brush.horizontalGradient(
+        listOf(Color(colours.faceArgb), Color(colours.faceFadeArgb))
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(faceBrush)
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant,
+                        RoundedCornerShape(999.dp)
+                    )
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(Color(colours.accentArgb))
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        if (kind == TransferWidgetKind.ISLAND) {
+                            "Quiet dot"
+                        } else {
+                            "Transfers"
+                        },
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(colours.textArgb)
+                    )
+                }
+            }
+            Text(
+                "when idle",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(faceBrush)
+                .border(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant,
+                    RoundedCornerShape(20.dp)
+                )
+                .padding(16.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Uploading",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(colours.textArgb)
+                        )
+                        Text(
+                            "42% · 3 active",
+                            fontSize = 13.sp,
+                            color = Color(colours.mutedArgb)
+                        )
+                    }
+                    Text(
+                        "42%",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(colours.accentArgb)
+                    )
+                }
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            Color(colours.mutedArgb).copy(alpha = 0.25f)
+                        )
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(0.42f)
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        Color(colours.accentArgb),
+                                        Color(colours.fadeArgb)
+                                    )
+                                )
+                            )
+                    )
+                }
+            }
+        }
     }
 }
 

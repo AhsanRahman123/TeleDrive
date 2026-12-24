@@ -11,6 +11,7 @@ import com.drdisagree.teledrive.domain.model.WidgetColourSpec
 import com.drdisagree.teledrive.domain.model.WidgetPlacement
 import com.drdisagree.teledrive.domain.model.decodeEnabledWidgets
 import com.drdisagree.teledrive.domain.model.decodeWidgetPlacements
+import com.drdisagree.teledrive.domain.model.defaultWidgetPlacement
 import com.drdisagree.teledrive.domain.model.encodeEnabledWidgets
 import com.drdisagree.teledrive.domain.model.matchAllWidgetColours
 import com.drdisagree.teledrive.domain.model.widgetColourFor
@@ -226,11 +227,31 @@ class AndroidTransferBubbleStore(
 
     override fun widgetFamilyRevision(): StateFlow<Int> = familyRevision
 
+    override fun widgetHidden(kind: TransferWidgetKind): Boolean =
+        placementFor(kind).hidden
+
+    override fun setWidgetHidden(kind: TransferWidgetKind, hidden: Boolean) {
+        savePlacement(kind, placementFor(kind).copy(hidden = hidden))
+        _familyRevision.value++
+    }
+
+    override fun resetWidgetPlacement(kind: TransferWidgetKind) {
+        // Default place, shown — he sees where it went.
+        savePlacement(kind, defaultWidgetPlacement(kind))
+        _familyRevision.value++
+    }
+
     /** Enabled kinds, legacy style migrated when never chosen. */
     fun enabledKinds(): Set<TransferWidgetKind> =
         decodeEnabledWidgets(_familyEnabled.value, legacyWidgetKind(_style.value))
 
     fun setKindEnabled(kind: TransferWidgetKind, enabled: Boolean) {
+        // vc263: re-enabling unhides — turning a widget on must
+        // show its face, never a name-only corner tab (the vc262
+        // hidden-state trap).
+        if (enabled && placementFor(kind).hidden) {
+            savePlacement(kind, placementFor(kind).copy(hidden = false))
+        }
         val next = if (enabled) enabledKinds() + kind else enabledKinds() - kind
         val encoded = encodeEnabledWidgets(next)
         _familyEnabled.value = encoded
@@ -284,6 +305,7 @@ class AndroidTransferBubbleStore(
         }
         encoded = withWidgetPlacement(encoded, kind, placement)
         _familyPlacements.value = encoded
+        _familyRevision.value++
         scope.launch {
             dataStore.edit { it[KEY_FAMILY_PLACEMENTS] = encoded }
         }

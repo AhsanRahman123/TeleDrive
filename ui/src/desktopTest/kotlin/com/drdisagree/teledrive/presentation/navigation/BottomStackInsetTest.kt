@@ -61,44 +61,26 @@ class BottomStackInsetTest {
     }
 
     @Test
-    fun `bubble clearance follows presence and lift, not nav inset`() {
-        // Checker fail: nav-hidden Transfers inset 0 reserved 0 while
-        // the dock top floats 252dp up. Presence-driven now.
+    fun `widget clearance comes from actual bounds, not a fixed reserve`() {
+        // vc263: coordinator publishes the measured clearance;
+        // no widget in the bottom zone means zero, and a quiet
+        // idle widget reserves only its own height.
         assertEquals(
-            256.dp,
-            transferBubbleDockClearance(0.dp, bubblePresent = true)
-        )
-        assertEquals(
-            168.dp,
+            0.dp,
             transferBubbleDockClearance(88.dp, bubblePresent = true)
         )
         assertEquals(
-            168.dp,
+            68.dp,
             transferBubbleDockClearance(
-                200.dp, bubblePresent = true, miniVisible = true
+                88.dp, bubblePresent = true, actualClearanceDp = 68f
             )
         )
-        // Nav-hidden + mini: inset 128, bubble lifted 112 more.
-        assertEquals(
-            240.dp,
-            transferBubbleDockClearance(
-                128.dp, bubblePresent = true, miniVisible = true
-            )
-        )
-        assertEquals(
-            232.dp,
-            transferBubbleDockClearance(
-                88.dp, bubblePresent = true, selectionLift = 64.dp
-            )
-        )
-        // No bubble: nothing, whatever the inset (desktop rail form).
+        // No widget present: nothing, whatever was published.
         assertEquals(
             0.dp,
-            transferBubbleDockClearance(0.dp, bubblePresent = false)
-        )
-        assertEquals(
-            0.dp,
-            transferBubbleDockClearance(88.dp, bubblePresent = false)
+            transferBubbleDockClearance(
+                88.dp, bubblePresent = false, actualClearanceDp = 68f
+            )
         )
     }
 }

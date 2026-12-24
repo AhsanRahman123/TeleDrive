@@ -59,6 +59,15 @@ interface TransferBubblePreference {
     /** "Match all colours": the same spec for every widget. */
     fun setWidgetColourForAll(spec: WidgetColourSpec) {}
 
+    /** vc263: is this widget tucked away to its corner tab? */
+    fun widgetHidden(kind: TransferWidgetKind): Boolean = false
+
+    /** Show/hide without touching transfers; hiding never pauses. */
+    fun setWidgetHidden(kind: TransferWidgetKind, hidden: Boolean) {}
+
+    /** Back to the kind's default place, shown. */
+    fun resetWidgetPlacement(kind: TransferWidgetKind) {}
+
     /**
      * Bumps on every family change (enable/colour), so settings
      * rows re-read instead of showing a stale swatch after a
