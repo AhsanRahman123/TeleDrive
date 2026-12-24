@@ -183,6 +183,11 @@ fun AppNavHost(
                             Route.GalleryAlbum(album.folderId, album.name ?: unfiledAlbumName)
                         )
                     },
+                    onOpenAudioFolder = { node ->
+                        navController.navigateOnce(
+                            Route.GalleryAudioFolder(node.folderId, node.name)
+                        )
+                    },
                     onOpenTransfers = { navController.navigateOnce(Route.Transfers) },
                     onViewThumbnailQueue = { navController.navigateOnce(Route.ThumbnailQueue) }
                 )
@@ -193,6 +198,23 @@ fun AppNavHost(
             GalleryScreen(
                 onOpenFile = { id, sequence ->
                     navController.navigateOnce(sequence.routeFor(id))
+                },
+                onBack = { navController.popBackStackOnce() },
+                onOpenTransfers = { navController.navigateOnce(Route.Transfers) },
+                onViewThumbnailQueue = { navController.navigateOnce(Route.ThumbnailQueue) }
+            )
+            }
+        }
+        composable<Route.GalleryAudioFolder> {
+            UnderBottomBar {
+            GalleryScreen(
+                onOpenFile = { id, sequence ->
+                    navController.navigateOnce(sequence.routeFor(id))
+                },
+                onOpenAudioFolder = { node ->
+                    navController.navigateOnce(
+                        Route.GalleryAudioFolder(node.folderId, node.name)
+                    )
                 },
                 onBack = { navController.popBackStackOnce() },
                 onOpenTransfers = { navController.navigateOnce(Route.Transfers) },

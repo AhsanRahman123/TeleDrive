@@ -76,9 +76,11 @@ class QueueScopeTest {
         assertEquals(setOf("v", "p"), scoped.map { it.id }.toSet())
     }
 
-    @Test fun albumQueueIncludesAudioSectionsStaySingle() {
+    @Test fun albumQueueExcludesAudioSectionsStaySingle() {
+        // vc263 (Pranto 2026-12-24): Albums is photos/videos viewing only;
+        // audio lives in the Audio section, never in an album queue.
         assertTrue(
-            galleryQueueCategories(GalleryTab.ALBUMS, GalleryMediaType.ALL, true)
+            !galleryQueueCategories(GalleryTab.ALBUMS, GalleryMediaType.ALL, true)
                 .contains(FileCategory.AUDIO)
         )
         assertEquals(

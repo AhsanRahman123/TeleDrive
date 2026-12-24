@@ -190,6 +190,28 @@ import com.drdisagree.teledrive.resources.gallery_filter_not_backed_up
 import com.drdisagree.teledrive.resources.gallery_view_grid
 import com.drdisagree.teledrive.resources.gallery_view_list
 import com.drdisagree.teledrive.resources.gallery_search_hint
+import com.drdisagree.teledrive.resources.gallery_search_hint_albums
+import com.drdisagree.teledrive.resources.gallery_search_hint_photos
+import com.drdisagree.teledrive.resources.gallery_search_hint_songs
+import com.drdisagree.teledrive.resources.gallery_search_hint_songs_folders
+import com.drdisagree.teledrive.resources.gallery_search_hint_videos
+import com.drdisagree.teledrive.resources.gallery_audio_mode_all
+import com.drdisagree.teledrive.resources.gallery_audio_mode_folders
+import com.drdisagree.teledrive.resources.gallery_audio_no_folder_match
+import com.drdisagree.teledrive.resources.gallery_audio_no_folders
+import com.drdisagree.teledrive.resources.gallery_audio_no_folders_hint
+import com.drdisagree.teledrive.resources.gallery_audio_play_all
+import com.drdisagree.teledrive.resources.gallery_audio_play_all_subfolders
+import com.drdisagree.teledrive.resources.gallery_audio_shuffle
+import com.drdisagree.teledrive.resources.gallery_audio_shuffle_subfolders
+import com.drdisagree.teledrive.resources.gallery_audio_songs_here
+import com.drdisagree.teledrive.resources.gallery_audio_subfolders
+import com.drdisagree.teledrive.domain.model.AudioGalleryMode
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items as lazyItems
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material.icons.filled.PlayArrow
 import com.drdisagree.teledrive.resources.gallery_shuffle_all
 import com.drdisagree.teledrive.resources.gallery_tab_all
 import com.drdisagree.teledrive.resources.gallery_tab_audio
@@ -344,13 +366,16 @@ private fun AlbumGrid(
     onStartRange: () -> Unit,
     onRange: (IntRange, Boolean) -> Unit,
     onEndRange: () -> Unit,
-    shortcuts: CollectionShortcuts
+    shortcuts: CollectionShortcuts,
+    emptyTitle: String? = null,
+    emptyDescription: String? = null
 ) {
     if (albums.isEmpty()) {
         EmptyState(
             icon = Icons.Outlined.PhotoLibrary,
-            title = stringResource(Res.string.gallery_no_albums),
-            description = stringResource(Res.string.gallery_albums_appear_organise_media)
+            title = emptyTitle ?: stringResource(Res.string.gallery_no_albums),
+            description = emptyDescription
+                ?: stringResource(Res.string.gallery_albums_appear_organise_media)
         )
         return
     }
@@ -501,6 +526,7 @@ private const val UNFILED_ALBUM_KEY = "__unfiled__"
 fun GalleryScreen(
     onOpenFile: (String, PreviewSequence) -> Unit,
     onOpenAlbum: (MediaAlbum) -> Unit = {},
+    onOpenAudioFolder: (AudioFolderNode) -> Unit = {},
     onBack: (() -> Unit)? = null,
     onOpenTransfers: () -> Unit = {},
     onViewThumbnailQueue: () -> Unit = {},
@@ -535,8 +561,12 @@ fun GalleryScreen(
     val shuffleScope = rememberCoroutineScope()
     // Note 37: Shuffle-all belongs to the audio contexts — the Audio tab, and
     // an album view filtered to its audio files.
-    val audioShuffleContext = (state.tab == GalleryTab.AUDIO && !state.isAlbumView) ||
-        (state.isAlbumView && state.filters.mediaType == GalleryMediaType.AUDIO)
+    // vc263: Audio Folders mode (root cards) and inside one audio folder.
+    val audioFoldersRoot = state.tab == GalleryTab.AUDIO &&
+        !state.isAlbumView && !state.isAudioFolderView &&
+        state.audioMode == AudioGalleryMode.FOLDERS
+    val audioShuffleContext = state.tab == GalleryTab.AUDIO &&
+        !state.isAlbumView && !state.isAudioFolderView && !audioFoldersRoot
     val galleryFiltersScrollState = rememberScrollState()
     // The gallery renders exactly the selected column count on every window size;
     // galleryGridColumnsForWindow no longer adds hidden wide-window columns.
@@ -551,6 +581,7 @@ fun GalleryScreen(
     var showCopyPicker by remember { mutableStateOf(false) }
     var showCreateAlbum by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var showFolderSortMenu by remember { mutableStateOf(false) }
     var confirmDeleteLocal by remember { mutableStateOf(false) }
     var advancedFiltersExpanded by remember { mutableStateOf(false) }
     // vc233: Gallery header manual collapse. The vc232 scroll-driven
@@ -1188,7 +1219,20 @@ fun GalleryScreen(
                                 contentDescription = stringResource(Res.string.files_sort)
                             )
                         }
-                        if (state.tab == GalleryTab.ALBUMS && !state.isAlbumView) {
+                        if (audioFoldersRoot) {
+                            // vc263: folder cards sort by their own pair,
+                            // never the Albums pair.
+                            AlbumSortMenu(
+                                expanded = showSortMenu,
+                                current = state.audioFolderSortField,
+                                direction = state.audioFolderSortDirection,
+                                onDismiss = { showSortMenu = false },
+                                onSelect = { field, direction ->
+                                    showSortMenu = false
+                                    viewModel.setAudioFolderSort(field, direction)
+                                }
+                            )
+                        } else if (state.tab == GalleryTab.ALBUMS && !state.isAlbumView) {
                             // vc189 Note 46: Albums sort over the albums-scoped
                             // field set (incl. Item count) with a visible
                             // direction choice, behind the same single Sort
@@ -1252,11 +1296,57 @@ fun GalleryScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                    if (!state.isAlbumView) {
+                    if (!state.isAlbumView && !state.isAudioFolderView) {
                         GalleryTabSelector(
                             selected = state.tab,
                             onSelect = viewModel::setTab
                         )
+                    }
+                    if (state.tab == GalleryTab.AUDIO && !state.isAlbumView &&
+                        !state.isAudioFolderView
+                    ) {
+                        // vc263 All / Folders toggle, Audio tab only.
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = space.lg, vertical = space.xs)
+                        ) {
+                            SingleChoiceSegmentedButtonRow(
+                                modifier = Modifier.width(220.dp)
+                            ) {
+                                SegmentedButton(
+                                    selected = state.audioMode == AudioGalleryMode.ALL,
+                                    onClick = {
+                                        viewModel.setAudioMode(AudioGalleryMode.ALL)
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(0, 2),
+                                    label = {
+                                        Text(
+                                            stringResource(
+                                                Res.string.gallery_audio_mode_all
+                                            )
+                                        )
+                                    }
+                                )
+                                SegmentedButton(
+                                    selected =
+                                        state.audioMode == AudioGalleryMode.FOLDERS,
+                                    onClick = {
+                                        viewModel.setAudioMode(
+                                            AudioGalleryMode.FOLDERS
+                                        )
+                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(1, 2),
+                                    label = {
+                                        Text(
+                                            stringResource(
+                                                Res.string.gallery_audio_mode_folders
+                                            )
+                                        )
+                                    }
+                                )
+                            }
+                        }
                     }
 
             OutlinedTextField(
@@ -1266,7 +1356,25 @@ fun GalleryScreen(
                     .fillMaxWidth()
                     .padding(horizontal = space.lg, vertical = space.xs),
                 singleLine = true,
-                placeholder = { Text(stringResource(Res.string.gallery_search_hint)) },
+                placeholder = {
+                    Text(
+                        stringResource(
+                            when {
+                                state.isAudioFolderView || audioFoldersRoot ->
+                                    Res.string.gallery_search_hint_songs_folders
+                                state.tab == GalleryTab.AUDIO ->
+                                    Res.string.gallery_search_hint_songs
+                                state.tab == GalleryTab.ALBUMS && !state.isAlbumView ->
+                                    Res.string.gallery_search_hint_albums
+                                state.tab == GalleryTab.PHOTOS ->
+                                    Res.string.gallery_search_hint_photos
+                                state.tab == GalleryTab.VIDEOS ->
+                                    Res.string.gallery_search_hint_videos
+                                else -> Res.string.gallery_search_hint
+                            }
+                        )
+                    )
+                },
                 leadingIcon = {
                     Icon(Icons.Filled.Search, contentDescription = null)
                 },
@@ -1282,7 +1390,9 @@ fun GalleryScreen(
                 } else null
             )
 
-            if (state.tab != GalleryTab.ALBUMS) {
+            if (state.tab != GalleryTab.ALBUMS && !audioFoldersRoot &&
+                !state.isAudioFolderView
+            ) {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     Row(
                     modifier = Modifier
@@ -1307,11 +1417,6 @@ fun GalleryScreen(
                             selected = state.filters.mediaType == GalleryMediaType.VIDEOS,
                             onClick = { viewModel.setMediaTypeFilter(GalleryMediaType.VIDEOS) },
                             label = { Text(stringResource(Res.string.gallery_tab_videos)) }
-                        )
-                        FilterChip(
-                            selected = state.filters.mediaType == GalleryMediaType.AUDIO,
-                            onClick = { viewModel.setMediaTypeFilter(GalleryMediaType.AUDIO) },
-                            label = { Text(stringResource(Res.string.gallery_tab_audio)) }
                         )
                     }
                     if (audioShuffleContext) {
@@ -1377,7 +1482,9 @@ fun GalleryScreen(
                 }
             }
 
-            if (advancedFiltersExpanded && state.tab != GalleryTab.ALBUMS) {
+            if (advancedFiltersExpanded && state.tab != GalleryTab.ALBUMS &&
+                !audioFoldersRoot && !state.isAudioFolderView
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1513,6 +1620,278 @@ fun GalleryScreen(
                 return@Column
             }
 
+
+            if (audioFoldersRoot) {
+                // vc263 Folders root: nested tree cards (Drive root pinned),
+                // flat jump results while searching. Selection reuses the
+                // album-selection machinery; opening goes to the audio
+                // folder route, never GalleryAlbum.
+                if (!state.audioFoldersLoaded) {
+                    LoadingState()
+                    return@Column
+                }
+                val tree = state.audioTree
+                val query = state.filters.searchQuery
+                val searchingFolders = query.isNotBlank()
+                val nodes = when {
+                    tree == null -> emptyList()
+                    searchingFolders -> tree.search(query)
+                    else -> sortAudioFolderNodes(
+                        tree.roots,
+                        state.audioFolderSortField,
+                        state.audioFolderSortDirection
+                    )
+                }
+                if (searchingFolders && nodes.isEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(horizontal = space.lg, vertical = space.lg)
+                    ) {
+                        Text(
+                            stringResource(
+                                Res.string.gallery_audio_no_folder_match, query
+                            ),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        TextButton(onClick = { viewModel.setSearchQuery("") }) {
+                            Text(stringResource(Res.string.gallery_clear_search))
+                        }
+                    }
+                    return@Column
+                }
+                val nodeByCardId = nodes.associateBy { it.folderId }
+                AlbumGrid(
+                    albums = nodes.map { it.toCardAlbum(searchResult = searchingFolders) },
+                    columns = state.albumGridSize,
+                    viewMode = state.viewMode,
+                    bottomPadding = padding.calculateBottomPadding() +
+                        LocalBottomBarInset.current +
+                        transferBubbleDockClearanceNow(),
+                    onOpenAlbum = { album ->
+                        nodeByCardId[album.folderId]?.let(onOpenAudioFolder)
+                    },
+                    onZoomIn = viewModel::zoomAlbumsIn,
+                    onZoomOut = viewModel::zoomAlbumsOut,
+                    selectionMode = selectionMode,
+                    selectedAlbumIds = state.albumSelection,
+                    onToggleAlbum = viewModel::toggleAlbumSelection,
+                    onStartRange = viewModel::startAlbumRangeSelection,
+                    onRange = { range, shouldSelect ->
+                        viewModel.extendAlbumRangeSelection(
+                            range.mapNotNull { nodes.getOrNull(it)?.folderId },
+                            shouldSelect
+                        )
+                    },
+                    onEndRange = viewModel::endAlbumRangeSelection,
+                    shortcuts = albumShortcuts,
+                    emptyTitle = stringResource(Res.string.gallery_audio_no_folders),
+                    emptyDescription = stringResource(
+                        Res.string.gallery_audio_no_folders_hint
+                    )
+                )
+                return@Column
+            }
+
+            if (state.isAudioFolderView) {
+                // vc263 folder screen header, pinned above the song list:
+                // breadcrumb, counts, Play all / Shuffle (explicit
+                // subfolders variants when no direct songs), then subfolder
+                // cards. The song list below is the existing media list,
+                // scoped by the ViewModel spec to this folder's audio.
+                val tree = state.audioTree
+                val node = tree?.node(state.audioFolderId)
+                val query = state.filters.searchQuery
+                val children = sortAudioFolderNodes(
+                    tree?.childrenOf(state.audioFolderId).orEmpty()
+                        .filter {
+                            query.isBlank() ||
+                                it.name.contains(query, ignoreCase = true)
+                        },
+                    state.audioFolderSortField,
+                    state.audioFolderSortDirection
+                )
+                val directCount = node?.directCount ?: 0
+                val subtreeOnly = directCount == 0 && children.isNotEmpty()
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(horizontal = space.lg, vertical = space.xs)
+                ) {
+                    val crumbs = tree?.breadcrumb(state.audioFolderId).orEmpty()
+                    if (crumbs.size > 1) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        ) {
+                            crumbs.forEachIndexed { index, crumb ->
+                                if (index > 0) {
+                                    Text(
+                                        " / ",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        if (index < crumbs.lastIndex) {
+                                            onOpenAudioFolder(crumb)
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        crumb.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (node != null && !node.isDriveRoot) {
+                        Text(
+                            stringResource(
+                                Res.string.gallery_audio_songs_here,
+                                node.directCount,
+                                (node.subtreeCount - node.directCount)
+                                    .coerceAtLeast(0)
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .padding(vertical = space.xs),
+                        horizontalArrangement = Arrangement.spacedBy(space.sm)
+                    ) {
+                        Button(
+                            onClick = {
+                                shuffleScope.launch {
+                                    viewModel.audioFolderPlayTarget(
+                                        shuffle = false, subtree = subtreeOnly
+                                    )?.let { (id, sequence) ->
+                                        onOpenFile(id, sequence)
+                                    }
+                                }
+                            },
+                            enabled = directCount > 0 || subtreeOnly
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                            Text(
+                                stringResource(
+                                    if (subtreeOnly) {
+                                        Res.string
+                                            .gallery_audio_play_all_subfolders
+                                    } else {
+                                        Res.string.gallery_audio_play_all
+                                    }
+                                )
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                shuffleScope.launch {
+                                    viewModel.audioFolderPlayTarget(
+                                        shuffle = true, subtree = subtreeOnly
+                                    )?.let { (id, sequence) ->
+                                        onOpenFile(id, sequence)
+                                    }
+                                }
+                            },
+                            enabled = directCount > 0 || subtreeOnly
+                        ) {
+                            Icon(Icons.Filled.Shuffle, contentDescription = null)
+                            Text(
+                                stringResource(
+                                    if (subtreeOnly) {
+                                        Res.string
+                                            .gallery_audio_shuffle_subfolders
+                                    } else {
+                                        Res.string.gallery_audio_shuffle
+                                    }
+                                )
+                            )
+                        }
+                    }
+                    if (children.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                stringResource(
+                                    Res.string.gallery_audio_subfolders
+                                ),
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Box {
+                                TextButton(
+                                    onClick = { showFolderSortMenu = true }
+                                ) {
+                                    Text(stringResource(Res.string.files_sort))
+                                }
+                                AlbumSortMenu(
+                                    expanded = showFolderSortMenu,
+                                    current = state.audioFolderSortField,
+                                    direction = state.audioFolderSortDirection,
+                                    onDismiss = { showFolderSortMenu = false },
+                                    onSelect = { field, direction ->
+                                        showFolderSortMenu = false
+                                        viewModel.setAudioFolderSort(
+                                            field, direction
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                        LazyRow(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(space.sm)
+                        ) {
+                            lazyItems(
+                                children,
+                                key = { it.folderId ?: "__root__" }
+                            ) { child ->
+                                AlbumCard(
+                                    album = child.toCardAlbum(),
+                                    number = children.indexOf(child) + 1,
+                                    onClick = {
+                                        val id = child.folderId
+                                        if (selectionMode && id != null) {
+                                            viewModel.toggleAlbumSelection(id)
+                                        } else {
+                                            onOpenAudioFolder(child)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        if (!touchRangeSelection) {
+                                            child.folderId?.let(
+                                                viewModel::toggleAlbumSelection
+                                            )
+                                        }
+                                    },
+                                    selectionMode = selectionMode,
+                                    selected = child.folderId
+                                        ?.let(state.albumSelection::contains)
+                                        == true,
+                                    onSelectionChange = child.folderId?.let { id ->
+                                        { checked: Boolean ->
+                                            if (checked !=
+                                                (id in state.albumSelection)
+                                            ) {
+                                                viewModel.toggleAlbumSelection(id)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.width(150.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             val mediaIdAt: (Int) -> String? = { index ->
                 (media.peek(index) as? GalleryListItem.Media)?.file?.id
             }
@@ -1607,6 +1986,13 @@ fun GalleryScreen(
                     // inside an album, where the tab is stuck at ALL — the
                     // active media-type filter chip. The Albums tab keeps its
                     // own AlbumGrid empty state and never reaches this branch.
+                    // vc263: subfolders-only folder — songs section is
+                    // absent, not an empty box under the subfolder cards.
+                    state.isAudioFolderView && media.itemCount == 0 &&
+                        state.audioTree?.childrenOf(state.audioFolderId)
+                            ?.isNotEmpty() == true ->
+                        Box(modifier = Modifier.fillMaxSize())
+
                     media.itemCount == 0 -> {
                         // vc244: under the Favorites filter the section
                         // copy ("No photos — photos appear here after
@@ -1658,7 +2044,8 @@ fun GalleryScreen(
                         }
                     }
 
-                    state.viewMode == ViewMode.LIST -> Box(modifier = Modifier.fillMaxSize()) {
+                    state.viewMode == ViewMode.LIST || state.isAudioFolderView ->
+                        Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
                         state = mediaListState,
                         modifier = Modifier

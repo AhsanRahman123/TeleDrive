@@ -514,6 +514,24 @@
     <string name="gallery_view_grid">Grid view</string>
     <string name="gallery_view_list">List view</string>
     <string name="gallery_search_hint">Search photos and videos</string>
+    <string name="gallery_search_hint_songs">Search songs</string>
+    <string name="gallery_search_hint_songs_folders">Search songs and folders</string>
+    <string name="gallery_search_hint_albums">Search albums</string>
+    <string name="gallery_search_hint_photos">Search photos</string>
+    <string name="gallery_search_hint_videos">Search videos</string>
+    <string name="gallery_audio_mode_all">All</string>
+    <string name="gallery_audio_mode_folders">Folders</string>
+    <string name="gallery_audio_play_all">Play all</string>
+    <string name="gallery_audio_play_all_subfolders">Play all in subfolders</string>
+    <string name="gallery_audio_shuffle">Shuffle</string>
+    <string name="gallery_audio_shuffle_subfolders">Shuffle subfolders</string>
+    <string name="gallery_audio_no_folders">No audio yet</string>
+    <string name="gallery_audio_no_folders_hint">Audio folders appear here when songs are in folders.</string>
+    <string name="gallery_audio_no_folder_match">No folder matches \"%1$s\"</string>
+    <string name="gallery_audio_folder_empty">No songs in this folder</string>
+    <string name="gallery_audio_folder_empty_hint">Songs added to this folder will appear here.</string>
+    <string name="gallery_audio_subfolders">Folders</string>
+    <string name="gallery_audio_songs_here">%1$d songs here · %2$d in subfolders</string>
     <string name="gallery_clear_filters">Clear filters</string>
     <string name="gallery_clear_search">Clear search</string>
 
