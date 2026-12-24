@@ -311,12 +311,18 @@ fun HomeScreen(
         }
     ) { padding ->
         if (state.loading) {
-            if (rememberLoadTimedOut(state.loading)) {
+            // Retry counter (Backup pattern): spinner returns on
+            // retry instead of the timed-out error sticking.
+            var loadRetryKey by remember { mutableStateOf(0) }
+            if (rememberLoadTimedOut(state.loading, retryKey = loadRetryKey)) {
                 ErrorState(
                     message = "Home is taking too long to open. " +
                         "Your files are safe — try again.",
                     modifier = Modifier.padding(padding),
-                    onRetry = viewModel::retryLoad
+                    onRetry = {
+                        loadRetryKey++
+                        viewModel.retryLoad()
+                    }
                 )
             } else {
                 LoadingState(modifier = Modifier.padding(padding))

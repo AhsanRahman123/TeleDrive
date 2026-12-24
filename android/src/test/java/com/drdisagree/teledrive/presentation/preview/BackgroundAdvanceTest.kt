@@ -1,6 +1,9 @@
 package com.drdisagree.teledrive.presentation.preview
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -123,6 +126,44 @@ class BackgroundAdvanceTest {
     }
 
     @Test
+    fun synchronousAdvanceClearsPendingSoNextTrackCanAdvance() {
+        // vc260 emulator failure: a handler that completes without
+        // suspending (cached/local resolve) on an immediate
+        // dispatcher runs its finally BEFORE launch returns. The
+        // old finally read the not-yet-assigned lateinit Job, threw,
+        // and advancePending stuck true — track b ended and its
+        // ENDED coalesced as ALREADY_PENDING, so track c never
+        // started. Unconfined reproduces Main.immediate's inline
+        // execution; runTest's queued dispatcher cannot.
+        val controller = BackgroundPlaybackController(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        )
+        val player = Any()
+        controller.registerActive(active("a", player) { true }, toggleOn = true)
+        var calls = 0
+        controller.registerAdvanceHandler(
+            handler(advance = { calls++; AdvanceOutcome.ADVANCED })
+        )
+
+        assertEquals(
+            AdvanceRequestResult.ACCEPTED,
+            controller.requestAdvance(AdvanceDirection.FINISHED)
+        )
+        assertEquals(1, calls)
+        assertFalse(
+            "synchronous advance must clear pending",
+            controller.advancePending
+        )
+        // The next track ending advances again, not coalesced.
+        assertEquals(
+            AdvanceRequestResult.ACCEPTED,
+            controller.requestAdvance(AdvanceDirection.FINISHED)
+        )
+        assertEquals(2, calls)
+        assertFalse(controller.advancePending)
+    }
+
+    @Test
     fun finishedRequiresEndedAndQueueMembership() = runTest {
         val controller = BackgroundPlaybackController(scope = this)
         val player = Any()
@@ -220,6 +261,91 @@ class BackgroundAdvanceTest {
         gate.complete(Unit)
         advanceUntilIdle()
         assertFalse(controller.advancePending)
+    }
+
+    @Test
+    fun foregroundAdvanceToggleOffStartsNoServiceButStaysReclaimable() = runTest {
+        // Guardian finding: noteAdvanceTransferred -> park started
+        // the FGS/notification unconditionally, so a foreground
+        // next-song with the background toggle OFF conjured the
+        // notification the user turned off. The parked record must
+        // still exist (the synced page reclaims the same player;
+        // without it a second player builds over the first), only
+        // the service start is gated — including a chained second
+        // advance before the pager sync/reclaim lands.
+        val starter = FakeStarter()
+        val controller = BackgroundPlaybackController(
+            scope = this,
+            serviceStarter = starter
+        )
+        val player = Any()
+        controller.noteFullPlayerStarted("a")
+        controller.registerActive(active("a", player), toggleOn = false)
+        assertEquals(0, starter.starts)
+
+        controller.noteAdvanceTransferred(
+            player = player,
+            fileId = "b",
+            title = "b",
+            pagerIndex = 1,
+            parkedPlayback = parked("b", player),
+            backgroundToggleOn = false
+        )
+        assertEquals("toggle OFF foreground: no FGS", 0, starter.starts)
+        assertEquals("b", controller.parked?.fileId)
+        assertEquals("b", controller.active?.fileId)
+
+        // Chained advance, full player still on screen, toggle OFF.
+        controller.noteAdvanceTransferred(
+            player = player,
+            fileId = "c",
+            title = "c",
+            pagerIndex = 2,
+            parkedPlayback = parked("c", player),
+            backgroundToggleOn = false
+        )
+        assertEquals(0, starter.starts)
+        assertEquals("c", controller.parked?.fileId)
+    }
+
+    @Test
+    fun parkedBackgroundAdvanceKeepsServiceProtection() = runTest {
+        // Already-parked session (parked under toggle ON, no full
+        // player on screen): the transfer re-starts/keeps the FGS
+        // even if the handler's toggle snapshot reads OFF.
+        val starter = FakeStarter()
+        val controller = BackgroundPlaybackController(
+            scope = this,
+            serviceStarter = starter
+        )
+        val player = Any()
+        controller.park(parked("a", player))
+        assertEquals(1, starter.starts)
+        controller.noteAdvanceTransferred(
+            player = player,
+            fileId = "b",
+            title = "b",
+            pagerIndex = 1,
+            parkedPlayback = parked("b", player),
+            backgroundToggleOn = false
+        )
+        assertEquals(2, starter.starts)
+        assertEquals("b", controller.parked?.fileId)
+    }
+
+    @Test
+    fun advanceResolveIsBoundedByTimeout() = runTest {
+        // Guardian finding: first{terminal} with no bound hung the
+        // advance (pending/FGS held, later requests coalesced).
+        val wedged = resolveAdvanceContent(timeoutMs = 1_000L) {
+            kotlinx.coroutines.delay(60_000L)
+            PreviewContent.Loading(name = "b")
+        }
+        assertNull("wedged resolve must time out to null/FAILED", wedged)
+        val fast = resolveAdvanceContent(timeoutMs = 1_000L) {
+            PreviewContent.RequiresDownload(sizeBytes = 1)
+        }
+        assertTrue(fast is PreviewContent.RequiresDownload)
     }
 
     @Test

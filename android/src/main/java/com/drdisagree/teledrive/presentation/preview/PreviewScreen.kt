@@ -578,7 +578,9 @@ fun PreviewScreen(
                                 pagerState.scrollToPage(index)
                             }
                         }
-                    }
+                    },
+                    // Toggle OFF foreground advance: no FGS start.
+                    backgroundToggleOn = backgroundPlayback
                 )
             },
             // Pre-resolve the predicted next track while this one

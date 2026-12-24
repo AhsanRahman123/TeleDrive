@@ -6,8 +6,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -16,6 +16,7 @@ import com.drdisagree.teledrive.domain.model.DriveFile
 import com.drdisagree.teledrive.domain.model.FileCategory
 import java.io.File
 import kotlin.random.Random
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * vc260 slice D: the same-player advance execution the
@@ -44,6 +45,13 @@ import kotlin.random.Random
  * streamed sources ride through router restarts with more load
  * retries (vc258; streamed video keeps the default policy — locked
  * path). Returns null for non-media content.
+ *
+ * Local construction is [DefaultMediaSourceFactory] — exactly the
+ * factory ExoPlayer.setMediaItem used before this extraction, so
+ * a local HLS/DASH/SS manifest still routes to its adaptive source
+ * instead of being forced through ProgressiveMediaSource (guardian
+ * finding: local video is locked ground, its construction must
+ * not change as a side effect of the advance sharing this recipe).
  */
 @OptIn(UnstableApi::class)
 internal fun buildMediaSource(
@@ -52,14 +60,13 @@ internal fun buildMediaSource(
     title: String,
     dataSourceFactory: TelegramDataSourceFactory
 ): MediaSource? = when (content) {
-    is PreviewContent.LocalMedia -> ProgressiveMediaSource.Factory(
-        DefaultDataSource.Factory(context)
-    ).createMediaSource(
-        MediaItem.Builder()
-            .setUri(Uri.fromFile(File(content.path)))
-            .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
-            .build()
-    )
+    is PreviewContent.LocalMedia -> DefaultMediaSourceFactory(context)
+        .createMediaSource(
+            MediaItem.Builder()
+                .setUri(Uri.fromFile(File(content.path)))
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
+                .build()
+        )
 
     is PreviewContent.StreamedMedia -> {
         val factory = if (content.parts.isNotEmpty()) {
@@ -198,6 +205,24 @@ internal class QueueAdvanceState(initialIndex: Int) {
 }
 
 /**
+ * Bound on one advance's content resolution (guardian finding):
+ * terminalContentForAdvance collects first{terminal} with no
+ * bound, so a wedged resolver hung the advance forever —
+ * advancePending never cleared, the FGS/wake lock held by the
+ * pending policy, every later Next/ENDED coalesced. Generous:
+ * a pre-resolved or local target returns instantly and a streamed
+ * target on a slow network still gets half a minute; past that
+ * the advance fails cleanly (see executeQueueAdvance).
+ */
+internal const val ADVANCE_RESOLVE_TIMEOUT_MS: Long = 30_000L
+
+/** [resolve] bounded by [timeoutMs]; null on timeout. */
+internal suspend fun resolveAdvanceContent(
+    timeoutMs: Long = ADVANCE_RESOLVE_TIMEOUT_MS,
+    resolve: suspend () -> PreviewContent
+): PreviewContent? = withTimeoutOrNull(timeoutMs) { resolve() }
+
+/**
  * Executes one advance for the Files-pager queue. Called only
  * through [BackgroundPlaybackController.requestAdvance], in the
  * controller scope.
@@ -223,6 +248,10 @@ internal suspend fun executeQueueAdvance(
     resolveContent: suspend (DriveFile) -> PreviewContent,
     isStarted: () -> Boolean,
     syncPager: (index: Int, animate: Boolean) -> Unit,
+    // Master background-playback toggle at registration (the
+    // handler is re-registered when it flips). Governs only the
+    // FGS/notification start on transfer — see noteAdvanceTransferred.
+    backgroundToggleOn: Boolean = true,
     candidate: () -> Int = {
         if (files.size > 1) Random.nextInt(files.size - 1) else 0
     }
@@ -285,7 +314,27 @@ internal suspend fun executeQueueAdvance(
     }
     val target = files.getOrNull(targetIndex) ?: return AdvanceOutcome.FAILED
 
-    val content = resolveContent(target)
+    val content = resolveAdvanceContent { resolveContent(target) }
+        ?: run {
+            // Resolution wedged past the bound: fail the advance
+            // (pending clears in the controller), leave the player
+            // paused/ended under its old identity, and park the
+            // target as the pending pager page so the return sync
+            // opens it through the ordinary page path. Foreground:
+            // sync now, the page shows its own loading surface.
+            if (controller.isCurrentPlaybackPlayer(player) &&
+                controller.playbackFileIdFor(player) == current.id
+            ) {
+                player.pause()
+                state.currentIndex = targetIndex
+                controller.noteAdvanceResolveTimedOut(targetIndex, target.id)
+                if (isStarted()) {
+                    controller.consumePendingPagerTarget()
+                    syncPager(targetIndex, true)
+                }
+            }
+            return AdvanceOutcome.FAILED
+        }
 
     // The user may have moved on while content resolved (pager swipe
     // built a new player, mini close released this one): never swap
@@ -380,7 +429,11 @@ internal suspend fun executeQueueAdvance(
             title = target.name,
             isAudio = true,
             session = session
-        )
+        ),
+        // Guardian finding: a foreground advance with the toggle
+        // OFF must not start the FGS/notification; the controller
+        // decides from the toggle + parked/full-player state.
+        backgroundToggleOn = backgroundToggleOn
     )
     if (isStarted()) {
         controller.consumePendingPagerTarget()
@@ -429,5 +482,7 @@ internal suspend fun preResolvePredictedNext(
     ) ?: return
     val target = files.getOrNull(targetIndex) ?: return
     if (target.category != FileCategory.AUDIO) return
-    resolveContent(target)
+    // Same bound as the advance itself: a wedged warm-up must not
+    // hang its job until the next prediction cancels it.
+    resolveAdvanceContent { resolveContent(target) }
 }

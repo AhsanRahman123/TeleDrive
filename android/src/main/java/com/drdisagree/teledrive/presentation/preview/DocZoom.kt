@@ -562,6 +562,15 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
      */
     var cancelFling: (() -> Unit)? = null
 
+    /**
+     * vc260 slice C landing bookkeeping for [landInVisibleBand]:
+     * whether the opening landing has happened, and the top bound
+     * it last landed/clamped against (so a later inset growth can
+     * tell "sitting at the document top" from mid-document).
+     */
+    private var hasLandedInBand: Boolean = false
+    private var lastTopBoundY: Float = 0f
+
     private var animationJob: Job? = null
 
     /**
@@ -625,6 +634,36 @@ class DocZoomState internal constructor(initialBaseScale: Float) {
         animationJob?.cancel()
         animationJob = null
         pendingTargetTotal = null
+    }
+
+    /**
+     * vc260 slice C: land the offset in the visible band when the
+     * insets/sizes become known or change. The OPENING landing is
+     * the document top below the header — a plain clamp cannot do
+     * it, because the fresh offset 0 is already inside the tall
+     * document's clamp range (max = topInsetPx) and clamps to
+     * itself, leaving the first lines under the opaque bar (the
+     * vc260 emulator failure: offset.y 0, expected the inset).
+     * Later changes (rotation, bar height, base re-layout) keep a
+     * document sitting at its top glued to the new top bound and
+     * clamp a mid-document position into the new range.
+     */
+    fun landInVisibleBand(topInsetPx: Float, bottomInsetPx: Float) {
+        if (contentSize == IntSize.Zero || viewportSize == IntSize.Zero) return
+        val topBound = docGoToTopOffset(
+            offset, scale, contentSize, viewportSize, inkBounds,
+            topInsetPx, bottomInsetPx
+        )
+        offset = if (!hasLandedInBand || offset.y >= lastTopBoundY - 0.5f) {
+            topBound
+        } else {
+            docClampOffset(
+                offset, scale, contentSize, viewportSize, inkBounds,
+                topInsetPx, bottomInsetPx
+            )
+        }
+        lastTopBoundY = topBound.y
+        hasLandedInBand = true
     }
 
     /** Reachable vertical range for scrollbar / go-to (slice C). */
@@ -853,31 +892,34 @@ fun DocZoomSurface(
     // the first line is below the bar before any pan), and keep
     // landing there when they change (rotation, bar height, base
     // re-layout). Mid-document positions clamp to themselves.
+    // landInVisibleBand, not a bare clamp: 0 is inside the tall
+    // clamp range, so clamping the fresh offset left it at 0.
     androidx.compose.runtime.LaunchedEffect(
         state, topInsetPx, bottomInsetPx, state.contentSize, state.viewportSize
     ) {
-        if (state.contentSize != IntSize.Zero &&
-            state.viewportSize != IntSize.Zero
-        ) {
-            state.offset = docClampOffset(
-                state.offset, state.scale, state.contentSize,
-                state.viewportSize, state.inkBounds,
-                topInsetPx, bottomInsetPx
-            )
-        }
+        state.landInVisibleBand(topInsetPx, bottomInsetPx)
     }
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            // Tap-empty-clears in the Final pass on the OUTER box,
+            // so a tap claimed by chrome above the document never
+            // clears (DocSelection) — and so the vc260 scrollbar
+            // strip over the right edge, a sibling of the document
+            // layout, cannot swallow the tap: a plain tap on its
+            // track is empty space and clears, a drag passes the
+            // slop check and never does. Box and layout share an
+            // origin, so the point mapping is unchanged.
+            .docSelectionTapClear(selection) { point ->
+                docScreenToContent(point, state.scale, state.offset)
+            }
+    ) {
     Layout(
         modifier = Modifier
             .fillMaxSize()
             .clipToBounds()
             .onGloballyPositioned { rootCoordinates = it }
             .onSizeChanged { state.viewportSize = it }
-            // Tap-empty-clears in the Final pass, so a tap claimed
-            // by chrome above the document never clears (DocSelection).
-            .docSelectionTapClear(selection) { point ->
-                docScreenToContent(point, state.scale, state.offset)
-            }
             .pointerInput(state) {
                 awaitEachGesture {
                     val firstDown = awaitFirstDown(
