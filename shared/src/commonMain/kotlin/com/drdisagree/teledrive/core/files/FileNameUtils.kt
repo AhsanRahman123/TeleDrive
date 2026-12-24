@@ -16,6 +16,20 @@ object FileNameUtils {
     }
 
     /**
+     * Plain notice when [name] cannot be used as typed
+     * (2026-12-24): "11598/5" silently became "11598_5".
+     * Null when the name is fine as-is.
+     */
+    fun sanitizedNameNotice(name: String): String? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return null
+        val clean = sanitize(trimmed)
+        if (clean == trimmed) return null
+        return "Names cannot contain / \\ : * ? \" < > | — " +
+            "this will be saved as \"$clean\""
+    }
+
+    /**
      * vc240 item 6: the safe segments of a relative folder path.
      * Dot segments are dropped (never resolved), every other segment
      * is sanitized, so joining the result under a root cannot escape

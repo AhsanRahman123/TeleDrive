@@ -846,12 +846,14 @@ interface FileDao {
     )
     suspend fun reclaimableLocalCopies(): List<LocalCopyRef>
 
-    /** A backup scan only walks device folders, so these need queueing by id. */
+    /** A backup scan only walks device folders, so these need queueing by id.
+     *  Zero-byte placeholders stay out (structure only). */
     @Query(
         """SELECT id FROM files
            WHERE trashedAt IS NULL
              AND localPath IS NOT NULL
              AND messageId IS NULL
+             AND sizeBytes > 0
              AND backupState IN ('NONE', 'FAILED')
              AND chatId IS :chatId"""
     )
@@ -861,6 +863,7 @@ interface FileDao {
         """SELECT id FROM files
            WHERE trashedAt IS NULL
              AND messageId IS NULL
+             AND sizeBytes > 0
              AND backupState = 'QUEUED'
              AND chatId IS :chatId
              AND id NOT IN (

@@ -81,7 +81,6 @@ import com.drdisagree.teledrive.presentation.common.Formatters
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetStyle
 import com.drdisagree.teledrive.presentation.theme.space
 import com.drdisagree.teledrive.resources.Res
-import com.drdisagree.teledrive.resources.bubble_active_count
 import com.drdisagree.teledrive.resources.bubble_cancel_all
 import com.drdisagree.teledrive.resources.bubble_counts_both
 import com.drdisagree.teledrive.resources.bubble_counts_done
@@ -1668,9 +1667,18 @@ private fun StripShell(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = stringResource(
-                        Res.string.bubble_active_count,
-                        state.activeTotal + state.pausedTotal
+                    // Running is running only (2026-12-24):
+                    // queued+running+paused labelled "active"
+                    // read as that many uploads at once.
+                    text = transferRunningWaitingLabel(
+                        running = state.unfinishedTotals?.let {
+                            it.runningUploadingCount +
+                                it.runningDownloadingCount
+                        } ?: (summary.uploadingActive +
+                            summary.downloadingActive),
+                        waiting = state.unfinishedTotals?.queuedCount
+                            ?: summary.queuedCount,
+                        paused = state.pausedTotal
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

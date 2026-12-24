@@ -1407,7 +1407,16 @@ fun FilesScreen(
                             FilterChip(
                                 selected = state.kindFilter == null,
                                 onClick = { viewModel.setKindFilter(null) },
-                                label = { Text(if (state.kindTotal > 0) "All ${state.kindTotal}" else "All") }
+                                label = {
+                                    Text(
+                                        when {
+                                            state.kindTotal <= 0 -> "All"
+                                            state.includeSubfolders ->
+                                                "All ${state.kindTotal} incl. subfolders"
+                                            else -> "All ${state.kindTotal}"
+                                        }
+                                    )
+                                }
                             )
                             state.kindCounts.forEach { (kind, count) ->
                                 FilterChip(
@@ -1659,7 +1668,10 @@ fun FilesScreen(
             confirmLabel = stringResource(Res.string.common_create),
             onConfirm = {
                 showCreateFolder = false
-                viewModel.createFolder(it)
+                // Enter the new folder at once (2026-12-24).
+                viewModel.createFolder(it) { folder ->
+                    onOpenFolder(folder.id)
+                }
             },
             onDismiss = { showCreateFolder = false }
         )

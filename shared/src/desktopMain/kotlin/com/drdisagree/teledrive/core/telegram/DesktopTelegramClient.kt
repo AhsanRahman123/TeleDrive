@@ -1867,7 +1867,9 @@ class DesktopTelegramClient(
             fileName = body.audio.fileName,
             mimeType = body.audio.mimeType,
             caption = body.caption?.text.orEmpty(),
-            miniThumbnail = body.audio.albumCoverMinithumbnail?.data
+            miniThumbnail = body.audio.albumCoverMinithumbnail?.data,
+            durationMs = body.audio.duration.takeIf { it > 0 }
+                ?.times(1000L)
         )
 
         is TdApi.MessageVideo -> remoteDocument(
@@ -1875,7 +1877,11 @@ class DesktopTelegramClient(
             fileName = body.video.fileName,
             mimeType = body.video.mimeType,
             caption = body.caption?.text.orEmpty(),
-            miniThumbnail = body.video.minithumbnail?.data
+            miniThumbnail = body.video.minithumbnail?.data,
+            durationMs = body.video.duration.takeIf { it > 0 }
+                ?.times(1000L),
+            width = body.video.width.takeIf { it > 0 },
+            height = body.video.height.takeIf { it > 0 }
         )
 
         is TdApi.MessagePhoto -> body.photo.sizes.maxByOrNull { it.photo.size }?.let { size ->
@@ -1896,7 +1902,10 @@ class DesktopTelegramClient(
         fileName: String,
         mimeType: String,
         caption: String,
-        miniThumbnail: ByteArray?
+        miniThumbnail: ByteArray?,
+        durationMs: Long? = null,
+        width: Int? = null,
+        height: Int? = null
     ): RemoteDocument? {
         val remote = file.remote ?: return null
         if (remote.id.isNullOrEmpty()) return null
@@ -1910,7 +1919,10 @@ class DesktopTelegramClient(
             sizeBytes = file.size,
             caption = caption,
             dateSeconds = date,
-            miniThumbnail = miniThumbnail
+            miniThumbnail = miniThumbnail,
+            durationMs = durationMs,
+            width = width,
+            height = height
         )
     }
 

@@ -695,6 +695,40 @@ fun MediaPlayer(
         )
     }
     var playbackErrorDetails by remember(player) { mutableStateOf<String?>(null) }
+    // Bounded cannot-play for audio (2026-12-24): buffering
+    // forever with no error and no position advance fails
+    // into the existing error + Retry surface instead of
+    // endless Loading. Video keeps its own watchdogs.
+    LaunchedEffect(player, audioOnly) {
+        val activePlayer = player ?: return@LaunchedEffect
+        if (!audioOnly) return@LaunchedEffect
+        val watchdog = AudioBufferingWatchdog()
+        while (true) {
+            delay(1_000)
+            if (playbackFailed || decoderFailed) continue
+            val failed = watchdog.poll(
+                buffering = activePlayer.playbackState ==
+                    Player.STATE_BUFFERING,
+                playing = activePlayer.isPlaying,
+                playWhenReady = activePlayer.playWhenReady,
+                positionMs = activePlayer.currentPosition,
+                nowMs = android.os.SystemClock.elapsedRealtime()
+            )
+            if (failed) {
+                SafeLog.w(
+                    PlayerPlaybackLog.TAG,
+                    "audio buffering cap reached file=$fileId " +
+                        "positionMs=${activePlayer.currentPosition} " +
+                        "durationMs=${activePlayer.duration}"
+                )
+                playbackErrorDetails =
+                    "The song could not be loaded. " +
+                        "Check your connection, then try again."
+                playbackFailed = true
+                buffering = false
+            }
+        }
+    }
     var seekFeedback by remember(player) { mutableStateOf<String?>(null) }
     var speedBoostActive by remember(player) { mutableStateOf(false) }
     var hasActiveSubtitles by remember(player) {

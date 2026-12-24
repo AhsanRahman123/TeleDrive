@@ -2048,7 +2048,9 @@ class TdLibTelegramClient(
             fileName = body.audio.fileName,
             mimeType = body.audio.mimeType,
             caption = body.caption?.text.orEmpty(),
-            miniThumbnail = body.audio.albumCoverMinithumbnail?.data
+            miniThumbnail = body.audio.albumCoverMinithumbnail?.data,
+            durationMs = body.audio.duration.takeIf { it > 0 }
+                ?.times(1000L)
         )
 
         is TdApi.MessageVideo -> remoteDocument(
@@ -2056,7 +2058,11 @@ class TdLibTelegramClient(
             fileName = body.video.fileName,
             mimeType = body.video.mimeType,
             caption = body.caption?.text.orEmpty(),
-            miniThumbnail = body.video.minithumbnail?.data
+            miniThumbnail = body.video.minithumbnail?.data,
+            durationMs = body.video.duration.takeIf { it > 0 }
+                ?.times(1000L),
+            width = body.video.width.takeIf { it > 0 },
+            height = body.video.height.takeIf { it > 0 }
         )
 
         is TdApi.MessageVoiceNote -> remoteDocument(
@@ -2117,7 +2123,10 @@ class TdLibTelegramClient(
         fileName: String,
         mimeType: String,
         caption: String,
-        miniThumbnail: ByteArray?
+        miniThumbnail: ByteArray?,
+        durationMs: Long? = null,
+        width: Int? = null,
+        height: Int? = null
     ): RemoteDocument? {
         val remote = file.remote ?: return null
         if (remote.id.isNullOrEmpty()) return null
@@ -2146,7 +2155,10 @@ class TdLibTelegramClient(
             sizeBytes = file.size.takeIf { it > 0 } ?: file.expectedSize,
             caption = caption,
             dateSeconds = date,
-            miniThumbnail = miniThumbnail
+            miniThumbnail = miniThumbnail,
+            durationMs = durationMs,
+            width = width,
+            height = height
         )
     }
 

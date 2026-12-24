@@ -917,3 +917,20 @@ fun widgetAccent(preset: TransferWidgetColor): WidgetAccent? = when (preset) {
     TransferWidgetColor.PURPLE -> WidgetAccent(Color(0xFF7C3AED), Color.White)
     TransferWidgetColor.GRAPHITE -> WidgetAccent(Color(0xFF4B5563), Color.White)
 }
+
+/**
+ * Strip headline counts (2026-12-24): running is rows actually
+ * running, waiting is queued — never queued+running+paused
+ * relabelled "active".
+ */
+fun transferRunningWaitingLabel(
+    running: Int,
+    waiting: Int,
+    paused: Int
+): String = when {
+    running > 0 && waiting > 0 -> "$running running · $waiting waiting"
+    running > 0 -> "$running running"
+    waiting > 0 -> "$waiting waiting"
+    paused > 0 -> "$paused paused"
+    else -> "No active transfers"
+}

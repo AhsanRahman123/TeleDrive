@@ -807,10 +807,13 @@ class FilesViewModel(
             }
         }
 
-    fun createFolder(name: String) {
+    fun createFolder(
+        name: String,
+        onCreated: (DriveFolder) -> Unit = {}
+    ) {
         viewModelScope.launch {
             when (val result = fileRepository.createFolder(folderId, name)) {
-                is AppResult.Success -> Unit
+                is AppResult.Success -> onCreated(result.value)
                 is AppResult.Failure -> _messages.tryEmit(result.error.toUiText())
             }
         }
@@ -1563,6 +1566,7 @@ class FilesViewModel(
         var pendingRemaining = pendingFiles
         try {
         var imported = 0
+        var emptyPlaceholders = 0
         var localImports = 0
         var uploadsCancelled = false
         var failed = 0
@@ -1639,7 +1643,14 @@ class FilesViewModel(
                 is AppResult.Success -> {
                     val drive = result.value
                     localImports++
-                    if (!uploadsCancelled) {
+                    if (drive.sizeBytes == 0L) {
+                        // Zero-byte placeholder (2026-12-24):
+                        // kept in the folder list for structure
+                        // and counts, never queued — Telegram
+                        // cannot store a 0-byte file. Not a
+                        // failure, never blocks the batch.
+                        emptyPlaceholders++
+                    } else if (!uploadsCancelled) {
                         when (
                             val result = transferRepository.enqueueUploadForGeneration(
                                 drive.id,
@@ -1670,7 +1681,11 @@ class FilesViewModel(
             }
           }
         }
-        val summary = if (!uploadsCancelled && imported == 0 && failed == 0 &&
+        val summary = if (!uploadsCancelled && imported == 0 &&
+            failed == 0 && emptyPlaceholders > 0 && foldersCreated == 0
+        ) {
+            UiText.Plain(emptyPlaceholderText(emptyPlaceholders))
+        } else if (!uploadsCancelled && imported == 0 && failed == 0 &&
             foldersCreated > 0
         ) {
             UiText.Plain(
@@ -1685,12 +1700,22 @@ class FilesViewModel(
         // vc241: one message — the summary plus the grouped skip reasons.
         // (Two emits would replace each other on the snackbar host, so the
         // first would never be read.)
+        val summaryWithPlaceholders = if (
+            emptyPlaceholders > 0 && imported > 0
+        ) {
+            UiText.Plain(
+                summary.load() + ". " +
+                    emptyPlaceholderText(emptyPlaceholders)
+            )
+        } else {
+            summary
+        }
         _messages.tryEmit(
             if (failedReasons.isEmpty()) {
-                summary
+                summaryWithPlaceholders
             } else {
                 batchEnqueueUiText(
-                    summary.load() + " Skipped ${groupedSkipText(failedReasons)}."
+                    summaryWithPlaceholders.load() + " Skipped ${groupedSkipText(failedReasons)}."
                 )
             }
         )
@@ -1947,3 +1972,14 @@ class FilesViewModel(
         private const val WORKING_COPY_NO_PROGRESS_MS = 120_000L
     }
 }
+
+/**
+ * Plain wording for zero-byte placeholders (2026-12-24): the
+ * file is kept in the folder list so structure and counts
+ * stay true; Telegram itself cannot store a 0-byte file.
+ */
+internal fun emptyPlaceholderText(count: Int): String =
+    "Kept $count empty file" + (if (count == 1) "" else "s") +
+        " in the folder list. Telegram cannot store a 0-byte " +
+        "file, so " + (if (count == 1) "it stays" else "they stay") +
+        " as a placeholder only"

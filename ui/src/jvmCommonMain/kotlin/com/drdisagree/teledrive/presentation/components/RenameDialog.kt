@@ -26,6 +26,7 @@ import androidx.compose.runtime.withFrameNanos
 import org.jetbrains.compose.resources.stringResource
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_cancel
+import com.drdisagree.teledrive.core.files.FileNameUtils
 import com.drdisagree.teledrive.resources.common_name
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
@@ -55,6 +56,10 @@ fun RenameDialog(
                 onValueChange = { value = it },
                 singleLine = true,
                 label = { Text(stringResource(Res.string.common_name)) },
+                supportingText = FileNameUtils
+                    .sanitizedNameNotice(value)?.let { notice ->
+                        { Text(notice) }
+                    },
                 modifier = Modifier
                     .focusRequester(nameFocusRequester)
                     .onPreviewKeyEvent { event ->
