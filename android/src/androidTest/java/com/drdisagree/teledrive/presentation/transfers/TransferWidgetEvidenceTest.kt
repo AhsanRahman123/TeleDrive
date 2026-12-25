@@ -202,12 +202,7 @@ class TransferWidgetEvidenceTest {
                     color = MaterialTheme.colorScheme.background,
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    Box(
-                        Modifier.size(
-                            if (scene.landscape) 800.dp else 360.dp,
-                            if (scene.landscape) 360.dp else 640.dp
-                        )
-                    ) {
+                    Box(Modifier.fillMaxSize()) {
                         FakeListWithChrome(viewerOpen = scene.viewerOpen)
                         TransferWidgetShell(
                             store = store,
@@ -220,13 +215,23 @@ class TransferWidgetEvidenceTest {
             }
         }
         for (next in scenes) {
+            // Real rotation: a sized box inside a portrait
+            // window does not change the shell's safe area.
+            composeRule.activity.requestedOrientation =
+                if (next.landscape) {
+                    android.content.pm.ActivityInfo
+                        .SCREEN_ORIENTATION_LANDSCAPE
+                } else {
+                    android.content.pm.ActivityInfo
+                        .SCREEN_ORIENTATION_PORTRAIT
+                }
             store.setWidgetStyle(next.style)
             store.setHidden(next.hidden)
             // Park the bubble at its default dock for every shot.
             store.savePosition(280f, 420f)
             scene = next
             composeRule.waitForIdle()
-            Thread.sleep(150)
+            Thread.sleep(if (next.landscape) 900 else 150)
             saveEvidenceScreenshot("${next.name}.png")
         }
     }

@@ -71,12 +71,10 @@ import com.drdisagree.teledrive.presentation.navigation.BottomBarHeight
 import com.drdisagree.teledrive.presentation.navigation.TransferBubblePresence
 import com.drdisagree.teledrive.presentation.platform.TransferWidgetStyle
 import com.drdisagree.teledrive.resources.Res
-import com.drdisagree.teledrive.resources.bubble_counts_both
 import com.drdisagree.teledrive.resources.bubble_counts_done
 import com.drdisagree.teledrive.resources.bubble_counts_left_percent
 import com.drdisagree.teledrive.resources.bubble_counts_of
 import com.drdisagree.teledrive.resources.bubble_hide
-import com.drdisagree.teledrive.resources.bubble_no_active
 import com.drdisagree.teledrive.resources.bubble_show
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -967,39 +965,27 @@ private fun TransferStrip(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
+                modifier = Modifier.weight(1f)
             )
             LinearProgressIndicator(
                 progress = { summary.overallProgress },
-                modifier = Modifier.weight(1f).height(4.dp),
+                modifier = Modifier.width(44.dp).height(4.dp),
                 color = accentCol,
                 trackColor = MaterialTheme.colorScheme.surfaceVariant
             )
-            Text(
-                text = when {
-                    summary.counts.uploading.hasWork &&
-                        summary.counts.downloading.hasWork ->
-                        stringResource(
-                            Res.string.bubble_counts_both,
-                            summary.counts.uploading.done,
-                            summary.counts.uploading.total,
-                            summary.counts.downloading.done,
-                            summary.counts.downloading.total
-                        )
-                    summary.counts.hasWork -> stringResource(
-                        Res.string.bubble_counts_done,
-                        summary.counts.overall.done,
-                        summary.counts.overall.total,
-                        summary.counts.overall.left
-                    )
-                    else -> stringResource(Res.string.bubble_no_active)
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
+            if (summary.counts.hasWork) {
+                Text(
+                    // Compact done/total: the full wording
+                    // truncated the running/waiting label at
+                    // 360dp (seen in vc264 evidence renders).
+                    text = "${summary.counts.overall.done}/" +
+                        "${summary.counts.overall.total}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
             // Hide button: its own click, consumed before the
             // strip's tap/drag gesture can claim the press, so
             // hiding never opens Transfers.
