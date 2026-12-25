@@ -517,4 +517,123 @@ class MiniFloatingStackTest {
             .assertCountEquals(1)
         composeRule.onAllNodesWithTag("mini-player-hide").assertCountEquals(1)
     }
+
+    /**
+     * vc270 point 9 crash regression: Arc video playing -> Back
+     * (parked mini) -> tap title to return. The mini surface must
+     * detach BEFORE the full player opens, so two PlayerViews
+     * never own one player's surface. Same for floating expand.
+     * Audio return tap opens in every style.
+     */
+    @Test
+    fun videoMiniReturnDetachesSurfaceBeforeOpen() {
+        val controller = BackgroundPlaybackController()
+        var opened: String? = null
+        var surfacePresentAtOpen: Boolean? = null
+        composeRule.setContent {
+            MaterialTheme {
+                val context = LocalContext.current
+                val player = remember { ExoPlayer.Builder(context).build() }
+                DisposableEffect(player) {
+                    onDispose { player.release() }
+                }
+                remember {
+                    fakeParked(controller, isAudio = false, player = player)
+                    true
+                }
+                Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                    ) {
+                        MiniPlayerBar(
+                            controller = controller,
+                            navVisible = true,
+                            onOpen = { opened = it }
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("mini-player-video-surface")
+            .assertCountEquals(1)
+        composeRule.onNodeWithContentDescription(
+            "Open player. Long-press to stop"
+        ).performClick()
+        composeRule.waitForIdle()
+        assertEquals("file-a", opened)
+        composeRule.onAllNodesWithTag("mini-player-video-surface")
+            .assertCountEquals(0)
+    }
+
+    @Test
+    fun floatingExpandDetachesSurfaceBeforeOpen() {
+        val controller = BackgroundPlaybackController()
+        var opened: String? = null
+        composeRule.setContent {
+            MaterialTheme {
+                val context = LocalContext.current
+                val player = remember { ExoPlayer.Builder(context).build() }
+                DisposableEffect(player) {
+                    onDispose { player.release() }
+                }
+                remember {
+                    fakeParked(controller, isAudio = false, player = player)
+                    true
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    controller.parked?.let { parked ->
+                        FloatingVideoPlayer(
+                            controller = controller,
+                            parked = parked,
+                            player = player,
+                            onOpen = { opened = it }
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("arc-floating-expand").performClick()
+        composeRule.waitForIdle()
+        assertEquals("file-a", opened)
+    }
+
+    @Test
+    fun audioMiniReturnTapOpensEveryStyle() {
+        for (style in listOf(
+            "", "CLASSIC", "M3_EXPRESSIVE", "IMMERSIVE", "ARC",
+            "YTM_RS", "METROLIST"
+        )) {
+            val controller = BackgroundPlaybackController()
+            fakeParked(controller)
+            var opened: String? = null
+            composeRule.setContent {
+                MaterialTheme {
+                    Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                        ) {
+                            MiniPlayerBar(
+                                controller = controller,
+                                navVisible = true,
+                                onOpen = { opened = it },
+                                playerStyle = style
+                            )
+                        }
+                    }
+                }
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithContentDescription(
+                "Open player. Long-press to stop"
+            ).performClick()
+            composeRule.waitForIdle()
+            assertEquals("style $style return opens", "file-a", opened)
+        }
+    }
 }

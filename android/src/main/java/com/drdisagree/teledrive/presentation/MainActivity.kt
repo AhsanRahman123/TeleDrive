@@ -682,6 +682,10 @@ internal fun MiniPlayerBar(
     } else {
         null
     }
+    // vc270 crash fix: detach the mini surface BEFORE opening the
+    // full player, so the full PlayerView never binds while this
+    // one still owns the player's surface.
+    var miniSurfaceBound by remember(parked) { mutableStateOf(true) }
     var playing by remember(parked) { mutableStateOf(parked.isPlaying()) }
     // vc240: mini state — buffering spinner / error words, polled with
     // the play state (the parked player is an opaque handle here).
@@ -766,7 +770,7 @@ internal fun MiniPlayerBar(
         // MiniPlayerHeight (104dp, unchanged) is the one constant
         // every inset/lift derives from.
         Box(modifier = Modifier.fillMaxSize()) {
-        if (videoMiniPlayer != null) {
+        if (videoMiniPlayer != null && miniSurfaceBound) {
             AndroidView(
                 factory = { viewContext ->
                     (android.view.LayoutInflater.from(viewContext).inflate(
@@ -783,7 +787,7 @@ internal fun MiniPlayerBar(
                         view.player = videoMiniPlayer
                     }
                 },
-                onRelease = { view -> view.player = null },
+                onRelease = { view -> if (view.player === videoMiniPlayer) view.player = null },
                 modifier = Modifier.fillMaxSize()
                     .clip(androidx.compose.foundation.shape.RoundedCornerShape(36.dp))
                     .background(ComposeColor.Black)
@@ -819,7 +823,10 @@ internal fun MiniPlayerBar(
                     // (x) now hides, so stop needs its own path
                     // beside the notification).
                     .combinedClickable(
-                        onClick = { onOpen(parked.fileId) },
+                        onClick = {
+                            miniSurfaceBound = false
+                            onOpen(parked.fileId)
+                        },
                         onLongClick = { controller.stopParked() }
                     ).semantics {
                         contentDescription =
@@ -1224,6 +1231,8 @@ internal fun FloatingVideoPlayer(
         }
     }
     var videoSize by remember(player) { mutableStateOf(player.videoSize) }
+    // vc270 crash fix: detach before expand (see MiniPlayerBar).
+    var floatingSurfaceBound by remember(parked) { mutableStateOf(true) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onVideoSizeChanged(size: VideoSize) {
@@ -1411,7 +1420,7 @@ internal fun FloatingVideoPlayer(
                 .fillMaxWidth()
                 .aspectRatio(aspect)
         ) {
-            AndroidView(
+            if (floatingSurfaceBound) AndroidView(
                 factory = { context ->
                     PlayerView(context).apply {
                         useController = false
@@ -1421,7 +1430,7 @@ internal fun FloatingVideoPlayer(
                 update = { playerView ->
                     if (playerView.player !== player) playerView.player = player
                 },
-                onRelease = { playerView -> playerView.player = null },
+                onRelease = { playerView -> if (playerView.player === player) playerView.player = null },
                 modifier = Modifier.fillMaxSize()
             )
             // Gradient scrims so the corner buttons stay readable
@@ -1497,7 +1506,10 @@ internal fun FloatingVideoPlayer(
                     .testTag("floating-window-surface")
             )
             IconButton(
-                onClick = { onOpen(parked.fileId) },
+                onClick = {
+                    floatingSurfaceBound = false
+                    onOpen(parked.fileId)
+                },
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .size(FloatingWindowLayout.CORNER_BUTTON_DP.dp)

@@ -1431,7 +1431,12 @@ fun MediaPlayer(
                     }
                 },
                 update = { view ->
-                    view.player = player
+                    // vc270 crash fix: never rebind the same player
+                    // on every recompose, and unbind on release so
+                    // exactly ONE PlayerView owns the surface at a
+                    // time (full -> mini/floating -> full return
+                    // crashed with two views bound to one player).
+                    if (view.player !== player) view.player = player
                     playerViewRef = view
                     view.subtitleView?.let { subtitleView ->
                         // vc235 item 9: subtitles counter the pinch zoom so
@@ -1452,6 +1457,10 @@ fun MediaPlayer(
                     if (view.applyResizeMode(resizeMode)) {
                         view.requestLayout()
                     }
+                },
+                onRelease = { view ->
+                    if (view.player === player) view.player = null
+                    if (playerViewRef === view) playerViewRef = null
                 },
                 modifier = Modifier
                     .fillMaxSize()
