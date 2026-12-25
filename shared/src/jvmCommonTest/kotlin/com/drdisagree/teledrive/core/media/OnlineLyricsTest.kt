@@ -1324,7 +1324,7 @@ class OnlineLyricsTest {
                 )
             )
         }
-        val proven = slowSource("LRCLIB", 300) {
+        val proven = slowSource("LRCLIB", 1_500) {
             LrcLibLyricsParser.parseSearchResponse(searchJson)
         }
         val early = mutableListOf<OnlineLyricsOutcome.Found>()
