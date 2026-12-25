@@ -1046,32 +1046,38 @@ private fun TransferStrip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                Icons.Filled.ArrowUpward,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = accentCol
-            )
-            Text(
-                text = Formatters.speed(summary.uploadingSpeedBytesPerSecond),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false
-            )
-            Icon(
-                Icons.Filled.ArrowDownward,
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = MaterialTheme.colorScheme.secondary
-            )
-            Text(
-                text = Formatters.speed(summary.downloadingSpeedBytesPerSecond),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false
-            )
+            // A stage word means no bytes are moving yet, so
+            // both speeds read 0 B/s; dropping them gives the
+            // stage + counts label room to stay whole at
+            // 360dp instead of ellipsizing the waiting count.
+            if (summary.stageLabel == null) {
+                Icon(
+                    Icons.Filled.ArrowUpward,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = accentCol
+                )
+                Text(
+                    text = Formatters.speed(summary.uploadingSpeedBytesPerSecond),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Icon(
+                    Icons.Filled.ArrowDownward,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.secondary
+                )
+                Text(
+                    text = Formatters.speed(summary.downloadingSpeedBytesPerSecond),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
             Text(
                 // Running is running only: queued+running+paused
                 // labelled "active" read as that many uploads at
