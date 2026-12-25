@@ -1661,6 +1661,7 @@ fun PlayerControls(
                         value = customSleepText,
                         onValueChange = { customSleepText = it; customSleepError = false },
                         label = { Text("Custom minutes (1 to $MAX_SLEEP_TIMER_MINUTES)") },
+                        colors = playerTextFieldColors(tokens.content, tokens.secondary),
                         isError = customSleepError,
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -2133,6 +2134,7 @@ fun PlayerControls(
                             customSpeedError = false
                         },
                         label = { Text("Custom (0.25–4)") },
+                        colors = playerTextFieldColors(tokens.content, tokens.secondary),
                         isError = customSpeedError,
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -2259,6 +2261,7 @@ fun PlayerControls(
                         value = customSeekText,
                         onValueChange = { customSeekText = it; customSeekError = false },
                         label = { Text("Custom seconds (1 or more)") },
+                        colors = playerTextFieldColors(tokens.content, tokens.secondary),
                         isError = customSeekError,
                         singleLine = true,
                         modifier = Modifier.weight(1f)

@@ -62,6 +62,7 @@ import com.drdisagree.teledrive.core.media.lyricsSongKey
 import com.drdisagree.teledrive.core.media.MediaByteSource
 import java.io.File
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import com.drdisagree.teledrive.domain.model.FileQuerySpec
 import com.drdisagree.teledrive.domain.model.DriveFile
 import com.drdisagree.teledrive.domain.model.DriveFilePath
@@ -432,12 +433,26 @@ class PreviewViewModel(
         const val LYRICS_HEAD_BYTES = 1_048_576
         const val LYRICS_MAX_TAG_BYTES = 16_777_216
         const val LYRICS_MAX_SIDECAR_BYTES = 524_288
+        /** vc270 hard ceiling for any lyrics load/search. */
+        const val LYRICS_LOAD_TIMEOUT_MS = 18_000L
     }
 
     private val _lyricsState = MutableStateFlow<LyricsState>(LyricsState.Idle)
     val lyricsState: StateFlow<LyricsState> = _lyricsState.asStateFlow()
     private var lyricsKey: String? = null
     private var lyricsJob: Job? = null
+    // vc270 instant replay: settled lyrics per song key, LRU-capped.
+    // Reopening a song this session shows its lyrics in the first
+    // frame — no Loading, no re-search. Remembered picks already
+    // persist on disk; this covers the automatic/embedded settles.
+    private val lyricsMemoryCache =
+        object : LinkedHashMap<String, LyricsState>(32, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, LyricsState>
+            ): Boolean = size > 32
+        }
+    private var lyricsPrefetchJob: Job? = null
+    private var lyricsPrefetchedKey: String? = null
     // vc265 generation counter: a stale lyrics load (previous song,
     // superseded search) can never publish over the current one.
     private val lyricsGeneration =
@@ -666,11 +681,61 @@ class PreviewViewModel(
         // from the previous song into this one's picker.
         resetLyricsSession()
         lyricsJob?.cancel()
-        publishLyricsState(LyricsState.Loading)
+        // vc270: instant replay from the session cache.
+        val cached = synchronized(lyricsMemoryCache) { lyricsMemoryCache[key] }
+        if (cached is LyricsState.Found) {
+            publishLyricsState(cached)
+        } else {
+            publishLyricsState(LyricsState.Loading)
+        }
         lyricsJob = viewModelScope.launch {
-            val result = runCatching { loader() }.getOrElse { LyricsState.None }
+            // vc270 hard ceiling: lyrics can never load forever.
+            // At the deadline the honest None settles and the
+            // source picker / retry stay reachable in every style.
+            val result = withTimeoutOrNull(LYRICS_LOAD_TIMEOUT_MS) {
+                runCatching { loader() }.getOrElse { LyricsState.None }
+            } ?: LyricsState.None
+            if (result is LyricsState.Found) {
+                synchronized(lyricsMemoryCache) {
+                    lyricsMemoryCache[key] = result
+                }
+            }
             if (lyricsKey == key && lyricsGeneration.isCurrent(generation)) {
+                // A cached instant replay is only replaced by a
+                // fresh Found; a slow revalidation settling None
+                // never blanks lyrics already on screen.
+                if (cached is LyricsState.Found && result !is LyricsState.Found) {
+                    return@launch
+                }
                 publishLyricsState(result)
+            }
+        }
+    }
+
+    /**
+     * vc270 prefetch: while the current song plays, warm the
+     * online cache for the NEXT queue song so its lyrics are
+     * instant on arrival. Identity-first filename query (the
+     * same identity the load starts from; tag identity can only
+     * refine it). Publishes nothing, touches no session state,
+     * one prefetch at a time, failures are silent.
+     */
+    fun prefetchLyrics(file: DriveFile) {
+        if (file.category != FileCategory.AUDIO) return
+        if (lyricsPrefetchedKey == file.id || lyricsKey == file.id) return
+        lyricsPrefetchedKey = file.id
+        lyricsPrefetchJob?.cancel()
+        lyricsPrefetchJob = viewModelScope.launch {
+            runCatching {
+                val prefs = settingsRepository.preferences.first()
+                withTimeoutOrNull(LYRICS_LOAD_TIMEOUT_MS) {
+                    onlineLyricsLookup.lookup(
+                        LyricsQuery.fromFileName(file.name, file.durationMs),
+                        sourceOrder = com.drdisagree.teledrive.core.media
+                            .LyricsSourcePrefs.parseOrder(prefs.lyricsSourceOrder),
+                        disabledSources = prefs.lyricsDisabledSources
+                    )
+                }
             }
         }
     }
@@ -956,6 +1021,7 @@ class PreviewViewModel(
         query: LyricsQuery,
         rejectedFingerprints: Set<String> = emptySet()
     ): LyricsState {
+        val earlyKey = lyricsKey
         // vc210: the user's Settings source control (order + disabled
         // set) is read fresh for every lookup, so a change in Settings
         // applies to the next song without an app restart.
@@ -965,7 +1031,30 @@ class PreviewViewModel(
             sourceOrder = com.drdisagree.teledrive.core.media.LyricsSourcePrefs
                 .parseOrder(prefs.lyricsSourceOrder),
             disabledSources = prefs.lyricsDisabledSources,
-            rejectedFingerprints = rejectedFingerprints
+            rejectedFingerprints = rejectedFingerprints,
+            onEarlyFound = { early ->
+                // vc270 plain-first: show the best held candidate
+                // now; the proven synced result upgrades it when
+                // the race settles. Only while this song is still
+                // the loading one.
+                if (lyricsKey == earlyKey &&
+                    _lyricsState.value is LyricsState.Loading
+                ) {
+                    publishLyricsState(
+                        LyricsState.Found(
+                            content = early.content,
+                            origin = LyricsOrigin.ONLINE,
+                            sourceLabel = "Lyrics from ${early.sourceLabel}",
+                            matchedTrack = early.matchedTrack,
+                            matchedArtist = early.matchedArtist,
+                            matchedDurationSeconds = early.matchedDurationSeconds,
+                            durationGapSeconds = early.durationGapSeconds,
+                            syncedProven = early.syncedProven,
+                            demotedToPlain = early.demotedToPlain
+                        )
+                    )
+                }
+            }
         )) {
             is OnlineLyricsOutcome.Found -> {
                 lyricsCurrentSource = outcome.sourceLabel
@@ -1092,7 +1181,9 @@ class PreviewViewModel(
                 return@launch
             }
             val outcome = try {
-                onlineLyricsLookup.lookupFromSource(query, sourceLabel, rejected)
+                withTimeoutOrNull(LYRICS_LOAD_TIMEOUT_MS) {
+                    onlineLyricsLookup.lookupFromSource(query, sourceLabel, rejected)
+                } ?: OnlineLyricsOutcome.Failed
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -1176,12 +1267,23 @@ class PreviewViewModel(
                 )
             }
             val merged = mutableListOf<LyricsCandidateOption>()
-            for (label in labels) {
-                if (lyricsKey != key) return@launch
-                merged += runCatching {
-                    onlineLyricsLookup.searchCandidates(query, label, rejected)
-                }.getOrDefault(emptyList())
-            }
+            // vc270: candidate search is parallel across sources
+            // under one hard deadline — never an endless Searching…
+            val perSource = withTimeoutOrNull(LYRICS_LOAD_TIMEOUT_MS) {
+                coroutineScope {
+                    labels.map { label ->
+                        async {
+                            runCatching {
+                                onlineLyricsLookup.searchCandidates(
+                                    query, label, rejected
+                                )
+                            }.getOrDefault(emptyList())
+                        }
+                    }.map { it.await() }
+                }
+            } ?: emptyList()
+            if (lyricsKey != key) return@launch
+            perSource.forEach { merged += it }
             if (lyricsKey != key) return@launch
             val ranked = merged
                 .distinctBy { it.fingerprint }

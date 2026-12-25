@@ -619,6 +619,15 @@ fun PreviewScreen(
     LaunchedEffect(currentFile.id, currentFile.folderId) {
         previewFolderName = viewModel.parentFolderName(currentFile)
     }
+    // vc270: prefetch the next queue song's lyrics while this
+    // one plays, once this song's lyrics have settled.
+    LaunchedEffect(chromeOwnerPage, lyricsState) {
+        if (lyricsState is LyricsState.Found || lyricsState is LyricsState.None) {
+            state.files.getOrNull(chromeOwnerPage + 1)
+                ?.takeIf { it.category == FileCategory.AUDIO }
+                ?.let { viewModel.prefetchLyrics(it) }
+        }
+    }
 
     val immersive = currentFile.category == FileCategory.IMAGE ||
             currentFile.category == FileCategory.VIDEO

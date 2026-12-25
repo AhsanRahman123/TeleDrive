@@ -117,8 +117,11 @@ internal class LocalLyricsController(
         publish(LyricsState.Loading)
         job?.cancel()
         job = scope.launch {
-            val result = runCatching { readAndSettle(path, displayName) }
-                .getOrElse { LyricsState.None }
+            // vc270 hard ceiling: never endless Loading.
+            val result = kotlinx.coroutines.withTimeoutOrNull(18_000L) {
+                runCatching { readAndSettle(path, displayName) }
+                    .getOrElse { LyricsState.None }
+            } ?: LyricsState.None
             if (loadKey == key) publish(result)
         }
     }

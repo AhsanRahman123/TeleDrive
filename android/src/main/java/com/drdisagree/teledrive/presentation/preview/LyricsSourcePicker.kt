@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,6 +48,27 @@ import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
  * manual search, per-source candidate lists, and an honest message
  * when every online source is disabled in Settings.
  */
+
+/** vc270: player text-field colours from the sheet's own content
+ * colours — theme defaults rendered dark-on-dark inside alt-style
+ * dark sheets (invisible Title/Artist text). Text, label, hint,
+ * border and cursor all follow the surface they sit on. */
+@Composable
+internal fun playerTextFieldColors(
+    contentColor: Color,
+    secondaryColor: Color
+) = OutlinedTextFieldDefaults.colors(
+    focusedTextColor = contentColor,
+    unfocusedTextColor = contentColor,
+    disabledTextColor = secondaryColor,
+    cursorColor = contentColor,
+    focusedLabelColor = secondaryColor,
+    unfocusedLabelColor = secondaryColor,
+    focusedPlaceholderColor = secondaryColor,
+    unfocusedPlaceholderColor = secondaryColor,
+    focusedBorderColor = secondaryColor,
+    unfocusedBorderColor = secondaryColor.copy(alpha = 0.6f)
+)
 
 internal const val LYRICS_SOURCE_ENTRY_TAG = "lyrics-source-entry"
 internal const val LYRICS_SOURCE_PICKER_TAG = "lyrics-source-picker"
@@ -237,6 +259,7 @@ internal fun LyricsSourcePicker(
                         value = track,
                         onValueChange = { track = it },
                         label = { Text("Title") },
+                        colors = playerTextFieldColors(contentColor, secondaryColor),
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -246,6 +269,7 @@ internal fun LyricsSourcePicker(
                         value = artist,
                         onValueChange = { artist = it },
                         label = { Text("Artist") },
+                        colors = playerTextFieldColors(contentColor, secondaryColor),
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()

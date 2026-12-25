@@ -1250,4 +1250,95 @@ class OnlineLyricsTest {
             )
         )
     }
+
+    // ---- vc270: staggered-parallel race, deadline, plain-first ----
+
+    private fun slowSource(
+        label: String,
+        delayMs: Long,
+        result: () -> List<OnlineLyricsCandidate>
+    ): OnlineLyricsSource = object : OnlineLyricsSource {
+        override val label: String = label
+        override suspend fun search(
+            query: LyricsQuery
+        ): List<OnlineLyricsCandidate> {
+            kotlinx.coroutines.delay(delayMs)
+            return result()
+        }
+    }
+
+    @Test
+    fun lookupRacesSourcesInParallelNotSerial() = runBlocking {
+        // Three slow sources: serial would take ~1800ms, the
+        // staggered race (100ms stagger) settles near the slowest
+        // needed source, well under serial.
+        val sources = listOf(
+            slowSource("LRCLIB", 600) { emptyList() },
+            slowSource("NetEase", 600) { emptyList() },
+            slowSource("KuGou", 600) {
+                LrcLibLyricsParser.parseSearchResponse(searchJson)
+            }
+        )
+        val started = System.nanoTime()
+        val outcome = OnlineLyricsLookup(
+            InMemoryOnlineLyricsCache(), sources, staggerMs = 100
+        ).lookup(LyricsQuery("Yellow", "Coldplay", 270))
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(
+            "KuGou",
+            (outcome as OnlineLyricsOutcome.Found).sourceLabel
+        )
+        assertTrue(
+            "parallel race ${elapsedMs}ms must beat serial 1800ms",
+            elapsedMs < 1_400
+        )
+    }
+
+    @Test
+    fun lookupDeadlineSettlesHonestFailedNeverForever() = runBlocking {
+        val sources = listOf(
+            slowSource("LRCLIB", 5_000) {
+                LrcLibLyricsParser.parseSearchResponse(searchJson)
+            }
+        )
+        val started = System.nanoTime()
+        val outcome = OnlineLyricsLookup(
+            InMemoryOnlineLyricsCache(), sources,
+            perSourceBudgetMs = 5_000, overallBudgetMs = 400, staggerMs = 0
+        ).lookup(LyricsQuery("Yellow", "Coldplay", 270))
+        val elapsedMs = (System.nanoTime() - started) / 1_000_000
+        assertEquals(OnlineLyricsOutcome.Failed, outcome)
+        assertTrue("deadline ${elapsedMs}ms", elapsedMs < 2_000)
+    }
+
+    @Test
+    fun lookupEarlyPlainThenProvenUpgrade() = runBlocking {
+        // First source: plain-only candidate (held, shown early).
+        // Second: proven synced (final upgrade).
+        val plain = FakeSource(label = "Lyrics.ovh") {
+            listOf(
+                OnlineLyricsCandidate(
+                    trackName = "Yellow",
+                    artistName = "Coldplay",
+                    plainLyrics = "Look at the stars\nLook how they shine"
+                )
+            )
+        }
+        val proven = slowSource("LRCLIB", 300) {
+            LrcLibLyricsParser.parseSearchResponse(searchJson)
+        }
+        val early = mutableListOf<OnlineLyricsOutcome.Found>()
+        val outcome = OnlineLyricsLookup(
+            InMemoryOnlineLyricsCache(), listOf(plain, proven),
+            staggerMs = 50
+        ).lookup(
+            LyricsQuery("Yellow", "Coldplay", 270),
+            onEarlyFound = { early += it }
+        )
+        assertTrue("plain shown early", early.isNotEmpty())
+        assertTrue("early is plain", !early.first().content.synced)
+        val found = outcome as OnlineLyricsOutcome.Found
+        assertEquals("LRCLIB", found.sourceLabel)
+        assertTrue("final upgraded to synced", found.content.synced)
+    }
 }

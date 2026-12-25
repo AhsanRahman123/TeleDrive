@@ -11,7 +11,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -2157,7 +2161,17 @@ class OnlineLyricsLookup(
      * files per lookup), finite enough that ten sources cannot stall
      * the lyrics sheet for minutes.
      */
-    private val perSourceBudgetMs: Long = DEFAULT_PER_SOURCE_BUDGET_MS
+    private val perSourceBudgetMs: Long = DEFAULT_PER_SOURCE_BUDGET_MS,
+    /** vc270: hard ceiling for the whole automatic lookup — lyrics
+     * can never load forever; the best held candidate (or honest
+     * Failed) settles at the deadline. */
+    private val overallBudgetMs: Long = DEFAULT_OVERALL_BUDGET_MS,
+    /** vc270: sources start staggered-parallel (Limusic's shape):
+     * source N starts this long after source N-1 if the walk has
+     * not settled, so a slow first source no longer serialises
+     * every answer behind it, while an instant first hit still
+     * never queries the rest. */
+    private val staggerMs: Long = DEFAULT_STAGGER_MS
 ) {
     suspend fun lookup(
         query: LyricsQuery,
@@ -2165,7 +2179,13 @@ class OnlineLyricsLookup(
         disabledSources: Set<String> = emptySet(),
         /** vc258: per-song wrong-lyrics rejections — never re-served,
          *  from cache or from any source. */
-        rejectedFingerprints: Set<String> = emptySet()
+        rejectedFingerprints: Set<String> = emptySet(),
+        /** vc270 plain-first: invoked with the best held candidate
+         * as soon as one exists, so the player can show plain/
+         * unproven lyrics instantly and upgrade when a proven
+         * synced candidate lands. Never invoked for the final
+         * proven return itself. */
+        onEarlyFound: ((OnlineLyricsOutcome.Found) -> Unit)? = null
     ): OnlineLyricsOutcome {
         // vc210: the query is sanitised before anything else uses it —
         // cache key included — so the raw and cleaned forms of the same
@@ -2254,114 +2274,146 @@ class OnlineLyricsLookup(
             SafeLog.w(TAG, "lookup outcome=NoMatch reason=no-sources")
             return OnlineLyricsOutcome.NoMatch
         }
-        var anyError = false
-        // vc265 unknown-duration demotion ACROSS sources: a proven
-        // synced candidate (known gap within gate) returns at once,
-        // respecting source order among proven candidates. An
-        // unproven candidate (unknown duration synced, or plain) is
-        // HELD while later sources are checked for a proven one —
-        // an earlier source's unproven pick must not beat a later
-        // source's duration-proven recording.
         var held: OnlineLyricsOutcome.Found? = null
         var heldCache: CachedOnlineLyrics? = null
         var heldAssessment: LyricsCandidateAssessment? = null
-        for (source in effectiveSources) {
-            val candidates = try {
-                searchWithBudget(source, cleanQuery)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                SafeLog.w(TAG, "Lyrics source ${source.label} failed", failure)
-                anyError = true
-                continue
+        val raced = withTimeoutOrNull(overallBudgetMs) {
+            coroutineScope {
+            var anyError = false
+            // vc265 unknown-duration demotion ACROSS sources: a proven
+            // synced candidate (known gap within gate) returns at once,
+            // respecting source order among proven candidates. An
+            // unproven candidate (unknown duration synced, or plain) is
+            // HELD while later sources are checked for a proven one —
+            // an earlier source's unproven pick must not beat a later
+            // source's duration-proven recording.
+            // held* live outside the deadline block so a timeout can
+            // still settle with the best candidate found so far.
+            // vc270 staggered-parallel race: every source is launched
+            // with its stagger delay up front; results are consumed
+            // in the user's source order, so order-of-truth is
+            // unchanged while wall-clock is the slowest NEEDED source,
+            // not the sum of all of them.
+            val deferreds = effectiveSources.mapIndexed { index, source ->
+                async {
+                    if (index > 0 && staggerMs > 0) delay(staggerMs * index)
+                    runCatching { searchWithBudget(source, cleanQuery) }
+                }
             }
-            SafeLog.w(TAG, "source ${source.label} candidates=${candidates.size}")
-            val assessment = LyricsCandidateScorer.rank(candidates, cleanQuery)
-                .firstOrNull {
-                    it.acceptable && it.content != null &&
-                        it.fingerprint !in rejectedFingerprints
-                } ?: continue
-            val match = assessment.candidate
-            val content = assessment.content ?: continue
-            val entry = CachedOnlineLyrics(
-                sourceLabel = source.label,
-                // Demoted-to-plain caches as plain: the drifting /
-                // unproven synced text must not resurrect from
-                // cache, and the demoted plain text itself is what
-                // is stored (bug-hunt H3: storing neither text made
-                // every play delete-and-refetch the same entry).
-                syncedText = if (assessment.demotedToPlain) null
-                    else match.syncedLyrics,
-                plainText = if (assessment.demotedToPlain) {
-                    content.plainText
-                } else {
-                    match.plainLyrics
-                },
-                // Honest provenance: unverified identity is unknown.
-                matchedTrack = match.trackName.takeIf { match.identityVerified },
-                matchedArtist = match.artistName.takeIf { match.identityVerified },
-                matchedDurationSeconds = match.durationSeconds
-                    .takeIf { match.identityVerified },
-                queryDurationSeconds = cleanQuery.durationSeconds,
-                identityVerified = match.identityVerified,
-                credit = match.credit
-            )
-            val found = OnlineLyricsOutcome.Found(
-                content, source.label,
-                fingerprint = lyricsFingerprint(content),
-                matchedTrack = match.trackName.takeIf { match.identityVerified },
-                matchedArtist = match.artistName.takeIf { match.identityVerified },
-                matchedDurationSeconds = match.durationSeconds
-                    .takeIf { match.identityVerified },
-                queryDurationSeconds = cleanQuery.durationSeconds,
-                durationGapSeconds = assessment.durationGapSeconds,
-                syncedProven = assessment.syncedProven,
-                demotedToPlain = assessment.demotedToPlain
-            )
-            if (assessment.syncedProven) {
-                cache.put(key, entry)
-                logFound("lookup", source.label, match, cleanQuery, content)
-                return found
+            for ((index, source) in effectiveSources.withIndex()) {
+                val candidates = try {
+                    deferreds[index].await().getOrThrow()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    SafeLog.w(TAG, "Lyrics source ${source.label} failed", failure)
+                    anyError = true
+                    continue
+                }
+                SafeLog.w(TAG, "source ${source.label} candidates=${candidates.size}")
+                val assessment = LyricsCandidateScorer.rank(candidates, cleanQuery)
+                    .firstOrNull {
+                        it.acceptable && it.content != null &&
+                            it.fingerprint !in rejectedFingerprints
+                    } ?: continue
+                val match = assessment.candidate
+                val content = assessment.content ?: continue
+                val entry = CachedOnlineLyrics(
+                    sourceLabel = source.label,
+                    // Demoted-to-plain caches as plain: the drifting /
+                    // unproven synced text must not resurrect from
+                    // cache, and the demoted plain text itself is what
+                    // is stored (bug-hunt H3: storing neither text made
+                    // every play delete-and-refetch the same entry).
+                    syncedText = if (assessment.demotedToPlain) null
+                        else match.syncedLyrics,
+                    plainText = if (assessment.demotedToPlain) {
+                        content.plainText
+                    } else {
+                        match.plainLyrics
+                    },
+                    // Honest provenance: unverified identity is unknown.
+                    matchedTrack = match.trackName.takeIf { match.identityVerified },
+                    matchedArtist = match.artistName.takeIf { match.identityVerified },
+                    matchedDurationSeconds = match.durationSeconds
+                        .takeIf { match.identityVerified },
+                    queryDurationSeconds = cleanQuery.durationSeconds,
+                    identityVerified = match.identityVerified,
+                    credit = match.credit
+                )
+                val found = OnlineLyricsOutcome.Found(
+                    content, source.label,
+                    fingerprint = lyricsFingerprint(content),
+                    matchedTrack = match.trackName.takeIf { match.identityVerified },
+                    matchedArtist = match.artistName.takeIf { match.identityVerified },
+                    matchedDurationSeconds = match.durationSeconds
+                        .takeIf { match.identityVerified },
+                    queryDurationSeconds = cleanQuery.durationSeconds,
+                    durationGapSeconds = assessment.durationGapSeconds,
+                    syncedProven = assessment.syncedProven,
+                    demotedToPlain = assessment.demotedToPlain
+                )
+                if (assessment.syncedProven) {
+                    deferreds.forEach { it.cancel() }
+                    cache.put(key, entry)
+                    logFound("lookup", source.label, match, cleanQuery, content)
+                    return@coroutineScope found
+                }
+                // vc265 fallback chain (Metrolist study): the whole
+                // provider bench is walked for a proven candidate, and
+                // the held fallback is the BEST unproven candidate by
+                // the same ranking (duration bucket, tier, quality) —
+                // not merely the first. A song ends with the best
+                // available lyrics, never dead, never drifting synced
+                // when an honest plain candidate exists in the chain.
+                val currentHeld = heldAssessment
+                if (currentHeld == null ||
+                    assessment.durationGapBucket < currentHeld.durationGapBucket ||
+                    (assessment.durationGapBucket == currentHeld.durationGapBucket &&
+                        (assessment.identityTier > currentHeld.identityTier ||
+                            (assessment.identityTier == currentHeld.identityTier &&
+                                assessment.score > currentHeld.score)))
+                ) {
+                    held = found
+                    heldCache = entry
+                    heldAssessment = assessment
+                    onEarlyFound?.invoke(found)
+                    SafeLog.w(
+                        TAG,
+                        "holding unproven candidate source=${source.label} " +
+                            "matched='${match.trackName}' synced=${content.synced} " +
+                            "gapMs=${assessment.durationGapSeconds?.let { (it * 1000).toLong() } ?: "unknown"}"
+                    )
+                }
             }
-            // vc265 fallback chain (Metrolist study): the whole
-            // provider bench is walked for a proven candidate, and
-            // the held fallback is the BEST unproven candidate by
-            // the same ranking (duration bucket, tier, quality) —
-            // not merely the first. A song ends with the best
-            // available lyrics, never dead, never drifting synced
-            // when an honest plain candidate exists in the chain.
-            val currentHeld = heldAssessment
-            if (currentHeld == null ||
-                assessment.durationGapBucket < currentHeld.durationGapBucket ||
-                (assessment.durationGapBucket == currentHeld.durationGapBucket &&
-                    (assessment.identityTier > currentHeld.identityTier ||
-                        (assessment.identityTier == currentHeld.identityTier &&
-                            assessment.score > currentHeld.score)))
-            ) {
-                held = found
-                heldCache = entry
-                heldAssessment = assessment
+            if (held != null && heldCache != null) {
+                cache.put(key, heldCache)
                 SafeLog.w(
                     TAG,
-                    "holding unproven candidate source=${source.label} " +
-                        "matched='${match.trackName}' synced=${content.synced} " +
-                        "gapMs=${assessment.durationGapSeconds?.let { (it * 1000).toLong() } ?: "unknown"}"
+                    "lookup outcome=Found source=${held.sourceLabel} " +
+                        "matched='${held.matchedTrack ?: "unknown"}' " +
+                        "synced=${held.content.synced} proven=false via=held-fallback"
                 )
+                return@coroutineScope held
+            }
+            val outcome = if (anyError) OnlineLyricsOutcome.Failed else OnlineLyricsOutcome.NoMatch
+            SafeLog.w(TAG, "lookup outcome=$outcome")
+            outcome
+        }
             }
         }
-        if (held != null && heldCache != null) {
-            cache.put(key, heldCache)
-            SafeLog.w(
-                TAG,
-                "lookup outcome=Found source=${held.sourceLabel} " +
-                    "matched='${held.matchedTrack ?: "unknown"}' " +
-                    "synced=${held.content.synced} proven=false via=held-fallback"
-            )
-            return held
+        if (raced != null) return raced
+        // vc270 deadline: settle honestly with the best held
+        // candidate, else Failed (picker/retry stay reachable) —
+        // never an endless Loading.
+        SafeLog.w(TAG, "lookup outcome=deadline budgetMs=$overallBudgetMs held=${held?.sourceLabel}")
+        val heldAtDeadline = held
+        val heldCacheAtDeadline = heldCache
+        if (heldAtDeadline != null && heldCacheAtDeadline != null) {
+            cache.put(key, heldCacheAtDeadline)
+            return heldAtDeadline
         }
-        val outcome = if (anyError) OnlineLyricsOutcome.Failed else OnlineLyricsOutcome.NoMatch
-        SafeLog.w(TAG, "lookup outcome=$outcome")
-        return outcome
+        return OnlineLyricsOutcome.Failed
     }
 
     /**
@@ -2593,7 +2645,9 @@ class OnlineLyricsLookup(
         const val TAG = "OnlineLyricsLookup"
 
         /** vc215: see the [OnlineLyricsLookup] constructor doc. */
-        const val DEFAULT_PER_SOURCE_BUDGET_MS = 20_000L
+        const val DEFAULT_PER_SOURCE_BUDGET_MS = 10_000L
+        const val DEFAULT_OVERALL_BUDGET_MS = 15_000L
+        const val DEFAULT_STAGGER_MS = 700L
 
         /** vc258: candidate-list cap per source in the picker. */
         const val MAX_CANDIDATE_OPTIONS = 20

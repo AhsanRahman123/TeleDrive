@@ -514,6 +514,7 @@ internal fun ArcTimerSheet(
                     value = customText,
                     onValueChange = { customText = it; customError = false },
                     label = { Text("Custom minutes (1 to $MAX_SLEEP_TIMER_MINUTES)") },
+                    colors = playerTextFieldColors(tokens.content, tokens.secondary),
                     isError = customError,
                     singleLine = true,
                     modifier = Modifier.weight(1f)
@@ -658,6 +659,7 @@ internal fun ArcSpeedSheet(
                         value = customText,
                         onValueChange = { customText = it; customError = false },
                         label = { Text("Custom (0.25–4)") },
+                        colors = playerTextFieldColors(tokens.content, tokens.secondary),
                         isError = customError,
                         singleLine = true,
                         modifier = Modifier.weight(1f)
