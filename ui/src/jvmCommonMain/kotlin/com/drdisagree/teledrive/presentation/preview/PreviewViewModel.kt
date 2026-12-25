@@ -422,6 +422,10 @@ class PreviewViewModel(
     val lyricsState: StateFlow<LyricsState> = _lyricsState.asStateFlow()
     private var lyricsKey: String? = null
     private var lyricsJob: Job? = null
+    // vc265 generation counter: a stale lyrics load (previous song,
+    // superseded search) can never publish over the current one.
+    private val lyricsGeneration =
+        com.drdisagree.teledrive.core.media.GenerationCounter()
 
     /**
      * vc258: retained per-song lyrics session. Before vc258 the online
@@ -640,6 +644,7 @@ class PreviewViewModel(
     private fun startLyricsLoad(key: String, loader: suspend () -> LyricsState) {
         if (lyricsKey == key && _lyricsState.value !is LyricsState.Idle) return
         lyricsKey = key
+        val generation = lyricsGeneration.next()
         // vc258: a fresh song starts with a fresh session — no query,
         // embedded candidate, choice record or candidates can leak
         // from the previous song into this one's picker.
@@ -648,7 +653,9 @@ class PreviewViewModel(
         publishLyricsState(LyricsState.Loading)
         lyricsJob = viewModelScope.launch {
             val result = runCatching { loader() }.getOrElse { LyricsState.None }
-            if (lyricsKey == key) publishLyricsState(result)
+            if (lyricsKey == key && lyricsGeneration.isCurrent(generation)) {
+                publishLyricsState(result)
+            }
         }
     }
 
@@ -806,10 +813,12 @@ class PreviewViewModel(
             record = demoted
             _lyricsPerSongOffsetMs.value = 0L
         }
-        val remembered = record?.rememberedContent()
-        if (record?.sourceLabel != null && remembered != null &&
-            record.fingerprint !in rejected
+        val rememberedRecord = record
+        val remembered = rememberedRecord?.rememberedContent()
+        if (rememberedRecord?.sourceLabel != null && remembered != null &&
+            rememberedRecord.fingerprint !in rejected
         ) {
+            val record = rememberedRecord
             lyricsCurrentSource = record.sourceLabel
             lyricsCurrentFingerprint = record.fingerprint
                 ?: lyricsFingerprint(remembered)

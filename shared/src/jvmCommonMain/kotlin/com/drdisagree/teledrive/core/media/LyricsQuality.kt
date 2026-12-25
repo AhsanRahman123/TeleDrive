@@ -434,7 +434,7 @@ object LyricsCandidateScorer {
                     ?.copy(credit = candidate.credit)
                 val plainQuality = plainRaw?.let { LyricsJunkFilter.assess(it) }
                 val plainCleaned = plainQuality?.cleanedContent
-                if (plainCleaned != null && plainQuality.usable &&
+                if (plainCleaned != null && plainQuality?.usable == true &&
                     !plainQuality.fillerDominated
                 ) {
                     content = plainCleaned

@@ -2027,7 +2027,12 @@ class InMemoryOnlineLyricsCache : OnlineLyricsCache {
  * staging caches that already live there. Only successful fetches are
  * cached; a no-match is re-asked next play (the source may gain the song).
  */
-class FileOnlineLyricsCache(private val dir: File) : OnlineLyricsCache {
+class FileOnlineLyricsCache(
+    private val dir: File,
+    /** vc265 cache budget (speed standard: hard caps, LRU eviction). */
+    private val maxBytes: Long = MAX_CACHE_BYTES,
+    private val maxEntries: Int = MAX_CACHE_ENTRIES
+) : OnlineLyricsCache {
 
     /** Koin-visible wiring (the NoteStore pattern): paths arrive as the
      *  defined [AppStoragePaths] type, the directory is derived inside. */
@@ -2053,7 +2058,30 @@ class FileOnlineLyricsCache(private val dir: File) : OnlineLyricsCache {
                     dir.mkdirs()
                     File(dir, "$key.json")
                         .writeText(json.encodeToString(CachedOnlineLyrics.serializer(), entry), Charsets.UTF_8)
+                    evictOverBudget(keepKey = key)
                 }.onFailure { SafeLog.w(TAG, "Lyrics cache write failed", it) }
+            }
+        }
+    }
+
+    /**
+     * vc265: the lyrics cache is budgeted like every other cache —
+     * oldest entries (by write time) are evicted until both the
+     * byte and entry caps hold. The just-written entry is kept.
+     */
+    private fun evictOverBudget(keepKey: String) {
+        val files = dir.listFiles { file ->
+            file.isFile && file.name.endsWith(".json")
+        }?.sortedBy { it.lastModified() } ?: return
+        var totalBytes = files.sumOf { it.length() }
+        var count = files.size
+        for (file in files) {
+            if (totalBytes <= maxBytes && count <= maxEntries) break
+            if (file.name == "$keepKey.json") continue
+            val length = file.length()
+            if (file.delete()) {
+                totalBytes -= length
+                count--
             }
         }
     }
@@ -2069,6 +2097,9 @@ class FileOnlineLyricsCache(private val dir: File) : OnlineLyricsCache {
     companion object {
         const val TAG = "OnlineLyricsCache"
         const val DIR_NAME = "lyrics"
+        /** vc265 hard caps: 8 MiB / 512 songs, oldest evicted first. */
+        const val MAX_CACHE_BYTES = 8L * 1024 * 1024
+        const val MAX_CACHE_ENTRIES = 512
     }
 }
 

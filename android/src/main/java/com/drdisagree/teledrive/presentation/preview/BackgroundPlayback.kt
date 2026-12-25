@@ -567,14 +567,33 @@ class BackgroundPlaybackController(
     // the pair exactly-once per ENDED episode.
     private val endedWatcherDetaches =
         java.util.IdentityHashMap<Any, () -> Unit>()
+
+    /**
+     * vc265 generation counter (speed standard): bumped whenever
+     * the live playback identity changes. A watcher captured under
+     * an older generation is stale and its ENDED report is dropped
+     * by construction, even if detach raced the callback. The
+     * background logic itself runs undrawn — no UI state is read
+     * or written on this path beyond the controller's own records.
+     */
+    private var playbackGeneration: Long = 0L
+    private val watcherGenerations =
+        java.util.IdentityHashMap<Any, Long>()
+
+    /** Current playback generation (gate evidence / tests). */
+    val currentPlaybackGeneration: Long get() = playbackGeneration
     private var finishedLatch: Pair<Any, String>? = null
 
     private fun attachEndedWatcher(playback: ActivePlayback) {
         if (!playback.isAudio) return
         if (endedWatcherDetaches.containsKey(playback)) return
+        val generation = ++playbackGeneration
+        watcherGenerations[playback] = generation
         endedWatcherDetaches[playback] = playback.addEndedWatcher(
             {
-                if (active === playback) {
+                if (active === playback &&
+                    watcherGenerations[playback] == generation
+                ) {
                     requestAdvance(AdvanceDirection.FINISHED)
                 }
             },
@@ -589,9 +608,13 @@ class BackgroundPlaybackController(
     private fun attachEndedWatcher(playback: ParkedPlayback) {
         if (!playback.isAudio) return
         if (endedWatcherDetaches.containsKey(playback)) return
+        val generation = ++playbackGeneration
+        watcherGenerations[playback] = generation
         endedWatcherDetaches[playback] = playback.addEndedWatcher(
             {
-                if (parked === playback) {
+                if (parked === playback &&
+                    watcherGenerations[playback] == generation
+                ) {
                     requestAdvance(AdvanceDirection.FINISHED)
                 }
             },
@@ -604,7 +627,12 @@ class BackgroundPlaybackController(
     }
 
     private fun detachEndedWatcher(record: Any) {
-        endedWatcherDetaches.remove(record)?.invoke()
+        val detach = endedWatcherDetaches.remove(record) ?: return
+        // This record's watcher is stale from here on; other live
+        // records keep their own generation and stay armed.
+        watcherGenerations.remove(record)
+        playbackGeneration++
+        detach.invoke()
     }
 
     /**
