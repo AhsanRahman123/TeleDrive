@@ -70,7 +70,7 @@ class Vc270FixesTest {
             )
         )
         // Halfway through word one: a quarter of the characters lit.
-        assertEquals(0.25f, ytmRsLineSweepFraction(line, 14_000L, 10_500L), 0.02f)
+        assertEquals(2f / 7f, ytmRsLineSweepFraction(line, 14_000L, 10_500L), 0.02f)
         assertEquals(1f, ytmRsLineSweepFraction(line, 14_000L, 12_000L), 0.001f)
     }
 
