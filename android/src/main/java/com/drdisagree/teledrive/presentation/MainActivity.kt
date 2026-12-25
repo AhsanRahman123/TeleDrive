@@ -441,6 +441,18 @@ class MainActivity : FragmentActivity() {
                                             .padding(top = 6.dp)
                                     )
                                 }
+                                if (!miniVisible && !miniShowPillVisible) {
+                                    TransferIslandWithSummary(
+                                        onOpenTransfers = {
+                                            destination.value =
+                                                AppNotifications.DESTINATION_TRANSFERS
+                                        },
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .statusBarsPadding()
+                                            .padding(top = 6.dp)
+                                    )
+                                }
                                 if (miniVisible && parkedPlayback != null) {
                                     IslandPlayerWithTransfers(
                                         controller = backgroundPlaybackController,
@@ -607,6 +619,146 @@ internal fun MiniSeekRow(
 
 
 
+
+/** vc270 transfer-only island: no media parked, transfers live at
+ * the top — animated ring/percent/speed for upload+download,
+ * done tick settles then hides. Tap opens Transfers. */
+@Composable
+internal fun TransferIsland(
+    summary: com.drdisagree.teledrive.presentation.transfers
+        .TransferBubbleSummary,
+    onOpenTransfers: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showDone by remember { mutableStateOf(false) }
+    var lastCompleted by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(summary.completedHistoryCount, summary.hasUnfinishedWork) {
+        if (!summary.hasUnfinishedWork &&
+            summary.completedHistoryCount > 0 &&
+            lastCompleted >= 0 &&
+            summary.completedHistoryCount > lastCompleted
+        ) {
+            showDone = true
+            kotlinx.coroutines.delay(4_000L)
+            showDone = false
+        }
+        lastCompleted = summary.completedHistoryCount
+    }
+    val visible = summary.hasUnfinishedWork || showDone
+    DisposableEffect(visible) {
+        MiniPlayerPresence.setVisible(visible)
+        onDispose { MiniPlayerPresence.setVisible(false) }
+    }
+    if (!visible) return
+    Surface(
+        color = ComposeColor.Black.copy(alpha = 0.92f),
+        contentColor = ComposeColor.White,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(50.dp),
+        shadowElevation = 8.dp,
+        modifier = modifier
+            .padding(horizontal = 12.dp)
+            .animateContentSize(
+                animationSpec = spring(dampingRatio = 0.68f, stiffness = 380f)
+            )
+            .testTag("transfer-island")
+    ) {
+        Row(
+            modifier = Modifier
+                .height(40.dp)
+                .clickable { onOpenTransfers() }
+                .semantics { contentDescription = "Open transfers" }
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (summary.hasUnfinishedWork) {
+                Box(contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        progress = {
+                            summary.overallProgress.coerceIn(0f, 1f)
+                        },
+                        color = ComposeColor.White,
+                        trackColor = ComposeColor.White.copy(alpha = 0.25f),
+                        strokeWidth = 3.dp,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Text(
+                        text = "${(summary.overallProgress * 100).toInt()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ComposeColor.White
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                val up = summary.uploadingSpeedBytesPerSecond
+                val down = summary.downloadingSpeedBytesPerSecond
+                Text(
+                    text = buildString {
+                        if (summary.uploadingActive > 0 || up > 0) {
+                            append("↑ ${islandSpeed(up)}")
+                        }
+                        if (summary.downloadingActive > 0 || down > 0) {
+                            if (isNotEmpty()) append("  ")
+                            append("↓ ${islandSpeed(down)}")
+                        }
+                        if (isEmpty()) append("${summary.badgeCount} waiting")
+                        append(" · ${summary.badgeCount} left")
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ComposeColor.White,
+                    maxLines = 1
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = "Transfers done",
+                    tint = ComposeColor.White,
+                    modifier = Modifier.size(20.dp)
+                        .testTag("transfer-island-done")
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Transfers done",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ComposeColor.White
+                )
+            }
+        }
+    }
+}
+
+internal fun islandSpeed(bytesPerSecond: Long): String = when {
+    bytesPerSecond >= 1_000_000 ->
+        "%.1f MB/s".format(bytesPerSecond / 1_000_000.0)
+    bytesPerSecond >= 1_000 ->
+        "%.0f KB/s".format(bytesPerSecond / 1_000.0)
+    else -> "$bytesPerSecond B/s"
+}
+
+@Composable
+internal fun TransferIslandWithSummary(
+    onOpenTransfers: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val viewModel: com.drdisagree.teledrive.presentation.transfers
+        .TransfersViewModel = org.koin.compose.viewmodel.koinViewModel()
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val counts by viewModel.progressCounts.collectAsStateWithLifecycle()
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val ticking = state.active.isNotEmpty()
+    LaunchedEffect(ticking) {
+        if (!ticking) return@LaunchedEffect
+        while (true) {
+            nowMillis = System.currentTimeMillis()
+            kotlinx.coroutines.delay(1_000L)
+        }
+    }
+    TransferIsland(
+        summary = com.drdisagree.teledrive.presentation.transfers
+            .summarizeTransfers(state, nowMillis, counts),
+        onOpenTransfers = onOpenTransfers,
+        modifier = modifier
+    )
+}
+
 /** Production island: live transfer summary from the same VM the
  * widget uses; media controls are never blocked by the row. */
 @Composable
@@ -763,6 +915,27 @@ internal fun IslandPlayer(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
                 )
+                val sleepDeadline = parked.session?.sleepTimerDeadlineMillis ?: 0L
+                if (sleepDeadline > System.currentTimeMillis()) {
+                    var sleepNow by remember(parked) {
+                        mutableLongStateOf(System.currentTimeMillis())
+                    }
+                    LaunchedEffect(sleepDeadline) {
+                        while (System.currentTimeMillis() < sleepDeadline) {
+                            sleepNow = System.currentTimeMillis()
+                            kotlinx.coroutines.delay(1_000L)
+                        }
+                    }
+                    val leftSec = ((sleepDeadline - sleepNow) / 1000)
+                        .coerceAtLeast(0)
+                    Text(
+                        text = "Sleep %d:%02d".format(leftSec / 60, leftSec % 60),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ComposeColor.White,
+                        modifier = Modifier.testTag("island-sleep-timer")
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
                 if (transferSummary?.hasUnfinishedWork == true) {
                     Text(
                         text = "${(transferSummary.overallProgress * 100).toInt()}%",

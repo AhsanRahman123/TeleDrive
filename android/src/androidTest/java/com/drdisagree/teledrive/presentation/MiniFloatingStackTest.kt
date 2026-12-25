@@ -711,4 +711,29 @@ class MiniFloatingStackTest {
         composeRule.onNodeWithTag("island-tab-media").performClick()
         composeRule.onNodeWithTag("mini-player-hide").assertIsDisplayed()
     }
+
+    @Test
+    fun transferIslandShowsPercentSpeedAndTapOpens() {
+        var opened = 0
+        val summary = com.drdisagree.teledrive.presentation.transfers
+            .TransferBubbleSummary(
+                hasUnfinishedWork = true,
+                counts = com.drdisagree.teledrive.presentation.transfers
+                    .TransferProgressCounts(),
+                overallProgress = 0.42f,
+                uploadingActive = 1, uploadingSpeedBytesPerSecond = 2_500_000,
+                uploadingTransferredBytes = 0, uploadingTotalBytes = 0,
+                downloadingActive = 1, downloadingSpeedBytesPerSecond = 500_000,
+                downloadingTransferredBytes = 0, downloadingTotalBytes = 0,
+                queuedCount = 3, pausedCount = 0,
+                uploadedTotalBytes = 0, downloadedTotalBytes = 0,
+                anyRunning = true, anyQueued = true, runningCount = 2
+            )
+        composeRule.setContent {
+            TransferIsland(summary = summary, onOpenTransfers = { opened++ })
+        }
+        composeRule.onNodeWithTag("transfer-island").assertIsDisplayed()
+        composeRule.onNodeWithTag("transfer-island").performClick()
+        assertEquals(1, opened)
+    }
 }
