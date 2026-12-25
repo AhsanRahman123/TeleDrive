@@ -1808,6 +1808,7 @@ fun GalleryScreen(
                                         Res.string.gallery_audio_play_all
                                     }
                                 ),
+                                style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
@@ -1839,6 +1840,7 @@ fun GalleryScreen(
                                         Res.string.gallery_audio_shuffle
                                     }
                                 ),
+                                style = MaterialTheme.typography.labelMedium,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Ellipsis
