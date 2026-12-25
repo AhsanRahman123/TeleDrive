@@ -82,6 +82,7 @@ const val YTM_RS_ANIM_SPEED_FACTOR = 0.65f
  * cover ghost visible one 10 fps frame — the video is the standard,
  * so 180 ms. */
 const val YTM_RS_PANEL_FADE_MS = 180
+const val YTM_RS_PANEL_RISE_DP = 18f
 
 /** Now Playing panel open/close (nowplaying.rs): 0.6 s written. */
 const val YTM_RS_NP_PANEL_MS = 390
