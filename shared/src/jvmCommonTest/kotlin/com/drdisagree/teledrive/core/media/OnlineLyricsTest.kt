@@ -1320,6 +1320,7 @@ class OnlineLyricsTest {
                 OnlineLyricsCandidate(
                     trackName = "Yellow",
                     artistName = "Coldplay",
+                    durationSeconds = 270.0,
                     plainLyrics = "Look at the stars\nLook how they shine"
                 )
             )
