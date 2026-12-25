@@ -466,7 +466,10 @@ internal fun ArcAudioPlayerLayout(
                 onDismiss = { showQueueSheet = false },
                 // vc257: volume reachable while the sheet is open.
                 volume = state.volume,
-                onSetVolume = { actions.onSetVolume(it) }
+                onSetVolume = { actions.onSetVolume(it) },
+                autoplay = state.queueAutoplay,
+                onAutoplayChange = { actions.onSetQueueAutoplay(it) },
+                isPlaying = state.isPlaying
             )
         }
         if (showTimerSheet) {

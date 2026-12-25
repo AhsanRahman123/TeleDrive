@@ -100,6 +100,9 @@ internal data class AltPlayerState(
     val hasNext: Boolean,
     val lyricsState: LyricsState?,
     val lyricsPositionMs: Long,
+    /** vc265: Aa lyrics text-size scale + queue Autoplay toggle. */
+    val lyricsTextScale: Float = 1.0f,
+    val queueAutoplay: Boolean = true,
     val lyricsSyncOffsetMs: Long,
     val lyricsVisibleEnabled: Boolean,
     /** vc235 item 10: parity fields (defaults keep old constructions). */
@@ -153,6 +156,8 @@ internal data class AltPlayerActions(
     val onSetSeekStepSeconds: (Int) -> Unit = {},
     val onSetLyricsVisible: (Boolean) -> Unit = {},
     val onSetLyricsSyncOffsetMs: (Long) -> Unit = {},
+    val onSetLyricsTextScale: (Float) -> Unit = {},
+    val onSetQueueAutoplay: (Boolean) -> Unit = {},
     /** vc235 Arc host file actions; null = not available on this route,
      * and the Arc layout hides the matching control. */
     val onToggleFavourite: (() -> Unit)? = null,
@@ -202,6 +207,10 @@ internal fun AltAudioPlayer(
     lyricsState: LyricsState? = null,
     lyricsVisible: Boolean = true,
     lyricsSyncOffsetMs: Long = 0L,
+    lyricsTextScale: Float = 1.0f,
+    onLyricsTextScaleChange: (Float) -> Unit = {},
+    queueAutoplay: Boolean = true,
+    onQueueAutoplayChange: (Boolean) -> Unit = {},
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
     lyricsPickerState: LyricsPickerUiState = LyricsPickerUiState(),
@@ -507,7 +516,8 @@ internal fun AltAudioPlayer(
             positionMs = activePlayer.currentPosition.coerceAtLeast(0L)
             durationMs = activePlayer.duration.coerceAtLeast(0L)
             bufferedMs = activePlayer.bufferedPosition.coerceAtLeast(0L)
-            delay(250L)
+            // vc265: 100ms so the word sweep fills smoothly.
+            delay(100L)
         }
     }
 
@@ -599,6 +609,8 @@ internal fun AltAudioPlayer(
         hasNext = hasNextFile,
         lyricsState = lyricsState,
         lyricsPositionMs = lyricsDisplayPositionMs(positionMs, lyricsSyncOffsetMs),
+        lyricsTextScale = lyricsTextScale,
+        queueAutoplay = queueAutoplay,
         lyricsSyncOffsetMs = lyricsSyncOffsetMs,
         lyricsVisibleEnabled = lyricsVisible,
         audioTracks = tracks?.playerTracks(
@@ -747,6 +759,8 @@ internal fun AltAudioPlayer(
         },
         onSetLyricsVisible = onLyricsVisibleChange,
         onSetLyricsSyncOffsetMs = onLyricsSyncOffsetChange,
+        onSetLyricsTextScale = onLyricsTextScaleChange,
+        onSetQueueAutoplay = onQueueAutoplayChange,
         onToggleFavourite = onToggleFavourite,
         onShare = onShare,
         onShowInfo = onShowInfo,

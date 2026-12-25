@@ -33,6 +33,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Repeat
@@ -446,7 +448,11 @@ internal fun ArcTimerSheet(
     /** vc257: live volume for the pinned header row; null = no
      * row (callers that do not wire volume keep the old sheet). */
     volume: Float? = null,
-    onSetVolume: ((Float) -> Unit)? = null
+    onSetVolume: ((Float) -> Unit)? = null,
+    /** vc265: Autoplay toggle in the queue header (audio route). */
+    autoplay: Boolean? = null,
+    onAutoplayChange: ((Boolean) -> Unit)? = null,
+    isPlaying: Boolean = false
 ) {
     val tokens = arcSheetTokens(tokens)
     val accent = arcSheetAccent(tokens)
@@ -802,6 +808,43 @@ internal fun ArcQueueSheet(
                 }
             }
         }
+        // vc265: lock + Autoplay in the queue header.
+        var queueLocked by remember { mutableStateOf(false) }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 27.dp, end = 12.dp)
+        ) {
+            IconButton(onClick = { queueLocked = !queueLocked }) {
+                Icon(
+                    imageVector = if (queueLocked) {
+                        Icons.Filled.Lock
+                    } else {
+                        Icons.Filled.LockOpen
+                    },
+                    contentDescription = if (queueLocked) {
+                        "Queue locked. Tap to unlock"
+                    } else {
+                        "Lock queue"
+                    },
+                    tint = if (queueLocked) accent else tokens.content
+                )
+            }
+            if (autoplay != null && onAutoplayChange != null) {
+                Text(
+                    text = "Autoplay",
+                    fontSize = 15.sp,
+                    color = tokens.content,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = autoplay,
+                    onCheckedChange = onAutoplayChange
+                )
+            }
+        }
         // vc257: volume stays reachable while the queue sheet covers
         // the player's slider — pinned under the header, above the
         // scrolling list, same state as the surface row.
@@ -825,14 +868,26 @@ internal fun ArcQueueSheet(
             state = queueListState,
             modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)
         ) {
-            itemsIndexed(items) { index, name ->
-                val current = index == currentIndex
+            itemsIndexed(
+                items,
+                key = { index, name -> "queue-$index-${name.hashCode()}" }
+            ) { index, name ->
+                val current = queueRowIsCurrent(index, currentIndex)
+                val (rowTitle, rowArtist) = queueRowTitleArtist(name)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (current) accent.copy(alpha = 0.20f)
+                            else Color.Transparent
+                        )
                         .height(70.dp)
-                        .clickable { onSelect(index); onDismiss() }
-                        .padding(horizontal = 16.dp),
+                        .clickable(
+                            enabled = queueRowTapStartsSong(queueLocked)
+                        ) { onSelect(index); onDismiss() }
+                        .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
@@ -842,12 +897,19 @@ internal fun ArcQueueSheet(
                             .background(tokens.content.copy(alpha = 0.12f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            if (current) Icons.Filled.GraphicEq else Icons.Filled.MusicNote,
-                            contentDescription = null,
-                            tint = if (current) accent else tokens.secondary,
-                            modifier = Modifier.size(24.dp)
-                        )
+                        if (current) {
+                            QueueEqualizer(
+                                playing = isPlaying,
+                                color = accent
+                            )
+                        } else {
+                            Icon(
+                                Icons.Filled.MusicNote,
+                                contentDescription = null,
+                                tint = tokens.secondary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
                         // vc241: number pill bottom-left on the icon box;
                         // current marker (GraphicEq/accent) kept.
                         NumberPillOverlay(
@@ -861,12 +923,26 @@ internal fun ArcQueueSheet(
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = name,
+                            text = rowTitle,
                             fontSize = 16.sp,
-                            color = if (current) accent else tokens.content,
+                            fontWeight = if (current) {
+                                androidx.compose.ui.text.font.FontWeight.Bold
+                            } else {
+                                androidx.compose.ui.text.font.FontWeight.Normal
+                            },
+                            color = tokens.content,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        if (rowArtist.isNotBlank()) {
+                            Text(
+                                text = rowArtist,
+                                fontSize = 13.sp,
+                                color = tokens.secondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         val duration = durationsMs.getOrNull(index)
                         if (duration != null && duration > 0) {
                             Text(

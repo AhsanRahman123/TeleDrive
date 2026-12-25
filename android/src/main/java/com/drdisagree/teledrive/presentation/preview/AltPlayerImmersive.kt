@@ -215,7 +215,7 @@ internal fun AltPlayerImmersive(
                             actions = darkActions,
                             contentColor = white,
                             secondaryColor = whiteSecondary,
-                            sideInset = 16.dp,
+                            sideInset = 0.dp, // vc265: arrows gone, lyrics use full width
                             surfaceColor = darkTokens.surface,
                             accentColor = state.accent,
                             pickerOpenSignal = lyricsPickerSignal
@@ -256,7 +256,7 @@ internal fun AltPlayerImmersive(
                             contentColor = white,
                             secondaryColor = whiteSecondary,
                             onPicked = { view = AltView.Player },
-                            sideInset = 32.dp
+                            sideInset = 0.dp
                         )
                     }
                 }

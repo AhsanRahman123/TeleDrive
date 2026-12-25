@@ -368,7 +368,10 @@ private fun AlbumGrid(
     onEndRange: () -> Unit,
     shortcuts: CollectionShortcuts,
     emptyTitle: String? = null,
-    emptyDescription: String? = null
+    emptyDescription: String? = null,
+    /** vc265: card badge label; Albums default unchanged, audio
+     * folder cards pass null (no "N Album" badge). */
+    cardKindLabel: String? = "Album"
 ) {
     if (albums.isEmpty()) {
         EmptyState(
@@ -490,6 +493,7 @@ private fun AlbumGrid(
                 AlbumCard(
                     album = album,
                     number = index + 1,
+                    kindLabel = cardKindLabel,
                     onClick = {
                         val folderId = album.folderId
                         if (selectionMode && folderId != null) onToggleAlbum(folderId)
@@ -1687,29 +1691,42 @@ fun GalleryScreen(
                     emptyTitle = stringResource(Res.string.gallery_audio_no_folders),
                     emptyDescription = stringResource(
                         Res.string.gallery_audio_no_folders_hint
-                    )
+                    ),
+                    cardKindLabel = audioFolderCardKindLabel()
                 )
                 return@Column
             }
 
-            if (state.isAudioFolderView) {
-                // vc263 folder screen header, pinned above the song list:
-                // breadcrumb, counts, Play all / Shuffle (explicit
-                // subfolders variants when no direct songs), then subfolder
-                // cards. The song list below is the existing media list,
-                // scoped by the ViewModel spec to this folder's audio.
-                val tree = state.audioTree
-                val node = tree?.node(state.audioFolderId)
-                val query = state.filters.searchQuery
-                val children = sortAudioFolderNodes(
-                    tree?.childrenOf(state.audioFolderId).orEmpty()
+            // vc265: hoisted so the song list below renders subfolders
+            // as a 2-column grid in the SAME vertical scroll (vc263's
+            // sideways LazyRow is gone); header stays pinned above.
+            val audioFolderTree = if (state.isAudioFolderView) {
+                state.audioTree
+            } else {
+                null
+            }
+            val audioFolderNode = audioFolderTree?.node(state.audioFolderId)
+            val audioFolderChildren = if (state.isAudioFolderView) {
+                sortAudioFolderNodes(
+                    audioFolderTree?.childrenOf(state.audioFolderId).orEmpty()
                         .filter {
-                            query.isBlank() ||
-                                it.name.contains(query, ignoreCase = true)
+                            state.filters.searchQuery.isBlank() ||
+                                it.name.contains(
+                                    state.filters.searchQuery,
+                                    ignoreCase = true
+                                )
                         },
                     state.audioFolderSortField,
                     state.audioFolderSortDirection
                 )
+            } else {
+                emptyList()
+            }
+            if (state.isAudioFolderView) {
+                val tree = audioFolderTree
+                val node = audioFolderNode
+                val query = state.filters.searchQuery
+                val children = audioFolderChildren
                 val directCount = node?.directCount ?: 0
                 val subtreeOnly = directCount == 0 && children.isNotEmpty()
                 Column(
@@ -1766,6 +1783,7 @@ fun GalleryScreen(
                         horizontalArrangement = Arrangement.spacedBy(space.sm)
                     ) {
                         Button(
+                            modifier = Modifier.weight(1f),
                             onClick = {
                                 shuffleScope.launch {
                                     viewModel.audioFolderPlayTarget(
@@ -1775,7 +1793,10 @@ fun GalleryScreen(
                                     }
                                 }
                             },
-                            enabled = directCount > 0 || subtreeOnly
+                            enabled = audioFolderPlayEnabled(
+                                directCount,
+                                node?.subtreeCount ?: directCount
+                            )
                         ) {
                             Icon(Icons.Filled.PlayArrow, contentDescription = null)
                             Text(
@@ -1786,10 +1807,14 @@ fun GalleryScreen(
                                     } else {
                                         Res.string.gallery_audio_play_all
                                     }
-                                )
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         OutlinedButton(
+                            modifier = Modifier.weight(1f),
                             onClick = {
                                 shuffleScope.launch {
                                     viewModel.audioFolderPlayTarget(
@@ -1799,7 +1824,10 @@ fun GalleryScreen(
                                     }
                                 }
                             },
-                            enabled = directCount > 0 || subtreeOnly
+                            enabled = audioFolderPlayEnabled(
+                                directCount,
+                                node?.subtreeCount ?: directCount
+                            )
                         ) {
                             Icon(Icons.Filled.Shuffle, contentDescription = null)
                             Text(
@@ -1810,7 +1838,10 @@ fun GalleryScreen(
                                     } else {
                                         Res.string.gallery_audio_shuffle
                                     }
-                                )
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -1845,49 +1876,9 @@ fun GalleryScreen(
                                 )
                             }
                         }
-                        LazyRow(
-                            horizontalArrangement =
-                                Arrangement.spacedBy(space.sm)
-                        ) {
-                            lazyItems(
-                                children,
-                                key = { it.folderId ?: "__root__" }
-                            ) { child ->
-                                AlbumCard(
-                                    album = child.toCardAlbum(),
-                                    number = children.indexOf(child) + 1,
-                                    onClick = {
-                                        val id = child.folderId
-                                        if (selectionMode && id != null) {
-                                            viewModel.toggleAlbumSelection(id)
-                                        } else {
-                                            onOpenAudioFolder(child)
-                                        }
-                                    },
-                                    onLongClick = {
-                                        if (!touchRangeSelection) {
-                                            child.folderId?.let(
-                                                viewModel::toggleAlbumSelection
-                                            )
-                                        }
-                                    },
-                                    selectionMode = selectionMode,
-                                    selected = child.folderId
-                                        ?.let(state.albumSelection::contains)
-                                        == true,
-                                    onSelectionChange = child.folderId?.let { id ->
-                                        { checked: Boolean ->
-                                            if (checked !=
-                                                (id in state.albumSelection)
-                                            ) {
-                                                viewModel.toggleAlbumSelection(id)
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier.width(150.dp)
-                                )
-                            }
-                        }
+                        // vc265: subfolder cards render as a 2-column
+                        // grid inside the song list's vertical scroll
+                        // below — no sideways row, nothing cut off.
                     }
                 }
             }
@@ -1988,12 +1979,22 @@ fun GalleryScreen(
                     // own AlbumGrid empty state and never reaches this branch.
                     // vc263: subfolders-only folder — songs section is
                     // absent, not an empty box under the subfolder cards.
-                    state.isAudioFolderView && media.itemCount == 0 &&
-                        state.audioTree?.childrenOf(state.audioFolderId)
-                            ?.isNotEmpty() == true ->
-                        Box(modifier = Modifier.fillMaxSize())
-
-                    media.itemCount == 0 -> {
+                    // vc265: an audio folder with subfolders (or songs
+                    // in its subtree) renders the grid+list below even
+                    // with zero direct songs — never a false-empty box.
+                    // The empty state is only for a loaded, truly
+                    // empty folder.
+                    media.itemCount == 0 &&
+                        (!state.isAudioFolderView ||
+                            audioFolderShowsEmpty(
+                                loaded = state.loaded &&
+                                    state.audioFoldersLoaded,
+                                directSongs = audioFolderNode
+                                    ?.directCount ?: 0,
+                                subfolderCount = audioFolderChildren.size,
+                                subtreeSongs = audioFolderNode
+                                    ?.subtreeCount ?: 0
+                            )) -> {
                         // vc244: under the Favorites filter the section
                         // copy ("No photos — photos appear here after
                         // import") misleads: media exists, none of it is
@@ -2071,6 +2072,88 @@ fun GalleryScreen(
                                 transferBubbleDockClearanceNow()
                         )
                     ) {
+                        if (state.isAudioFolderView &&
+                            audioFolderChildren.isNotEmpty()
+                        ) {
+                            val rows = audioSubfolderGridRows(
+                                audioFolderChildren
+                            )
+                            items(
+                                count = rows.size,
+                                key = { rowIndex ->
+                                    "audio-subfolders-$rowIndex"
+                                },
+                                contentType = { "audio-subfolder-row" }
+                            ) { rowIndex ->
+                                Row(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            horizontal = 4.dp,
+                                            vertical = 5.dp
+                                        )
+                                ) {
+                                    rows[rowIndex].forEach { child ->
+                                        AlbumCard(
+                                            album = child.toCardAlbum(),
+                                            number = audioFolderChildren
+                                                .indexOf(child) + 1,
+                                            kindLabel =
+                                                audioFolderCardKindLabel(),
+                                            onClick = {
+                                                val id = child.folderId
+                                                if (selectionMode &&
+                                                    id != null
+                                                ) {
+                                                    viewModel
+                                                        .toggleAlbumSelection(
+                                                            id
+                                                        )
+                                                } else {
+                                                    onOpenAudioFolder(child)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                if (!touchRangeSelection) {
+                                                    child.folderId?.let(
+                                                        viewModel::
+                                                            toggleAlbumSelection
+                                                    )
+                                                }
+                                            },
+                                            selectionMode = selectionMode,
+                                            selected = child.folderId
+                                                ?.let(
+                                                    state.albumSelection::
+                                                        contains
+                                                ) == true,
+                                            onSelectionChange = child
+                                                .folderId?.let { id ->
+                                                    { checked: Boolean ->
+                                                        if (checked !=
+                                                            (id in state
+                                                                .albumSelection)
+                                                        ) {
+                                                            viewModel
+                                                                .toggleAlbumSelection(
+                                                                    id
+                                                                )
+                                                        }
+                                                    }
+                                                },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (rows[rowIndex].size <
+                                        AUDIO_SUBFOLDER_COLUMNS
+                                    ) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
                         items(
                             count = media.itemCount,
                             key = media.itemKey { it.key },

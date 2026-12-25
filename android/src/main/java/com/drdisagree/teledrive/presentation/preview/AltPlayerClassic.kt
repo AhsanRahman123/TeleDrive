@@ -28,6 +28,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
@@ -56,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -120,7 +123,15 @@ internal fun AltPlayerClassic(
             Box(
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
-                        listOf(state.accent.copy(alpha = 0.55f), scheme.background)
+                        listOf(
+                        state.accent.copy(
+                            alpha = coverWashAlpha(
+                                darkTheme = scheme.background.luminance() < 0.5f,
+                                transparentTheme = false
+                            )
+                        ),
+                        scheme.background
+                    )
                     )
                 )
             )
@@ -257,24 +268,53 @@ internal fun AltPlayerClassic(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                // Title / artist.
-                Text(
-                    text = state.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = contentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.basicMarquee()
-                )
-                if (state.artist.isNotBlank()) {
-                    Text(
-                        text = state.artist,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = secondaryColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.basicMarquee()
-                    )
+                // Title / artist + heart (vc265: favourite beside the
+                // title, Limusic's Now Playing pattern; hidden only
+                // where the route has no favourite record).
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = state.title,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = contentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.basicMarquee()
+                        )
+                        if (state.artist.isNotBlank()) {
+                            Text(
+                                text = state.artist,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = secondaryColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.basicMarquee()
+                            )
+                        }
+                    }
+                    if (actions.onToggleFavourite != null) {
+                        IconButton(
+                            onClick = {
+                                actions.onToggleFavourite?.invoke()
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (
+                                    state.isFavourite == true
+                                ) {
+                                    Icons.Filled.Favorite
+                                } else {
+                                    Icons.Filled.FavoriteBorder
+                                },
+                                contentDescription = "Favourite",
+                                tint = if (state.isFavourite == true) {
+                                    state.accent
+                                } else {
+                                    secondaryColor
+                                }
+                            )
+                        }
+                    }
                 }
             }
 

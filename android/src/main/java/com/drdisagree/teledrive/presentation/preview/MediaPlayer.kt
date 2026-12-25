@@ -196,6 +196,10 @@ fun MediaPlayer(
     onLyricsVisibleChange: (Boolean) -> Unit = {},
     /** vc203 (report 82 note 15): the persisted lyrics sync offset + writer. */
     lyricsSyncOffsetMs: Long = 0L,
+    lyricsTextScale: Float = 1.0f,
+    onLyricsTextScaleChange: (Float) -> Unit = {},
+    queueAutoplay: Boolean = true,
+    onQueueAutoplayChange: (Boolean) -> Unit = {},
     onLyricsSyncOffsetChange: (Long) -> Unit = {},
     /** vc211: the lyrics view's manual source picker — enabled source
      * labels + pick callback, threaded to the controls unchanged. */
@@ -1841,6 +1845,10 @@ fun MediaPlayer(
                 lyricsVisible = lyricsVisible,
                 onLyricsVisibleChange = onLyricsVisibleChange,
                 lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                lyricsTextScale = lyricsTextScale,
+                onLyricsTextScaleChange = onLyricsTextScaleChange,
+                queueAutoplay = queueAutoplay,
+                onQueueAutoplayChange = onQueueAutoplayChange,
                 onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                 lyricsSourceOptions = lyricsSourceOptions,
                 onLyricsSourcePick = onLyricsSourcePick,

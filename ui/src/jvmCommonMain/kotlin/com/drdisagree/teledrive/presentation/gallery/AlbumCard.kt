@@ -52,7 +52,10 @@ fun AlbumCard(
     onSelectionChange: ((Boolean) -> Unit)? = null,
     onLongClick: () -> Unit = {},
     /** vc241: 1-based position in the albums listing (own sequence). */
-    number: Int
+    number: Int,
+    /** vc265: badge kind label. Albums keeps "Album" (locked ground);
+     * audio folder cards pass null — no "N Album" badge on a folder. */
+    kindLabel: String? = "Album"
 ) {
     val albumName = album.name ?: stringResource(Res.string.album_not_in_folder)
     Column(
@@ -81,7 +84,7 @@ fun AlbumCard(
             AlbumCover(album = album, albumName = albumName)
             NumberPillOverlay(
                 number = number,
-                kindLabel = "Album",
+                kindLabel = kindLabel,
                 tileDp = minOf(maxWidth, maxHeight).value,
                 tileWidthDp = maxWidth.value,
                 realThumbnail = true,

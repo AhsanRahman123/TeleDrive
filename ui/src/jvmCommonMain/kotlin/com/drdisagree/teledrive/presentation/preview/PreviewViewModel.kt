@@ -1330,6 +1330,27 @@ class PreviewViewModel(
         }
     }
 
+    /** vc265: Aa lyrics text-size scale + queue Autoplay toggle. */
+    val lyricsTextScale: StateFlow<Float> = settingsRepository.preferences
+        .map { it.lyricsTextScale }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 1.0f)
+
+    fun setLyricsTextScale(scale: Float) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(lyricsTextScale = scale) }
+        }
+    }
+
+    val queueAutoplay: StateFlow<Boolean> = settingsRepository.preferences
+        .map { it.queueAutoplay }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
+    fun setQueueAutoplay(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepository.update { it.copy(queueAutoplay = enabled) }
+        }
+    }
+
     /** vc215: the romanization language toggles (Settings → Playback);
      * the lyrics sheet reads them to add Latin-script readings. */
     val lyricsRomanizationLanguages: StateFlow<Set<String>> =
