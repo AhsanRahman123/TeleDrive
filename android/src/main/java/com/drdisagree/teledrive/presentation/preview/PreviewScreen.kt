@@ -2880,12 +2880,6 @@ internal fun ArchiveEntryPreviewOverlay(
                                 onLyricsTextScaleChange,
                             queueAutoplay = queueAutoplay,
                             onQueueAutoplayChange = onQueueAutoplayChange,
-                                lyricsTextScale = lyricsTextScale,
-                                onLyricsTextScaleChange =
-                                    onLyricsTextScaleChange,
-                                queueAutoplay = queueAutoplay,
-                                onQueueAutoplayChange =
-                                    onQueueAutoplayChange,
                                 adaptColorsToArtwork =
                                     adaptColorsToArtwork,
                                 lyricsSourceOptions = lyricsSourceOptions,

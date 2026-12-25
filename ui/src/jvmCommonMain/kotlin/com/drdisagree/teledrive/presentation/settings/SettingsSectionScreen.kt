@@ -64,6 +64,7 @@ import com.drdisagree.teledrive.resources.settings_player_style_classic
 import com.drdisagree.teledrive.resources.settings_player_style_expressive
 import com.drdisagree.teledrive.resources.settings_player_style_immersive
 import com.drdisagree.teledrive.resources.settings_player_style_stock
+import com.drdisagree.teledrive.resources.settings_player_style_ytm_rs
 import com.drdisagree.teledrive.resources.settings_player_pill
 import com.drdisagree.teledrive.resources.settings_image_filmstrip
 import com.drdisagree.teledrive.resources.settings_image_filmstrip_subtitle
@@ -1477,7 +1478,8 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
         "CLASSIC" to stringResource(Res.string.settings_player_style_classic),
         "M3_EXPRESSIVE" to stringResource(Res.string.settings_player_style_expressive),
         "IMMERSIVE" to stringResource(Res.string.settings_player_style_immersive),
-        "ARC" to stringResource(Res.string.settings_player_style_arc)
+        "ARC" to stringResource(Res.string.settings_player_style_arc),
+        "YTM_RS" to stringResource(Res.string.settings_player_style_ytm_rs)
     )
     if (showPlayerStyleDialog) {
         ChoiceDialog(
@@ -1610,6 +1612,7 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                     "M3_EXPRESSIVE" -> stringResource(Res.string.settings_player_style_expressive)
                     "IMMERSIVE" -> stringResource(Res.string.settings_player_style_immersive)
                     "ARC" -> stringResource(Res.string.settings_player_style_arc)
+                    "YTM_RS" -> stringResource(Res.string.settings_player_style_ytm_rs)
                     else -> stringResource(Res.string.settings_player_style_stock)
                 },
                 onClick = { showPlayerStyleDialog = true }

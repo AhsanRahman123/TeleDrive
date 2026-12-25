@@ -448,11 +448,7 @@ internal fun ArcTimerSheet(
     /** vc257: live volume for the pinned header row; null = no
      * row (callers that do not wire volume keep the old sheet). */
     volume: Float? = null,
-    onSetVolume: ((Float) -> Unit)? = null,
-    /** vc265: Autoplay toggle in the queue header (audio route). */
-    autoplay: Boolean? = null,
-    onAutoplayChange: ((Boolean) -> Unit)? = null,
-    isPlaying: Boolean = false
+    onSetVolume: ((Float) -> Unit)? = null
 ) {
     val tokens = arcSheetTokens(tokens)
     val accent = arcSheetAccent(tokens)
@@ -776,7 +772,11 @@ internal fun ArcQueueSheet(
      * do not wire volume keep the exact previous sheet).
      */
     volume: Float? = null,
-    onSetVolume: ((Float) -> Unit)? = null
+    onSetVolume: ((Float) -> Unit)? = null,
+    /** vc265: Autoplay toggle in the queue header (audio route). */
+    autoplay: Boolean? = null,
+    onAutoplayChange: ((Boolean) -> Unit)? = null,
+    isPlaying: Boolean = false
 ) {
     val tokens = arcSheetTokens(tokens)
     val accent = arcSheetAccent(tokens)
