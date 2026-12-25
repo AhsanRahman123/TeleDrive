@@ -2257,6 +2257,7 @@ class OnlineLyricsLookup(
         // source's duration-proven recording.
         var held: OnlineLyricsOutcome.Found? = null
         var heldCache: CachedOnlineLyrics? = null
+        var heldAssessment: LyricsCandidateAssessment? = null
         for (source in effectiveSources) {
             val candidates = try {
                 searchWithBudget(source, cleanQuery)
@@ -2305,9 +2306,24 @@ class OnlineLyricsLookup(
                 logFound("lookup", source.label, match, cleanQuery, content)
                 return found
             }
-            if (held == null) {
+            // vc265 fallback chain (Metrolist study): the whole
+            // provider bench is walked for a proven candidate, and
+            // the held fallback is the BEST unproven candidate by
+            // the same ranking (duration bucket, tier, quality) —
+            // not merely the first. A song ends with the best
+            // available lyrics, never dead, never drifting synced
+            // when an honest plain candidate exists in the chain.
+            val currentHeld = heldAssessment
+            if (currentHeld == null ||
+                assessment.durationGapBucket < currentHeld.durationGapBucket ||
+                (assessment.durationGapBucket == currentHeld.durationGapBucket &&
+                    (assessment.identityTier > currentHeld.identityTier ||
+                        (assessment.identityTier == currentHeld.identityTier &&
+                            assessment.score > currentHeld.score)))
+            ) {
                 held = found
                 heldCache = entry
+                heldAssessment = assessment
                 SafeLog.w(
                     TAG,
                     "holding unproven candidate source=${source.label} " +

@@ -212,6 +212,40 @@ class LyricsSyncVc265Test {
     }
 
     @Test
+    fun fallbackChainKeepsBestUnprovenNotFirst() = runBlocking {
+        // No proven candidate anywhere: first source plain demoted
+        // (gap 18), second source unknown-duration synced, third
+        // plain with known close duration. Best held by ranking
+        // (duration bucket) is the close plain — honest text over
+        // unproven timestamps, and never dead lyrics.
+        val query = LyricsQuery("Song", "Artist", 180)
+        fun source(label: String, c: OnlineLyricsCandidate) =
+            object : OnlineLyricsSource {
+                override val label = label
+                override suspend fun search(q: LyricsQuery) = listOf(c)
+            }
+        val lookup = OnlineLyricsLookup(
+            InMemoryOnlineLyricsCache(),
+            listOf(
+                source("First", candidate(duration = 198.0, plainText = plain("Far"))),
+                source("Second", candidate(duration = null, synced = lrc("Unknown"))),
+                source(
+                    "Third",
+                    candidate(
+                        duration = 181.0, synced = null,
+                        plainText = plain("Close")
+                    )
+                )
+            )
+        )
+        val outcome = lookup.lookup(
+            query, sourceOrder = listOf("First", "Second", "Third")
+        ) as OnlineLyricsOutcome.Found
+        assertEquals("Third", outcome.sourceLabel)
+        assertFalse(outcome.content.synced)
+    }
+
+    @Test
     fun variantMismatchDetection() {
         assertTrue(lyricsVariantMismatch("Song (Nightcore)", "Song"))
         assertTrue(lyricsVariantMismatch("Song", "Song (Live)"))

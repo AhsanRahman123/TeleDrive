@@ -49,6 +49,17 @@ class LyricsClockVc265Test {
     }
 
     @Test
+    fun presentationLeadCappedAndSpeedScaled() {
+        val clock = LyricsClock()
+        // Lead 200 capped to 120, speed 1.5 -> +180 ahead.
+        clock.sample(
+            10_000, 0, isPlaying = true,
+            presentationLeadMs = 200, playbackSpeed = 1.5f
+        )
+        assertEquals(10_180L, clock.positionAt(0))
+    }
+
+    @Test
     fun generationCounterDropsStale() {
         val generations = GenerationCounter()
         val first = generations.next()

@@ -40,9 +40,19 @@ class LyricsClock(
         positionMs: Long,
         sampledAtMs: Long,
         isPlaying: Boolean,
-        outputLatencyMs: Long = 0L
+        outputLatencyMs: Long = 0L,
+        /**
+         * vc265 presentation lead (Metrolist study, clean-room):
+         * frame scan-out latency, capped at 120 ms and scaled by
+         * playback speed. The display position runs ahead by the
+         * lead so the lit line lands on screen when it is heard.
+         */
+        presentationLeadMs: Long = 0L,
+        playbackSpeed: Float = 1.0f
     ) {
-        val audible = (positionMs - outputLatencyMs).coerceAtLeast(0L)
+        val lead = (presentationLeadMs.coerceIn(0L, MAX_PRESENTATION_LEAD_MS) *
+            playbackSpeed).toLong()
+        val audible = (positionMs - outputLatencyMs + lead).coerceAtLeast(0L)
         if (!hasSample) {
             anchorPositionMs = audible
             anchorAtMs = sampledAtMs
@@ -96,6 +106,11 @@ class LyricsClock(
         val displayed = maxOf(extrapolated, lastDisplayedMs)
         lastDisplayedMs = displayed
         return displayed
+    }
+
+    companion object {
+        /** Presentation-lead cap (study: 120 ms). */
+        const val MAX_PRESENTATION_LEAD_MS = 120L
     }
 }
 
