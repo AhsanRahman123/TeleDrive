@@ -103,7 +103,9 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: backup-screenshots
-          path: ui/build/backup-screenshots
+          path: |
+            ui/build/backup-screenshots
+            ui/build/widget-screenshots
           if-no-files-found: ignore
 
       - name: Upload generated Room schemas

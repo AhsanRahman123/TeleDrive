@@ -189,7 +189,8 @@ class TransferWidgetEvidenceTest {
                 landscape = true
             )
         )
-        var scene by mutableStateOf(scenes.first())
+        val portraitScenes = scenes.filter { !it.landscape }
+        var scene by mutableStateOf(portraitScenes.first())
         composeRule.setContent {
             MaterialTheme(
                 colorScheme = if (scene.dark) {
@@ -214,26 +215,69 @@ class TransferWidgetEvidenceTest {
                 }
             }
         }
-        for (next in scenes) {
-            // Real rotation: a sized box inside a portrait
-            // window does not change the shell's safe area.
-            composeRule.activity.requestedOrientation =
-                if (next.landscape) {
-                    android.content.pm.ActivityInfo
-                        .SCREEN_ORIENTATION_LANDSCAPE
-                } else {
-                    android.content.pm.ActivityInfo
-                        .SCREEN_ORIENTATION_PORTRAIT
-                }
+        for (next in portraitScenes) {
             store.setWidgetStyle(next.style)
             store.setHidden(next.hidden)
             // Park the bubble at its default dock for every shot.
             store.savePosition(280f, 420f)
             scene = next
             composeRule.waitForIdle()
-            Thread.sleep(if (next.landscape) 900 else 150)
+            Thread.sleep(150)
             saveEvidenceScreenshot("${next.name}.png")
         }
+    }
+
+
+    @Test
+    fun captureWidgetLandscape() {
+        // Orientation before setContent: rotating mid-test
+        // recreates the activity and drops the compose
+        // hierarchy (seen in CI run 51713727828).
+        composeRule.activity.requestedOrientation =
+            android.content.pm.ActivityInfo
+                .SCREEN_ORIENTATION_LANDSCAPE
+        Thread.sleep(1200)
+        val store = AndroidTransferBubbleStore(
+            ApplicationProvider.getApplicationContext()
+        )
+        val uploading = summary(
+            running = 6, queued = 119,
+            upDone = 12, upLeft = 119, upSpeed = 8_000_000
+        )
+        var style by mutableStateOf(TransferWidgetStyle.BUBBLE)
+        composeRule.setContent {
+            MaterialTheme(colorScheme = lightColorScheme()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Box(Modifier.fillMaxSize()) {
+                        FakeListWithChrome(viewerOpen = false)
+                        TransferWidgetShell(
+                            store = store,
+                            summary = uploading,
+                            mediaViewerOpen = false,
+                            onOpenTransfers = {}
+                        )
+                    }
+                }
+            }
+        }
+        for ((name, nextStyle) in listOf(
+            "bubble-landscape" to TransferWidgetStyle.BUBBLE,
+            "strip-landscape" to TransferWidgetStyle.BOTTOM_STRIP
+        )) {
+            store.setWidgetStyle(nextStyle)
+            store.setHidden(false)
+            store.savePosition(640f, 180f)
+            style = nextStyle
+            composeRule.waitForIdle()
+            Thread.sleep(300)
+            saveEvidenceScreenshot("$name.png")
+        }
+        composeRule.activity.requestedOrientation =
+            android.content.pm.ActivityInfo
+                .SCREEN_ORIENTATION_PORTRAIT
     }
 
     @androidx.compose.runtime.Composable
