@@ -1899,6 +1899,20 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
                 }
             )
         }
+        add(visible = isAndroid) {
+            SettingsSwitchRow(
+                title = "Adapt colors to artwork",
+                subtitle = "While a song plays, the player colours " +
+                    "come from its cover. Off: the theme colour " +
+                    "stays for every song",
+                checked = prefs.adaptColorsToArtwork,
+                onChange = { value ->
+                    viewModel.update {
+                        it.copy(adaptColorsToArtwork = value)
+                    }
+                }
+            )
+        }
     }
     // vc210: the user's own online-lyrics source control — enable/disable
     // each source and change the try-order; persisted via

@@ -311,6 +311,7 @@ fun PreviewScreen(
     val lyricsSyncOffsetMs by viewModel.lyricsSyncOffsetMs.collectAsStateWithLifecycle()
     val lyricsTextScale by viewModel.lyricsTextScale.collectAsStateWithLifecycle()
     val queueAutoplay by viewModel.queueAutoplay.collectAsStateWithLifecycle()
+    val adaptColorsToArtwork by viewModel.adaptColorsToArtwork.collectAsStateWithLifecycle()
     val lyricsSourceOptions by viewModel.lyricsSourceOptions.collectAsStateWithLifecycle()
     val lyricsPickerState by viewModel.lyricsPickerState.collectAsStateWithLifecycle()
     val lyricsRomanizationLanguages by viewModel.lyricsRomanizationLanguages.collectAsStateWithLifecycle()
@@ -1022,6 +1023,7 @@ fun PreviewScreen(
                     onLyricsTextScaleChange = viewModel::setLyricsTextScale,
                     queueAutoplay = queueAutoplay,
                     onQueueAutoplayChange = viewModel::setQueueAutoplay,
+                    adaptColorsToArtwork = adaptColorsToArtwork,
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = viewModel::fetchLyricsFromSource,
                     lyricsPickerState = lyricsPickerState,
@@ -1241,6 +1243,7 @@ fun PreviewScreen(
                     onLyricsTextScaleChange = viewModel::setLyricsTextScale,
                     queueAutoplay = queueAutoplay,
                     onQueueAutoplayChange = viewModel::setQueueAutoplay,
+                    adaptColorsToArtwork = adaptColorsToArtwork,
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = viewModel::fetchLyricsFromSource,
                     lyricsPickerState = lyricsPickerState,
@@ -1806,6 +1809,7 @@ private fun PreviewPage(
     onLyricsTextScaleChange: (Float) -> Unit = {},
     queueAutoplay: Boolean = true,
     onQueueAutoplayChange: (Boolean) -> Unit = {},
+    adaptColorsToArtwork: Boolean = true,
     /** vc211: the lyrics view's manual source picker (enabled labels + pick). */
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
@@ -1998,6 +2002,7 @@ private fun PreviewPage(
                     onLyricsTextScaleChange = onLyricsTextScaleChange,
                     queueAutoplay = queueAutoplay,
                     onQueueAutoplayChange = onQueueAutoplayChange,
+                    adaptColorsToArtwork = adaptColorsToArtwork,
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = onLyricsSourcePick,
                     lyricsPickerState = lyricsPickerState,
@@ -2061,6 +2066,8 @@ private fun PreviewPage(
                     onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
                     lyricsTextScale = lyricsTextScale,
                     onLyricsTextScaleChange = onLyricsTextScaleChange,
+                    queueAutoplay = queueAutoplay,
+                    onQueueAutoplayChange = onQueueAutoplayChange,
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = onLyricsSourcePick,
                     lyricsPickerState = lyricsPickerState,
@@ -2432,6 +2439,7 @@ internal fun ArchiveEntryPreviewOverlay(
     onLyricsTextScaleChange: (Float) -> Unit = {},
     queueAutoplay: Boolean = true,
     onQueueAutoplayChange: (Boolean) -> Unit = {},
+    adaptColorsToArtwork: Boolean = true,
     /** vc211: the lyrics view's manual source picker (enabled labels + pick). */
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
@@ -2771,6 +2779,8 @@ internal fun ArchiveEntryPreviewOverlay(
                                 queueAutoplay = queueAutoplay,
                                 onQueueAutoplayChange =
                                     onQueueAutoplayChange,
+                                adaptColorsToArtwork =
+                                    adaptColorsToArtwork,
                                 lyricsSourceOptions = lyricsSourceOptions,
                                 onLyricsSourcePick = onLyricsSourcePick,
                                 lyricsPickerState = lyricsPickerState,

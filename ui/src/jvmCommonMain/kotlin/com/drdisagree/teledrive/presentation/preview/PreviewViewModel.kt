@@ -1345,6 +1345,11 @@ class PreviewViewModel(
         .map { it.queueAutoplay }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
 
+    val adaptColorsToArtwork: StateFlow<Boolean> =
+        settingsRepository.preferences
+            .map { it.adaptColorsToArtwork }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+
     fun setQueueAutoplay(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.update { it.copy(queueAutoplay = enabled) }

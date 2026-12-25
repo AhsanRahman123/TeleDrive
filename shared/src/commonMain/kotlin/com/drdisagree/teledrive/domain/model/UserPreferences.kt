@@ -141,6 +141,9 @@ data class UserPreferences(
      * current song. SEAM: the background-advance engine must honour
      * this at track end (named for the logic slice). */
     val queueAutoplay: Boolean = true,
+    /** vc265: cover-driven accent + background wash ("Adapt colors
+     * to artwork"). OFF keeps the theme accent for every song. */
+    val adaptColorsToArtwork: Boolean = true,
     /** vc202 W2 note 3(d): show lyrics on the audio stage; persisted like the other player preferences. */
     val showLyrics: Boolean = true,
     /** vc203 (report 82 note 15): lyrics sync offset in ms, set from the

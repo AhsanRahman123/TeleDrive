@@ -96,6 +96,7 @@ object PreferenceKeys {
     val AUDIO_MINI_BAR = booleanPreferencesKey("audio_mini_bar")
     val LYRICS_TEXT_SCALE = floatPreferencesKey("lyrics_text_scale")
     val QUEUE_AUTOPLAY = booleanPreferencesKey("queue_autoplay")
+    val ADAPT_COLORS_TO_ARTWORK = booleanPreferencesKey("adapt_colors_to_artwork")
     val SHOW_LYRICS = booleanPreferencesKey("show_lyrics")
     val LYRICS_SYNC_OFFSET_MS = longPreferencesKey("lyrics_sync_offset_ms")
     val LYRICS_SOURCE_ORDER = stringPreferencesKey("lyrics_source_order")

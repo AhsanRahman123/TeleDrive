@@ -211,6 +211,7 @@ internal fun AltAudioPlayer(
     onLyricsTextScaleChange: (Float) -> Unit = {},
     queueAutoplay: Boolean = true,
     onQueueAutoplayChange: (Boolean) -> Unit = {},
+    adaptColorsToArtwork: Boolean = true,
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
     lyricsPickerState: LyricsPickerUiState = LyricsPickerUiState(),
@@ -554,8 +555,13 @@ internal fun AltAudioPlayer(
     // own title (the defined no-art fallback), so Classic and Immersive
     // recolour per track exactly as M3 does instead of wearing one fixed
     // lavender/purple gradient for every song.
-    val accent = remember(artworkBitmap, title) {
-        if (artworkBitmap != null) {
+    // vc265: "Adapt colors to artwork" off switch — off keeps one
+    // stable theme accent (the no-art fallback) for every song, so
+    // seek/transport/wash stop changing with the cover.
+    val accent = remember(artworkBitmap, title, adaptColorsToArtwork) {
+        if (!adaptColorsToArtwork) {
+            fallbackAccentFor("Pranto Drive")
+        } else if (artworkBitmap != null) {
             extractAccentColor(artworkBitmap)
         } else {
             fallbackAccentFor(title)
