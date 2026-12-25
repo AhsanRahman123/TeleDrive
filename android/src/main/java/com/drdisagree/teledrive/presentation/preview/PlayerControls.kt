@@ -266,6 +266,11 @@ fun PlayerControls(
      * (the same UserPreferences value on every player route). */
     lyricsSyncOffsetMs: Long = 0L,
     onLyricsSyncOffsetChange: (Long) -> Unit = {},
+    /** vc265: Aa lyrics text size + queue Autoplay. */
+    lyricsTextScale: Float = 1.0f,
+    onLyricsTextScaleChange: (Float) -> Unit = {},
+    queueAutoplay: Boolean = true,
+    onQueueAutoplayChange: (Boolean) -> Unit = {},
     /** vc211: the lyrics view's manual source picker — the ENABLED source
      * labels (Settings order, disabled removed) and the pick callback.
      * A pick refetches the current song from that one source only; it
@@ -1702,16 +1707,53 @@ fun PlayerControls(
                 modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp)
                     .navigationBarsPadding()
             ) {
-                Text(
-                    "Preview queue",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)
-                )
-                // vc240 item 14: open at the current track.
-                // vc257: weight(fill = false) so the volume footer
-                // below is always measured and visible — the list
-                // scrolls in what remains instead of pushing the
-                // footer off the sheet.
+                // vc265 queue header: title/count, lock, Autoplay.
+                var queueLocked by remember { mutableStateOf(false) }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "Queue",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1
+                        )
+                        Text(
+                            "${currentQueueIndex + 1} of ${queueItems.size}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                    IconButton(onClick = { queueLocked = !queueLocked }) {
+                        Icon(
+                            imageVector = if (queueLocked) {
+                                androidx.compose.material.icons.Icons.Filled.Lock
+                            } else {
+                                androidx.compose.material.icons.Icons.Filled
+                                    .LockOpen
+                            },
+                            contentDescription = if (queueLocked) {
+                                "Queue locked. Tap to unlock"
+                            } else {
+                                "Lock queue"
+                            }
+                        )
+                    }
+                    Text(
+                        "Autoplay",
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1
+                    )
+                    Switch(
+                        checked = queueAutoplay,
+                        onCheckedChange = onQueueAutoplayChange,
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
+                }
                 val queueListState = rememberLazyListState(
                     initialFirstVisibleItemIndex =
                         queueSheetInitialIndex(currentQueueIndex, queueItems.size)
@@ -1719,41 +1761,116 @@ fun PlayerControls(
                 Box(modifier = Modifier.weight(1f, fill = false)) {
                 LazyColumn(
                     state = queueListState,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    itemsIndexed(queueItems) { index, name ->
-                        TextButton(
-                            onClick = {
-                                showQueue = false
-                                onSelectQueueItem(index)
-                                onInteraction()
-                            },
-                            modifier = Modifier.fillMaxWidth()
+                    itemsIndexed(
+                        queueItems,
+                        key = { index, name ->
+                            "queue-$index-${name.hashCode()}"
+                        }
+                    ) { index, name ->
+                        val current = queueRowIsCurrent(
+                            index, currentQueueIndex
+                        )
+                        val (rowTitle, rowArtist) = queueRowTitleArtist(name)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(
+                                    androidx.compose.foundation.shape
+                                        .RoundedCornerShape(16.dp)
+                                )
+                                .background(
+                                    if (current) {
+                                        MaterialTheme.colorScheme.primary
+                                            .copy(alpha = 0.18f)
+                                    } else {
+                                        Color.Transparent
+                                    }
+                                )
+                                .clickable(
+                                    enabled = queueRowTapStartsSong(
+                                        queueLocked
+                                    )
+                                ) {
+                                    showQueue = false
+                                    onSelectQueueItem(index)
+                                    onInteraction()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
                         ) {
-                            // vc241: number pill + ▶ current marker kept.
-                            com.drdisagree.teledrive.presentation.components.NumberPill(
-                                number = index + 1
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = if (index == currentQueueIndex) "▶  $name" else name,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                color = if (index == currentQueueIndex) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurface
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(
+                                        androidx.compose.foundation.shape
+                                            .RoundedCornerShape(10.dp)
+                                    )
+                                    .background(
+                                        MaterialTheme.colorScheme
+                                            .surfaceContainerHighest
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (current) {
+                                    QueueEqualizer(
+                                        playing = playing,
+                                        color = MaterialTheme.colorScheme
+                                            .primary
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = androidx.compose
+                                            .material.icons.Icons.Filled
+                                            .MusicNote,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme
+                                            .onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = rowTitle,
+                                    style = MaterialTheme.typography
+                                        .bodyLarge.copy(
+                                            fontWeight = if (current) {
+                                                FontWeight.Bold
+                                            } else {
+                                                FontWeight.Normal
+                                            }
+                                        ),
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text
+                                        .style.TextOverflow.Ellipsis
+                                )
+                                if (rowArtist.isNotBlank()) {
+                                    Text(
+                                        text = rowArtist,
+                                        style = MaterialTheme.typography
+                                            .bodyMedium,
+                                        color = MaterialTheme.colorScheme
+                                            .onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text
+                                            .style.TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-                // vc258: draggable scrollbar on the queue list.
                 DesktopVerticalScrollbar(
                     state = queueListState,
                     modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
                 )
                 }
-                // vc257: volume stays reachable while the queue sheet
-                // covers the band slider — pinned footer, same state.
                 StockVolumeRow(
                     volume = volume,
                     onSetVolume = { applyVolume(it) },
@@ -1792,6 +1909,10 @@ fun PlayerControls(
                 pickerState = lyricsPickerState,
                 pickerActions = lyricsPickerActions,
                 pickerOpenSignal = lyricsPickerSignal,
+                lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
+                lyricsTextScale = lyricsTextScale,
+                onLyricsTextScaleChange = onLyricsTextScaleChange,
                 onPickSource = { sourceLabel ->
                     onLyricsSourcePick(sourceLabel)
                     onInteraction()
@@ -3330,7 +3451,11 @@ private fun LyricsSheetContent(
     /** vc258: picker state/actions + More-sheet open signal. */
     pickerState: LyricsPickerUiState = LyricsPickerUiState(),
     pickerActions: LyricsPickerActions = LyricsPickerActions(),
-    pickerOpenSignal: Int = 0
+    pickerOpenSignal: Int = 0,
+    lyricsSyncOffsetMs: Long = 0L,
+    onLyricsSyncOffsetChange: ((Long) -> Unit)? = null,
+    lyricsTextScale: Float = 1.0f,
+    onLyricsTextScaleChange: ((Float) -> Unit)? = null
 ) {
     // vc235 item 11: this sheet sits on the scheme sheet container, not
     // over video — its text takes scheme colours, never the dark-stage
@@ -3366,19 +3491,35 @@ private fun LyricsSheetContent(
                 contentColor = lyricsContent,
                 secondaryColor = lyricsSecondary,
                 onClose = { showSourcePicker = false },
-                modifier = Modifier.weight(1f, fill = false).fillMaxWidth()
+                modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
+                timingOffsetMs = lyricsSyncOffsetMs,
+                onTimingOffsetChange = onLyricsSyncOffsetChange
             )
         } else {
             // vc258: ALWAYS-visible explicit source entry, every state
             // (embedded / online / none / loading / unavailable), with
             // the current origin under it. This replaces vc257's
             // online-only tappable label.
-            LyricsSourceEntryRow(
-                picker = pickerState,
-                contentColor = lyricsContent,
-                secondaryColor = lyricsSecondary,
-                onOpen = { showSourcePicker = true }
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                LyricsSourceEntryRow(
+                    picker = pickerState,
+                    contentColor = lyricsContent,
+                    secondaryColor = lyricsSecondary,
+                    onOpen = { showSourcePicker = true },
+                    modifier = Modifier.weight(1f)
+                )
+                if (onLyricsTextScaleChange != null) {
+                    LyricsTextSizeControl(
+                        scale = lyricsTextScale,
+                        contentColor = lyricsContent,
+                        secondaryColor = lyricsSecondary,
+                        onScaleChange = onLyricsTextScaleChange
+                    )
+                }
+            }
             when (state) {
                 LyricsState.Idle, LyricsState.Loading -> Text(
                     text = stringResource(Res.string.player_lyrics_loading),
@@ -3434,7 +3575,8 @@ private fun LyricsSheetContent(
                     surfaceColor = tokens.sheetContainer,
                     // vc258: bounded by the sheet column so the entry
                     // row + list + volume footer never overlap/clip.
-                    modifier = Modifier.weight(1f, fill = false)
+                    modifier = Modifier.weight(1f, fill = false),
+                    textScale = lyricsTextScale
                 )
             }
         }
@@ -3475,7 +3617,9 @@ internal fun LyricsLines(
     contentColorOverride: Color? = null,
     secondaryColorOverride: Color? = null,
     accentColorOverride: Color? = null,
-    surfaceColor: Color? = null
+    surfaceColor: Color? = null,
+    /** vc265: Aa text-size scale, applied live to every line. */
+    textScale: Float = 1.0f
 ) {
     val lyricsContent = contentColorOverride ?: playerContentColor(tokens, playerTheme)
     val lyricsSecondary = secondaryColorOverride ?: playerSecondaryColor(tokens, playerTheme)
@@ -3505,7 +3649,8 @@ internal fun LyricsLines(
             modifier = modifier,
             onSourceLabelClick = onSourceLabelClick,
             contentColorOverride = lyricsContent,
-            secondaryColorOverride = lyricsSecondary
+            secondaryColorOverride = lyricsSecondary,
+            textScale = textScale
         )
         return
     }
@@ -3554,9 +3699,21 @@ internal fun LyricsLines(
                 }
             }
         }
+        // vc265: smooth scroll keeping the current line in the focus
+        // area (~37% down), not flush at the top. The viewport height
+        // is read from the list layout once known; before that the
+        // plain scroll still lands on the correct line.
         LaunchedEffect(activeIndex, follow) {
             if (lyricsShouldAutoScroll(follow, content.synced, activeIndex)) {
-                listState.animateScrollToItem(activeIndex)
+                val viewportPx = listState.layoutInfo.viewportSize.height
+                listState.animateScrollToItem(
+                    activeIndex,
+                    scrollOffset = if (viewportPx > 0) {
+                        lyricsScrollOffsetPx(viewportPx)
+                    } else {
+                        0
+                    }
+                )
             }
         }
         Column(modifier = Modifier.fillMaxSize()) {
@@ -3614,7 +3771,15 @@ internal fun LyricsLines(
                     start = 24.dp, end = 24.dp, top = 8.dp, bottom = 24.dp
                 )
             ) {
-                itemsIndexed(content.lines) { index, line ->
+                itemsIndexed(
+                    content.lines,
+                    // vc265: stable keys — a line keeps its identity
+                    // across line changes, so Compose never reuses a
+                    // row for a different line mid-scroll (ghosting).
+                    key = { index, line ->
+                        lyricsLineKey(index, line.timeMs, line.text)
+                    }
+                ) { index, line ->
                     val active = index == activeIndex
                     // vc202 W2 note 3(a): only a synced line has a seek
                     // target; unsynced lines get no click action at all
@@ -3639,35 +3804,64 @@ internal fun LyricsLines(
                             )
                             .padding(vertical = 6.dp)
                     ) {
-                        val lineStyle = if (active) {
-                            MaterialTheme.typography.bodyLarge.copy(
-                                fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
-                            )
-                        } else {
-                            MaterialTheme.typography.bodyLarge
-                        }
+                        // vc265: ONE weight for every line. SemiBold-only
+                        // -current re-wrapped lines at each change and
+                        // the height jump ghosted outgoing/incoming
+                        // lines through each other. Current is bold
+                        // near-black (content colour, full alpha);
+                        // past/future are grey as a group.
+                        val baseStyle = MaterialTheme.typography.bodyLarge
+                        val lineStyle = baseStyle.copy(
+                            fontWeight = androidx.compose.ui.text.font
+                                .FontWeight.SemiBold,
+                            fontSize = baseStyle.fontSize * textScale,
+                            lineHeight = baseStyle.lineHeight * textScale
+                        )
                         val words = line.words
                         if (active && words != null) {
-                            // vc215: word-by-word sweep — the ACTIVE
-                            // line colours each word as its own start
-                            // time passes (accent once sung, the plain
-                            // content colour dimmed before). The word
-                            // timings are the source's own, never
-                            // derived from line timings.
+                            // vc265 word-by-word sweep with partial-word
+                            // fill: the word being sung fills character
+                            // by character in proportion to its own
+                            // timing; sung words are full content
+                            // colour, upcoming words grey. Timings are
+                            // the source's own, never derived.
                             val upcomingColor =
-                                lyricsContent.copy(alpha = 0.45f)
+                                lyricsContent.copy(
+                                    alpha = lyricsLineAlpha(isCurrent = false)
+                                )
                             Text(
                                 text = buildAnnotatedString {
-                                    for (word in words) {
-                                        withStyle(
-                                            SpanStyle(
-                                                color = if (positionMs >= word.startMs) {
-                                                    lyricsAccent
-                                                } else {
-                                                    upcomingColor
-                                                }
-                                            )
-                                        ) { append(word.text) }
+                                    words.forEachIndexed { wordIndex, word ->
+                                        val wordEnd = word.endMs
+                                            ?: words.getOrNull(wordIndex + 1)
+                                                ?.startMs
+                                            ?: (word.startMs + 1L)
+                                        val fraction = lyricWordSweepFraction(
+                                            word.startMs, wordEnd, positionMs
+                                        )
+                                        val sungChars = kotlin.math.round(
+                                            fraction * word.text.length
+                                        ).toInt().coerceIn(0, word.text.length)
+                                        if (sungChars > 0) {
+                                            withStyle(
+                                                SpanStyle(color = lyricsContent)
+                                            ) {
+                                                append(
+                                                    word.text.substring(
+                                                        0, sungChars
+                                                    )
+                                                )
+                                            }
+                                        }
+                                        if (sungChars < word.text.length) {
+                                            withStyle(
+                                                SpanStyle(color = upcomingColor)
+                                            ) {
+                                                append(
+                                                    word.text.substring(sungChars)
+                                                )
+                                            }
+                                        }
                                     }
                                 },
                                 style = lineStyle,
@@ -3677,11 +3871,9 @@ internal fun LyricsLines(
                             Text(
                                 text = line.text,
                                 style = lineStyle,
-                                color = if (active) {
-                                    lyricsAccent
-                                } else {
-                                    lyricsContent
-                                }
+                                color = lyricsContent.copy(
+                                    alpha = lyricsLineAlpha(isCurrent = active)
+                                )
                             )
                         }
                         val reading = romanizations.getOrNull(index)
@@ -3788,7 +3980,8 @@ private fun UnsyncedLyricsLines(
     modifier: Modifier = Modifier,
     onSourceLabelClick: (() -> Unit)? = null,
     contentColorOverride: Color? = null,
-    secondaryColorOverride: Color? = null
+    secondaryColorOverride: Color? = null,
+    textScale: Float = 1.0f
 ) {
     val lyricsContent = contentColorOverride ?: playerContentColor(tokens, playerTheme)
     val lyricsSecondary = secondaryColorOverride ?: playerSecondaryColor(tokens, playerTheme)
@@ -3837,7 +4030,12 @@ private fun UnsyncedLyricsLines(
         ) {
             Text(
                 text = interaction.selectableText,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = MaterialTheme.typography.bodyLarge.fontSize *
+                        textScale,
+                    lineHeight = MaterialTheme.typography.bodyLarge
+                        .lineHeight * textScale
+                ),
                 color = lyricsContent,
                 modifier = Modifier
                     .fillMaxSize()
