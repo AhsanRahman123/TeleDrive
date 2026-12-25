@@ -800,13 +800,16 @@ internal fun AltAudioPlayer(
             PlayerStyle.IMMERSIVE -> AltPlayerImmersive(state, actions, Modifier.fillMaxSize())
             // vc235 Arc layout; literal until PlayerStyle.ARC lands (other slice).
             "ARC" -> ArcAudioPlayerLayout(state, actions, Modifier.fillMaxSize())
+            PlayerStyle.METROLIST ->
+                AltPlayerMetrolist(state, actions, Modifier.fillMaxSize())
             else -> AltPlayerClassic(state, actions, Modifier.fillMaxSize())
         }
         // vc240: Expressive/Immersive had no buffering sign at all;
         // Classic/Arc already show it in their transport. The error
         // surface shows in every style. The pill consumes no taps.
         val showBufferingPill = state.error == null && state.buffering &&
-            (style == PlayerStyle.M3_EXPRESSIVE || style == PlayerStyle.IMMERSIVE)
+            (style == PlayerStyle.M3_EXPRESSIVE || style == PlayerStyle.IMMERSIVE ||
+                style == PlayerStyle.METROLIST)
         if (showBufferingPill || state.error != null) {
             BufferingPill(
                 error = state.error,

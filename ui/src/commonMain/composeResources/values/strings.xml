@@ -1237,6 +1237,7 @@
     <string name="settings_player_style_expressive">M3 Expressive</string>
     <string name="settings_player_style_immersive">Immersive</string>
     <string name="settings_player_style_arc">Arc Player</string>
+    <string name="settings_player_style_metrolist">Metrolist</string>
     <string name="settings_video_player_style">Video player theme</string>
     <string name="settings_video_player_style_stock">Pranto Drive</string>
     <string name="settings_video_player_style_arc">Arc Player</string>
