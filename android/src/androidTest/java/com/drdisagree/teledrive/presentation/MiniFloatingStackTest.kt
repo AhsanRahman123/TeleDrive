@@ -636,4 +636,27 @@ class MiniFloatingStackTest {
             assertEquals("style $style return opens", "file-a", opened)
         }
     }
+
+    @Test
+    fun islandPillExpandsToCardWithHideEveryStyle() {
+        listOf("", "CLASSIC", "M3_EXPRESSIVE", "IMMERSIVE", "ARC",
+            "YTM_RS", "METROLIST").forEach { style ->
+            val controller = parkedAudioController()
+            composeRule.setContent {
+                IslandPlayer(
+                    controller = controller,
+                    playerStyle = style,
+                    onOpen = {}
+                )
+            }
+            composeRule.onNodeWithTag("island-pill").assertIsDisplayed()
+            composeRule.onNodeWithTag("island-pill").performClick()
+            composeRule.onNodeWithTag("island-expanded").assertIsDisplayed()
+            composeRule.onNodeWithTag("mini-player-hide").assertIsDisplayed()
+            composeRule.onNodeWithTag("mini-player-hide").performClick()
+            assertTrue("style=$style hide", controller.miniBarHidden)
+            assertTrue("style=$style playback continues",
+                controller.parked != null)
+        }
+    }
 }

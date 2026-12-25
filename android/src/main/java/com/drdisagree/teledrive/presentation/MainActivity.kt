@@ -24,6 +24,16 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,6 +50,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Forward5
@@ -401,8 +412,10 @@ class MainActivity : FragmentActivity() {
                             toggleOn = appPrefs.backgroundPlayback
                         )
                     // Transfer bubble/strip clear the mini-player.
-                    LaunchedEffect(miniVisible) {
-                        MiniPlayerPresence.setVisible(miniVisible)
+                    // vc270 island lives at the top: the transfer
+                    // widget no longer lifts for a bottom mini bar.
+                    LaunchedEffect(Unit) {
+                        MiniPlayerPresence.setVisible(false)
                     }
                     DisposableEffect(Unit) {
                         onDispose { MiniPlayerPresence.setVisible(false) }
@@ -413,39 +426,33 @@ class MainActivity : FragmentActivity() {
                             notificationDestination =
                                 destination.collectAsStateWithLifecycle().value,
                             onDestinationHandled = { destination.value = null },
-                            miniPlayerVisible = miniVisible,
+                            miniPlayerVisible = false, // vc270 island: top, no bottom inset
                             miniPlayer = { navVisible ->
                                 if (miniShowPillVisible) {
                                     MiniPlayerShowPill(
                                         controller = backgroundPlaybackController,
-                                        navVisible = navVisible,
+                                        navVisible = false,
                                         modifier = Modifier
-                                            .align(Alignment.BottomCenter)
+                                            .align(Alignment.TopCenter)
+                                            .statusBarsPadding()
+                                            .padding(top = 6.dp)
                                     )
                                 }
-                                AnimatedVisibility(
-                                    visible = miniVisible,
-                                    enter = slideInVertically(
-                                        tween(300)
-                                    ) { height -> height } + fadeIn(tween(300)),
-                                    exit = slideOutVertically(
-                                        tween(300)
-                                    ) { height -> height } + fadeOut(tween(300)),
-                                    modifier = Modifier.align(Alignment.BottomCenter)
-                                ) {
-                                    if (parkedPlayback != null) {
-                                        MiniPlayerBar(
-                                            controller = backgroundPlaybackController,
-                                            navVisible = navVisible,
-                                            playerStyle = appPrefs.playerStyle,
-                                            onOpen = { fileId ->
-                                                destination.value =
-                                                    com.drdisagree.teledrive.core.common
-                                                        .NotificationDestinations
-                                                        .preview(fileId)
-                                            }
-                                        )
-                                    }
+                                if (miniVisible && parkedPlayback != null) {
+                                    IslandPlayer(
+                                        controller = backgroundPlaybackController,
+                                        playerStyle = appPrefs.playerStyle,
+                                        onOpen = { fileId ->
+                                            destination.value =
+                                                com.drdisagree.teledrive.core.common
+                                                    .NotificationDestinations
+                                                    .preview(fileId)
+                                        },
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .statusBarsPadding()
+                                            .padding(top = 6.dp)
+                                    )
                                 }
                             }
                         )
@@ -588,6 +595,192 @@ internal fun MiniSeekRow(
             maxLines = 1,
             modifier = Modifier.width(44.dp)
         )
+    }
+}
+
+
+/**
+ * vc270 Dynamic Island (study 2026-12-26, best method): ONE in-app
+ * top island replaces the bottom mini bars for audio+video in
+ * every style — no overlay/accessibility permission. Collapsed
+ * pill (cover/poster + title + EQ/remaining) spring-morphs
+ * (damping 0.68, stiffness 380 — Material Island's constants) to
+ * an expanded card reusing the proven MiniPlayerBar controls,
+ * seek, (x) hide and live video surface: the same player, one
+ * surface owner, never a second instance. Tap pill expands,
+ * swipe up collapses/hides, horizontal swipe next/prev, expanded
+ * auto-collapses after 6s idle. EQ animation runs only while
+ * playing and visible. Below the status bar/notch, centred.
+ * Backup of the bottom miniplayer: tag
+ * vc270-miniplayer-known-good-pre-island.
+ */
+@Composable
+internal fun IslandPlayer(
+    controller: com.drdisagree.teledrive.presentation.preview.BackgroundPlaybackController,
+    playerStyle: String,
+    onOpen: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val parked = controller.parked ?: return
+    var expanded by remember(parked.fileId) { mutableStateOf(false) }
+    var playing by remember(parked) { mutableStateOf(parked.isPlaying()) }
+    LaunchedEffect(parked) {
+        while (true) {
+            playing = parked.isPlaying()
+            kotlinx.coroutines.delay(500L)
+        }
+    }
+    LaunchedEffect(expanded, parked.fileId) {
+        if (expanded) {
+            kotlinx.coroutines.delay(6_000L)
+            expanded = false
+        }
+    }
+    Surface(
+        color = ComposeColor.Black.copy(alpha = 0.92f),
+        contentColor = ComposeColor.White,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(
+            if (expanded) 28.dp else 50.dp
+        ),
+        shadowElevation = 8.dp,
+        modifier = modifier
+            .padding(horizontal = 12.dp)
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = 0.68f, stiffness = 380f
+                )
+            )
+            .testTag(if (expanded) "island-expanded" else "island-pill")
+    ) {
+        if (!expanded) {
+            var dragX by remember(parked.fileId) { mutableFloatStateOf(0f) }
+            var dragY by remember(parked.fileId) { mutableFloatStateOf(0f) }
+            Row(
+                modifier = Modifier
+                    .height(40.dp)
+                    .widthIn(min = 150.dp, max = 240.dp)
+                    .clickable { expanded = true }
+                    .semantics {
+                        contentDescription = "Expand player island"
+                    }
+                    .pointerInput(parked.fileId) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                when {
+                                    dragX < -60f -> controller.requestNext()
+                                    dragX > 60f -> controller.requestPrevious()
+                                }
+                                dragX = 0f
+                            }
+                        ) { change, amount ->
+                            change.consume()
+                            dragX += amount
+                        }
+                    }
+                    .pointerInput(parked.fileId) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (dragY < -40f) controller.hideMiniBar()
+                                dragY = 0f
+                            }
+                        ) { change, amount ->
+                            change.consume()
+                            dragY += amount
+                        }
+                    }
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.size(28.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(ComposeColor.DarkGray),
+                    contentAlignment = Alignment.Center
+                ) {
+                    coil3.compose.AsyncImage(
+                        model = com.drdisagree.teledrive.presentation
+                            .components.ThumbnailModel(parked.fileId, 0L),
+                        contentDescription = null,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Text(
+                    text = parked.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ComposeColor.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                )
+                if (playing) {
+                    IslandEqBars()
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.Pause,
+                        contentDescription = "Paused",
+                        tint = ComposeColor.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .pointerInput(parked.fileId) {
+                        var dragY = 0f
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (dragY < -40f) expanded = false
+                                dragY = 0f
+                            }
+                        ) { change, amount ->
+                            change.consume()
+                            dragY += amount
+                        }
+                    }
+            ) {
+                MiniPlayerBar(
+                    controller = controller,
+                    navVisible = false,
+                    onOpen = onOpen,
+                    playerStyle = playerStyle
+                )
+            }
+        }
+    }
+}
+
+/** Animated EQ bars; composed only while playing + visible. */
+@Composable
+private fun IslandEqBars() {
+    val transition = rememberInfiniteTransition(label = "island-eq")
+    Row(
+        horizontalArrangement = androidx.compose.foundation.layout
+            .Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.testTag("island-eq")
+    ) {
+        repeat(4) { index ->
+            val height by transition.animateFloat(
+                initialValue = 4f,
+                targetValue = 14f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(280 + index * 90),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "eq-$index"
+            )
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(height.dp)
+                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(2.dp))
+                    .background(ComposeColor.White)
+            )
+        }
     }
 }
 
