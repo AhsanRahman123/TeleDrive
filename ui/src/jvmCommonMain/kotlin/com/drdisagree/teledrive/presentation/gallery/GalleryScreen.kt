@@ -175,6 +175,8 @@ import com.drdisagree.teledrive.resources.date_yesterday
 import com.drdisagree.teledrive.resources.gallery_albums_appear_organise_media
 import com.drdisagree.teledrive.resources.gallery_favorite_media_hint
 import com.drdisagree.teledrive.resources.gallery_no_albums
+import com.drdisagree.teledrive.resources.app_no_results
+import com.drdisagree.teledrive.resources.app_nothing_matches_search
 import com.drdisagree.teledrive.resources.gallery_no_favorite_media
 import com.drdisagree.teledrive.resources.gallery_no_media
 import com.drdisagree.teledrive.resources.gallery_no_photos

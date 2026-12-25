@@ -879,7 +879,7 @@ class GalleryViewModel(
             tab = browse.tab,
             albums = extras.albums,
             albumsLoaded = extras.albumsLoaded,
-            albumTitle = route?.title ?: audioRoute?.title,
+            albumTitle = route?.title ?: audioRoute?.audioTitle,
             viewMode = extras.viewMode,
             isAlbumView = isAlbumView,
             gridSize = gridSize,
@@ -906,7 +906,7 @@ class GalleryViewModel(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
         galleryInitialUiState(
-            tab.value, isAlbumView, route?.title ?: audioRoute?.title
+            tab.value, isAlbumView, route?.title ?: audioRoute?.audioTitle
         ).copy(isAudioFolderView = isAudioFolderView, audioFolderId = audioFolderId)
     )
 

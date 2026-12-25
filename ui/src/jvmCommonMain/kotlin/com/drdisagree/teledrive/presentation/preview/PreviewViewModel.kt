@@ -841,16 +841,14 @@ class PreviewViewModel(
             lyricsMatchedTrack = record.matchedTrack
             lyricsMatchedArtist = record.matchedArtist
             lyricsMatchedDurationSeconds = record.matchedDurationSeconds
-            lyricsDurationGapSeconds = if (
-                record.matchedDurationSeconds != null &&
-                effectiveQuery?.durationSeconds != null
-            ) {
-                kotlin.math.abs(
-                    record.matchedDurationSeconds -
-                        effectiveQuery.durationSeconds.toDouble()
-                )
-            } else {
-                null
+            lyricsDurationGapSeconds = run {
+                val matched = record.matchedDurationSeconds
+                val duration = effectiveQuery?.durationSeconds
+                if (matched != null && duration != null) {
+                    kotlin.math.abs(matched - duration.toDouble())
+                } else {
+                    null
+                }
             }
             lyricsSyncedProven = remembered.synced &&
                 (record.version >= LYRICS_CHOICE_VERSION ||
