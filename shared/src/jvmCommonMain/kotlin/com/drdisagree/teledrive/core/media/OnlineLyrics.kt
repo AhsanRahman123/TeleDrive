@@ -334,10 +334,16 @@ internal fun <T> List<T>.lyricsFetchOrder(
     fun gapBucket(item: T): Int =
         gapSeconds(item)?.let { (it / 2.0).toInt() } ?: Int.MAX_VALUE
 
+    // vc265: duration bucket outranks identity tier in fetch order
+    // too (title floor first, so a different song cannot win on
+    // duration alone), mirroring LyricsCandidateScorer.rank.
     val rankedIndices = indices.sortedWith(
         compareByDescending<Int> {
-            lyricsIdentityTier(titleSimilarity(this[it]), artistSimilarity(this[it]))
+            titleSimilarity(this[it]) >= LyricsCandidateScorer.MIN_TITLE_SIMILARITY
         }.thenBy { gapBucket(this[it]) }
+            .thenByDescending {
+                lyricsIdentityTier(titleSimilarity(this[it]), artistSimilarity(this[it]))
+            }
             .thenByDescending { identityScore(this[it]) }
     )
     if (limit <= 0 || rankedIndices.size <= limit) {
@@ -580,7 +586,10 @@ object LrcLibMatch {
      * rejecting cuts whose intro shift would move every line.
      * (Lrc.Red's own pick already trusts only a 5 s window.)
      */
-    const val MAX_DURATION_GAP_SECONDS = 10.0
+    const val MAX_DURATION_GAP_SECONDS = 5.0
+
+    /** vc265: variant-token mismatch synced gate (nightcore vs original…). */
+    const val MAX_VARIANT_GAP_SECONDS = 2.0
 
     /**
      * vc258: selection is [LyricsCandidateScorer] — title identity is
@@ -1771,10 +1780,41 @@ class YouTubeMusicSource(
             val timedLines = timedBody?.let { YouTubeLyricsParser.parseTimedLyrics(it) }
                 ?: emptyList()
             if (timedLines.isNotEmpty()) {
+                // vc265: YouTube timed lyrics are the official
+                // recording's timestamps. They are served synced only
+                // under the duration gate; when the hit's duration
+                // proves a different cut (or a variant mismatch), also
+                // fetch the plain shelf so the scorer can demote to
+                // plain instead of serving drifting highlights.
+                val queryDuration = query.durationSeconds
+                val hitDuration = hit.durationSeconds
+                val gap = if (queryDuration != null && hitDuration != null) {
+                    kotlin.math.abs(hitDuration - queryDuration.toDouble())
+                } else {
+                    null
+                }
+                val gate = if (lyricsVariantMismatch(query.track, hit.title)) {
+                    LrcLibMatch.MAX_VARIANT_GAP_SECONDS
+                } else {
+                    LrcLibMatch.MAX_DURATION_GAP_SECONDS
+                }
+                val proven = gap != null && gap <= gate
+                var plain: String? = null
+                if (!proven) {
+                    val plainBody = fetcher.post(
+                        "$BASE_URL/browse?prettyPrint=false",
+                        requestBody(WEB_REMIX_CONTEXT) {
+                            put("browseId", kotlinx.serialization.json.JsonPrimitive(browseId))
+                        },
+                        WEB_HEADERS
+                    )
+                    plain = plainBody?.let { YouTubeLyricsParser.parsePlainLyrics(it) }
+                }
                 candidates += OnlineLyricsCandidate(
                     trackName = hit.title,
                     artistName = hit.artist,
                     durationSeconds = hit.durationSeconds,
+                    plainLyrics = plain,
                     syncedLyrics = LyricsContent.enhancedLrcText(timedLines)
                 )
                 continue
@@ -1862,7 +1902,10 @@ object OnlineLyricsCacheKey {
      * than the clean wrong cut vc258's weighted score cached.
      * Each song refetches once.
      */
-    const val VERSION = 4
+    // vc265: v5 — 5 s gate, duration-over-tier, variant gate and
+    // plain-over-drifting change what a fetch may return; matched
+    // metadata is stored and revalidated on serve.
+    const val VERSION = 5
 
     fun of(query: LyricsQuery): String {
         val raw = buildString {
@@ -1887,6 +1930,12 @@ data class CachedOnlineLyrics(
     val sourceLabel: String,
     val syncedText: String? = null,
     val plainText: String? = null,
+    /** vc265 provenance: the matched recording, revalidated on serve. */
+    val matchedTrack: String? = null,
+    val matchedArtist: String? = null,
+    val matchedDurationSeconds: Double? = null,
+    val queryDurationSeconds: Int? = null,
+    val identityVerified: Boolean = true,
     /** vc215: the source's attribution line, when it carries one.
      *  Absent from every pre-vc215 cache file — the default keeps old
      *  entries readable. Word timings need no field of their own: they
@@ -1909,6 +1958,36 @@ data class CachedOnlineLyrics(
         ).toContent() ?: return null
         val assessment = LyricsJunkFilter.assess(raw)
         return if (assessment.fillerDominated) null else assessment.cleanedContent
+    }
+
+    /**
+     * vc265 revalidation on serve: a cached SYNCED entry is served
+     * only if its stored matched metadata still passes the current
+     * gate against [query]. Missing metadata (pre-vc265 shape) is
+     * unproven synced — not served; the lookup refetches. Plain
+     * entries carry no timestamps and stay servable.
+     */
+    fun revalidatedContent(query: LyricsQuery): LyricsContent? {
+        val content = toContent() ?: return null
+        if (!content.synced) return content
+        val track = matchedTrack ?: return null
+        val assessment = LyricsCandidateScorer.assess(
+            OnlineLyricsCandidate(
+                trackName = track,
+                artistName = matchedArtist ?: "",
+                durationSeconds = matchedDurationSeconds,
+                plainLyrics = plainText,
+                syncedLyrics = syncedText,
+                credit = credit,
+                identityVerified = identityVerified
+            ),
+            query
+        )
+        return if (assessment.acceptable && assessment.syncedProven) {
+            assessment.content
+        } else {
+            null
+        }
     }
 
     /** Fingerprint of the cleaned content, or null when unusable. */
@@ -2004,7 +2083,13 @@ sealed interface OnlineLyricsOutcome {
         val fingerprint: String? = null,
         /** vc258: the matched candidate's own title/artist, when known. */
         val matchedTrack: String? = null,
-        val matchedArtist: String? = null
+        val matchedArtist: String? = null,
+        /** vc265 provenance for the matched-recording label. */
+        val matchedDurationSeconds: Double? = null,
+        val queryDurationSeconds: Int? = null,
+        val durationGapSeconds: Double? = null,
+        val syncedProven: Boolean = false,
+        val demotedToPlain: Boolean = false
     ) : OnlineLyricsOutcome
     data object NoMatch : OnlineLyricsOutcome
     data object Failed : OnlineLyricsOutcome
@@ -2078,25 +2163,52 @@ class OnlineLyricsLookup(
         }
         val key = OnlineLyricsCacheKey.of(cleanQuery)
         cache.get(key)?.let { cached ->
-            val cachedContent = cached.toContent()
+            // vc265: revalidate on serve + never serve a source the
+            // user has since disabled.
+            val cachedContent = if (cached.sourceLabel in disabledSources) {
+                null
+            } else {
+                cached.revalidatedContent(cleanQuery)
+            }
             val cachedFingerprint = cachedContent?.let { lyricsFingerprint(it) }
             if (cachedContent != null && cachedFingerprint !in rejectedFingerprints) {
                 logFound(
                     prefix = "lookup",
                     sourceLabel = cached.sourceLabel,
-                    match = null,
+                    match = OnlineLyricsCandidate(
+                        trackName = cached.matchedTrack ?: "unknown",
+                        artistName = cached.matchedArtist ?: "unknown",
+                        durationSeconds = cached.matchedDurationSeconds,
+                        identityVerified = cached.identityVerified
+                    ),
                     query = cleanQuery,
                     content = cachedContent,
                     viaCache = true
                 )
                 return OnlineLyricsOutcome.Found(
                     cachedContent, cached.sourceLabel,
-                    fingerprint = cachedFingerprint
+                    fingerprint = cachedFingerprint,
+                    matchedTrack = cached.matchedTrack,
+                    matchedArtist = cached.matchedArtist,
+                    matchedDurationSeconds = cached.matchedDurationSeconds,
+                    queryDurationSeconds = cleanQuery.durationSeconds,
+                    durationGapSeconds = gapSeconds(
+                        cached.matchedDurationSeconds, cleanQuery
+                    ),
+                    syncedProven = cachedContent.synced
                 )
             }
-            if (cachedContent == null || cachedFingerprint in rejectedFingerprints) {
-                // Junk-dominated or user-rejected cache entry: delete
-                // it so it can never be served again, then refetch.
+            if (cached.sourceLabel !in disabledSources &&
+                (cachedContent == null || cachedFingerprint in rejectedFingerprints)
+            ) {
+                // Junk, rejected, or no-longer-proven synced entry:
+                // delete it so it can never be served again, refetch.
+                SafeLog.w(
+                    TAG,
+                    "cache entry dropped source=${cached.sourceLabel} " +
+                        "matched='${cached.matchedTrack ?: "unknown"}' " +
+                        "reason=revalidation"
+                )
                 cache.remove(key)
             }
         }
@@ -2105,6 +2217,15 @@ class OnlineLyricsLookup(
             return OnlineLyricsOutcome.NoMatch
         }
         var anyError = false
+        // vc265 unknown-duration demotion ACROSS sources: a proven
+        // synced candidate (known gap within gate) returns at once,
+        // respecting source order among proven candidates. An
+        // unproven candidate (unknown duration synced, or plain) is
+        // HELD while later sources are checked for a proven one —
+        // an earlier source's unproven pick must not beat a later
+        // source's duration-proven recording.
+        var held: OnlineLyricsOutcome.Found? = null
+        var heldCache: CachedOnlineLyrics? = null
         for (source in effectiveSources) {
             val candidates = try {
                 searchWithBudget(source, cleanQuery)
@@ -2116,27 +2237,63 @@ class OnlineLyricsLookup(
                 continue
             }
             SafeLog.w(TAG, "source ${source.label} candidates=${candidates.size}")
-            val match = LrcLibMatch.select(candidates, cleanQuery, rejectedFingerprints)
-                ?: continue
-            // vc258: serve the junk-cleaned content, never raw filler.
-            val content = LyricsCandidateScorer.assess(match, cleanQuery).content
-                ?: continue
-            cache.put(
-                key,
-                CachedOnlineLyrics(
-                    sourceLabel = source.label,
-                    syncedText = match.syncedLyrics,
-                    plainText = match.plainLyrics,
-                    credit = match.credit
-                )
+            val assessment = LyricsCandidateScorer.rank(candidates, cleanQuery)
+                .firstOrNull {
+                    it.acceptable && it.content != null &&
+                        it.fingerprint !in rejectedFingerprints
+                } ?: continue
+            val match = assessment.candidate
+            val content = assessment.content ?: continue
+            val entry = CachedOnlineLyrics(
+                sourceLabel = source.label,
+                // Demoted-to-plain caches as plain: the drifting
+                // synced text must not resurrect from cache.
+                syncedText = if (assessment.demotedToPlain) null
+                    else match.syncedLyrics,
+                plainText = match.plainLyrics,
+                matchedTrack = match.trackName,
+                matchedArtist = match.artistName,
+                matchedDurationSeconds = match.durationSeconds,
+                queryDurationSeconds = cleanQuery.durationSeconds,
+                identityVerified = match.identityVerified,
+                credit = match.credit
             )
-            logFound("lookup", source.label, match, cleanQuery, content)
-            return OnlineLyricsOutcome.Found(
+            val found = OnlineLyricsOutcome.Found(
                 content, source.label,
                 fingerprint = lyricsFingerprint(content),
                 matchedTrack = match.trackName,
-                matchedArtist = match.artistName
+                matchedArtist = match.artistName,
+                matchedDurationSeconds = match.durationSeconds,
+                queryDurationSeconds = cleanQuery.durationSeconds,
+                durationGapSeconds = assessment.durationGapSeconds,
+                syncedProven = assessment.syncedProven,
+                demotedToPlain = assessment.demotedToPlain
             )
+            if (assessment.syncedProven) {
+                cache.put(key, entry)
+                logFound("lookup", source.label, match, cleanQuery, content)
+                return found
+            }
+            if (held == null) {
+                held = found
+                heldCache = entry
+                SafeLog.w(
+                    TAG,
+                    "holding unproven candidate source=${source.label} " +
+                        "matched='${match.trackName}' synced=${content.synced} " +
+                        "gapMs=${assessment.durationGapSeconds?.let { (it * 1000).toLong() } ?: "unknown"}"
+                )
+            }
+        }
+        if (held != null && heldCache != null) {
+            cache.put(key, heldCache)
+            SafeLog.w(
+                TAG,
+                "lookup outcome=Found source=${held.sourceLabel} " +
+                    "matched='${held.matchedTrack ?: "unknown"}' " +
+                    "synced=${held.content.synced} proven=false via=held-fallback"
+            )
+            return held
         }
         val outcome = if (anyError) OnlineLyricsOutcome.Failed else OnlineLyricsOutcome.NoMatch
         SafeLog.w(TAG, "lookup outcome=$outcome")
@@ -2204,12 +2361,19 @@ class OnlineLyricsLookup(
             SafeLog.w(TAG, "manual lookup outcome=NoMatch source=${source.label}")
             return OnlineLyricsOutcome.NoMatch
         }
+        val manualAssessment = LyricsCandidateScorer.assess(match, cleanQuery)
         cache.put(
             OnlineLyricsCacheKey.of(cleanQuery),
             CachedOnlineLyrics(
                 sourceLabel = source.label,
-                syncedText = match.syncedLyrics,
+                syncedText = if (manualAssessment.demotedToPlain) null
+                    else match.syncedLyrics,
                 plainText = match.plainLyrics,
+                matchedTrack = match.trackName,
+                matchedArtist = match.artistName,
+                matchedDurationSeconds = match.durationSeconds,
+                queryDurationSeconds = cleanQuery.durationSeconds,
+                identityVerified = match.identityVerified,
                 credit = match.credit
             )
         )
@@ -2218,7 +2382,12 @@ class OnlineLyricsLookup(
             content, source.label,
             fingerprint = lyricsFingerprint(content),
             matchedTrack = match.trackName,
-            matchedArtist = match.artistName
+            matchedArtist = match.artistName,
+            matchedDurationSeconds = match.durationSeconds,
+            queryDurationSeconds = cleanQuery.durationSeconds,
+            durationGapSeconds = manualAssessment.durationGapSeconds,
+            syncedProven = manualAssessment.syncedProven,
+            demotedToPlain = manualAssessment.demotedToPlain
         )
     }
 
@@ -2263,6 +2432,11 @@ class OnlineLyricsLookup(
                 sourceLabel = option.sourceLabel,
                 syncedText = option.syncedText,
                 plainText = option.plainText,
+                matchedTrack = option.trackName,
+                matchedArtist = option.artistName,
+                matchedDurationSeconds = option.durationSeconds,
+                queryDurationSeconds = cleanQuery.durationSeconds,
+                identityVerified = option.identityVerified,
                 credit = option.credit
             )
         )
@@ -2281,6 +2455,15 @@ class OnlineLyricsLookup(
      * A wrong-cut pick shows up as a multi-second gap and a first
      * line shifted against the recording.
      */
+    private fun gapSeconds(
+        candidateDurationSeconds: Double?,
+        query: LyricsQuery
+    ): Double? {
+        val q = query.durationSeconds ?: return null
+        val c = candidateDurationSeconds ?: return null
+        return kotlin.math.abs(c - q.toDouble())
+    }
+
     private fun logFound(
         prefix: String,
         sourceLabel: String,

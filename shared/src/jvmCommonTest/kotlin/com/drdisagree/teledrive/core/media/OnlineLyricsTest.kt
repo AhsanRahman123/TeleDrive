@@ -169,9 +169,9 @@ class OnlineLyricsTest {
         assertNull(LrcLibMatch.select(candidates, query))
     }
 
-    /** vc257: the accepted duration gap is pinned at 10 seconds. */
+    /** vc265: the automatic synced duration gate is pinned at 5 seconds. */
     @Test
-    fun selectDurationBoundIsTenSeconds() {
+    fun selectDurationBoundIsFiveSeconds() {
         fun candidate(duration: Double) = OnlineLyricsCandidate(
             trackName = "Yellow",
             artistName = "Coldplay",
@@ -180,12 +180,12 @@ class OnlineLyricsTest {
         )
         val query = LyricsQuery("Yellow", "Coldplay", durationSeconds = 269)
         assertEquals(
-            279.0,
-            LrcLibMatch.select(listOf(candidate(279.0)), query)!!.durationSeconds!!,
+            274.0,
+            LrcLibMatch.select(listOf(candidate(274.0)), query)!!.durationSeconds!!,
             0.001
         )
-        assertNull(LrcLibMatch.select(listOf(candidate(279.5)), query))
-        assertNull(LrcLibMatch.select(listOf(candidate(258.5)), query))
+        assertNull(LrcLibMatch.select(listOf(candidate(274.5)), query))
+        assertNull(LrcLibMatch.select(listOf(candidate(263.5)), query))
     }
 
     /**
@@ -412,7 +412,13 @@ class OnlineLyricsTest {
                 CachedOnlineLyrics(
                     sourceLabel = "LRCLIB",
                     syncedText = "[00:01.00] cached line",
-                    plainText = "cached line"
+                    plainText = "cached line",
+                    // vc265: synced cache entries carry matched
+                    // metadata and are revalidated on serve.
+                    matchedTrack = "Yellow",
+                    matchedArtist = "Coldplay",
+                    matchedDurationSeconds = 269.0,
+                    queryDurationSeconds = 269
                 )
             )
             val hit = cache.get(key)!!
