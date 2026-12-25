@@ -40,14 +40,14 @@ class WidgetSettingsRenderTest {
     val rule = createComposeRule()
 
     private class FakePreference : TransferBubblePreference {
-        var enabled = true
+        var enabledState = true
         var style = TransferWidgetStyle.BUBBLE
         var color = TransferWidgetColor.APP_ACCENT
         val revision = MutableStateFlow(0)
 
-        override fun isEnabled(): Boolean = enabled
+        override fun isEnabled(): Boolean = enabledState
         override fun setEnabled(value: Boolean) {
-            enabled = value
+            enabledState = value
         }
 
         override fun widgetStyle(): TransferWidgetStyle = style
@@ -111,7 +111,7 @@ class WidgetSettingsRenderTest {
         // Master switch toggles.
         rule.onNodeWithText("Show transfer widget").performClick()
         rule.runOnIdle {
-            assertEquals(false, preference.enabled)
+            assertEquals(false, preference.enabledState)
         }
     }
 
