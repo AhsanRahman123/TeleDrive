@@ -24,6 +24,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.animation.core.RepeatMode
@@ -617,7 +618,7 @@ internal fun IslandPlayerWithTransfers(
     modifier: Modifier = Modifier
 ) {
     val viewModel: com.drdisagree.teledrive.presentation.transfers
-        .TransfersViewModel = org.koin.androidx.compose.koinViewModel()
+        .TransfersViewModel = org.koin.compose.viewmodel.koinViewModel()
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val counts by viewModel.progressCounts.collectAsStateWithLifecycle()
     var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -747,8 +748,8 @@ internal fun IslandPlayer(
                     contentAlignment = Alignment.Center
                 ) {
                     coil3.compose.AsyncImage(
-                        model = com.drdisagree.teledrive.presentation
-                            .components.ThumbnailModel(parked.fileId, 0L),
+                        model = com.drdisagree.teledrive.core.media
+                            .ThumbnailModel(parked.fileId, 0L),
                         contentDescription = null,
                         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
