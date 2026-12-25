@@ -346,7 +346,7 @@ class DocFindController {
         onOpened()
     }
 
-    fun setQuery(value: String) {
+    fun updateQuery(value: String) {
         query = value
         onQueryChanged(value)
     }
@@ -424,7 +424,7 @@ internal fun DocFindBar(controller: DocFindController, modifier: Modifier = Modi
         ) {
             BasicTextField(
                 value = controller.query,
-                onValueChange = { controller.setQuery(it) },
+                onValueChange = { controller.updateQuery(it) },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyLarge.copy(
                     color = MaterialTheme.colorScheme.onSurface

@@ -180,7 +180,7 @@ class DocFindTest {
         controller.onClosed = { closes++ }
         controller.openFind()
         assertTrue(controller.open)
-        controller.setQuery("কোথায়")
+        controller.updateQuery("কোথায়")
         controller.publish(total = 14, current = 0, searching = false)
         assertEquals("1 of 14", controller.label)
         controller.step(1)
