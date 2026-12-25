@@ -1,7 +1,5 @@
 package com.drdisagree.teledrive.presentation.preview
 
-import org.json.JSONObject
-
 /**
  * vc265 — HTML document Find scripts, injected into the frozen
  * HtmlPreview WebView through the Find seam only (load, update,
@@ -120,7 +118,7 @@ function __tdFindPaint() {
  * return the match count as a JSON number string.
  */
 internal fun htmlFindSearchScript(query: String): String {
-    val quoted = JSONObject.quote(query)
+    val quoted = htmlFindQuote(query)
     return """
 (function() {
 $HTML_FIND_COMMON
@@ -270,3 +268,28 @@ $HTML_FIND_COMMON
   return 0;
 })()
 """.trimIndent()
+
+/** JSON string quoting for the query (pure; host-testable). */
+internal fun htmlFindQuote(value: String): String {
+    val out = StringBuilder(value.length + 2)
+    out.append('"')
+    for (ch in value) {
+        when (ch) {
+            '"' -> out.append("\\\"")
+            '\\' -> out.append("\\\\")
+            '\n' -> out.append("\\n")
+            '\r' -> out.append("\\r")
+            '\t' -> out.append("\\t")
+            '\b' -> out.append("\\b")
+            '\u000c' -> out.append("\\f")
+            else -> if (ch < ' ') {
+                out.append("\\u")
+                out.append(ch.code.toString(16).padStart(4, '0'))
+            } else {
+                out.append(ch)
+            }
+        }
+    }
+    out.append('"')
+    return out.toString()
+}
