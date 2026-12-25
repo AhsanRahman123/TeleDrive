@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay5
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -106,7 +107,10 @@ import com.drdisagree.teledrive.presentation.preview.miniSeekEnabled
 import com.drdisagree.teledrive.presentation.preview.miniSeekFraction
 import com.drdisagree.teledrive.presentation.preview.miniSeekPositionLabel
 import com.drdisagree.teledrive.presentation.preview.miniSeekShownMs
+import com.drdisagree.teledrive.presentation.preview.MINI_TITLE_MAX_LINES
+import com.drdisagree.teledrive.presentation.preview.ParkedSurface
 import com.drdisagree.teledrive.presentation.preview.miniSeekTargetMs
+import com.drdisagree.teledrive.presentation.preview.parkedSurface
 import com.drdisagree.teledrive.presentation.transfers.MiniPlayerPresence
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_expand
@@ -114,6 +118,7 @@ import com.drdisagree.teledrive.resources.player_pause
 import com.drdisagree.teledrive.resources.player_playback_failed
 import com.drdisagree.teledrive.resources.player_play
 import com.drdisagree.teledrive.resources.player_stop_background_playback
+import com.drdisagree.teledrive.resources.preview_next
 import com.drdisagree.teledrive.resources.preview_previous
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.graphics.toArgb
@@ -359,7 +364,22 @@ class MainActivity : FragmentActivity() {
                     } else {
                         null
                     }
+                    // vc265: two independent switches. The audio mini
+                    // bar switch hides the bar (audio, and video when
+                    // its floating window is off) while playback keeps
+                    // going; turning it back on shows the bar again
+                    // immediately, mid-song, because this recomposes
+                    // from the preference. The video switch above is
+                    // untouched by it, and vice versa.
+                    val parkedSurfaceNow = parkedPlayback?.let { parked ->
+                        parkedSurface(
+                            isAudio = parked.isAudio,
+                            videoFloatingOn = appPrefs.floatingWindow,
+                            audioMiniBarOn = appPrefs.audioMiniBar
+                        )
+                    }
                     val miniVisible = floatingPlayer == null &&
+                        parkedSurfaceNow == ParkedSurface.MINI_BAR &&
                         backgroundPlaybackController.miniPlayerVisible(
                             toggleOn = appPrefs.backgroundPlayback
                         )
@@ -437,6 +457,7 @@ class MainActivity : FragmentActivity() {
  * catches up (or a short timeout), so it never jumps back.
  * TalkBack gets the slider's native adjustable seek actions.
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun MiniSeekRow(
     positionMs: Long,
@@ -518,6 +539,17 @@ internal fun MiniSeekRow(
                 disabledActiveTrackColor = mutedColor,
                 disabledInactiveTrackColor = mutedColor.copy(alpha = 0.35f)
             ),
+            // vc265: a normal round thumb. The Material default
+            // rendered as a tall line crossing above and below the
+            // track, which read as a glitch at mini-bar size.
+            thumb = {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(accentColor)
+                )
+            },
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 8.dp)
@@ -617,25 +649,71 @@ internal fun MiniPlayerBar(
                     .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (miniShowsLoading(buffering, playbackError)) {
-                    InlineLoading(
-                        stage = LoadingStage.BUFFERING,
-                        name = if (playbackError != null) {
-                            stringResource(Res.string.player_playback_failed)
+                // vc265: the actual item, not a generic music note —
+                // cover art for audio, thumbnail/poster for video,
+                // through the same Coil thumbnail model the filmstrip
+                // uses. The note/movie glyph stays only as the
+                // placeholder behind a missing thumbnail.
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(
+                            androidx.compose.foundation.shape
+                                .RoundedCornerShape(8.dp)
+                        )
+                        .background(
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (parked.isAudio) {
+                            Icons.Filled.MusicNote
                         } else {
-                            null
-                        }
+                            Icons.Filled.PlayArrow
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                } else {
-                    Icon(imageVector = Icons.Filled.MusicNote, contentDescription = null)
+                    coil3.compose.AsyncImage(
+                        model = com.drdisagree.teledrive.core.media
+                            .ThumbnailModel(parked.fileId, 0L),
+                        contentDescription = null,
+                        contentScale = androidx.compose.ui.layout
+                            .ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (miniShowsLoading(buffering, playbackError)) {
+                        InlineLoading(
+                            stage = LoadingStage.BUFFERING,
+                            name = if (playbackError != null) {
+                                stringResource(
+                                    Res.string.player_playback_failed
+                                )
+                            } else {
+                                null
+                            }
+                        )
+                    }
                 }
-                Text(
-                    text = parked.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 12.dp)
-                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 12.dp)
+                ) {
+                    Text(
+                        text = parked.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = MINI_TITLE_MAX_LINES,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (parked.isAudio) "Audio" else "Video",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
             }
             // vc238 item 12: Previous for the parked track. vc260
             // slice D: a parked track now has its queue — Previous
@@ -678,6 +756,21 @@ internal fun MiniPlayerBar(
                     contentDescription = stringResource(
                         if (playing) Res.string.player_pause else Res.string.player_play
                     )
+                )
+            }
+            // vc265: Next — missing in vc263 (previous/pause/close
+            // only). Same controller advance the notification and
+            // background engine use, so identity follows the queue.
+            IconButton(
+                onClick = {
+                    controller.requestNext()
+                    playing = parked.isPlaying()
+                },
+                modifier = Modifier.testTag("mini-player-next")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.SkipNext,
+                    contentDescription = stringResource(Res.string.preview_next)
                 )
             }
             IconButton(
