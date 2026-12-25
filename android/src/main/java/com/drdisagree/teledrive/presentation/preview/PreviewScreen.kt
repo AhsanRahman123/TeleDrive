@@ -309,6 +309,9 @@ fun PreviewScreen(
     val lyricsState by viewModel.lyricsState.collectAsStateWithLifecycle()
     val showLyrics by viewModel.showLyrics.collectAsStateWithLifecycle()
     val lyricsSyncOffsetMs by viewModel.lyricsSyncOffsetMs.collectAsStateWithLifecycle()
+    val lyricsTextScale by viewModel.lyricsTextScale.collectAsStateWithLifecycle()
+    val queueAutoplay by viewModel.queueAutoplay.collectAsStateWithLifecycle()
+    val adaptColorsToArtwork by viewModel.adaptColorsToArtwork.collectAsStateWithLifecycle()
     val lyricsSourceOptions by viewModel.lyricsSourceOptions.collectAsStateWithLifecycle()
     val lyricsPickerState by viewModel.lyricsPickerState.collectAsStateWithLifecycle()
     val lyricsRomanizationLanguages by viewModel.lyricsRomanizationLanguages.collectAsStateWithLifecycle()
@@ -1016,6 +1019,11 @@ fun PreviewScreen(
                     onLyricsVisibleChange = viewModel::setShowLyrics,
                     lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                     onLyricsSyncOffsetChange = viewModel::setLyricsSyncOffsetMs,
+                    lyricsTextScale = lyricsTextScale,
+                    onLyricsTextScaleChange = viewModel::setLyricsTextScale,
+                    queueAutoplay = queueAutoplay,
+                    onQueueAutoplayChange = viewModel::setQueueAutoplay,
+                    adaptColorsToArtwork = adaptColorsToArtwork,
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = viewModel::fetchLyricsFromSource,
                     lyricsPickerState = lyricsPickerState,
@@ -1045,7 +1053,15 @@ fun PreviewScreen(
                 // pill transport — the edge arrows would overlap it.
                 // vc237: Arc audio likewise (cover swipe + pill
                 // prev/next; Arc has no edge arrows on now-playing).
+                // vc265 (Pranto 08:18): audio pages never show the
+                // corner arrows in any style/view — transport already
+                // carries previous/next and swipe still changes song.
+                // Video/other viewers keep their rule untouched.
                 visible = sideArrowsVisible(sideArrowsPageKind(settledContent), chromeShown) &&
+                    audioSideArrowsVisible(
+                        isAudioPage = settledContent.isAudioMedia(),
+                        controlsVisible = true
+                    ) &&
                     !arcVideoOwnsChrome(settledContent, videoPlayerStyle) &&
                     !arcAudioOwnsChrome(settledContent, playerStyle),
                 hasPrevious = viewerHasPreviousFile(pagerState.currentPage),
@@ -1223,6 +1239,11 @@ fun PreviewScreen(
                     onLyricsVisibleChange = viewModel::setShowLyrics,
                     lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                     onLyricsSyncOffsetChange = viewModel::setLyricsSyncOffsetMs,
+                    lyricsTextScale = lyricsTextScale,
+                    onLyricsTextScaleChange = viewModel::setLyricsTextScale,
+                    queueAutoplay = queueAutoplay,
+                    onQueueAutoplayChange = viewModel::setQueueAutoplay,
+                    adaptColorsToArtwork = adaptColorsToArtwork,
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = viewModel::fetchLyricsFromSource,
                     lyricsPickerState = lyricsPickerState,
@@ -1784,6 +1805,11 @@ private fun PreviewPage(
     onLyricsVisibleChange: (Boolean) -> Unit = {},
     lyricsSyncOffsetMs: Long = 0L,
     onLyricsSyncOffsetChange: (Long) -> Unit = {},
+    lyricsTextScale: Float = 1.0f,
+    onLyricsTextScaleChange: (Float) -> Unit = {},
+    queueAutoplay: Boolean = true,
+    onQueueAutoplayChange: (Boolean) -> Unit = {},
+    adaptColorsToArtwork: Boolean = true,
     /** vc211: the lyrics view's manual source picker (enabled labels + pick). */
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
@@ -1972,6 +1998,11 @@ private fun PreviewPage(
                     lyricsState = lyricsState,
                     lyricsVisible = lyricsVisible,
                     lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                    lyricsTextScale = lyricsTextScale,
+                    onLyricsTextScaleChange = onLyricsTextScaleChange,
+                    queueAutoplay = queueAutoplay,
+                    onQueueAutoplayChange = onQueueAutoplayChange,
+                    adaptColorsToArtwork = adaptColorsToArtwork,
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = onLyricsSourcePick,
                     lyricsPickerState = lyricsPickerState,
@@ -2033,6 +2064,10 @@ private fun PreviewPage(
                     onLyricsVisibleChange = onLyricsVisibleChange,
                     lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                     onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
+                    lyricsTextScale = lyricsTextScale,
+                    onLyricsTextScaleChange = onLyricsTextScaleChange,
+                    queueAutoplay = queueAutoplay,
+                    onQueueAutoplayChange = onQueueAutoplayChange,
                     lyricsSourceOptions = lyricsSourceOptions,
                     onLyricsSourcePick = onLyricsSourcePick,
                     lyricsPickerState = lyricsPickerState,
@@ -2400,6 +2435,11 @@ internal fun ArchiveEntryPreviewOverlay(
     onLyricsVisibleChange: (Boolean) -> Unit = {},
     lyricsSyncOffsetMs: Long = 0L,
     onLyricsSyncOffsetChange: (Long) -> Unit = {},
+    lyricsTextScale: Float = 1.0f,
+    onLyricsTextScaleChange: (Float) -> Unit = {},
+    queueAutoplay: Boolean = true,
+    onQueueAutoplayChange: (Boolean) -> Unit = {},
+    adaptColorsToArtwork: Boolean = true,
     /** vc211: the lyrics view's manual source picker (enabled labels + pick). */
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
@@ -2728,6 +2768,19 @@ internal fun ArchiveEntryPreviewOverlay(
                                 lyricsState = lyricsState,
                                 lyricsVisible = lyricsVisible,
                                 lyricsSyncOffsetMs = lyricsSyncOffsetMs,
+                            lyricsTextScale = lyricsTextScale,
+                            onLyricsTextScaleChange =
+                                onLyricsTextScaleChange,
+                            queueAutoplay = queueAutoplay,
+                            onQueueAutoplayChange = onQueueAutoplayChange,
+                                lyricsTextScale = lyricsTextScale,
+                                onLyricsTextScaleChange =
+                                    onLyricsTextScaleChange,
+                                queueAutoplay = queueAutoplay,
+                                onQueueAutoplayChange =
+                                    onQueueAutoplayChange,
+                                adaptColorsToArtwork =
+                                    adaptColorsToArtwork,
                                 lyricsSourceOptions = lyricsSourceOptions,
                                 onLyricsSourcePick = onLyricsSourcePick,
                                 lyricsPickerState = lyricsPickerState,
@@ -3131,7 +3184,13 @@ internal fun ArchiveEntryPreviewOverlay(
                 SideArrowsPageKind.ARCHIVE_ENTRY,
                 archiveOverlayHeaderVisible(preview, overlayControlsVisible)
             ) && !archiveEntryUsesArcVideo(preview, videoPlayerStyle) &&
-                !archiveEntryUsesArcAudio(preview, playerStyle),
+                !archiveEntryUsesArcAudio(preview, playerStyle) &&
+                // vc265: in-zip audio entries likewise never show
+                // corner arrows (transport + swipe remain).
+                archiveAudioSideArrowsVisible(
+                    isAudioEntry = preview is ArchiveEntryPreview.Audio,
+                    controlsVisible = true
+                ),
             hasPrevious = viewerHasPreviousFile(pagerPosition),
             hasNext = viewerHasNextFile(pagerPosition, pagerCount),
             onPrevious = {

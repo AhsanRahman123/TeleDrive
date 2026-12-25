@@ -1,6 +1,8 @@
 package com.drdisagree.teledrive.presentation.preview
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -96,7 +98,11 @@ internal fun LyricsSourcePicker(
     contentColor: Color,
     secondaryColor: Color,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** vc265: per-song timing offset (positive = lyrics earlier),
+     * shown and stepped at the bottom of the picker. */
+    timingOffsetMs: Long = 0L,
+    onTimingOffsetChange: ((Long) -> Unit)? = null
 ) {
     var track by remember(picker.queryTrack, picker.queryArtist) {
         mutableStateOf(picker.queryTrack)
@@ -134,6 +140,20 @@ internal fun LyricsSourcePicker(
                         )
                     }
                     TextButton(onClick = onClose) { Text("Back") }
+                }
+            }
+            // vc265: Automatic — the app picks the best source and
+            // says which one is showing; tapping re-runs the automatic
+            // search. Playback never stops for a source switch.
+            item {
+                PickerRow(
+                    label = "Automatic",
+                    detail = "Showing ${picker.originLabel}",
+                    contentColor = contentColor,
+                    secondaryColor = secondaryColor
+                ) {
+                    actions.onSearchAgain()
+                    onClose()
                 }
             }
             if (picker.allSourcesDisabled) {
@@ -263,6 +283,15 @@ internal fun LyricsSourcePicker(
                             }
                             .padding(vertical = 12.dp)
                     )
+                    if (picker.candidatesSourceLabel == label &&
+                        picker.candidates.isEmpty() &&
+                        !picker.candidatesLoading
+                    ) {
+                        LyricsBadgeChip(
+                            badge = LyricsSourceBadge.NOT_FOUND,
+                            secondaryColor = secondaryColor
+                        )
+                    }
                     TextButton(
                         onClick = {
                             actions.onPickSource(label, track, artist)
@@ -304,6 +333,60 @@ internal fun LyricsSourcePicker(
                 ) {
                     actions.onPickCandidate(option)
                     onClose()
+                }
+            }
+            // vc265: timing offset for this song. Positive moves the
+            // lyrics earlier against the vocal; the same sign
+            // convention the More-sheet stepper uses.
+            if (onTimingOffsetChange != null) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Timing offset",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = contentColor,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "Positive shows lyrics earlier",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = secondaryColor,
+                                maxLines = 1
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                onTimingOffsetChange(
+                                    clampLyricsSyncOffsetMs(
+                                        timingOffsetMs -
+                                            LYRICS_SYNC_OFFSET_STEP_MS
+                                    )
+                                )
+                            }
+                        ) { Text("−") }
+                        Text(
+                            text = lyricsSyncOffsetLabel(timingOffsetMs),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = contentColor,
+                            maxLines = 1
+                        )
+                        TextButton(
+                            onClick = {
+                                onTimingOffsetChange(
+                                    clampLyricsSyncOffsetMs(
+                                        timingOffsetMs +
+                                            LYRICS_SYNC_OFFSET_STEP_MS
+                                    )
+                                )
+                            }
+                        ) { Text("+") }
+                    }
                 }
             }
         }
@@ -370,13 +453,26 @@ private fun CandidateRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Text(
-            text = candidateMeta(option),
-            style = MaterialTheme.typography.labelMedium,
-            color = secondaryColor,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LyricsBadgeChip(
+                badge = lyricsBadge(
+                    synced = option.synced,
+                    hasWordTimings = option.content.lines.any {
+                        !it.words.isNullOrEmpty()
+                    },
+                    found = true
+                ),
+                secondaryColor = secondaryColor
+            )
+            Text(
+                text = candidateMeta(option),
+                style = MaterialTheme.typography.labelMedium,
+                color = secondaryColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 8.dp)
+            )
+        }
         option.previewLines.forEach { line ->
             Text(
                 text = line,
@@ -408,4 +504,24 @@ internal fun candidateMeta(option: LyricsCandidateOption): String {
         }
     }
     return parts.joinToString(" · ")
+}
+
+
+/** vc265: honest capability badge chip (WORD BY WORD / SYNCED /
+ * PLAIN TEXT / Not found), derived from the candidate's own timings. */
+@Composable
+internal fun LyricsBadgeChip(
+    badge: LyricsSourceBadge,
+    secondaryColor: Color
+) {
+    Text(
+        text = lyricsBadgeLabel(badge),
+        style = MaterialTheme.typography.labelSmall,
+        color = secondaryColor,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+            .background(secondaryColor.copy(alpha = 0.14f))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    )
 }

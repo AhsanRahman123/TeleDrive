@@ -129,6 +129,21 @@ data class UserPreferences(
      * Initial ON (he likes the floating window). System PiP on Home
      * is separate ([pictureInPicture]) and unchanged. */
     val floatingWindow: Boolean = true,
+    /** vc265: the audio player's floating mini bar switch, independent
+     * of [floatingWindow] (video). OFF hides the bar while playback
+     * continues (notification / reopening the file returns); ON shows
+     * it again immediately, mid-song. Settings-switch only. */
+    val audioMiniBar: Boolean = true,
+    /** vc265: lyrics Aa text-size scale (0.85 / 1.0 / 1.15 / 1.3). */
+    val lyricsTextScale: Float = 1.0f,
+    /** vc265: queue Autoplay toggle. ON = the queue advances to the
+     * next song on its own; OFF = playback stops at the end of the
+     * current song. SEAM: the background-advance engine must honour
+     * this at track end (named for the logic slice). */
+    val queueAutoplay: Boolean = true,
+    /** vc265: cover-driven accent + background wash ("Adapt colors
+     * to artwork"). OFF keeps the theme accent for every song. */
+    val adaptColorsToArtwork: Boolean = true,
     /** vc202 W2 note 3(d): show lyrics on the audio stage; persisted like the other player preferences. */
     val showLyrics: Boolean = true,
     /** vc203 (report 82 note 15): lyrics sync offset in ms, set from the

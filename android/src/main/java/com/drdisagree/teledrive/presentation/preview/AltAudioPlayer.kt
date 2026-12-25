@@ -3,9 +3,11 @@ package com.drdisagree.teledrive.presentation.preview
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,6 +78,13 @@ internal data class AltPlayerState(
     val artist: String,
     val album: String,
     val artwork: ImageBitmap?,
+    /** vc265 speed rules: tiny pre-blurred cover wash (<=64px, cached
+     * per song) for backdrops — never a full-screen full-res blur. */
+    val artworkWash: ImageBitmap? = null,
+    /** vc265 speed rules: frame-rate lyric position from the
+     * extrapolated clock, read only by the lyrics surface (draw phase
+     * + derived active line), so frames never recompose the player. */
+    val lyricsPositionState: State<Long>? = null,
     val accent: Color,
     val accentDark: Color,
     val shuffle: Boolean,
@@ -100,6 +109,9 @@ internal data class AltPlayerState(
     val hasNext: Boolean,
     val lyricsState: LyricsState?,
     val lyricsPositionMs: Long,
+    /** vc265: Aa lyrics text-size scale + queue Autoplay toggle. */
+    val lyricsTextScale: Float = 1.0f,
+    val queueAutoplay: Boolean = true,
     val lyricsSyncOffsetMs: Long,
     val lyricsVisibleEnabled: Boolean,
     /** vc235 item 10: parity fields (defaults keep old constructions). */
@@ -153,6 +165,8 @@ internal data class AltPlayerActions(
     val onSetSeekStepSeconds: (Int) -> Unit = {},
     val onSetLyricsVisible: (Boolean) -> Unit = {},
     val onSetLyricsSyncOffsetMs: (Long) -> Unit = {},
+    val onSetLyricsTextScale: (Float) -> Unit = {},
+    val onSetQueueAutoplay: (Boolean) -> Unit = {},
     /** vc235 Arc host file actions; null = not available on this route,
      * and the Arc layout hides the matching control. */
     val onToggleFavourite: (() -> Unit)? = null,
@@ -202,6 +216,11 @@ internal fun AltAudioPlayer(
     lyricsState: LyricsState? = null,
     lyricsVisible: Boolean = true,
     lyricsSyncOffsetMs: Long = 0L,
+    lyricsTextScale: Float = 1.0f,
+    onLyricsTextScaleChange: (Float) -> Unit = {},
+    queueAutoplay: Boolean = true,
+    onQueueAutoplayChange: (Boolean) -> Unit = {},
+    adaptColorsToArtwork: Boolean = true,
     lyricsSourceOptions: List<String> = emptyList(),
     onLyricsSourcePick: (String) -> Unit = {},
     lyricsPickerState: LyricsPickerUiState = LyricsPickerUiState(),
@@ -501,13 +520,85 @@ internal fun AltAudioPlayer(
         onDispose { player.removeListener(listener) }
     }
 
-    LaunchedEffect(player, isActivePage) {
+    // vc265 speed rules: frame-budget states. Position is polled only
+    // while visible and playing (100 ms truth; the lyric sweep frames
+    // between polls come from the extrapolated clock below). Paused
+    // reads once and stops; hidden/background polls and draws nothing.
+    val lyricsClock = remember(fileId) { LyricsPositionClock() }
+    val lyricsFramePosition = remember(fileId) { mutableLongStateOf(0L) }
+    LaunchedEffect(player, isActivePage, playing, buffering) {
         val activePlayer = player ?: return@LaunchedEffect
-        while (isActivePage) {
+        if (!isActivePage) return@LaunchedEffect
+        val budget = playerFrameBudget(
+            visible = true,
+            playing = playing,
+            buffering = buffering,
+            lyricWordFilling = false,
+            miniBar = false
+        )
+        val pollMs = budget.positionPollMs
+        if (pollMs == null) {
+            // Paused: one truth read so the readout/seek settle, then
+            // zero polling and zero drawing until play resumes.
             positionMs = activePlayer.currentPosition.coerceAtLeast(0L)
             durationMs = activePlayer.duration.coerceAtLeast(0L)
             bufferedMs = activePlayer.bufferedPosition.coerceAtLeast(0L)
-            delay(250L)
+            lyricsClock.onTruth(
+                positionMs, SystemClock.elapsedRealtime(),
+                playing = false, speed = session.speed
+            )
+            lyricsFramePosition.longValue =
+                lyricsDisplayPositionMs(positionMs, lyricsSyncOffsetMs)
+            return@LaunchedEffect
+        }
+        while (true) {
+            positionMs = activePlayer.currentPosition.coerceAtLeast(0L)
+            durationMs = activePlayer.duration.coerceAtLeast(0L)
+            bufferedMs = activePlayer.bufferedPosition.coerceAtLeast(0L)
+            lyricsClock.onTruth(
+                positionMs, SystemClock.elapsedRealtime(),
+                playing = playing, speed = session.speed
+            )
+            delay(pollMs)
+        }
+    }
+
+    // vc265 speed rules: full frame rate only while a lyric word is
+    // filling. Between fills the ticker sleeps until the next word
+    // starts (capped, so line highlight stays fresh); paused, hidden
+    // or buffering cancels it outright — zero drawing.
+    LaunchedEffect(player, isActivePage, playing, buffering, lyricsState, lyricsSyncOffsetMs) {
+        if (!isActivePage || !playing || buffering) return@LaunchedEffect
+        val lines = (lyricsState as? LyricsState.Found)?.content?.lines
+            ?: return@LaunchedEffect
+        if (lines.none { it.words != null }) {
+            // Line-synced only: no word fill exists, so no frame
+            // ticker; the 100 ms truth poll drives the highlight.
+            while (true) {
+                lyricsFramePosition.longValue = lyricsDisplayPositionMs(
+                    lyricsClock.displayMs(SystemClock.elapsedRealtime()),
+                    lyricsSyncOffsetMs
+                )
+                delay(100L)
+            }
+        }
+        while (true) {
+            val display = lyricsDisplayPositionMs(
+                lyricsClock.displayMs(SystemClock.elapsedRealtime()),
+                lyricsSyncOffsetMs
+            )
+            lyricsFramePosition.longValue = display
+            if (lyricWordFillingAt(lines, display)) {
+                withFrameMillis { }
+            } else {
+                val nextStart = nextLyricWordStartMs(lines, display)
+                val waitMs = if (nextStart == null) {
+                    100L
+                } else {
+                    (nextStart - display).coerceIn(16L, 100L)
+                }
+                delay(waitMs)
+            }
         }
     }
 
@@ -532,21 +623,46 @@ internal fun AltAudioPlayer(
         }
     }
 
-    // Artwork + palette (AudioStage's recipe: one decode of the metadata bytes).
+    // Artwork + palette. vc265 speed rules: bounded decode (a 3000px
+    // embedded cover never lands full-size), tiny pre-blurred wash and
+    // palette served from hard-budgeted per-song caches, and a
+    // generation gate bumped per song so stale cover work can never
+    // land on the new song.
+    val generationGate = remember { GenerationGate() }
+    val songGeneration = remember(fileId) { generationGate.next() }
+    val artworkKey = remember(metadata, fileId) {
+        artworkCacheKey(fileId, metadata?.artworkData)
+    }
     val artworkBitmap = remember(metadata) {
-        metadata?.artworkData?.let { bytes ->
-            runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
-        }
+        metadata?.artworkData?.let { bytes -> decodeArtworkBounded(bytes) }
     }
     val artwork = remember(artworkBitmap) { artworkBitmap?.asImageBitmap() }
+    val artworkWash = remember(artworkBitmap, artworkKey, songGeneration) {
+        val bitmap = artworkBitmap ?: return@remember null
+        PlayerCoverCache.wash.get(artworkKey) ?: buildCoverWash(bitmap).also { wash ->
+            if (generationGate.isCurrent(songGeneration)) {
+                PlayerCoverCache.wash.put(artworkKey, wash)
+            }
+        }
+    }
     // vc218 D18: per-track dynamic colour — the cover palette when artwork
     // exists; for art-less tracks a stable colour derived from the track's
     // own title (the defined no-art fallback), so Classic and Immersive
     // recolour per track exactly as M3 does instead of wearing one fixed
     // lavender/purple gradient for every song.
-    val accent = remember(artworkBitmap, title) {
-        if (artworkBitmap != null) {
-            extractAccentColor(artworkBitmap)
+    // vc265: "Adapt colors to artwork" off switch — off keeps one
+    // stable theme accent (the no-art fallback) for every song, so
+    // seek/transport/wash stop changing with the cover.
+    val accent = remember(artworkBitmap, artworkKey, songGeneration, title, adaptColorsToArtwork) {
+        if (!adaptColorsToArtwork) {
+            fallbackAccentFor("Pranto Drive")
+        } else if (artworkBitmap != null) {
+            PlayerCoverCache.palette.get(artworkKey)
+                ?: extractAccentColor(artworkBitmap).also { colour ->
+                    if (generationGate.isCurrent(songGeneration)) {
+                        PlayerCoverCache.palette.put(artworkKey, colour)
+                    }
+                }
         } else {
             fallbackAccentFor(title)
         }
@@ -583,6 +699,8 @@ internal fun AltAudioPlayer(
         artist = displayArtist,
         album = displayAlbum,
         artwork = artwork,
+        artworkWash = artworkWash,
+        lyricsPositionState = lyricsFramePosition,
         accent = accent,
         accentDark = accentDark,
         shuffle = session.shuffle,
@@ -599,6 +717,8 @@ internal fun AltAudioPlayer(
         hasNext = hasNextFile,
         lyricsState = lyricsState,
         lyricsPositionMs = lyricsDisplayPositionMs(positionMs, lyricsSyncOffsetMs),
+        lyricsTextScale = lyricsTextScale,
+        queueAutoplay = queueAutoplay,
         lyricsSyncOffsetMs = lyricsSyncOffsetMs,
         lyricsVisibleEnabled = lyricsVisible,
         audioTracks = tracks?.playerTracks(
@@ -647,13 +767,28 @@ internal fun AltAudioPlayer(
             // and reset the position. Ignore the seek until the duration
             // exists; the views show the placeholder readout meanwhile.
             if (durationMs > 0L) {
-                player?.seekTo(target.coerceIn(0L, durationMs))
+                val clamped = target.coerceIn(0L, durationMs)
+                player?.seekTo(clamped)
+                // vc265 speed rules: an explicit seek snaps the lyric
+                // clock, however small the jump.
+                lyricsClock.onTruth(
+                    clamped, SystemClock.elapsedRealtime(),
+                    playing = playing, speed = session.speed, seek = true
+                )
+                positionMs = clamped
             }
         },
         onSeekBy = { delta ->
             if (durationMs > 0L) {
                 player?.let {
-                    it.seekTo((it.currentPosition + delta).coerceIn(0L, durationMs))
+                    val clamped =
+                        (it.currentPosition + delta).coerceIn(0L, durationMs)
+                    it.seekTo(clamped)
+                    lyricsClock.onTruth(
+                        clamped, SystemClock.elapsedRealtime(),
+                        playing = playing, speed = session.speed, seek = true
+                    )
+                    positionMs = clamped
                 }
             }
         },
@@ -747,6 +882,8 @@ internal fun AltAudioPlayer(
         },
         onSetLyricsVisible = onLyricsVisibleChange,
         onSetLyricsSyncOffsetMs = onLyricsSyncOffsetChange,
+        onSetLyricsTextScale = onLyricsTextScaleChange,
+        onSetQueueAutoplay = onQueueAutoplayChange,
         onToggleFavourite = onToggleFavourite,
         onShare = onShare,
         onShowInfo = onShowInfo,

@@ -1739,13 +1739,45 @@ private fun PlaybackSection(state: SettingsUiState, viewModel: SettingsViewModel
         // (desktop has no floating window / mini-player).
         add(visible = isAndroid) {
             SettingsSwitchRow(
-                title = "Floating window",
+                title = "Video floating window",
                 subtitle = "Back from a video keeps it playing in a " +
                     "small window you can pinch and drag. Off: it " +
-                    "continues as an audio bar above the bottom menu",
+                    "continues as a bar above the bottom menu",
                 checked = prefs.floatingWindow,
                 onChange = { value ->
                     viewModel.update { it.copy(floatingWindow = value) }
+                }
+            )
+        }
+        // vc265: the audio bar's own switch, independent of the video
+        // floating window above. Off hides the bar while the song
+        // keeps playing; the notification (or reopening the song)
+        // brings the player back, and turning this on shows the bar
+        // again immediately, mid-song.
+        add(visible = isAndroid) {
+            SettingsSwitchRow(
+                title = "Audio mini bar",
+                subtitle = "The small player bar above the bottom menu " +
+                    "while a song plays in the background. Off: the " +
+                    "song keeps playing with no bar; use the " +
+                    "notification or open the song again to return",
+                checked = prefs.audioMiniBar,
+                onChange = { value ->
+                    viewModel.update { it.copy(audioMiniBar = value) }
+                }
+            )
+        }
+        add(visible = isAndroid) {
+            SettingsSwitchRow(
+                title = "Adapt colors to artwork",
+                subtitle = "While a song plays, the player colours " +
+                    "come from its cover. Off: the theme colour " +
+                    "stays for every song",
+                checked = prefs.adaptColorsToArtwork,
+                onChange = { value ->
+                    viewModel.update {
+                        it.copy(adaptColorsToArtwork = value)
+                    }
                 }
             )
         }

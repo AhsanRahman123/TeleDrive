@@ -1,9 +1,7 @@
 package com.drdisagree.teledrive.presentation.preview
 
-import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -28,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
@@ -51,11 +51,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -104,13 +104,16 @@ internal fun AltPlayerClassic(
     val sleepRemaining = rememberSleepRemainingText(state.sleepDeadlineMs)
 
     Box(modifier = modifier.fillMaxSize()) {
-        // Frosted cover backdrop (gradient stands in pre-Android 12).
-        if (state.artwork != null && Build.VERSION.SDK_INT >= 31) {
+        // Frosted cover backdrop: vc265 speed rules — the tiny
+        // pre-blurred wash (<=64px, cached per song) stretched behind
+        // the player, never the full cover under a full-screen blur.
+        val wash = state.artworkWash ?: state.artwork
+        if (wash != null) {
             Image(
-                bitmap = state.artwork,
+                bitmap = wash,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().blur(80.dp)
+                modifier = Modifier.fillMaxSize()
             )
             Box(
                 Modifier.fillMaxSize()
@@ -120,7 +123,15 @@ internal fun AltPlayerClassic(
             Box(
                 Modifier.fillMaxSize().background(
                     Brush.verticalGradient(
-                        listOf(state.accent.copy(alpha = 0.55f), scheme.background)
+                        listOf(
+                        state.accent.copy(
+                            alpha = coverWashAlpha(
+                                darkTheme = scheme.background.luminance() < 0.5f,
+                                transparentTheme = false
+                            )
+                        ),
+                        scheme.background
+                    )
                     )
                 )
             )
@@ -157,7 +168,7 @@ internal fun AltPlayerClassic(
                         color = contentColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.basicMarquee()
+                        modifier = Modifier.playerMarquee(state.isPlaying)
                     )
                 }
                 IconButton(onClick = { showMoreSheet = true }) {
@@ -257,24 +268,53 @@ internal fun AltPlayerClassic(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                // Title / artist.
-                Text(
-                    text = state.title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = contentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.basicMarquee()
-                )
-                if (state.artist.isNotBlank()) {
-                    Text(
-                        text = state.artist,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = secondaryColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.basicMarquee()
-                    )
+                // Title / artist + heart (vc265: favourite beside the
+                // title, Limusic's Now Playing pattern; hidden only
+                // where the route has no favourite record).
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = state.title,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = contentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.playerMarquee(state.isPlaying)
+                        )
+                        if (state.artist.isNotBlank()) {
+                            Text(
+                                text = state.artist,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = secondaryColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.playerMarquee(state.isPlaying)
+                            )
+                        }
+                    }
+                    if (actions.onToggleFavourite != null) {
+                        IconButton(
+                            onClick = {
+                                actions.onToggleFavourite?.invoke()
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (
+                                    state.isFavourite == true
+                                ) {
+                                    Icons.Filled.Favorite
+                                } else {
+                                    Icons.Filled.FavoriteBorder
+                                },
+                                contentDescription = "Favourite",
+                                tint = if (state.isFavourite == true) {
+                                    state.accent
+                                } else {
+                                    secondaryColor
+                                }
+                            )
+                        }
+                    }
                 }
             }
 

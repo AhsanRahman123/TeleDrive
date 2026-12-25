@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay5
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -99,6 +100,9 @@ import com.drdisagree.teledrive.presentation.navigation.miniPlayerBottomPadding
 import com.drdisagree.teledrive.presentation.preview.FloatingWindowLayout
 import com.drdisagree.teledrive.presentation.preview.FloatingWindowPolicy
 import com.drdisagree.teledrive.presentation.preview.PendingScrub
+import com.drdisagree.teledrive.presentation.preview.miniProgressFraction
+import com.drdisagree.teledrive.presentation.preview.miniProgressRingSweepDegrees
+import com.drdisagree.teledrive.presentation.preview.playerFrameBudget
 import com.drdisagree.teledrive.presentation.preview.miniSeekCommittedSettled
 import com.drdisagree.teledrive.presentation.preview.miniSeekDurationLabel
 import com.drdisagree.teledrive.presentation.preview.miniSeekDurationMs
@@ -106,7 +110,10 @@ import com.drdisagree.teledrive.presentation.preview.miniSeekEnabled
 import com.drdisagree.teledrive.presentation.preview.miniSeekFraction
 import com.drdisagree.teledrive.presentation.preview.miniSeekPositionLabel
 import com.drdisagree.teledrive.presentation.preview.miniSeekShownMs
+import com.drdisagree.teledrive.presentation.preview.MINI_TITLE_MAX_LINES
+import com.drdisagree.teledrive.presentation.preview.ParkedSurface
 import com.drdisagree.teledrive.presentation.preview.miniSeekTargetMs
+import com.drdisagree.teledrive.presentation.preview.parkedSurface
 import com.drdisagree.teledrive.presentation.transfers.MiniPlayerPresence
 import com.drdisagree.teledrive.resources.Res
 import com.drdisagree.teledrive.resources.common_expand
@@ -114,6 +121,7 @@ import com.drdisagree.teledrive.resources.player_pause
 import com.drdisagree.teledrive.resources.player_playback_failed
 import com.drdisagree.teledrive.resources.player_play
 import com.drdisagree.teledrive.resources.player_stop_background_playback
+import com.drdisagree.teledrive.resources.preview_next
 import com.drdisagree.teledrive.resources.preview_previous
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.graphics.toArgb
@@ -359,7 +367,22 @@ class MainActivity : FragmentActivity() {
                     } else {
                         null
                     }
+                    // vc265: two independent switches. The audio mini
+                    // bar switch hides the bar (audio, and video when
+                    // its floating window is off) while playback keeps
+                    // going; turning it back on shows the bar again
+                    // immediately, mid-song, because this recomposes
+                    // from the preference. The video switch above is
+                    // untouched by it, and vice versa.
+                    val parkedSurfaceNow = parkedPlayback?.let { parked ->
+                        parkedSurface(
+                            isAudio = parked.isAudio,
+                            videoFloatingOn = appPrefs.floatingWindow,
+                            audioMiniBarOn = appPrefs.audioMiniBar
+                        )
+                    }
                     val miniVisible = floatingPlayer == null &&
+                        parkedSurfaceNow == ParkedSurface.MINI_BAR &&
                         backgroundPlaybackController.miniPlayerVisible(
                             toggleOn = appPrefs.backgroundPlayback
                         )
@@ -437,6 +460,7 @@ class MainActivity : FragmentActivity() {
  * catches up (or a short timeout), so it never jumps back.
  * TalkBack gets the slider's native adjustable seek actions.
  */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 internal fun MiniSeekRow(
     positionMs: Long,
@@ -518,6 +542,17 @@ internal fun MiniSeekRow(
                 disabledActiveTrackColor = mutedColor,
                 disabledInactiveTrackColor = mutedColor.copy(alpha = 0.35f)
             ),
+            // vc265: a normal round thumb. The Material default
+            // rendered as a tall line crossing above and below the
+            // track, which read as a glitch at mini-bar size.
+            thumb = {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(accentColor)
+                )
+            },
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 8.dp)
@@ -567,20 +602,44 @@ internal fun MiniPlayerBar(
     var durationMs by remember(parked) {
         mutableLongStateOf(parked.durationMs())
     }
-    LaunchedEffect(parked) {
+    // vc265 speed rules: frame-budget states on the mini bar. Playing
+    // polls position at the cheap browsing rate; paused reads position
+    // once, then only a slow play-state check (so a notification
+    // resume is noticed) — no position poll, and unchanged state
+    // draws nothing. The floating VIDEO window below is a locked
+    // path and keeps its own poll untouched.
+    LaunchedEffect(parked, playing, buffering) {
+        val budget = playerFrameBudget(
+            visible = true,
+            playing = playing,
+            buffering = buffering,
+            lyricWordFilling = false,
+            miniBar = true
+        )
+        val pollMs = budget.positionPollMs
+        if (pollMs == null) {
+            positionMs = parked.currentPositionMs().coerceAtLeast(0L)
+            durationMs = parked.durationMs()
+            while (true) {
+                playing = parked.isPlaying()
+                buffering = parked.isBuffering()
+                playbackError = parked.playbackError()
+                kotlinx.coroutines.delay(budget.stateCheckMs ?: 1_000L)
+            }
+        }
         while (true) {
             playing = parked.isPlaying()
             buffering = parked.isBuffering()
             playbackError = parked.playbackError()
             positionMs = parked.currentPositionMs().coerceAtLeast(0L)
             durationMs = parked.durationMs()
-            kotlinx.coroutines.delay(500L)
+            kotlinx.coroutines.delay(pollMs)
         }
     }
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(32.dp),
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(36.dp),
         tonalElevation = 3.dp,
         shadowElevation = 6.dp,
         modifier = Modifier
@@ -617,25 +676,115 @@ internal fun MiniPlayerBar(
                     .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (miniShowsLoading(buffering, playbackError)) {
-                    InlineLoading(
-                        stage = LoadingStage.BUFFERING,
-                        name = if (playbackError != null) {
-                            stringResource(Res.string.player_playback_failed)
+                // vc265: the actual item, not a generic music note —
+                // cover art for audio, thumbnail/poster for video,
+                // through the same Coil thumbnail model the filmstrip
+                // uses. The note/movie glyph stays only as the
+                // placeholder behind a missing thumbnail.
+                // Metrolist piece: circular cover with a progress
+                // ring around it. The ring redraws only at the mini
+                // browsing poll (500 ms) and is static while paused —
+                // speed rules keep the expressive shape cheap.
+                Box(
+                    modifier = Modifier.size(48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                  Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        ),
+                    contentAlignment = Alignment.Center
+                  ) {
+                    Icon(
+                        imageVector = if (parked.isAudio) {
+                            Icons.Filled.MusicNote
                         } else {
-                            null
-                        }
+                            Icons.Filled.PlayArrow
+                        },
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                } else {
-                    Icon(imageVector = Icons.Filled.MusicNote, contentDescription = null)
+                    coil3.compose.AsyncImage(
+                        model = com.drdisagree.teledrive.core.media
+                            .ThumbnailModel(parked.fileId, 0L),
+                        contentDescription = null,
+                        contentScale = androidx.compose.ui.layout
+                            .ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (miniShowsLoading(buffering, playbackError)) {
+                        InlineLoading(
+                            stage = LoadingStage.BUFFERING,
+                            name = if (playbackError != null) {
+                                stringResource(
+                                    Res.string.player_playback_failed
+                                )
+                            } else {
+                                null
+                            }
+                        )
+                    }
+                  }
+                  val ringColor = MaterialTheme.colorScheme.primary
+                  val ringTrack =
+                      MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+                  val ringFraction =
+                      miniProgressFraction(positionMs, durationMs)
+                  androidx.compose.foundation.Canvas(
+                      modifier = Modifier
+                          .fillMaxSize()
+                          .testTag("mini-player-progress-ring")
+                  ) {
+                      val stroke = 3.dp.toPx()
+                      val inset = stroke / 2f
+                      drawArc(
+                          color = ringTrack,
+                          startAngle = -90f,
+                          sweepAngle = 360f,
+                          useCenter = false,
+                          topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                          size = androidx.compose.ui.geometry.Size(
+                              size.width - stroke, size.height - stroke
+                          ),
+                          style = androidx.compose.ui.graphics.drawscope.Stroke(stroke)
+                      )
+                      drawArc(
+                          color = ringColor,
+                          startAngle = -90f,
+                          sweepAngle = miniProgressRingSweepDegrees(ringFraction),
+                          useCenter = false,
+                          topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                          size = androidx.compose.ui.geometry.Size(
+                              size.width - stroke, size.height - stroke
+                          ),
+                          style = androidx.compose.ui.graphics.drawscope.Stroke(
+                              width = stroke,
+                              cap = androidx.compose.ui.graphics.StrokeCap.Round
+                          )
+                      )
+                  }
                 }
-                Text(
-                    text = parked.title,
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 12.dp)
-                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 12.dp)
+                ) {
+                    Text(
+                        text = parked.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = MINI_TITLE_MAX_LINES,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (parked.isAudio) "Audio" else "Video",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
             }
             // vc238 item 12: Previous for the parked track. vc260
             // slice D: a parked track now has its queue — Previous
@@ -678,6 +827,21 @@ internal fun MiniPlayerBar(
                     contentDescription = stringResource(
                         if (playing) Res.string.player_pause else Res.string.player_play
                     )
+                )
+            }
+            // vc265: Next — missing in vc263 (previous/pause/close
+            // only). Same controller advance the notification and
+            // background engine use, so identity follows the queue.
+            IconButton(
+                onClick = {
+                    controller.requestNext()
+                    playing = parked.isPlaying()
+                },
+                modifier = Modifier.testTag("mini-player-next")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.SkipNext,
+                    contentDescription = stringResource(Res.string.preview_next)
                 )
             }
             IconButton(

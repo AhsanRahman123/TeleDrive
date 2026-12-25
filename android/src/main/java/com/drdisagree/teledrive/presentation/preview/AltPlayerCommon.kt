@@ -1,9 +1,12 @@
 package com.drdisagree.teledrive.presentation.preview
 
 import com.drdisagree.teledrive.presentation.components.DesktopVerticalScrollbar
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,7 +41,18 @@ import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.Image
 import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -1136,17 +1150,16 @@ internal fun AltLyricsBody(
                 contentColor = contentColor,
                 secondaryColor = secondaryColor,
                 onClose = { showSourcePicker = false },
-                modifier = Modifier.weight(1f).fillMaxWidth()
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                timingOffsetMs = state.lyricsSyncOffsetMs,
+                onTimingOffsetChange = { actions.onSetLyricsSyncOffsetMs(it) }
             )
             return@Column
         }
-        // vc258: ALWAYS-visible source entry, every state incl. null.
-        LyricsSourceEntryRow(
-            picker = actions.lyricsPickerState,
-            contentColor = contentColor,
-            secondaryColor = secondaryColor,
-            onOpen = { showSourcePicker = true }
-        )
+        // vc265: the source chip + Aa text size live in a fixed row
+        // UNDER the lyrics (see the bottom of this column), with the
+        // host's seek/transport fixed under that — controls never
+        // auto-hide and never scroll away with the lyrics.
         if (lyricsState == null) {
             Text(
                 text = stringResource(Res.string.player_lyrics_unavailable),
@@ -1154,9 +1167,7 @@ internal fun AltLyricsBody(
                 color = secondaryColor,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
             )
-            return@Column
-        }
-        when (lyricsState) {
+        } else when (lyricsState) {
             LyricsState.Idle, LyricsState.Loading -> Text(
                 text = stringResource(Res.string.player_lyrics_loading),
                 style = MaterialTheme.typography.bodyMedium,
@@ -1195,6 +1206,9 @@ internal fun AltLyricsBody(
             is LyricsState.Found -> LyricsLines(
                 content = lyricsState.content,
                 positionMs = state.lyricsPositionMs,
+                // vc265 speed rules: frame-rate clock position, read
+                // in the draw phase only (see LyricsLines).
+                positionState = state.lyricsPositionState,
                 tokens = actions.tokens,
                 playerTheme = actions.playerTheme,
                 // vc258: origin lives in the entry row above.
@@ -1208,17 +1222,80 @@ internal fun AltLyricsBody(
                 contentColorOverride = contentColor,
                 secondaryColorOverride = secondaryColor,
                 accentColorOverride = accentColor.takeIf { it != Color.Unspecified },
-                surfaceColor = surfaceColor.takeIf { it != Color.Unspecified }
+                surfaceColor = surfaceColor.takeIf { it != Color.Unspecified },
+                textScale = state.lyricsTextScale
+            )
+        }
+        // vc265 fixed footer: source chip (left) + Aa text size
+        // (right), always visible in every lyrics state.
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            LyricsSourceEntryRow(
+                picker = actions.lyricsPickerState,
+                contentColor = contentColor,
+                secondaryColor = secondaryColor,
+                onOpen = { showSourcePicker = true },
+                modifier = Modifier.weight(1f)
+            )
+            LyricsTextSizeControl(
+                scale = state.lyricsTextScale,
+                contentColor = contentColor,
+                secondaryColor = secondaryColor,
+                onScaleChange = { actions.onSetLyricsTextScale(it) }
             )
         }
     }
 }
 
-/** The queue body for the alternate views: the preview sequence, current
- * entry marked, tap jumps (the pager's onSelectQueueItem — the shared
- * queue model is never mutated). vc218 D11/D25: a real header ("Queue" +
- * position) when [showHeader] — the M3 card supplies its own — and
- * [sideInset] keeps rows clear of the viewer's edge arrows (D9). */
+/** vc265 Aa control: − 100% + stepping the live lyrics text size. */
+@Composable
+internal fun LyricsTextSizeControl(
+    scale: Float,
+    contentColor: Color,
+    secondaryColor: Color,
+    onScaleChange: (Float) -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(contentColor.copy(alpha = 0.08f))
+            .padding(horizontal = 4.dp)
+            .testTag("lyrics-text-size")
+    ) {
+        Text(
+            text = "Aa",
+            style = MaterialTheme.typography.labelLarge,
+            color = contentColor,
+            modifier = Modifier.padding(start = 8.dp, end = 2.dp)
+        )
+        TextButton(
+            onClick = { onScaleChange(lyricsTextScaleStep(scale, -1)) }
+        ) { Text("−", color = contentColor) }
+        Text(
+            text = lyricsTextScaleLabel(scale),
+            style = MaterialTheme.typography.labelMedium,
+            color = secondaryColor,
+            maxLines = 1
+        )
+        TextButton(
+            onClick = { onScaleChange(lyricsTextScaleStep(scale, +1)) }
+        ) { Text("+", color = contentColor) }
+    }
+}
+
+/**
+ * vc265 queue body (Limusic pattern, clean-room): cover + title + artist
+ * rows, the current row a full-width rounded tint of the cover/theme
+ * colour with an equalizer overlay on its artwork and a bold title,
+ * Autoplay toggle + lock in the header, free scroll while playing with
+ * a "Now Playing" pill to return, tap a row to start it (the host
+ * cluster's seek/transport stay fixed under the queue in every style).
+ * Identity: the highlighted row is state.currentQueueIndex — the same
+ * index the header, artwork and lyrics render from.
+ */
 @Composable
 internal fun AltQueueBody(
     state: AltPlayerState,
@@ -1230,80 +1307,347 @@ internal fun AltQueueBody(
     showHeader: Boolean = true,
     sideInset: Dp = 0.dp
 ) {
+    var locked by remember { mutableStateOf(false) }
+    // Metrolist piece: queue filter chips (All / Up next / Played —
+    // honest position filters; recommendation chips need data this
+    // app does not have). Original indices are preserved, so the
+    // tinted current row and tap-to-play identity never renumber.
+    var queueFilter by remember { mutableStateOf(QueueFilter.ALL) }
+    val visibleQueueIndices = remember(
+        state.queueItems.size, state.currentQueueIndex, queueFilter
+    ) {
+        queueFilterIndices(
+            state.queueItems.size, state.currentQueueIndex, queueFilter
+        )
+    }
+    val queueListState = rememberLazyListState(
+        initialFirstVisibleItemIndex =
+            queueSheetInitialIndex(state.currentQueueIndex, state.queueItems.size)
+    )
+    val scope = rememberCoroutineScope()
     Column(modifier = modifier.fillMaxSize().padding(horizontal = sideInset)) {
         if (showHeader) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
-                Text(
-                    text = "Queue",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = contentColor
-                )
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "${state.currentQueueIndex + 1} of ${state.queueItems.size}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = secondaryColor
-                )
-            }
-        }
-        // vc240 item 14: open at the current track.
-        val queueListState = rememberLazyListState(
-            initialFirstVisibleItemIndex =
-                queueSheetInitialIndex(state.currentQueueIndex, state.queueItems.size)
-        )
-        Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = queueListState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(vertical = 8.dp)
-        ) {
-            itemsIndexed(state.queueItems) { index, name ->
-                val current = index == state.currentQueueIndex
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            actions.onSelectQueueItem(index)
-                            onPicked()
-                        }
-                        .padding(horizontal = 24.dp, vertical = 12.dp)
-                ) {
-                    // vc241: number pill + ▶ current marker kept.
-                    com.drdisagree.teledrive.presentation.components.NumberPill(
-                        number = index + 1
-                    )
-                    Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (current) "▶  $name" else name,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = if (current) guardedGlyphColor(MaterialTheme.colorScheme.primary, actions.tokens.discSurface, contentColor) else contentColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        text = "Queue",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = contentColor,
+                        maxLines = 1
                     )
-                }
-            }
-            if (state.queueItems.isEmpty()) {
-                item {
                     Text(
-                        text = "—",
+                        text = "${state.currentQueueIndex + 1} of " +
+                            "${state.queueItems.size}",
+                        style = MaterialTheme.typography.bodySmall,
                         color = secondaryColor,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
+                        maxLines = 1
+                    )
+                }
+                IconButton(onClick = { locked = !locked }) {
+                    Icon(
+                        imageVector = if (locked) {
+                            Icons.Filled.Lock
+                        } else {
+                            Icons.Filled.LockOpen
+                        },
+                        contentDescription = if (locked) {
+                            "Queue locked. Tap to unlock"
+                        } else {
+                            "Lock queue"
+                        },
+                        tint = if (locked) state.accent else secondaryColor
+                    )
+                }
+                Text(
+                    text = "Autoplay",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = contentColor,
+                    maxLines = 1
+                )
+                Switch(
+                    checked = state.queueAutoplay,
+                    onCheckedChange = { actions.onSetQueueAutoplay(it) },
+                    modifier = Modifier
+                        .padding(start = 6.dp)
+                        .testTag("queue-autoplay")
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            QueueFilter.values().forEach { filter ->
+                val selected = queueFilter == filter
+                val count = queueFilterIndices(
+                    state.queueItems.size, state.currentQueueIndex, filter
+                ).size
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (selected) {
+                                state.accent.copy(alpha = 0.28f)
+                            } else {
+                                contentColor.copy(alpha = 0.08f)
+                            }
+                        )
+                        .clickable { queueFilter = filter }
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .testTag("queue-filter-${filter.name.lowercase()}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "${queueFilterLabel(filter)} $count",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) contentColor else secondaryColor,
+                        maxLines = 1
                     )
                 }
             }
         }
-        // vc258: draggable scrollbar on the queue list.
-        DesktopVerticalScrollbar(
-            state = queueListState,
-            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
-        )
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                state = queueListState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 12.dp, end = 12.dp, top = 6.dp, bottom = 64.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (visibleQueueIndices.isEmpty() &&
+                    state.queueItems.isNotEmpty()
+                ) {
+                    item {
+                        Text(
+                            text = "Nothing here yet",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = secondaryColor,
+                            modifier = Modifier.padding(
+                                horizontal = 16.dp, vertical = 12.dp
+                            )
+                        )
+                    }
+                }
+                itemsIndexed(
+                    visibleQueueIndices,
+                    key = { _, index ->
+                        "queue-$index-${state.queueItems[index].hashCode()}"
+                    }
+                ) { _, index ->
+                    val name = state.queueItems[index]
+                    val current = queueRowIsCurrent(index, state.currentQueueIndex)
+                    val (rowTitle, rowArtist) = if (current) {
+                        state.title to state.artist
+                    } else {
+                        queueRowTitleArtist(name)
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (current) {
+                                    state.accent.copy(alpha = 0.22f)
+                                } else {
+                                    Color.Transparent
+                                }
+                            )
+                            .clickable(enabled = queueRowTapStartsSong(locked)) {
+                                actions.onSelectQueueItem(index)
+                                onPicked()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                            .testTag(
+                                if (current) "queue-row-current"
+                                else "queue-row-$index"
+                            )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(52.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    contentColor.copy(alpha = 0.10f)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (current && state.artwork != null) {
+                                Image(
+                                    bitmap = state.artwork,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.MusicNote,
+                                    contentDescription = null,
+                                    tint = secondaryColor,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            if (current) {
+                                // Equalizer overlay on the artwork.
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Color.Black.copy(alpha = 0.35f)
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    QueueEqualizer(
+                                        playing = state.isPlaying,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = rowTitle,
+                                style = MaterialTheme.typography.bodyLarge
+                                    .copy(
+                                        fontWeight = if (current) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.Normal
+                                        }
+                                    ),
+                                color = contentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (rowArtist.isNotBlank()) {
+                                Text(
+                                    text = rowArtist,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = secondaryColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (current) {
+                            Icon(
+                                imageVector = Icons.Filled.GraphicEq,
+                                contentDescription = "Now playing",
+                                tint = state.accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                if (state.queueItems.isEmpty()) {
+                    item {
+                        Text(
+                            text = "—",
+                            color = secondaryColor,
+                            modifier = Modifier.padding(
+                                horizontal = 24.dp, vertical = 12.dp
+                            )
+                        )
+                    }
+                }
+            }
+            DesktopVerticalScrollbar(
+                state = queueListState,
+                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight()
+            )
+            // Free scroll while playing: when the current row leaves
+            // the viewport the pill returns to it; it never yanks the
+            // list back on its own.
+            val visible = queueListState.layoutInfo.visibleItemsInfo
+            if (queueFilter != QueueFilter.ALL ||
+                queueNowPlayingPillVisible(
+                    currentIndex = state.currentQueueIndex,
+                    firstVisibleIndex = visible.firstOrNull()?.index ?: 0,
+                    lastVisibleIndex = visible.lastOrNull()?.index ?: -1
+                )
+            ) {
+                Surface(
+                    onClick = {
+                        queueFilter = QueueFilter.ALL
+                        scope.launch {
+                            queueListState.animateScrollToItem(
+                                state.currentQueueIndex
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = state.accent,
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp)
+                        .testTag("queue-now-playing-pill")
+                ) {
+                    Text(
+                        text = "Now Playing",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(
+                            horizontal = 16.dp, vertical = 8.dp
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * vc265 speed rules: title marquee is an infinite animation, so it
+ * runs only while playing. Paused, the title sits still (ellipsised)
+ * and draws nothing; hidden surfaces are not composed at all.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+internal fun Modifier.playerMarquee(playing: Boolean): Modifier =
+    if (playing) this.basicMarquee() else this
+
+/** Three equalizer bars, animated while playing, still when paused. */
+@Composable
+internal fun QueueEqualizer(playing: Boolean, color: Color) {
+    val heights = listOf(0.55f, 1f, 0.7f)
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom,
+        modifier = Modifier.height(18.dp)
+    ) {
+        heights.forEachIndexed { index, base ->
+            val animated = if (playing) {
+                val transition = androidx.compose.animation.core
+                    .rememberInfiniteTransition(label = "eq$index")
+                transition.animateFloat(
+                    initialValue = 0.35f,
+                    targetValue = base,
+                    animationSpec = androidx.compose.animation.core
+                        .infiniteRepeatable(
+                            animation = tween(420 + index * 130),
+                            repeatMode = androidx.compose.animation.core
+                                .RepeatMode.Reverse
+                        ),
+                    label = "eqBar$index"
+                ).value
+            } else {
+                base
+            }
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .fillMaxHeight(animated.coerceIn(0.15f, 1f))
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(color)
+            )
         }
     }
 }

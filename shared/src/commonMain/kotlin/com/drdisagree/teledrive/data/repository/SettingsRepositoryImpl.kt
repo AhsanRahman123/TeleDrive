@@ -261,6 +261,15 @@ class SettingsRepositoryImpl(
                 ?: defaults.pictureInPicture,
             floatingWindow = this[PreferenceKeys.FLOATING_WINDOW]
                 ?: defaults.floatingWindow,
+            audioMiniBar = this[PreferenceKeys.AUDIO_MINI_BAR]
+                ?: defaults.audioMiniBar,
+            lyricsTextScale = this[PreferenceKeys.LYRICS_TEXT_SCALE]
+                ?: defaults.lyricsTextScale,
+            queueAutoplay = this[PreferenceKeys.QUEUE_AUTOPLAY]
+                ?: defaults.queueAutoplay,
+            adaptColorsToArtwork = this[
+                PreferenceKeys.ADAPT_COLORS_TO_ARTWORK
+            ] ?: defaults.adaptColorsToArtwork,
             showLyrics = this[PreferenceKeys.SHOW_LYRICS]
                 ?: defaults.showLyrics,
             lyricsSyncOffsetMs = this[PreferenceKeys.LYRICS_SYNC_OFFSET_MS]
@@ -380,6 +389,11 @@ class SettingsRepositoryImpl(
         this[PreferenceKeys.BACKGROUND_PLAYBACK] = prefs.backgroundPlayback
         this[PreferenceKeys.PICTURE_IN_PICTURE] = prefs.pictureInPicture
         this[PreferenceKeys.FLOATING_WINDOW] = prefs.floatingWindow
+        this[PreferenceKeys.AUDIO_MINI_BAR] = prefs.audioMiniBar
+        this[PreferenceKeys.LYRICS_TEXT_SCALE] = prefs.lyricsTextScale
+        this[PreferenceKeys.QUEUE_AUTOPLAY] = prefs.queueAutoplay
+        this[PreferenceKeys.ADAPT_COLORS_TO_ARTWORK] =
+            prefs.adaptColorsToArtwork
         this[PreferenceKeys.SHOW_LYRICS] = prefs.showLyrics
         this[PreferenceKeys.LYRICS_SYNC_OFFSET_MS] = prefs.lyricsSyncOffsetMs
         this[PreferenceKeys.LYRICS_SOURCE_ORDER] = prefs.lyricsSourceOrder

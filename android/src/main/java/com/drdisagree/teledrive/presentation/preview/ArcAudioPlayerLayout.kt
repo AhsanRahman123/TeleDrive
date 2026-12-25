@@ -2,7 +2,6 @@ package com.drdisagree.teledrive.presentation.preview
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -466,7 +465,10 @@ internal fun ArcAudioPlayerLayout(
                 onDismiss = { showQueueSheet = false },
                 // vc257: volume reachable while the sheet is open.
                 volume = state.volume,
-                onSetVolume = { actions.onSetVolume(it) }
+                onSetVolume = { actions.onSetVolume(it) },
+                autoplay = state.queueAutoplay,
+                onAutoplayChange = { actions.onSetQueueAutoplay(it) },
+                isPlaying = state.isPlaying
             )
         }
         if (showTimerSheet) {
@@ -972,7 +974,7 @@ private fun ArcAudioTitleArtist(
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.basicMarquee()
+            modifier = Modifier.playerMarquee(state.isPlaying)
         )
     }
     Text(
