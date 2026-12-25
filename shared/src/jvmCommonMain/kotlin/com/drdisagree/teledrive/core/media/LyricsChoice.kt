@@ -55,8 +55,9 @@ data class LyricsCandidateOption(
  */
 val LYRICS_CANDIDATE_OPTION_ORDER: Comparator<LyricsCandidateOption> =
     compareByDescending<LyricsCandidateOption> { it.acceptable }
-        .thenByDescending { it.identityTier }
+        // vc265: duration bucket outranks identity tier, as in rank().
         .thenBy { it.durationGapBucket }
+        .thenByDescending { it.identityTier }
         .thenByDescending { it.score }
         .thenBy { it.durationGapSeconds ?: Double.MAX_VALUE }
 
@@ -70,7 +71,9 @@ internal fun LyricsCandidateAssessment.toOption(sourceLabel: String): LyricsCand
         synced = cleaned.synced,
         previewLines = cleaned.lines.take(2).map { it.text },
         content = cleaned,
-        syncedText = candidate.syncedLyrics,
+        // vc265: a demoted-to-plain candidate applies/caches as plain;
+        // its drifting synced text is not stored to resurrect later.
+        syncedText = if (demotedToPlain) null else candidate.syncedLyrics,
         plainText = candidate.plainLyrics,
         credit = candidate.credit,
         fingerprint = fingerprint ?: lyricsFingerprint(cleaned),
@@ -86,6 +89,9 @@ internal fun LyricsCandidateAssessment.toOption(sourceLabel: String): LyricsCand
 
 /** Source label recorded for lyrics that come from the file itself. */
 const val LYRICS_SOURCE_FILE = "file"
+
+/** vc265 choice-store version. Pre-vc265 records decode as 0. */
+const val LYRICS_CHOICE_VERSION = 1
 
 /**
  * vc258: the remembered per-song lyrics choice. Stored in app files
@@ -107,7 +113,23 @@ data class LyricsChoiceRecord(
     val plainText: String? = null,
     val credit: String? = null,
     val rejectedFingerprints: List<String> = emptyList(),
-    val previous: LyricsChoiceSnapshot? = null
+    val previous: LyricsChoiceSnapshot? = null,
+    /** vc265: 0 = pre-vc265 record (revalidated on serve). */
+    val version: Int = 0,
+    /** vc265 provenance of the matched recording. */
+    val matchedTrack: String? = null,
+    val matchedArtist: String? = null,
+    val matchedDurationSeconds: Double? = null,
+    val queryDurationSeconds: Int? = null,
+    val identityVerified: Boolean = true,
+    /**
+     * vc265 per-song constant-shift offset, existing sign convention
+     * (positive = lyrics earlier). Fixes a constant intro shift only;
+     * it cannot fix growing drift. Reset on manual source change.
+     */
+    val perSongOffsetMs: Long = 0,
+    /** True when the user deliberately picked/restored this record. */
+    val manualOverride: Boolean = false
 ) {
     fun snapshot(): LyricsChoiceSnapshot = LyricsChoiceSnapshot(
         sourceLabel = sourceLabel,
@@ -116,8 +138,47 @@ data class LyricsChoiceRecord(
         fingerprint = fingerprint,
         syncedText = syncedText,
         plainText = plainText,
-        credit = credit
+        credit = credit,
+        version = version,
+        matchedTrack = matchedTrack,
+        matchedArtist = matchedArtist,
+        matchedDurationSeconds = matchedDurationSeconds,
+        queryDurationSeconds = queryDurationSeconds,
+        identityVerified = identityVerified,
+        perSongOffsetMs = perSongOffsetMs,
+        manualOverride = manualOverride
     )
+
+    /**
+     * vc265 revalidation on serve. An old (version 0) remembered
+     * SYNCED pick is demoted to a one-time re-search when its matched
+     * metadata cannot prove it fits this file under the current gate
+     * (gap > 5 s, variant mismatch > 2 s, or matched duration
+     * unknown). Plain, current-version, and deliberately
+     * picked/restored (manualOverride) records serve as-is. The
+     * caller keeps this record in the undo slot when demoting.
+     */
+    fun needsRevalidationDemotion(query: LyricsQuery?): Boolean {
+        if (version >= LYRICS_CHOICE_VERSION || manualOverride) return false
+        if (sourceLabel == null || sourceLabel == LYRICS_SOURCE_FILE) return false
+        val content = rememberedContent() ?: return false
+        if (!content.synced) return false
+        if (query == null) return matchedDurationSeconds == null
+        val assessment = LyricsCandidateScorer.assess(
+            OnlineLyricsCandidate(
+                trackName = matchedTrack ?: editedTrack ?: query.track,
+                artistName = matchedArtist ?: editedArtist ?: query.artist,
+                durationSeconds = matchedDurationSeconds,
+                plainLyrics = plainText,
+                syncedLyrics = syncedText,
+                credit = credit,
+                identityVerified = identityVerified &&
+                    matchedTrack != null
+            ),
+            query
+        )
+        return !assessment.syncedProven
+    }
 
     /** The remembered online content, junk-cleaned; null for file/none. */
     fun rememberedContent(): LyricsContent? {
@@ -141,7 +202,15 @@ data class LyricsChoiceSnapshot(
     val fingerprint: String? = null,
     val syncedText: String? = null,
     val plainText: String? = null,
-    val credit: String? = null
+    val credit: String? = null,
+    val version: Int = 0,
+    val matchedTrack: String? = null,
+    val matchedArtist: String? = null,
+    val matchedDurationSeconds: Double? = null,
+    val queryDurationSeconds: Int? = null,
+    val identityVerified: Boolean = true,
+    val perSongOffsetMs: Long = 0,
+    val manualOverride: Boolean = false
 ) {
     fun toRecord(
         songKey: String,
@@ -155,7 +224,15 @@ data class LyricsChoiceSnapshot(
         syncedText = syncedText,
         plainText = plainText,
         credit = credit,
-        rejectedFingerprints = rejectedFingerprints
+        rejectedFingerprints = rejectedFingerprints,
+        version = version,
+        matchedTrack = matchedTrack,
+        matchedArtist = matchedArtist,
+        matchedDurationSeconds = matchedDurationSeconds,
+        queryDurationSeconds = queryDurationSeconds,
+        identityVerified = identityVerified,
+        perSongOffsetMs = perSongOffsetMs,
+        manualOverride = manualOverride
     )
 }
 

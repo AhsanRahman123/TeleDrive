@@ -434,8 +434,17 @@ internal fun AltAudioPlayer(
     // vc235 Arc "End of the song" timer: shell-held, per file. The player
     // listener below reads this holder directly (it outlives recompositions
     // of the state snapshot), so arming it never needs a listener rebind.
-    val endOfSongTimerState = remember(fileId) { mutableStateOf(false) }
+    val endOfSongTimerState = remember(fileId) {
+        mutableStateOf(session.endOfVideoTimer)
+    }
     val endOfSongTimer by endOfSongTimerState
+    // vc265 seam: mirror the end-of-song arm into the session, so
+    // the controller-owned ENDED watcher (parked/background, no
+    // page) honours it in executeQueueAdvance exactly as this
+    // page's listener does. Session is also what parks/reclaims.
+    LaunchedEffect(endOfSongTimer) {
+        session.endOfVideoTimer = endOfSongTimer
+    }
 
     DisposableEffect(player) {
         if (player == null) return@DisposableEffect onDispose { }

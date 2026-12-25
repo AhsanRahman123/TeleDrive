@@ -49,6 +49,7 @@ import com.drdisagree.teledrive.core.media.InMemoryLyricsChoiceStore
 import com.drdisagree.teledrive.core.media.LYRICS_SOURCE_FILE
 import com.drdisagree.teledrive.core.media.LyricsCandidateOption
 import com.drdisagree.teledrive.core.media.LYRICS_CANDIDATE_OPTION_ORDER
+import com.drdisagree.teledrive.core.media.LYRICS_CHOICE_VERSION
 import com.drdisagree.teledrive.core.media.LyricsChoiceRecord
 import com.drdisagree.teledrive.core.media.LyricsChoiceSnapshot
 import com.drdisagree.teledrive.core.media.LyricsChoiceStore
@@ -97,6 +98,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -313,8 +315,8 @@ class PreviewViewModel(
                     modifiedBefore = route.modifiedBefore,
                     hiddenOnly = route.hiddenOnly,
                     archivedOnly = route.archivedOnly,
-                    showHidden = route.hiddenOnly || target.isHidden,
-                    showArchived = route.archivedOnly || target.isArchived,
+                    showHidden = route.hiddenOnly || route.showHidden || target.isHidden,
+                    showArchived = route.archivedOnly || route.showArchived || target.isArchived,
                     sortField = sortField,
                     sortDirection = if (route.sortDescending) {
                         SortDirection.DESCENDING
@@ -420,6 +422,10 @@ class PreviewViewModel(
     val lyricsState: StateFlow<LyricsState> = _lyricsState.asStateFlow()
     private var lyricsKey: String? = null
     private var lyricsJob: Job? = null
+    // vc265 generation counter: a stale lyrics load (previous song,
+    // superseded search) can never publish over the current one.
+    private val lyricsGeneration =
+        com.drdisagree.teledrive.core.media.GenerationCounter()
 
     /**
      * vc258: retained per-song lyrics session. Before vc258 the online
@@ -445,6 +451,17 @@ class PreviewViewModel(
     private var lyricsChoiceRecord: LyricsChoiceRecord? = null
     private var lyricsCurrentSource: String? = null
     private var lyricsCurrentFingerprint: String? = null
+    // vc265 matched-recording provenance for the picker label.
+    private var lyricsMatchedTrack: String? = null
+    private var lyricsMatchedArtist: String? = null
+    private var lyricsMatchedDurationSeconds: Double? = null
+    private var lyricsDurationGapSeconds: Double? = null
+    private var lyricsSyncedProven: Boolean = false
+    private var lyricsDemotedToPlain: Boolean = false
+    private val _lyricsPerSongOffsetMs = MutableStateFlow(0L)
+    /** vc265 per-song constant-shift offset (positive = earlier). */
+    val lyricsPerSongOffsetMs: StateFlow<Long> =
+        _lyricsPerSongOffsetMs.asStateFlow()
     private var lyricsCandidatesJob: Job? = null
     private var lyricsPickerTrack: String = ""
     private var lyricsPickerArtist: String = ""
@@ -472,7 +489,14 @@ class PreviewViewModel(
             queryTrack = lyricsPickerTrack,
             queryArtist = lyricsPickerArtist,
             canUndo = lyricsChoiceRecord?.previous != null,
-            hasCurrentLyrics = state is LyricsState.Found
+            hasCurrentLyrics = state is LyricsState.Found,
+            matchedTrack = lyricsMatchedTrack,
+            matchedArtist = lyricsMatchedArtist,
+            matchedDurationSeconds = lyricsMatchedDurationSeconds,
+            durationGapSeconds = lyricsDurationGapSeconds,
+            syncedProven = lyricsSyncedProven,
+            demotedToPlain = lyricsDemotedToPlain,
+            perSongOffsetMs = _lyricsPerSongOffsetMs.value
         )
     }
 
@@ -484,6 +508,13 @@ class PreviewViewModel(
         lyricsChoiceRecord = null
         lyricsCurrentSource = null
         lyricsCurrentFingerprint = null
+        lyricsMatchedTrack = null
+        lyricsMatchedArtist = null
+        lyricsMatchedDurationSeconds = null
+        lyricsDurationGapSeconds = null
+        lyricsSyncedProven = false
+        lyricsDemotedToPlain = false
+        _lyricsPerSongOffsetMs.value = 0L
         lyricsCandidatesJob?.cancel()
         lyricsPickerTrack = ""
         lyricsPickerArtist = ""
@@ -506,7 +537,16 @@ class PreviewViewModel(
             readLyrics(
                 source,
                 file.localPath?.let { sidecarLyricsText(it) },
-                LyricsQuery.fromFileName(file.name, file.durationMs)
+                LyricsQuery.fromFileName(file.name, file.durationMs),
+                // vc265 Files-route duration probe fallback: a local
+                // copy with no stored duration is probed (only when
+                // the online fallthrough is reached). A streamed file
+                // with no local copy cannot be probed without
+                // downloading it; it stays durationless and its synced
+                // candidates are demoted, never proven.
+                durationProbe = file.localPath?.let { path ->
+                    { probedDurationMs(path, file.name) }
+                }
             )
         }
     }
@@ -604,6 +644,7 @@ class PreviewViewModel(
     private fun startLyricsLoad(key: String, loader: suspend () -> LyricsState) {
         if (lyricsKey == key && _lyricsState.value !is LyricsState.Idle) return
         lyricsKey = key
+        val generation = lyricsGeneration.next()
         // vc258: a fresh song starts with a fresh session — no query,
         // embedded candidate, choice record or candidates can leak
         // from the previous song into this one's picker.
@@ -612,7 +653,9 @@ class PreviewViewModel(
         publishLyricsState(LyricsState.Loading)
         lyricsJob = viewModelScope.launch {
             val result = runCatching { loader() }.getOrElse { LyricsState.None }
-            if (lyricsKey == key) publishLyricsState(result)
+            if (lyricsKey == key && lyricsGeneration.isCurrent(generation)) {
+                publishLyricsState(result)
+            }
         }
     }
 
@@ -726,8 +769,9 @@ class PreviewViewModel(
             effectiveQuery ?: LyricsQuery(track = "")
         )
         lyricsSongKeyValue = songKey
-        val record = runCatching { lyricsChoiceStore.get(songKey) }.getOrNull()
+        var record = runCatching { lyricsChoiceStore.get(songKey) }.getOrNull()
         lyricsChoiceRecord = record
+        _lyricsPerSongOffsetMs.value = record?.perSongOffsetMs ?: 0L
         val rejected = (record?.rejectedFingerprints?.toSet() ?: emptySet()) +
             extraRejected
         lyricsPickerTrack = record?.editedTrack ?: effectiveQuery?.track ?: ""
@@ -740,17 +784,79 @@ class PreviewViewModel(
         if (record?.sourceLabel == LYRICS_SOURCE_FILE && embeddedCleaned != null) {
             return foundFromFile(embeddedCleaned)
         }
-        val remembered = record?.rememberedContent()
-        if (record?.sourceLabel != null && remembered != null &&
-            record.fingerprint !in rejected
+        // vc265: revalidate an old remembered synced pick on serve.
+        // Demoted once to a re-search; the old pick stays in the undo
+        // slot (marked manualOverride so undo restores it for real
+        // instead of demoting in a loop).
+        if (record != null && record.needsRevalidationDemotion(effectiveQuery)) {
+            SafeLog.w(
+                "PreviewLyrics",
+                "remembered pick demoted source=${record.sourceLabel} " +
+                    "matched='${record.matchedTrack ?: "unknown"}' " +
+                    "matchedDuration=${record.matchedDurationSeconds ?: "unknown"} " +
+                    "queryDuration=${effectiveQuery?.durationSeconds ?: "unknown"} " +
+                    "version=${record.version} reason=revalidation"
+            )
+            val demoted = record.copy(
+                sourceLabel = null,
+                fingerprint = null,
+                syncedText = null,
+                plainText = null,
+                version = LYRICS_CHOICE_VERSION,
+                perSongOffsetMs = 0L,
+                previous = record.snapshot().copy(
+                    version = LYRICS_CHOICE_VERSION,
+                    manualOverride = true
+                )
+            )
+            saveLyricsChoice(demoted)
+            record = demoted
+            _lyricsPerSongOffsetMs.value = 0L
+        }
+        val rememberedRecord = record
+        val remembered = rememberedRecord?.rememberedContent()
+        if (rememberedRecord?.sourceLabel != null && remembered != null &&
+            rememberedRecord.fingerprint !in rejected
         ) {
+            val record = rememberedRecord
             lyricsCurrentSource = record.sourceLabel
             lyricsCurrentFingerprint = record.fingerprint
                 ?: lyricsFingerprint(remembered)
+            lyricsMatchedTrack = record.matchedTrack
+            lyricsMatchedArtist = record.matchedArtist
+            lyricsMatchedDurationSeconds = record.matchedDurationSeconds
+            lyricsDurationGapSeconds = if (
+                record.matchedDurationSeconds != null &&
+                effectiveQuery?.durationSeconds != null
+            ) {
+                kotlin.math.abs(
+                    record.matchedDurationSeconds -
+                        effectiveQuery.durationSeconds.toDouble()
+                )
+            } else {
+                null
+            }
+            lyricsSyncedProven = remembered.synced &&
+                (record.version >= LYRICS_CHOICE_VERSION ||
+                    record.manualOverride)
+            lyricsDemotedToPlain = false
+            SafeLog.w(
+                "PreviewLyrics",
+                "remembered pick served source=${record.sourceLabel} " +
+                    "matched='${record.matchedTrack ?: "unknown"}' " +
+                    "gapMs=${lyricsDurationGapSeconds?.let { (it * 1000).toLong() } ?: "unknown"} " +
+                    "synced=${remembered.synced} " +
+                    "perSongOffsetMs=${record.perSongOffsetMs}"
+            )
             return LyricsState.Found(
                 content = remembered,
                 origin = LyricsOrigin.ONLINE,
-                sourceLabel = "Lyrics from ${record.sourceLabel}"
+                sourceLabel = "Lyrics from ${record.sourceLabel}",
+                matchedTrack = record.matchedTrack,
+                matchedArtist = record.matchedArtist,
+                matchedDurationSeconds = record.matchedDurationSeconds,
+                durationGapSeconds = lyricsDurationGapSeconds,
+                syncedProven = lyricsSyncedProven
             )
         }
 
@@ -851,10 +957,22 @@ class PreviewViewModel(
                 lyricsCurrentSource = outcome.sourceLabel
                 lyricsCurrentFingerprint = outcome.fingerprint
                     ?: lyricsFingerprint(outcome.content)
+                lyricsMatchedTrack = outcome.matchedTrack
+                lyricsMatchedArtist = outcome.matchedArtist
+                lyricsMatchedDurationSeconds = outcome.matchedDurationSeconds
+                lyricsDurationGapSeconds = outcome.durationGapSeconds
+                lyricsSyncedProven = outcome.syncedProven
+                lyricsDemotedToPlain = outcome.demotedToPlain
                 LyricsState.Found(
                     content = outcome.content,
                     origin = LyricsOrigin.ONLINE,
-                    sourceLabel = "Lyrics from ${outcome.sourceLabel}"
+                    sourceLabel = "Lyrics from ${outcome.sourceLabel}",
+                    matchedTrack = outcome.matchedTrack,
+                    matchedArtist = outcome.matchedArtist,
+                    matchedDurationSeconds = outcome.matchedDurationSeconds,
+                    durationGapSeconds = outcome.durationGapSeconds,
+                    syncedProven = outcome.syncedProven,
+                    demotedToPlain = outcome.demotedToPlain
                 )
             }
             OnlineLyricsOutcome.NoMatch, OnlineLyricsOutcome.Failed -> LyricsState.None
@@ -897,7 +1015,14 @@ class PreviewViewModel(
             syncedText = content?.takeIf { it.synced }
                 ?.let { LyricsContent.enhancedLrcText(it.lines) },
             plainText = content?.takeIf { !it.synced }?.plainText,
-            credit = content?.credit
+            credit = content?.credit,
+            version = LYRICS_CHOICE_VERSION,
+            matchedTrack = lyricsMatchedTrack,
+            matchedArtist = lyricsMatchedArtist,
+            matchedDurationSeconds = lyricsMatchedDurationSeconds,
+            queryDurationSeconds = lyricsBaseQuery?.durationSeconds,
+            perSongOffsetMs = _lyricsPerSongOffsetMs.value,
+            manualOverride = true
         )
     }
 
@@ -977,9 +1102,24 @@ class PreviewViewModel(
                         plainText = outcome.content.takeIf { !it.synced }?.plainText,
                         credit = outcome.content.credit,
                         rejectedFingerprints = rejected.toList(),
-                        previous = previous
+                        previous = previous,
+                        version = LYRICS_CHOICE_VERSION,
+                        matchedTrack = outcome.matchedTrack,
+                        matchedArtist = outcome.matchedArtist,
+                        matchedDurationSeconds = outcome.matchedDurationSeconds,
+                        queryDurationSeconds = query.durationSeconds,
+                        // vc265: manual source change resets per-song offset.
+                        perSongOffsetMs = 0L,
+                        manualOverride = true
                     )
                 )
+                _lyricsPerSongOffsetMs.value = 0L
+                lyricsMatchedTrack = outcome.matchedTrack
+                lyricsMatchedArtist = outcome.matchedArtist
+                lyricsMatchedDurationSeconds = outcome.matchedDurationSeconds
+                lyricsDurationGapSeconds = outcome.durationGapSeconds
+                lyricsSyncedProven = outcome.syncedProven
+                lyricsDemotedToPlain = outcome.demotedToPlain
             }
             publishLyricsState(lyricsStateForManualOutcome(outcome, sourceLabel))
         }
@@ -1050,11 +1190,19 @@ class PreviewViewModel(
             ?: emptySet()
         lyricsCurrentSource = option.sourceLabel
         lyricsCurrentFingerprint = option.fingerprint
+        lyricsMatchedTrack = option.trackName
+        lyricsMatchedArtist = option.artistName
+        lyricsMatchedDurationSeconds = option.durationSeconds
+        lyricsDurationGapSeconds = option.durationGapSeconds
         publishLyricsState(
             LyricsState.Found(
                 content = option.content,
                 origin = LyricsOrigin.ONLINE,
-                sourceLabel = "Lyrics from ${option.sourceLabel}"
+                sourceLabel = "Lyrics from ${option.sourceLabel}",
+                matchedTrack = option.trackName,
+                matchedArtist = option.artistName,
+                matchedDurationSeconds = option.durationSeconds,
+                durationGapSeconds = option.durationGapSeconds
             )
         )
         lyricsJob?.cancel()
@@ -1073,9 +1221,18 @@ class PreviewViewModel(
                         ?: option.content.takeIf { !it.synced }?.plainText,
                     credit = option.credit,
                     rejectedFingerprints = (rejected - option.fingerprint).toList(),
-                    previous = previous
+                    previous = previous,
+                    version = LYRICS_CHOICE_VERSION,
+                    matchedTrack = option.trackName,
+                    matchedArtist = option.artistName,
+                    matchedDurationSeconds = option.durationSeconds,
+                    queryDurationSeconds = lyricsBaseQuery?.durationSeconds,
+                    identityVerified = option.identityVerified,
+                    perSongOffsetMs = 0L,
+                    manualOverride = true
                 )
             )
+            _lyricsPerSongOffsetMs.value = 0L
             val cacheQuery = lyricsLastSearchQuery ?: lyricsBaseQuery
             if (cacheQuery != null && lyricsKey == key) {
                 runCatching { onlineLyricsLookup.cacheCandidate(cacheQuery, option) }
@@ -1103,9 +1260,13 @@ class PreviewViewModel(
                     editedArtist = lyricsPickerArtist.takeIf { it.isNotBlank() },
                     fingerprint = fingerprint,
                     rejectedFingerprints = rejected.toList(),
-                    previous = previous
+                    previous = previous,
+                    version = LYRICS_CHOICE_VERSION,
+                    perSongOffsetMs = 0L,
+                    manualOverride = true
                 )
             )
+            _lyricsPerSongOffsetMs.value = 0L
             refreshLyricsPicker()
         }
     }
@@ -1132,9 +1293,12 @@ class PreviewViewModel(
                     editedTrack = lyricsPickerTrack.takeIf { it.isNotBlank() },
                     editedArtist = lyricsPickerArtist.takeIf { it.isNotBlank() },
                     rejectedFingerprints = rejected.toList(),
-                    previous = previous
+                    previous = previous,
+                    version = LYRICS_CHOICE_VERSION,
+                    perSongOffsetMs = 0L
                 )
             )
+            _lyricsPerSongOffsetMs.value = 0L
             lyricsBaseQuery?.let { base ->
                 runCatching { onlineLyricsLookup.removeCached(base) }
             }
@@ -1172,6 +1336,8 @@ class PreviewViewModel(
                         fingerprint = null,
                         syncedText = null,
                         plainText = null,
+                        version = LYRICS_CHOICE_VERSION,
+                        perSongOffsetMs = 0L,
                         previous = currentLyricsSnapshot()
                     )
                 )
@@ -1224,8 +1390,53 @@ class PreviewViewModel(
         onPickCandidate = { option -> pickLyricsCandidate(option) },
         onRejectCurrent = { rejectCurrentLyrics() },
         onSearchAgain = { searchAgainLyrics() },
-        onUndo = { undoLyricsChoice() }
+        onUndo = { undoLyricsChoice() },
+        onSetPerSongOffsetMs = { setLyricsPerSongOffsetMs(it) }
     )
+
+    /**
+     * vc265 per-song constant-shift offset. Positive = lyrics earlier
+     * (existing global convention). Persisted on the song's choice
+     * record so it survives cache clears; reset when the source is
+     * changed by hand. It shifts every line by the same amount — it
+     * cannot fix drift that grows through the song.
+     */
+    fun setLyricsPerSongOffsetMs(offsetMs: Long) {
+        val clamped = offsetMs.coerceIn(-30_000L, 30_000L)
+        _lyricsPerSongOffsetMs.value = clamped
+        val songKey = lyricsSongKeyValue ?: return
+        val record = lyricsChoiceRecord
+        val updated = if (record != null) {
+            record.copy(
+                version = LYRICS_CHOICE_VERSION,
+                perSongOffsetMs = clamped
+            )
+        } else {
+            // Automatic lyrics showing: remember them with the offset
+            // so the shift is still there next play.
+            val snapshot = currentLyricsSnapshot()
+            LyricsChoiceRecord(
+                songKey = songKey,
+                sourceLabel = snapshot.sourceLabel,
+                editedTrack = snapshot.editedTrack,
+                editedArtist = snapshot.editedArtist,
+                fingerprint = snapshot.fingerprint,
+                syncedText = snapshot.syncedText,
+                plainText = snapshot.plainText,
+                credit = snapshot.credit,
+                version = LYRICS_CHOICE_VERSION,
+                matchedTrack = snapshot.matchedTrack,
+                matchedArtist = snapshot.matchedArtist,
+                matchedDurationSeconds = snapshot.matchedDurationSeconds,
+                queryDurationSeconds = snapshot.queryDurationSeconds,
+                perSongOffsetMs = clamped,
+                manualOverride = true
+            )
+        }
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch { saveLyricsChoice(updated) }
+        refreshLyricsPicker()
+    }
 
     /** The declared end of an ID3v2 tag in [head], or null when there is none. */
     private fun id3TagEnd(head: ByteArray): Int? {
@@ -1321,6 +1532,19 @@ class PreviewViewModel(
     /** vc203 (report 82 note 15): the persisted lyrics sync offset. */
     val lyricsSyncOffsetMs: StateFlow<Long> = settingsRepository.preferences
         .map { it.lyricsSyncOffsetMs }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
+
+    /**
+     * vc265 effective display offset = global + per-song. Player
+     * surfaces should use THIS for highlight position and tap-line
+     * seek (line start - effective offset); the global stepper keeps
+     * writing [lyricsSyncOffsetMs] alone.
+     */
+    val lyricsEffectiveOffsetMs: StateFlow<Long> = combine(
+        settingsRepository.preferences.map { it.lyricsSyncOffsetMs }
+            .distinctUntilChanged(),
+        _lyricsPerSongOffsetMs
+    ) { global, perSong -> global + perSong }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0L)
 
     /** The More sheet's lyrics sync offset stepper writes the SAME value. */

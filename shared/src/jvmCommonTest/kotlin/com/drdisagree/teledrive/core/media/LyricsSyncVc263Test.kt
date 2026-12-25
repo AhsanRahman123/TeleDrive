@@ -93,11 +93,13 @@ class LyricsSyncVc263Test {
 
     @Test
     fun unknownDurationRanksBelowEveryKnownGap() {
-        val weakKnownGapNine = candidate(278.0, correctText)
+        // vc265: known gap inside the 5 s gate still beats unknown;
+        // a gap-9 known candidate is now rejected outright.
+        val weakKnownGapFour = candidate(273.0, correctText)
         val cleanUnknown = candidate(null, wrongCutText)
         assertEquals(
-            weakKnownGapNine,
-            LrcLibMatch.select(listOf(cleanUnknown, weakKnownGapNine), query)
+            weakKnownGapFour,
+            LrcLibMatch.select(listOf(cleanUnknown, weakKnownGapFour), query)
         )
     }
 

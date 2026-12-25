@@ -292,9 +292,36 @@ fun audioFolderSequence(
     filterByFolder = true,
     nameQuery = nameQuery?.takeIf { it.isNotBlank() },
     categories = listOf(FileCategory.AUDIO),
+    // vc265: explicitly opened folder — queue includes its hidden
+    // (dot-folder) songs, matching the listing.
+    showHidden = true,
+    showArchived = true,
     sortField = sortField,
     sortDirection = sortDirection,
     shuffleQueue = shuffle,
     kind = FileKind.AUDIO,
     folderSubtree = subtree
+)
+
+/**
+ * vc265 Gallery Audio search queue: Files-search parity for songs —
+ * global name-substring across every folder, AUDIO kind only, hidden
+ * material excluded exactly as Files search excludes it. The queue is
+ * the search result list, nothing wider.
+ */
+fun audioSearchSequence(
+    query: String,
+    sortField: FileSortField,
+    sortDirection: SortDirection,
+    shuffle: Boolean
+): PreviewSequence = PreviewSequence(
+    folderId = null,
+    filterByFolder = false,
+    nameQuery = query.takeIf { it.isNotBlank() },
+    categories = listOf(FileCategory.AUDIO),
+    sortField = sortField,
+    sortDirection = sortDirection,
+    shuffleQueue = shuffle,
+    kind = FileKind.AUDIO,
+    folderSubtree = false
 )

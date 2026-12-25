@@ -106,6 +106,30 @@ internal fun PreviewContent.isAudioMedia(): Boolean = when (this) {
 }
 
 /**
+ * vc265: the production ENDED watcher the controller attaches to
+ * the live audio player. ENDED reports end-of-song; READY/BUFFERING
+ * report leaving ENDED (replay, seek, next track loading) so the
+ * controller's exactly-once latch re-arms for the next genuine end.
+ */
+internal fun exoEndedWatcher(
+    player: ExoPlayer
+): (onEnded: () -> Unit, onNotEnded: () -> Unit) -> () -> Unit =
+    { onEnded, onNotEnded ->
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_ENDED -> onEnded()
+                    Player.STATE_READY, Player.STATE_BUFFERING ->
+                        onNotEnded()
+                }
+            }
+        }
+        player.addListener(listener)
+        val detach: () -> Unit = { player.removeListener(listener) }
+        detach
+    }
+
+/**
  * The parked record for [player] under [fileId]'s identity — the
  * exact lambdas MediaPlayer/AltAudioPlayer used to build inline at
  * their dispose sites, shared with the advance transfer.
@@ -164,7 +188,8 @@ internal fun parkedPlaybackFor(
         durationMs = { player.duration },
         volume = { player.volume },
         setVolume = { value -> player.volume = value.coerceIn(0f, 1f) },
-        isEnded = { player.playbackState == Player.STATE_ENDED }
+        isEnded = { player.playbackState == Player.STATE_ENDED },
+        addEndedWatcher = exoEndedWatcher(player)
     )
 
 /** The active registration for an on-screen audio [player]. */
@@ -183,7 +208,8 @@ internal fun activePlaybackFor(
         isBuffering = { player.playbackState == Player.STATE_BUFFERING },
         play = { player.play() },
         pause = { player.pause() },
-        isEnded = { player.playbackState == Player.STATE_ENDED }
+        isEnded = { player.playbackState == Player.STATE_ENDED },
+        addEndedWatcher = exoEndedWatcher(player)
     )
 
 /**
@@ -267,6 +293,18 @@ internal suspend fun executeQueueAdvance(
         as? ExoPlayer ?: return AdvanceOutcome.FAILED
     if (!controller.isCurrentPlaybackPlayer(player)) return AdvanceOutcome.FAILED
 
+    // vc265: end-of-song timer armed — stop here, never advance.
+    // The page listener used to own this check, but the controller
+    // watcher now reports ENDED too (parked has no page), so the
+    // handler itself must honour it or a parked end-of-song would
+    // advance over the timer.
+    if (direction == AdvanceDirection.FINISHED && session.endOfVideoTimer) {
+        session.endOfVideoTimer = false
+        PlaybackResumeStore.clear(context, current.id)
+        player.pause()
+        return AdvanceOutcome.NO_TARGET
+    }
+
     var shuffleHistoryTarget: Int? = null
     val targetIndex: Int? = when (direction) {
         AdvanceDirection.NEXT, AdvanceDirection.FINISHED -> nextQueueTarget(
@@ -305,6 +343,15 @@ internal suspend fun executeQueueAdvance(
 
     if (targetIndex == null) {
         if (direction == AdvanceDirection.FINISHED) {
+            if (session.repeatAll && files.size <= 1) {
+                // vc265: repeat-all with a single-song queue restarts
+                // it (the page listener's rule), parked included.
+                PlaybackResumeStore.clear(context, current.id)
+                player.seekTo(0)
+                player.playWhenReady = true
+                player.play()
+                return AdvanceOutcome.RESTARTED
+            }
             // Last track: stop for real. Pausing clears playWhenReady
             // so the FGS policy retires the service instead of
             // lingering on an ended player.

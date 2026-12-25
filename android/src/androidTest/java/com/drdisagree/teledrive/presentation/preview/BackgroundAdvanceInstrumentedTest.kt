@@ -27,13 +27,21 @@ import org.junit.runner.RunWith
 import org.koin.core.context.GlobalContext
 
 /**
- * vc260 slice D instrumented proof: three short local tracks, the
- * real controller + real ExoPlayer + real executeQueueAdvance swap,
- * activity sent HOME and screen put to sleep after track 1 starts.
- * Track 1 ends, track 2 must start and end, and track 3 must be
- * playing — all with no pager frames and no lifecycle collection
- * (isStarted is false throughout, so the pager target stays pending
- * for the ON_START sync, exactly as in production background).
+ * vc260 slice D + vc265 instrumented proof: three short local
+ * tracks, the real controller + real ExoPlayer + real
+ * executeQueueAdvance swap, activity sent HOME and screen put to
+ * sleep after track 1 starts. Track 1 ends, track 2 must start and
+ * end, and track 3 must be playing — all with no pager frames and
+ * no lifecycle collection (isStarted is false throughout, so the
+ * pager target stays pending for the ON_START sync, exactly as in
+ * production background).
+ *
+ * vc265: the player is PARKED (left-the-player / mini-bar shape)
+ * and NO test listener reports ENDED — the vc260 version hand-added
+ * a permanent ENDED listener here, which masked the production
+ * bug (the only ENDED listeners lived in page compositions, so a
+ * parked track's end advanced nothing on Pranto's phone). Advance
+ * must come from the controller-owned watcher in parkedPlaybackFor.
  *
  * Run by CI's emulator job via connectedDebugAndroidTest with this
  * fully-qualified class name.
@@ -133,13 +141,11 @@ class BackgroundAdvanceInstrumentedTest {
             instrumentation.runOnMainSync {
                 val exo = ExoPlayer.Builder(context).build()
                 player = exo
+                // Observation only — deliberately NOT an ENDED ->
+                // advance reporter (see class doc).
                 exo.addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(playbackState: Int) {
                         lastState = playbackState
-                        if (playbackState == Player.STATE_ENDED) {
-                            // The MediaPlayer/AltAudioPlayer ENDED seam.
-                            controller.requestAdvance(AdvanceDirection.FINISHED)
-                        }
                     }
 
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -181,9 +187,15 @@ class BackgroundAdvanceInstrumentedTest {
                         hasPrevious = { true }
                     )
                 )
-                controller.registerActive(
-                    activePlaybackFor(exo, "a", "a.wav"),
-                    toggleOn = true
+                controller.park(
+                    parkedPlaybackFor(
+                        context = context,
+                        player = exo,
+                        fileId = "a",
+                        title = "a.wav",
+                        isAudio = true,
+                        session = session
+                    )
                 )
                 exo.setMediaSource(
                     buildMediaSource(

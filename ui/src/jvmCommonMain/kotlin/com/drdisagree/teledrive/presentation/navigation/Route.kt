@@ -35,10 +35,19 @@ sealed interface Route {
      * vc263: one audio folder (subfolders + its direct songs). Deliberately
      * NOT GalleryAlbum: that route's queue is image+video-guarded and its
      * tab is stuck at ALL; this route is audio-only by construction.
-     * folderId null = Drive root audio.
+     * audioFolderId null = Drive root audio.
+     *
+     * vc265: argument names deliberately differ from GalleryAlbum's
+     * (folderId/title). GalleryViewModel parses BOTH routes from the same
+     * SavedStateHandle; with identical keys both parses succeeded on either
+     * entry, so an album entry also looked like an audio folder (spec
+     * forced AUDIO-only -> photos/videos false-empty) and an audio entry
+     * also looked like an album (tab stuck ALL -> "No media / Photos and
+     * videos appear here" over a song folder). Distinct keys make the
+     * wrong parse fail, restoring Albums=photos/videos, Audio=songs.
      */
     @Serializable
-    data class GalleryAudioFolder(val folderId: String?, val title: String) : Route
+    data class GalleryAudioFolder(val audioFolderId: String?, val audioTitle: String) : Route
 
     @Serializable
     /**
@@ -65,6 +74,10 @@ sealed interface Route {
         val modifiedBefore: Long? = null,
         val hiddenOnly: Boolean = false,
         val archivedOnly: Boolean = false,
+        /** vc265: explicit folder opening (album/audio folder) shows its
+         * real contents even under a dot/hidden folder; queue follows. */
+        val showHidden: Boolean = false,
+        val showArchived: Boolean = false,
         val sortField: String? = null,
         val sortDescending: Boolean = false,
         /** Note 37: start with the sequence shuffled (target first) — the

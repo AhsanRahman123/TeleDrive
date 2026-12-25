@@ -26,6 +26,9 @@ data class PreviewSequence(
     val modifiedBefore: Long? = null,
     val hiddenOnly: Boolean = false,
     val archivedOnly: Boolean = false,
+    /** vc265: see Route.Preview.showHidden. */
+    val showHidden: Boolean = false,
+    val showArchived: Boolean = false,
     val sortField: FileSortField = FileSortField.NAME,
     val sortDirection: SortDirection = SortDirection.ASCENDING,
     /** Note 37: play this sequence shuffled, starting from the opened file. */
@@ -63,6 +66,8 @@ data class PreviewSequence(
         modifiedBefore = modifiedBefore,
         hiddenOnly = hiddenOnly,
         archivedOnly = archivedOnly,
+        showHidden = showHidden,
+        showArchived = showArchived,
         sortField = sortField.name,
         sortDescending = sortDirection == SortDirection.DESCENDING,
         shuffleQueue = shuffleQueue,

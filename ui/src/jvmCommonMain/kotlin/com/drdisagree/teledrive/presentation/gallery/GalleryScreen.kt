@@ -566,9 +566,14 @@ fun GalleryScreen(
     // Note 37: Shuffle-all belongs to the audio contexts — the Audio tab, and
     // an album view filtered to its audio files.
     // vc263: Audio Folders mode (root cards) and inside one audio folder.
+    // vc265: while searching, Folders root shows the global song results
+    // (Files-search parity) instead of folder-name matches only; clearing
+    // the query returns to the folder cards. Folder jump results can be
+    // layered above the song list by the UI round.
     val audioFoldersRoot = state.tab == GalleryTab.AUDIO &&
         !state.isAlbumView && !state.isAudioFolderView &&
-        state.audioMode == AudioGalleryMode.FOLDERS
+        state.audioMode == AudioGalleryMode.FOLDERS &&
+        state.filters.searchQuery.isBlank()
     val audioShuffleContext = state.tab == GalleryTab.AUDIO &&
         !state.isAlbumView && !state.isAudioFolderView && !audioFoldersRoot
     val galleryFiltersScrollState = rememberScrollState()
@@ -2002,7 +2007,17 @@ fun GalleryScreen(
                         // import") misleads: media exists, none of it is
                         // starred, and starring a FOLDER does not star
                         // the media inside it. Name the filter instead.
-                        if (state.filters.favoritesOnly) {
+                        if (state.filters.searchQuery.isNotBlank() &&
+                            !state.searching
+                        ) {
+                            EmptyState(
+                                icon = Icons.Filled.Search,
+                                title = stringResource(Res.string.app_no_results),
+                                description = stringResource(
+                                    Res.string.app_nothing_matches_search
+                                )
+                            )
+                        } else if (state.filters.favoritesOnly) {
                             EmptyState(
                                 icon = Icons.Filled.StarOutline,
                                 title = stringResource(Res.string.gallery_no_favorite_media),

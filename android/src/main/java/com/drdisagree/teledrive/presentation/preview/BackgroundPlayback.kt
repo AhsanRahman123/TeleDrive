@@ -208,7 +208,20 @@ class BackgroundPlaybackController(
         val play: () -> Unit,
         val pause: () -> Unit,
         /** vc260 slice D: live ENDED, for the double-ENDED guard. */
-        val isEnded: () -> Boolean = { false }
+        val isEnded: () -> Boolean = { false },
+        /**
+         * vc265: controller-owned ENDED watcher seam. The controller
+         * attaches it while this record is the live audio playback
+         * and detaches on replace/unregister, so end-of-song advance
+         * never depends on a player page composition staying alive
+         * (parked/mini/backgrounded). Returns the detach action.
+         * onNotEnded fires when the player leaves ENDED (replay /
+         * seek / next track buffering), re-arming exactly-once.
+         */
+        val addEndedWatcher: (
+            onEnded: () -> Unit,
+            onNotEnded: () -> Unit
+        ) -> () -> Unit = { _, _ -> {} }
     )
 
     var active: ActivePlayback? by mutableStateOf(null)
@@ -220,7 +233,9 @@ class BackgroundPlaybackController(
      * Android 12+ forbids starting it after backgrounding.
      */
     fun registerActive(playback: ActivePlayback, toggleOn: Boolean) {
+        active?.takeIf { it !== playback }?.let { detachEndedWatcher(it) }
         active = playback
+        attachEndedWatcher(playback)
         if (toggleOn) serviceStarter?.start(playback.title, playback.isAudio)
     }
 
@@ -229,6 +244,7 @@ class BackgroundPlaybackController(
      * old player cannot unregister the new one. */
     fun unregisterActive(playback: ActivePlayback) {
         if (active !== playback) return
+        detachEndedWatcher(playback)
         active = null
         // vc260 slice D: an in-flight advance still needs the service.
         if (parked == null && !advancePending) serviceStarter?.stop()
@@ -284,7 +300,12 @@ class BackgroundPlaybackController(
         /** vc257: set the parked player's volume (clamped by caller). */
         val setVolume: (Float) -> Unit = {},
         /** vc260 slice D: live ENDED, for the double-ENDED guard. */
-        val isEnded: () -> Boolean = { false }
+        val isEnded: () -> Boolean = { false },
+        /** vc265: controller-owned ENDED watcher; see ActivePlayback. */
+        val addEndedWatcher: (
+            onEnded: () -> Unit,
+            onNotEnded: () -> Unit
+        ) -> () -> Unit = { _, _ -> {} }
     )
 
     private val guardScope: CoroutineScope by lazy {
@@ -414,6 +435,7 @@ class BackgroundPlaybackController(
     fun park(playback: ParkedPlayback, startService: Boolean = true) {
         stopGuard()
         val old = parked
+        if (old != null && old !== playback) detachEndedWatcher(old)
         // vc260 slice D: a background advance re-parks the SAME player
         // under the next file's identity — releasing the old record
         // would release the player that just started the next song.
@@ -421,6 +443,7 @@ class BackgroundPlaybackController(
             old.release()
         }
         parked = playback
+        attachEndedWatcher(playback)
         startGuard(playback)
         // vc258: parking implies the toggle was ON; make sure the
         // foreground service protects the parked session.
@@ -441,6 +464,7 @@ class BackgroundPlaybackController(
         // (its session is restored from the parked one); the guard
         // stopping first is what prevents a double-fire.
         stopGuard()
+        detachEndedWatcher(current)
         parked = null
         return current
     }
@@ -471,6 +495,7 @@ class BackgroundPlaybackController(
             cancelAdvance()
         }
         stopGuard()
+        if (current != null) detachEndedWatcher(current)
         if (current != null && !fullPlayerOwnsIt) current.release()
         parked = null
         if (clearPendingPager) {
@@ -522,6 +547,93 @@ class BackgroundPlaybackController(
         private set
     var pendingPagerFileId: String? by mutableStateOf(null)
         private set
+
+    // ---- vc265: controller-owned ENDED watcher ----
+    //
+    // Root cause of the vc263 background stop: the only
+    // STATE_ENDED listeners in the app lived in the MediaPlayer /
+    // AltAudioPlayer page compositions (DisposableEffect(player)).
+    // Leaving the player parked the ExoPlayer and disposed the
+    // page, removing the listener — a parked/mini track that ended
+    // while Pranto used another app (screen on) had nobody to call
+    // requestAdvance(FINISHED), so it stopped instead of switching.
+    // The vc260 instrumented proof masked this by hand-adding its
+    // own permanent ENDED listener in the test.
+    //
+    // Now the controller attaches its own watcher to the live audio
+    // player (active and/or parked record) and owns the seam for
+    // exactly as long as that record is current. The page listener
+    // remains as a second reporter; the finished latch above makes
+    // the pair exactly-once per ENDED episode.
+    private val endedWatcherDetaches =
+        java.util.IdentityHashMap<Any, () -> Unit>()
+
+    /**
+     * vc265 generation counter (speed standard): bumped whenever
+     * the live playback identity changes. A watcher captured under
+     * an older generation is stale and its ENDED report is dropped
+     * by construction, even if detach raced the callback. The
+     * background logic itself runs undrawn — no UI state is read
+     * or written on this path beyond the controller's own records.
+     */
+    private var playbackGeneration: Long = 0L
+    private val watcherGenerations =
+        java.util.IdentityHashMap<Any, Long>()
+
+    /** Current playback generation (gate evidence / tests). */
+    val currentPlaybackGeneration: Long get() = playbackGeneration
+    private var finishedLatch: Pair<Any, String>? = null
+
+    private fun attachEndedWatcher(playback: ActivePlayback) {
+        if (!playback.isAudio) return
+        if (endedWatcherDetaches.containsKey(playback)) return
+        val generation = ++playbackGeneration
+        watcherGenerations[playback] = generation
+        endedWatcherDetaches[playback] = playback.addEndedWatcher(
+            {
+                if (active === playback &&
+                    watcherGenerations[playback] == generation
+                ) {
+                    requestAdvance(AdvanceDirection.FINISHED)
+                }
+            },
+            {
+                if (finishedLatch?.first === playback.player) {
+                    finishedLatch = null
+                }
+            }
+        )
+    }
+
+    private fun attachEndedWatcher(playback: ParkedPlayback) {
+        if (!playback.isAudio) return
+        if (endedWatcherDetaches.containsKey(playback)) return
+        val generation = ++playbackGeneration
+        watcherGenerations[playback] = generation
+        endedWatcherDetaches[playback] = playback.addEndedWatcher(
+            {
+                if (parked === playback &&
+                    watcherGenerations[playback] == generation
+                ) {
+                    requestAdvance(AdvanceDirection.FINISHED)
+                }
+            },
+            {
+                if (finishedLatch?.first === playback.player) {
+                    finishedLatch = null
+                }
+            }
+        )
+    }
+
+    private fun detachEndedWatcher(record: Any) {
+        val detach = endedWatcherDetaches.remove(record) ?: return
+        // This record's watcher is stale from here on; other live
+        // records keep their own generation and stay armed.
+        watcherGenerations.remove(record)
+        playbackGeneration++
+        detach.invoke()
+    }
 
     /**
      * Registers [handler] as the queue advance owner, replacing any
@@ -604,6 +716,26 @@ class BackgroundPlaybackController(
         if (direction == AdvanceDirection.FINISHED && !identity.third) {
             return AdvanceRequestResult.IGNORED
         }
+        // vc265 exactly-once per ENDED episode: the controller
+        // watcher and a still-composed page listener can both report
+        // the same end. After a NO_TARGET/FAILED/NOT_AUDIO outcome
+        // the player is still ENDED under the same identity, so a
+        // duplicate report must not run the advance again (that is
+        // how an end-of-song timer would be overridden). The latch
+        // clears when the player leaves ENDED, when an advance
+        // actually lands on the next track, or on a manual
+        // Next/Previous.
+        if (direction == AdvanceDirection.FINISHED) {
+            val latch = finishedLatch
+            if (latch != null && latch.first === identity.second &&
+                latch.second == identity.first
+            ) {
+                return AdvanceRequestResult.IGNORED
+            }
+            finishedLatch = identity.second to identity.first
+        } else {
+            finishedLatch = null
+        }
         advancePending = true
         val token = Any()
         advanceToken = token
@@ -611,6 +743,9 @@ class BackgroundPlaybackController(
             try {
                 val outcome = handler.advance(direction)
                 if (outcome == AdvanceOutcome.ADVANCED) {
+                    // Identity moved to the next track; its own end
+                    // is a new episode.
+                    finishedLatch = null
                     // Warm the following track while this one plays,
                     // so the next ENDED (possibly parked, preview
                     // long gone) resolves from cache.
@@ -712,6 +847,7 @@ class BackgroundPlaybackController(
                 (parked?.player === player && fullPlayerFileId == null)
         )
         active?.takeIf { it.player === player }?.let { old ->
+            detachEndedWatcher(old)
             active = ActivePlayback(
                 fileId = fileId,
                 title = title,
@@ -722,8 +858,10 @@ class BackgroundPlaybackController(
                 isBuffering = old.isBuffering,
                 play = old.play,
                 pause = old.pause,
-                isEnded = old.isEnded
+                isEnded = old.isEnded,
+                addEndedWatcher = old.addEndedWatcher
             )
+            active?.let { attachEndedWatcher(it) }
         }
         pendingPagerIndex = pagerIndex
         pendingPagerFileId = fileId
@@ -741,6 +879,7 @@ class BackgroundPlaybackController(
         val current = parked
         if (current != null && current.player === player) {
             stopGuard()
+            detachEndedWatcher(current)
             if (active?.player !== player) current.release()
             parked = null
         }

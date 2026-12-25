@@ -33,7 +33,14 @@ sealed interface LyricsState {
     data class Found(
         val content: LyricsContent,
         val origin: LyricsOrigin = LyricsOrigin.EMBEDDED,
-        val sourceLabel: String? = null
+        val sourceLabel: String? = null,
+        /** vc265 matched-recording label seam for player UI. */
+        val matchedTrack: String? = null,
+        val matchedArtist: String? = null,
+        val matchedDurationSeconds: Double? = null,
+        val durationGapSeconds: Double? = null,
+        val syncedProven: Boolean = false,
+        val demotedToPlain: Boolean = false
     ) : LyricsState
 
     data object None : LyricsState
@@ -67,7 +74,13 @@ fun lyricsStateForManualOutcome(
     is OnlineLyricsOutcome.Found -> LyricsState.Found(
         content = outcome.content,
         origin = LyricsOrigin.ONLINE,
-        sourceLabel = "Lyrics from ${outcome.sourceLabel}"
+        sourceLabel = "Lyrics from ${outcome.sourceLabel}",
+        matchedTrack = outcome.matchedTrack,
+        matchedArtist = outcome.matchedArtist,
+        matchedDurationSeconds = outcome.matchedDurationSeconds,
+        durationGapSeconds = outcome.durationGapSeconds,
+        syncedProven = outcome.syncedProven,
+        demotedToPlain = outcome.demotedToPlain
     )
     OnlineLyricsOutcome.NoMatch ->
         LyricsState.NotFoundOnSource(pickedSourceLabel, failed = false)
@@ -266,7 +279,21 @@ data class LyricsPickerUiState(
     /** Source the candidate list came from; null = not searched yet. */
     val candidatesSourceLabel: String? = null,
     val canUndo: Boolean = false,
-    val hasCurrentLyrics: Boolean = false
+    val hasCurrentLyrics: Boolean = false,
+    /** vc265: matched recording + gap for the label under the source. */
+    val matchedTrack: String? = null,
+    val matchedArtist: String? = null,
+    val matchedDurationSeconds: Double? = null,
+    val durationGapSeconds: Double? = null,
+    val syncedProven: Boolean = false,
+    val demotedToPlain: Boolean = false,
+    /**
+     * vc265 per-song constant-shift offset (positive = lyrics
+     * earlier). Label it constant-shift only in UI: it fixes an
+     * intro shift, never growing drift. Effective display offset =
+     * global + this.
+     */
+    val perSongOffsetMs: Long = 0
 )
 
 /** vc258: picker callbacks; every audio route wires the real ones. */
@@ -283,7 +310,9 @@ data class LyricsPickerActions(
     val onRejectCurrent: () -> Unit = {},
     /** Fresh automatic search (cache cleared, current excluded once). */
     val onSearchAgain: () -> Unit = {},
-    val onUndo: () -> Unit = {}
+    val onUndo: () -> Unit = {},
+    /** vc265: set this song's constant-shift offset (positive = earlier). */
+    val onSetPerSongOffsetMs: (Long) -> Unit = {}
 )
 
 /**

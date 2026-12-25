@@ -536,4 +536,116 @@ class BackgroundAdvanceTest {
         state.adoptIdentity(files, "zzz")
         assertEquals(2, state.currentIndex)
     }
+
+    // vc265: the ENDED -> advance seam must be owned by the
+    // controller, not by a player page composition. Pranto vc263:
+    // song plays backgrounded (screen on, another app in front),
+    // stops at the end, never switches. The only ENDED listeners
+    // lived in MediaPlayer/AltAudioPlayer DisposableEffects, so a
+    // parked (mini-bar / left-the-player) track had NO listener at
+    // all and its end advanced nothing.
+    private class FakeEndedWatcher {
+        var onEnded: (() -> Unit)? = null
+        var onNotEnded: (() -> Unit)? = null
+        var detached = false
+        fun attach(ended: () -> Unit, notEnded: () -> Unit): () -> Unit {
+            onEnded = ended
+            onNotEnded = notEnded
+            detached = false
+            return { detached = true }
+        }
+        fun fireEnded() { if (!detached) onEnded?.invoke() }
+        fun fireNotEnded() { if (!detached) onNotEnded?.invoke() }
+    }
+
+    private fun parkedWatched(
+        fileId: String,
+        player: Any,
+        watcher: FakeEndedWatcher,
+        ended: () -> Boolean
+    ) = BackgroundPlaybackController.ParkedPlayback(
+        fileId = fileId,
+        title = fileId,
+        isAudio = true,
+        player = player,
+        isPlaying = { true },
+        play = {},
+        pause = {},
+        release = {},
+        isEnded = ended,
+        addEndedWatcher = watcher::attach
+    )
+
+    @Test
+    fun parkedTrackEndAdvancesWithNoPlayerPage() = runTest {
+        val controller = BackgroundPlaybackController(scope = this)
+        val player = Any()
+        val watcher = FakeEndedWatcher()
+        var ended = false
+        var calls = 0
+        controller.registerAdvanceHandler(
+            handler(advance = { calls++; AdvanceOutcome.ADVANCED })
+        )
+        // Left the player: parked, no page composition, no listener
+        // but the controller's own watcher.
+        controller.park(parkedWatched("a", player, watcher) { ended })
+        ended = true
+        watcher.fireEnded()
+        advanceUntilIdle()
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun duplicateEndedAfterNoTargetDoesNotAdvanceTwice() = runTest {
+        val controller = BackgroundPlaybackController(scope = this)
+        val player = Any()
+        val watcher = FakeEndedWatcher()
+        var calls = 0
+        controller.registerAdvanceHandler(
+            handler(advance = { calls++; AdvanceOutcome.NO_TARGET })
+        )
+        controller.park(parkedWatched("c", player, watcher) { true })
+        // Controller watcher and a still-composed page listener both
+        // report the same ENDED episode (end-of-song timer / last
+        // track): exactly one advance request may run.
+        watcher.fireEnded()
+        advanceUntilIdle()
+        assertEquals(
+            AdvanceRequestResult.IGNORED,
+            controller.requestAdvance(AdvanceDirection.FINISHED)
+        )
+        watcher.fireEnded()
+        advanceUntilIdle()
+        assertEquals(1, calls)
+        // Replay: leaving ENDED re-arms, the next genuine end runs.
+        watcher.fireNotEnded()
+        watcher.fireEnded()
+        advanceUntilIdle()
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun endedWatcherDetachesOnReclaimAndStop() = runTest {
+        val controller = BackgroundPlaybackController(scope = this)
+        val player = Any()
+        val watcher = FakeEndedWatcher()
+        var calls = 0
+        controller.registerAdvanceHandler(
+            handler(advance = { calls++; AdvanceOutcome.ADVANCED })
+        )
+        controller.park(parkedWatched("a", player, watcher) { true })
+        controller.reclaim("a")
+        assertTrue(watcher.detached)
+        watcher.fireEnded()
+        advanceUntilIdle()
+        assertEquals(0, calls)
+
+        val watcher2 = FakeEndedWatcher()
+        controller.park(parkedWatched("a", player, watcher2) { true })
+        controller.stopParked()
+        assertTrue(watcher2.detached)
+        watcher2.fireEnded()
+        advanceUntilIdle()
+        assertEquals(0, calls)
+    }
 }

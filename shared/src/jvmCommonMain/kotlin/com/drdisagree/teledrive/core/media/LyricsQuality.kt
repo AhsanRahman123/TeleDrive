@@ -298,7 +298,13 @@ data class LyricsCandidateAssessment(
     val acceptable: Boolean,
     val rejectReasons: List<String>,
     val score: Double,
-    val fingerprint: String?
+    val fingerprint: String?,
+    /** vc265: synced AND duration-proven (known gap within gate). */
+    val syncedProven: Boolean = false,
+    /** vc265: synced text existed but would drift; plain served instead. */
+    val demotedToPlain: Boolean = false,
+    /** vc265: variant token (nightcore/live/remix…) on one side only. */
+    val variantMismatch: Boolean = false
 ) {
     /** vc263 identity tier: 2 exact, 1 strong, 0 weak/unverified. */
     val identityTier: Int
@@ -335,6 +341,28 @@ internal fun lyricsIdentityTier(
     else -> 0
 }
 
+/** vc265 variant tokens: a different cut of the song, not just a title decoration. */
+internal val LYRICS_VARIANT_TOKENS = listOf(
+    "nightcore", "sped up", "spedup", "slowed", "reverb", "live", "remix"
+)
+
+internal fun lyricsVariantTokensIn(title: String): Set<String> {
+    val normalized = " " + normalizeLyricsText(title) + " "
+    return LYRICS_VARIANT_TOKENS.filter { token ->
+        normalized.contains(" $token ")
+    }.toSet()
+}
+
+/** True when exactly one side carries a variant token the other lacks. */
+fun lyricsVariantMismatch(queryTrack: String, candidateTrack: String): Boolean {
+    val queryTokens = lyricsVariantTokensIn(queryTrack)
+    val candidateTokens = lyricsVariantTokensIn(candidateTrack)
+    return queryTokens != candidateTokens &&
+        (queryTokens.isNotEmpty() || candidateTokens.isNotEmpty()) &&
+        !(queryTokens.containsAll(candidateTokens) &&
+            candidateTokens.containsAll(queryTokens))
+}
+
 object LyricsCandidateScorer {
 
     /** Title identity floor for automatic acceptance. */
@@ -352,9 +380,10 @@ object LyricsCandidateScorer {
         query: LyricsQuery
     ): LyricsCandidateAssessment {
         val rawContent = candidate.toContent()
-        val quality = rawContent?.let { LyricsJunkFilter.assess(it) }
-        val content = quality?.cleanedContent
+        var quality = rawContent?.let { LyricsJunkFilter.assess(it) }
+        var content = quality?.cleanedContent
         val reasons = mutableListOf<String>()
+        var demotedToPlain = false
 
         val durationGap: Double? = if (candidate.identityVerified) {
             val queryDuration = query.durationSeconds
@@ -369,9 +398,63 @@ object LyricsCandidateScorer {
             // unproven, exactly like an unknown duration.
             null
         }
-        if (durationGap != null && durationGap > LrcLibMatch.MAX_DURATION_GAP_SECONDS) {
-            reasons += "duration"
+        // vc265 sync-matching (evidence: official-audio timestamps
+        // served to a normal-video cut drift by the intro/offset;
+        // a sped-up cut drifts increasingly — no constant fixes it):
+        // - automatic SYNCED acceptance needs a known gap <= 5 s;
+        // - a variant-token mismatch (nightcore query vs original
+        //   candidate, live vs studio…) needs a known gap <= 2 s;
+        // - beyond that, plain text is served instead of drifting
+        //   synced text when the candidate carries plain text
+        //   (plain-over-drifting); synced-only is rejected.
+        // - unknown duration (either side, or unverified identity)
+        //   is unproven: acceptable only as a demoted fallback,
+        //   ranked below every known-duration candidate, and the
+        //   lookup walk holds it while later sources are checked
+        //   for a proven candidate. When the QUERY duration is
+        //   unknown and plain text exists, plain wins outright —
+        //   there is no evidence the timestamps fit this file.
+        val variantMismatch = candidate.identityVerified &&
+            lyricsVariantMismatch(query.track, candidate.trackName)
+        val syncedContent = content?.takeIf { it.synced }
+        if (syncedContent != null) {
+            val gate = if (variantMismatch) {
+                LrcLibMatch.MAX_VARIANT_GAP_SECONDS
+            } else {
+                LrcLibMatch.MAX_DURATION_GAP_SECONDS
+            }
+            val proven = durationGap != null && durationGap <= gate
+            val drifting = durationGap != null && durationGap > gate
+            val queryDurationUnknown = query.durationSeconds == null
+            if (drifting || (queryDurationUnknown && !proven)) {
+                val plainRaw = candidate.plainLyrics
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { LyricsContent.fromText(it) }
+                    ?.takeIf { !it.synced }
+                    ?.copy(credit = candidate.credit)
+                val plainQuality = plainRaw?.let { LyricsJunkFilter.assess(it) }
+                val plainCleaned = plainQuality?.cleanedContent
+                if (plainCleaned != null && plainQuality?.usable == true &&
+                    !plainQuality.fillerDominated
+                ) {
+                    content = plainCleaned
+                    quality = plainQuality
+                    demotedToPlain = true
+                } else if (drifting) {
+                    reasons += if (variantMismatch) "variant" else "duration"
+                }
+                // Query-duration-unknown synced-only stays acceptable
+                // as the last-resort fallback (demoted in ranking and
+                // held across sources), never as proven sync.
+            }
         }
+        val syncedProven = content?.synced == true &&
+            durationGap != null &&
+            durationGap <= if (variantMismatch) {
+                LrcLibMatch.MAX_VARIANT_GAP_SECONDS
+            } else {
+                LrcLibMatch.MAX_DURATION_GAP_SECONDS
+            }
 
         val titleSimilarity: Double
         val artistSimilarity: Double?
@@ -407,9 +490,9 @@ object LyricsCandidateScorer {
             (1.0 - (quality?.fillerRatio ?: 1.0)) * 10.0 +
             minOf(quality?.uniqueRealLines ?: 0, 20) / 20.0 * 5.0 +
             coverageBonus -
-            // vc257 rule kept: unknown duration is unproven and ranks
-            // below EVERY known accepted gap (max 10 s), never above.
-            (durationGap ?: 11.0)
+            // vc265: unknown duration is unproven and ranks below
+            // EVERY known accepted gap (max 5 s), never above.
+            (durationGap ?: 6.0)
 
         return LyricsCandidateAssessment(
             candidate = candidate,
@@ -421,14 +504,22 @@ object LyricsCandidateScorer {
             acceptable = reasons.isEmpty(),
             rejectReasons = reasons,
             score = score,
-            fingerprint = content?.let { lyricsFingerprint(it) }
+            fingerprint = content?.let { lyricsFingerprint(it) },
+            syncedProven = syncedProven,
+            demotedToPlain = demotedToPlain,
+            variantMismatch = variantMismatch
         )
     }
 
     /**
-     * Ranked best-first (vc263): acceptable, then identity tier,
-     * then known duration-gap bucket ascending with unknown last,
-     * then quality score — quality only breaks near-equal gaps.
+     * Ranked best-first (vc265): acceptable, then known duration-gap
+     * bucket ascending with unknown last, THEN identity tier, then
+     * quality score. Duration bucket outranks identity tier: an
+     * exact-identity wrong cut (gap 9, now rejected outright for
+     * synced; demoted to plain when plain exists) must never beat a
+     * strong-identity correct-duration candidate. The title floor
+     * in [assess] still guards against a different song winning on
+     * duration alone.
      */
     fun rank(
         candidates: List<OnlineLyricsCandidate>,
@@ -437,8 +528,8 @@ object LyricsCandidateScorer {
         candidates.map { assess(it, query) }
             .sortedWith(
                 compareByDescending<LyricsCandidateAssessment> { it.acceptable }
-                    .thenByDescending { it.identityTier }
                     .thenBy { it.durationGapBucket }
+                    .thenByDescending { it.identityTier }
                     .thenByDescending { it.score }
                     .thenBy { it.durationGapSeconds ?: Double.MAX_VALUE }
             )
