@@ -424,47 +424,35 @@ class MiniFloatingStackTest {
      */
     @Test
     fun hideButtonHidesBarPlaybackContinuesShowPillReturns() {
-        for (style in listOf("", "CLASSIC", "M3_EXPRESSIVE", "IMMERSIVE", "ARC", "YTM_RS", "METROLIST")) {
-            val controller = BackgroundPlaybackController()
-            var released = false
-            var paused = false
-            controller.park(
-                BackgroundPlaybackController.ParkedPlayback(
-                    fileId = "file-a",
-                    title = "Test Song.mp3",
-                    isAudio = true,
-                    player = Any(),
-                    isPlaying = { true },
-                    play = { },
-                    pause = { paused = true },
-                    release = { released = true }
-                )
-            )
-            composeRule.setContent {
-                MaterialTheme {
-                    Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                        ) {
+        var styleState by mutableStateOf("")
+        var controllerState by mutableStateOf<BackgroundPlaybackController?>(null)
+        composeRule.setContent {
+            MaterialTheme {
+                Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
+                    Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                        val controller = controllerState
+                        if (controller != null) {
                             if (controller.miniBarHidden) {
-                                MiniPlayerShowPill(
-                                    controller = controller,
-                                    navVisible = true
-                                )
+                                MiniPlayerShowPill(controller = controller, navVisible = true)
                             } else {
-                                MiniPlayerBar(
-                                    controller = controller,
-                                    navVisible = true,
-                                    onOpen = { },
-                                    playerStyle = style
-                                )
+                                MiniPlayerBar(controller = controller, navVisible = true,
+                                    onOpen = { }, playerStyle = styleState)
                             }
                         }
                     }
                 }
             }
+        }
+        for (style in listOf("", "CLASSIC", "M3_EXPRESSIVE", "IMMERSIVE", "ARC", "YTM_RS", "METROLIST")) {
+            val controller = BackgroundPlaybackController()
+            var released = false
+            var paused = false
+            controller.park(BackgroundPlaybackController.ParkedPlayback(
+                fileId = "file-a", title = "Test Song.mp3", isAudio = true,
+                player = Any(), isPlaying = { true }, play = { },
+                pause = { paused = true }, release = { released = true }))
+            styleState = style
+            controllerState = controller
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("mini-player-hide").performClick()
             composeRule.waitForIdle()
@@ -604,35 +592,29 @@ class MiniFloatingStackTest {
 
     @Test
     fun audioMiniReturnTapOpensEveryStyle() {
-        for (style in listOf(
-            "", "CLASSIC", "M3_EXPRESSIVE", "IMMERSIVE", "ARC",
-            "YTM_RS", "METROLIST"
-        )) {
-            val controller = BackgroundPlaybackController()
-            fakeParked(controller)
-            var opened: String? = null
-            composeRule.setContent {
-                MaterialTheme {
-                    Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                        ) {
-                            MiniPlayerBar(
-                                controller = controller,
-                                navVisible = true,
-                                onOpen = { opened = it },
-                                playerStyle = style
-                            )
+        var styleState by mutableStateOf("")
+        var controllerState by mutableStateOf<BackgroundPlaybackController?>(null)
+        var opened: String? = null
+        composeRule.setContent {
+            MaterialTheme {
+                Box(modifier = Modifier.size(DpSize(360.dp, 800.dp))) {
+                    Box(modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                        controllerState?.let { controller ->
+                            MiniPlayerBar(controller = controller, navVisible = true,
+                                onOpen = { opened = it }, playerStyle = styleState)
                         }
                     }
                 }
             }
+        }
+        for (style in listOf("", "CLASSIC", "M3_EXPRESSIVE", "IMMERSIVE", "ARC", "YTM_RS", "METROLIST")) {
+            val controller = BackgroundPlaybackController()
+            fakeParked(controller)
+            opened = null
+            styleState = style
+            controllerState = controller
             composeRule.waitForIdle()
-            composeRule.onNodeWithContentDescription(
-                "Open player. Long-press to stop"
-            ).performClick()
+            composeRule.onNodeWithContentDescription("Open player. Long-press to stop").performClick()
             composeRule.waitForIdle()
             assertEquals("style $style return opens", "file-a", opened)
         }
@@ -640,24 +622,28 @@ class MiniFloatingStackTest {
 
     @Test
     fun islandPillExpandsToCardWithHideEveryStyle() {
-        listOf("", "CLASSIC", "M3_EXPRESSIVE", "IMMERSIVE", "ARC",
-            "YTM_RS", "METROLIST").forEach { style ->
-            val controller = BackgroundPlaybackController().also { fakeParked(it) }
-            composeRule.setContent {
-                IslandPlayer(
-                    controller = controller,
-                    playerStyle = style,
-                    onOpen = {}
-                )
+        var styleState by mutableStateOf("")
+        var controllerState by mutableStateOf<BackgroundPlaybackController?>(null)
+        composeRule.setContent {
+            controllerState?.let { controller ->
+                androidx.compose.runtime.key(styleState) {
+                    IslandPlayer(controller = controller, playerStyle = styleState, onOpen = {})
+                }
             }
+        }
+        for (style in listOf("", "CLASSIC", "M3_EXPRESSIVE", "IMMERSIVE", "ARC", "YTM_RS", "METROLIST")) {
+            val controller = BackgroundPlaybackController().also { fakeParked(it) }
+            styleState = style
+            controllerState = controller
+            composeRule.waitForIdle()
             composeRule.onNodeWithTag("island-pill").assertIsDisplayed()
             composeRule.onNodeWithTag("island-pill").performClick()
+            composeRule.waitForIdle()
             composeRule.onNodeWithTag("island-expanded").assertIsDisplayed()
             composeRule.onNodeWithTag("mini-player-hide").assertIsDisplayed()
             composeRule.onNodeWithTag("mini-player-hide").performClick()
             assertTrue("style=$style hide", controller.miniBarHidden)
-            assertTrue("style=$style playback continues",
-                controller.parked != null)
+            assertTrue("style=$style playback continues", controller.parked != null)
         }
     }
 

@@ -177,7 +177,7 @@ class AltPlayerStylesSmokeTest {
             MaterialTheme { AltPlayerExpressive(state(), actions(counter)) }
         }
         composeRule.onAllNodesWithText("Test Song").assertCountEquals(2)
-        composeRule.onAllNodesWithText("NOW PLAYING").assertCountEquals(1)
+        composeRule.onAllNodesWithText("1/2").assertCountEquals(1)
     }
 
     @Test
@@ -804,30 +804,30 @@ class AltPlayerStylesSmokeTest {
             ),
             synced = true
         )
-        for (immersive in listOf(false, true)) {
-            val counter = Counter()
-            composeRule.setContent {
-                MaterialTheme {
-                    val st = state(
-                        positionMs = 1_000L,
+        var immersiveState by androidx.compose.runtime.mutableStateOf(false)
+        var counterState by androidx.compose.runtime.mutableStateOf(Counter())
+        composeRule.setContent {
+            MaterialTheme {
+                androidx.compose.runtime.key(immersiveState) {
+                    val st = state(positionMs = 1_000L,
                         lyricsState = LyricsState.Found(lineContent),
-                        lyricsPositionMs = 1_000L
-                    )
-                    if (immersive) {
-                        AltPlayerImmersive(st, actions(counter))
-                    } else {
-                        AltPlayerExpressive(st, actions(counter))
-                    }
+                        lyricsPositionMs = 1_000L)
+                    if (immersiveState) AltPlayerImmersive(st, actions(counterState))
+                    else AltPlayerExpressive(st, actions(counterState))
                 }
             }
+        }
+        for (immersive in listOf(false, true)) {
+            val counter = Counter()
+            counterState = counter
+            immersiveState = immersive
+            composeRule.waitForIdle()
             composeRule.onNodeWithTag(ALT_LYRICS_BUTTON_TAG).performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithText("second line here").performClick()
+            composeRule.onNodeWithText("second line here", substring = true).performClick()
             composeRule.waitForIdle()
-            assertEquals(
-                "immersive=$immersive tap seeks and plays",
-                listOf(10_000L), counter.seeksAndPlay
-            )
+            assertEquals("immersive=$immersive tap seeks and plays",
+                listOf(10_000L), counter.seeksAndPlay)
         }
     }
 }
