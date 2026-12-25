@@ -156,6 +156,21 @@ class PreviewViewModel(
 
     private val route: Route.Preview = savedStateHandle.toRoute()
 
+    /**
+     * vc265: the file this viewer was opened on, known before the
+     * queue loads. The Android viewer claims it as the full-player
+     * surface on entry so expanding the floating window hides it
+     * at once instead of overlaying the Opening frame.
+     */
+    val routeFileId: String get() = route.fileId
+
+    private val _targetCategory = MutableStateFlow<FileCategory?>(null)
+
+    /** Category of the opened file, published as soon as it loads
+     * (before the queue is ready) so a video open can show its
+     * dark stage instead of a white Opening screen. */
+    val targetCategory: StateFlow<FileCategory?> = _targetCategory.asStateFlow()
+
     private val _uiState = MutableStateFlow(PreviewUiState())
     val uiState: StateFlow<PreviewUiState> = _uiState.asStateFlow()
 
@@ -283,6 +298,7 @@ class PreviewViewModel(
                 _uiState.update { it.copy(closed = true) }
                 return
             }
+            _targetCategory.value = target.category
             val prefs = settingsRepository.preferences.first()
             val categories = route.categories
                 ?.split(CATEGORY_SEPARATOR)

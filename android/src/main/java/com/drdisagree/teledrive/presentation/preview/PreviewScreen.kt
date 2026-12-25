@@ -96,6 +96,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -341,6 +342,33 @@ fun PreviewScreen(
     val context = LocalContext.current
     val shareChooserTitle = stringResource(Res.string.preview_share_chooser_title)
     val dataSourceFactory = koinInject<TelegramDataSourceFactory>()
+    // vc265 video-switch fix: claimed here, before the queue is
+    // ready, so expanding the floating window hides it at once
+    // instead of overlaying the Opening frame, and a switch target
+    // is claimed the moment the pager moves to it (below) — the
+    // switched-away player is then superseded and released, never
+    // parked into a floating window over the resolving target.
+    // See BackgroundPlaybackController.noteFullPlayerClaimed.
+    val backgroundController = koinInject<BackgroundPlaybackController>()
+    val targetCategory by viewModel.targetCategory.collectAsStateWithLifecycle()
+    var claimedFileId by remember { mutableStateOf<String?>(null) }
+    val latestClaimedFileId by rememberUpdatedState(claimedFileId)
+    SideEffect {
+        if (claimedFileId == null) {
+            claimedFileId = viewModel.routeFileId
+            backgroundController.noteFullPlayerClaimed(viewModel.routeFileId)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            // Identity-checked in the controller: leaving while a
+            // switch target resolves clears its claim (nothing
+            // parked, no floating conjured over the listing);
+            // leaving a playing player already parked + cleared
+            // in MediaPlayer's dispose, so this is a no-op there.
+            latestClaimedFileId?.let(backgroundController::noteFullPlayerGone)
+        }
+    }
     // vc189 Note 37 glue (S17): the same Koin-singleton archive store the
     // archive list uses for entry thumbnails — here it also resolves the
     // in-zip `.lrc` companion entry for the lyrics of a playing entry.
@@ -426,7 +454,24 @@ fun PreviewScreen(
     }
 
     if (!state.ready) {
-        LoadingState()
+        // vc265: a video open/expand shows the player's dark stage
+        // with its loading words, never a white Opening screen
+        // (the field recording's switch/expand flash). Other kinds
+        // keep the themed loading screen exactly as before.
+        if (targetCategory == FileCategory.VIDEO) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ComposeColor.Black)
+            ) {
+                FileLoading(
+                    state = FileLoadingState(stage = LoadingStage.OPENING),
+                    contentColor = ComposeColor.White
+                )
+            }
+        } else {
+            LoadingState()
+        }
         return
     }
     if (state.files.isEmpty()) {
@@ -453,6 +498,25 @@ fun PreviewScreen(
             ).coerceIn(0, state.files.lastIndex),
         pageCount = { state.files.size }
     )
+    // vc265: claim the pager's current target as the full-player
+    // surface the moment the pager moves to it — next/previous,
+    // swipe, queue pick and filmstrip all move currentPage, and it
+    // flips mid-animation, before the old page disposes and long
+    // before the target's content resolves. A cancelled swipe
+    // flips it back and re-claims the original file. SideEffect
+    // (not LaunchedEffect) so the claim is recorded in this same
+    // composition pass, ahead of the pager children's disposal.
+    val pagerTargetFile = state.files.getOrNull(pagerState.currentPage)
+    val archivePreviewOpen = state.archivePreview != null
+    SideEffect {
+        // While the in-zip overlay is open it owns the claim (its
+        // entry id, below); the pager claim resumes on dismiss.
+        val targetId = pagerTargetFile?.id
+        if (!archivePreviewOpen && targetId != null && claimedFileId != targetId) {
+            claimedFileId = targetId
+            backgroundController.noteFullPlayerClaimed(targetId)
+        }
+    }
     LaunchedEffect(state.files, state.initialIndex) {
         if (state.ready && state.files.isNotEmpty() &&
             shouldApplyViewerInitialIndex(appliedInitialIndex, state.initialIndex)
@@ -526,8 +590,8 @@ fun PreviewScreen(
     // or lifecycle collection. The handler is deliberately not
     // unregistered on disposal — a parked track advances through it
     // after this screen is gone — and every request re-validates it
-    // against the live player identity.
-    val backgroundController = koinInject<BackgroundPlaybackController>()
+    // against the live player identity. (backgroundController is
+    // injected at the top of this screen for the vc265 claim.)
     val lifecycleOwner = LocalLifecycleOwner.current
     val advanceFiles = state.files
     val advanceState = remember(advanceFiles) {
@@ -1157,6 +1221,19 @@ fun PreviewScreen(
                 )
             }
             state.archivePreview?.let { preview ->
+                // vc265: claim the published entry before the overlay
+                // recomposes, so an entry switch supersedes the old
+                // entry's player instead of parking it into the
+                // floating window over the new entry.
+                val entryClaimId = archiveEntryPlaybackId(
+                    state.archivePreviewFileId, preview.entryIndex, preview.name
+                )
+                SideEffect {
+                    if (claimedFileId != entryClaimId) {
+                        claimedFileId = entryClaimId
+                        backgroundController.noteFullPlayerClaimed(entryClaimId)
+                    }
+                }
                 ArchiveEntryPreviewOverlay(
                     archiveFileId = state.archivePreviewFileId,
                     preview = preview,
@@ -1857,12 +1934,31 @@ private fun PreviewPage(
         // vc240: every page tells loading — the settled page and the
         // neighbour sliding in alike (switch acknowledgement: name +
         // spinner immediately, never a blank slide).
-        is PreviewContent.Loading -> FileLoading(
-            state = FileLoadingState(
-                stage = content.stage,
-                name = content.name ?: file.name
+        // vc265: a video page loads on the player's dark stage, so
+        // switching videos never flashes a white Opening screen
+        // between two full-screen videos.
+        is PreviewContent.Loading -> if (file.category == FileCategory.VIDEO) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ComposeColor.Black)
+            ) {
+                FileLoading(
+                    state = FileLoadingState(
+                        stage = content.stage,
+                        name = content.name ?: file.name
+                    ),
+                    contentColor = ComposeColor.White
+                )
+            }
+        } else {
+            FileLoading(
+                state = FileLoadingState(
+                    stage = content.stage,
+                    name = content.name ?: file.name
+                )
             )
-        )
+        }
         // vc238 item 13 corridor, now on the shared component: stage
         // words immediately, percent only while bytes truly move
         // toward a known total, true speed/elapsed where they exist.
@@ -1881,7 +1977,18 @@ private fun PreviewPage(
                 totalBytes = content.total,
                 speedBytesPerSec = content.speedBytesPerSec,
                 elapsedMs = content.elapsedMs
-            )
+            ),
+            // vc265: video progress on the dark stage, as Loading.
+            modifier = if (file.category == FileCategory.VIDEO) {
+                Modifier.background(ComposeColor.Black)
+            } else {
+                Modifier
+            },
+            contentColor = if (file.category == FileCategory.VIDEO) {
+                ComposeColor.White
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            }
         )
 
         is PreviewContent.Image -> ZoomableImage(

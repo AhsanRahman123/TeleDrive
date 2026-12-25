@@ -99,6 +99,121 @@ class BackgroundPlaybackTest {
         assertTrue(controller.shouldParkOnLeave("file-b", toggleOn = true))
     }
 
+    /**
+     * vc265 video-switch regression (2026-12-25 field recording):
+     * switching A -> B inside the full player settled on B while B's
+     * content was still resolving, so B's MediaPlayer had not run
+     * noteFullPlayerStarted(B) yet. A's page then disposed with
+     * fullPlayerFileId still A, parked A, and the floating window
+     * appeared over B's white "Opening…" page. The viewer now claims
+     * the switch target the moment the pager moves to it
+     * (noteFullPlayerClaimed), before the old page disposes: A is
+     * superseded (released, never parked), no floating/mini shows
+     * while B resolves, and B itself still parks on a deliberate
+     * Back once it is playing.
+     */
+    @Test
+    fun switchClaimSupersedesOldPlayerBeforeTargetResolves() {
+        val controller = BackgroundPlaybackController()
+        val handleA = FakeHandle()
+        controller.noteFullPlayerStarted("file-a")
+
+        // Pager moves to B; B content still resolving (no player yet).
+        controller.noteFullPlayerClaimed("file-b")
+        assertEquals("file-b", controller.fullPlayerFileId)
+        assertFalse(
+            "switched-away player must release, never park",
+            controller.shouldParkOnLeave("file-a", toggleOn = true)
+        )
+        assertNull(controller.parked)
+        assertFalse(
+            "no floating window over the resolving switch target",
+            FloatingWindowPolicy.shouldFloat(
+                floatingWindowOn = true,
+                backgroundPlayOn = true,
+                hasParkedPlayback = controller.parked != null,
+                parkedIsAudio = false,
+                fullPlayerOnScreen = controller.fullPlayerFileId != null
+            )
+        )
+        assertFalse(controller.miniPlayerVisible(toggleOn = true))
+
+        // Repeated switches keep superseding; only the latest
+        // target may park on a deliberate leave.
+        controller.noteFullPlayerClaimed("file-c")
+        assertFalse(controller.shouldParkOnLeave("file-b", toggleOn = true))
+        controller.noteFullPlayerClaimed("file-b")
+        assertFalse(controller.shouldParkOnLeave("file-c", toggleOn = true))
+        assertTrue(controller.shouldParkOnLeave("file-b", toggleOn = true))
+
+        // A stale page disposing must not clear the live claim.
+        controller.noteFullPlayerGone("file-a")
+        assertEquals("file-b", controller.fullPlayerFileId)
+        // Back while B still resolving: claim clears, nothing parked,
+        // no floating window is conjured over the listing.
+        controller.noteFullPlayerGone("file-b")
+        assertNull(controller.fullPlayerFileId)
+        assertNull(controller.parked)
+        assertFalse(handleA.released)
+    }
+
+    @Test
+    fun expandClaimHidesFloatingWithoutStoppingParkedPlayer() {
+        // Re-expand: the viewer claims the parked file before its
+        // content resolves, so the floating window hides at once
+        // instead of overlaying the Opening/black frame, while the
+        // parked player itself survives for reclaim. Back during
+        // that resolve clears the claim and the floating window
+        // legitimately returns over the listing.
+        val controller = BackgroundPlaybackController()
+        val handle = FakeHandle()
+        controller.noteFullPlayerStarted("file-a")
+        controller.park(handle.parked("file-a"))
+        controller.noteFullPlayerGone("file-a")
+        assertTrue(controller.miniPlayerVisible(toggleOn = true))
+
+        controller.noteFullPlayerClaimed("file-a")
+        assertFalse(controller.miniPlayerVisible(toggleOn = true))
+        assertFalse(handle.released)
+        assertEquals("file-a", controller.parked?.fileId)
+
+        // Back before resolve: floating returns, player untouched.
+        controller.noteFullPlayerGone("file-a")
+        assertTrue(controller.miniPlayerVisible(toggleOn = true))
+        assertFalse(handle.released)
+
+        // Expand again and let it land: reclaim hands back the
+        // same handle, still unreleased.
+        controller.noteFullPlayerClaimed("file-a")
+        val reclaimed = controller.reclaim("file-a")
+        assertSame(handle, reclaimed?.player)
+        assertFalse(handle.released)
+    }
+
+    @Test
+    fun claimForAnotherFileKeepsParkedUntilItsPlayerStarts() {
+        // Opening B from the listing while A floats: the claim hides
+        // the floating window during B's resolve but does not stop
+        // A — Back during resolve returns to floating A. Only B's
+        // player actually starting is the genuine move-on.
+        val controller = BackgroundPlaybackController()
+        val handleA = FakeHandle()
+        controller.park(handleA.parked("file-a"))
+
+        controller.noteFullPlayerClaimed("file-b")
+        assertFalse(handleA.released)
+        assertFalse(controller.miniPlayerVisible(toggleOn = true))
+
+        controller.noteFullPlayerGone("file-b")
+        assertTrue(controller.miniPlayerVisible(toggleOn = true))
+        assertFalse(handleA.released)
+
+        controller.noteFullPlayerClaimed("file-b")
+        controller.noteFullPlayerStarted("file-b")
+        assertTrue(handleA.released)
+        assertNull(controller.parked)
+    }
+
     @Test
     fun startingADifferentFileStopsTheParkedOne() {
         val controller = BackgroundPlaybackController()
