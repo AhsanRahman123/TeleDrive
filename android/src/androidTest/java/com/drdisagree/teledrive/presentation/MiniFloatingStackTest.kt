@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -641,7 +642,7 @@ class MiniFloatingStackTest {
     fun islandPillExpandsToCardWithHideEveryStyle() {
         listOf("", "CLASSIC", "M3_EXPRESSIVE", "IMMERSIVE", "ARC",
             "YTM_RS", "METROLIST").forEach { style ->
-            val controller = parkedAudioController()
+            val controller = BackgroundPlaybackController().also { fakeParked(it) }
             composeRule.setContent {
                 IslandPlayer(
                     controller = controller,
@@ -662,7 +663,7 @@ class MiniFloatingStackTest {
 
     @Test
     fun islandTransfersRowTapOpensTransfersMediaUnblocked() {
-        val controller = parkedAudioController()
+        val controller = BackgroundPlaybackController().also { fakeParked(it) }
         var transfersOpened = 0
         val summary = com.drdisagree.teledrive.presentation.transfers
             .TransferBubbleSummary(
@@ -700,7 +701,7 @@ class MiniFloatingStackTest {
 
     @Test
     fun islandTabsSwitchAndRemembered() {
-        val controller = parkedAudioController()
+        val controller = BackgroundPlaybackController().also { fakeParked(it) }
         composeRule.setContent {
             IslandPlayer(controller = controller, playerStyle = "ARC",
                 onOpen = {})
