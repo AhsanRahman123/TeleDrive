@@ -532,15 +532,24 @@ fun PreviewScreen(
         // entry id, below); the pager claim resumes on dismiss.
         val targetId = pagerTargetFile?.id
         if (!archivePreviewOpen && targetId != null &&
-            claimedFileId != targetId &&
-            viewerClaimAllowed(
-                category = pagerTargetFile.category,
-                isParkedOwnFile =
-                    backgroundController.parked?.fileId == targetId
-            )
+            claimedFileId != targetId
         ) {
-            claimedFileId = targetId
-            backgroundController.noteFullPlayerClaimed(targetId)
+            if (viewerClaimAllowed(
+                    category = pagerTargetFile.category,
+                    isParkedOwnFile =
+                        backgroundController.parked?.fileId == targetId
+                )
+            ) {
+                claimedFileId = targetId
+                backgroundController.noteFullPlayerClaimed(targetId)
+            } else if (claimedFileId != null) {
+                // Bug-hunt H6: paging from media to a photo/PDF/text
+                // releases the old claim so the parked mini/floating
+                // surface returns instead of hiding behind the
+                // non-media viewer. Paging back re-claims above.
+                claimedFileId?.let(backgroundController::noteFullPlayerGone)
+                claimedFileId = null
+            }
         }
     }
     LaunchedEffect(state.files, state.initialIndex) {
@@ -1278,11 +1287,19 @@ fun PreviewScreen(
                     state.archivePreviewFileId, preview.entryIndex, preview.name
                 )
                 SideEffect {
-                    if (claimedFileId != entryClaimId &&
-                        archiveViewerClaimAllowed(preview)
-                    ) {
-                        claimedFileId = entryClaimId
-                        backgroundController.noteFullPlayerClaimed(entryClaimId)
+                    if (claimedFileId != entryClaimId) {
+                        if (archiveViewerClaimAllowed(preview)) {
+                            claimedFileId = entryClaimId
+                            backgroundController
+                                .noteFullPlayerClaimed(entryClaimId)
+                        } else if (claimedFileId != null) {
+                            // H6: image/text/PDF entry releases the
+                            // claim; parked surface returns.
+                            claimedFileId?.let(
+                                backgroundController::noteFullPlayerGone
+                            )
+                            claimedFileId = null
+                        }
                     }
                 }
                 ArchiveEntryPreviewOverlay(
