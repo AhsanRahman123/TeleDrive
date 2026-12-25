@@ -94,7 +94,7 @@ enum class GestureKind { HORIZONTAL_SWIPE, LYRICS_VERTICAL_SCROLL, SEEK_DRAG }
  * swipes; lyrics scrolling is vertical and the seek bar consumes its
  * own drag, so neither conflicts with a page swipe.
  */
-fun swipeToChangeEnabled(view: AltView, direction: SwipeDirection): Boolean = true
+internal fun swipeToChangeEnabled(view: AltView, direction: SwipeDirection): Boolean = true
 
 fun gestureChangesSong(kind: GestureKind): Boolean =
     kind == GestureKind.HORIZONTAL_SWIPE
