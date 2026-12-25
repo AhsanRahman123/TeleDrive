@@ -88,6 +88,44 @@ class LocalPlayerPrefsThreadingTest {
     }
 
     @Test
+    fun archiveOverlayStockPlayerReceivesAaAndAutoplayPrefsWithWriters() {
+        // vc268 guardian HIGH-2 remainder: the Alt branch of the archive
+        // overlay received the prefs, but its stock MediaPlayer branch
+        // received none, so in the default stock style a local-archive
+        // (and Drive-archive) song showed a dead Autoplay switch (always
+        // ON, toggling persisted nothing) and a dead Aa stepper. Pin the
+        // stock branch itself, not just the hosts feeding the overlay.
+        val preview = previewSource("PreviewScreen.kt")
+        val altBranch = preview.indexOf(
+            "archiveEntryUsesAltPlayer(preview, playerStyle)"
+        )
+        assertTrue("archive overlay Alt branch must exist", altBranch >= 0)
+        val stockStart = preview.indexOf("MediaPlayer(", altBranch)
+        assertTrue("archive overlay stock branch must exist", stockStart >= 0)
+        val stockEnd = preview.indexOf("\n                        )\n", stockStart)
+        assertTrue("archive overlay stock call must close", stockEnd > stockStart)
+        val stock = preview.substring(stockStart, stockEnd)
+        assertTrue(
+            "stock overlay player must receive lyricsTextScale",
+            stock.contains("lyricsTextScale = lyricsTextScale")
+        )
+        assertTrue(
+            "stock overlay Aa writer must not be the default {}",
+            stock.contains("onLyricsTextScaleChange = onLyricsTextScaleChange") ||
+                stock.contains("onLyricsTextScaleChange =\n") &&
+                stock.contains("onLyricsTextScaleChange,")
+        )
+        assertTrue(
+            "stock overlay player must receive queueAutoplay",
+            stock.contains("queueAutoplay = queueAutoplay")
+        )
+        assertTrue(
+            "stock overlay Autoplay writer must not be the default {}",
+            stock.contains("onQueueAutoplayChange = onQueueAutoplayChange")
+        )
+    }
+
+    @Test
     fun autoplayOffStopsArchiveAdvanceAndOnAdvances() {
         // The overlay's finished-entry path is the consumer: with the
         // threaded pref OFF it must not step to the next entry; ON steps.

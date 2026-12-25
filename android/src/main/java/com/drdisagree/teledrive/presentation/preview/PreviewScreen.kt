@@ -3033,6 +3033,17 @@ internal fun ArchiveEntryPreviewOverlay(
                             lyricsSyncOffsetMs = lyricsSyncOffsetMs,
                             lyricsGlobalOffsetMs = lyricsGlobalOffsetMs,
                             onLyricsSyncOffsetChange = onLyricsSyncOffsetChange,
+                            // vc268 guardian HIGH-2 remainder: stock
+                            // branch gets the same Aa/Autoplay values
+                            // and writers as the Alt branch above;
+                            // without them MediaPlayer defaults (1.0f /
+                            // true / {}) made both controls dead in
+                            // archive songs. Adapt-colours has no
+                            // stock surface.
+                            lyricsTextScale = lyricsTextScale,
+                            onLyricsTextScaleChange = onLyricsTextScaleChange,
+                            queueAutoplay = queueAutoplay,
+                            onQueueAutoplayChange = onQueueAutoplayChange,
                             lyricsSourceOptions = lyricsSourceOptions,
                             onLyricsSourcePick = onLyricsSourcePick,
                             lyricsPickerState = lyricsPickerState,
