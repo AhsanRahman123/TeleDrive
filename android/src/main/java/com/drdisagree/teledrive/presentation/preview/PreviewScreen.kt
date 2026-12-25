@@ -24,6 +24,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -101,6 +102,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -120,6 +122,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -206,8 +209,11 @@ import com.drdisagree.teledrive.presentation.components.FileTypePlaceholder
 import com.drdisagree.teledrive.presentation.components.typeLabelFontSizeSp
 import com.drdisagree.teledrive.presentation.components.typePlaceholderIconSizeDp
 import com.drdisagree.teledrive.presentation.transfers.MediaViewerPresence
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import coil3.compose.AsyncImage
+import com.drdisagree.teledrive.core.media.ThumbnailModel
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.drdisagree.teledrive.core.archive.ArchiveEntryThumbnailPolicy
@@ -856,6 +862,35 @@ fun PreviewScreen(
         thumbSize = filmstripThumbSize
     )
 
+    // vc269: image chrome hides itself after a calm idle (the vc263
+    // recording's persistent slider+toolbar+filmstrip stack over every
+    // image). Any touch anywhere in the viewer resets the idle clock
+    // (observer on the root Box below, Initial pass, never consumes);
+    // tap still toggles at once, paging while hidden never resurrects
+    // chrome, and video/audio/doc chrome keeps its own locked rules.
+    var chromeInteractionTick by remember { mutableLongStateOf(0L) }
+    val imageDialogOpen = infoTarget != null || deleteTarget != null ||
+        renameTarget != null
+    LaunchedEffect(
+        chromeVisible,
+        settledIsImage,
+        imageDialogOpen,
+        state.archivePreview,
+        chromeOwnerPage,
+        chromeInteractionTick
+    ) {
+        if (shouldAutoHideImageChrome(
+                settledIsImage = settledIsImage,
+                chromeVisible = chromeVisible,
+                dialogOpen = imageDialogOpen,
+                archivePreviewOpen = state.archivePreview != null
+            )
+        ) {
+            delay(IMAGE_CHROME_AUTO_HIDE_MS)
+            chromeVisible = false
+        }
+    }
+
     LaunchedEffect(chromeShown, activity, configuration.orientation) {
         val window = activity?.window ?: return@LaunchedEffect
         val controller = WindowInsetsControllerCompat(window, view)
@@ -890,12 +925,43 @@ fun PreviewScreen(
             // so the whole message is visible.
             SwipeDismissSnackbarHost(
                 snackbarHostState,
-                modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+                modifier = Modifier
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    // vc269: clear the whole bottom chrome stack on an
+                    // image page, so a favourite message never covers
+                    // the filmstrip/slider/toolbar (vc242 tray seam).
+                    .padding(
+                        bottom = if (settledIsImage && chromeShown) {
+                            imageSnackbarBottomPaddingDp(
+                                filmstripShown = filmstripShown,
+                                isLandscape = filmstripLandscape
+                            ).dp
+                        } else {
+                            0.dp
+                        }
+                    )
             )
         }
     ) { _ ->
         CompositionLocalProvider(LocalShowSnackbarMessage provides showSnackbarMessage) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                // vc269 auto-hide idle clock: observe every touch in
+                // the Initial pass without consuming it, so gestures,
+                // taps and chrome presses all count as activity.
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent(PointerEventPass.Initial)
+                            val now = System.currentTimeMillis()
+                            if (now - chromeInteractionTick > 500L) {
+                                chromeInteractionTick = now
+                            }
+                        }
+                    }
+                }
+        ) {
             HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 0,
@@ -1867,6 +1933,66 @@ internal fun PreviewPagerTopBar(
     )
 }
 
+/**
+ * vc269: an image page still resolving (settled or neighbour sliding
+ * in) shows the file's own cached thumbnail fitted as the page, with
+ * a compact delayed progress pill only if resolution truly takes
+ * time — never the full-screen Opening page between images. No
+ * thumbnail yet = the plain viewer background, still no Opening
+ * words. Consumes no taps; chrome composes above it as usual.
+ */
+@Composable
+internal fun ImageLoadingBackdrop(
+    file: DriveFile,
+    stage: LoadingStage,
+    blackBackground: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                if (blackBackground) {
+                    ComposeColor.Black
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLowest
+                }
+            )
+            .testTag(IMAGE_LOADING_BACKDROP_TAG),
+        contentAlignment = Alignment.Center
+    ) {
+        if (file.hasLocalCopy || file.hasRemoteCopy) {
+            AsyncImage(
+                model = ThumbnailModel(file.id, 0L),
+                contentDescription = file.name,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        val showPill = rememberLoadingVisible(
+            loading = true,
+            immediate = false,
+            key = file.id,
+            showDelayMs = 600L
+        )
+        if (showPill) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                            .copy(alpha = 0.88f)
+                    )
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                InlineLoading(stage = stage)
+            }
+        }
+    }
+}
+
+internal const val IMAGE_LOADING_BACKDROP_TAG = "imageLoadingBackdrop"
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -2038,7 +2164,20 @@ private fun PreviewPage(
         // vc265: a video page loads on the player's dark stage, so
         // switching videos never flashes a white Opening screen
         // between two full-screen videos.
-        is PreviewContent.Loading -> if (file.category == FileCategory.VIDEO) {
+        is PreviewContent.Loading -> if (
+            imageLoadingStyle(MimeTypes.isImage(file.mimeType)) ==
+            ImageLoadingStyle.THUMBNAIL_BACKDROP
+        ) {
+            // vc269: an image still resolving shows its own thumbnail
+            // as the page — never the full-screen Opening page
+            // flashing between images on a swipe.
+            ImageLoadingBackdrop(
+                file = file,
+                stage = content.stage,
+                blackBackground =
+                    previewBackgroundMode == PreviewBackgroundMode.BLACK
+            )
+        } else if (file.category == FileCategory.VIDEO) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

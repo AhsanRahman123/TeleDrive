@@ -56,9 +56,8 @@ import androidx.compose.material.icons.filled.Flip
 import androidx.compose.ui.unit.dp
     import coil3.request.ImageRequest
     import com.drdisagree.teledrive.presentation.components.EmptyState
-    import com.drdisagree.teledrive.presentation.components.FileLoading
-    import com.drdisagree.teledrive.presentation.components.FileLoadingState
-    import com.drdisagree.teledrive.presentation.components.LoadingStage
+    import com.drdisagree.teledrive.presentation.components.InlineLoading
+        import com.drdisagree.teledrive.presentation.components.LoadingStage
     import com.drdisagree.teledrive.presentation.components.imageDecodeShowsLoading
     import com.drdisagree.teledrive.presentation.components.rememberLoadingVisible
     import com.drdisagree.teledrive.resources.Res
@@ -171,15 +170,31 @@ import com.drdisagree.teledrive.resources.preview_remove_favorites
         val zoomScope = rememberCoroutineScope()
         val context = LocalContext.current
 
-        // vc230 zoom slider state. The engine's zoomFraction (0 = fit,
-        // 1 = maximum) is the single source of truth: while the thumb is
-        // not being dragged the slider mirrors it, so pinch-zoom and the
-        // double-tap reset move the thumb too. While dragging, the thumb
-        // follows the finger and each position is applied to the engine
-        // as an absolute user-zoom target (the vc200 user-zoom plumbing)
-        // with SnapSpec, so the picture grows/shrinks in place, centred,
-        // exactly following the drag — continuous, never stepped.
-        val engineZoomFraction = (zoomableState.zoomFraction ?: 0f).coerceIn(0f, 1f)
+        // vc230 zoom slider state, vc269 geometric map. The engine's
+        // user zoom is the single source of truth: while the thumb is
+        // not being dragged the slider mirrors it through
+        // sliderFractionForUserZoom (log space), so pinch-zoom and the
+        // double-tap reset move the thumb too and equal travel always
+        // multiplies zoom equally — the old linear-in-user-zoom map
+        // quadrupled a camera photo in the first 10% of travel and put
+        // a 15x crop at half travel (the vc263 extreme-crop jumps).
+        // While dragging, the thumb follows the finger and each
+        // position is applied to the engine as an absolute user-zoom
+        // target (the vc200 user-zoom plumbing) with SnapSpec, so the
+        // picture grows/shrinks in place, centred, exactly following
+        // the drag — continuous, never stepped.
+        val engineTransformation = zoomableState.contentTransformation
+        val engineZoomFraction = if (engineTransformation.isSpecified) {
+            sliderFractionForUserZoom(
+                userZoom = engineTransformation.scaleMetadata.userZoom,
+                maxUserZoom = holdZoomMaxUserZoom(
+                    baseZoom = engineTransformation.scaleMetadata.initialScale.scaleX,
+                    maxFinalZoom = MAX_ZOOM
+                )
+            )
+        } else {
+            0f
+        }
         var sliderDragging by remember(model) { mutableStateOf(false) }
         var sliderFraction by remember(model) { mutableFloatStateOf(0f) }
         LaunchedEffect(engineZoomFraction, sliderDragging) {
@@ -203,7 +218,7 @@ import com.drdisagree.teledrive.resources.preview_remove_favorites
                 )
                 val currentUserZoom = transformation.scaleMetadata.userZoom
                 if (currentUserZoom <= 0f) return@launch
-                val targetUserZoom = holdZoomUserZoomForFraction(target, maxUserZoom)
+                val targetUserZoom = userZoomForSliderFraction(target, maxUserZoom)
                 if (targetUserZoom == currentUserZoom) return@launch
                 zoomableState.zoomBy(
                     zoomFactor = targetUserZoom / currentUserZoom,
@@ -287,10 +302,12 @@ import com.drdisagree.teledrive.resources.preview_remove_favorites
             },
             modifier = Modifier.fillMaxSize()
         )
-        // vc240: name + "Preparing the picture…" until the first
-        // decode lands (anti-flash via rememberLoadingVisible; the
-        // controls below compose after, so they stay reachable, and
-        // this layer consumes no taps).
+        // vc240/vc269: until the first decode lands, a compact
+        // delayed pill over the (still empty) picture area — never
+        // the old opaque full-screen Preparing page flashing between
+        // images. Anti-flash via rememberLoadingVisible; the controls
+        // below compose after, so they stay reachable, and this layer
+        // consumes no taps.
         val showDecodeLoading = rememberLoadingVisible(
             loading = imageDecodeShowsLoading(decoded, undecodable),
             immediate = false, // vc247: no guaranteed Preparing flash on cached revisit
@@ -299,15 +316,15 @@ import com.drdisagree.teledrive.resources.preview_remove_favorites
         if (showDecodeLoading) {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
-            ) {
-                FileLoading(
-                    state = FileLoadingState(
-                        stage = LoadingStage.DECODING,
-                        name = contentDescription
+                    .align(Alignment.Center)
+                    .clip(CircleShape)
+                    .background(
+                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
                     )
-                )
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .testTag(IMAGE_DECODE_PILL_TAG)
+            ) {
+                InlineLoading(stage = LoadingStage.DECODING)
             }
         }
         if (controlsVisible) {
@@ -558,6 +575,8 @@ private fun ZoomSlider(
 }
 
 internal const val ZOOM_SLIDER_TAG = "imageZoomSlider"
+
+internal const val IMAGE_DECODE_PILL_TAG = "imageDecodePill"
 
 private const val ZOOM_SLIDER_TRACK_INSET_DP = 20
 

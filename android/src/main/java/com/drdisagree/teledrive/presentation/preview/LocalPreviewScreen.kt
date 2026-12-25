@@ -36,11 +36,14 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowInsetsCompat
@@ -75,6 +78,7 @@ import org.jetbrains.compose.resources.stringResource
 import com.drdisagree.teledrive.domain.model.UserPreferences
 import com.drdisagree.teledrive.domain.repository.SettingsRepository
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.rememberCoroutineScope
 import org.koin.compose.koinInject
 
@@ -246,6 +250,21 @@ fun LocalPreviewScreen(
     // `chromeVisible || !immersive`) gets top padding instead.
     val immersive = content is PreviewContent.LocalMedia || content is PreviewContent.Image
     val headerShown = (controlsVisible || !immersive) && !archiveEntryOpen
+    // vc269: same image-chrome auto-hide as the main route (local
+    // single image has no filmstrip; slider+toolbar still stacked).
+    var chromeInteractionTick by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(controlsVisible, content, archiveEntryOpen, chromeInteractionTick) {
+        if (shouldAutoHideImageChrome(
+                settledIsImage = content is PreviewContent.Image,
+                chromeVisible = controlsVisible,
+                dialogOpen = false,
+                archivePreviewOpen = archiveEntryOpen
+            )
+        ) {
+            delay(IMAGE_CHROME_AUTO_HIDE_MS)
+            controlsVisible = false
+        }
+    }
     val localView = LocalView.current
     val localActivity = LocalActivity.current
     LaunchedEffect(headerShown, localActivity) {
@@ -268,7 +287,21 @@ fun LocalPreviewScreen(
     }
 
     CompositionLocalProvider(LocalShowSnackbarMessage provides showSnackbarMessage) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                        val now = System.currentTimeMillis()
+                        if (now - chromeInteractionTick > 500L) {
+                            chromeInteractionTick = now
+                        }
+                    }
+                }
+            }
+    ) {
         Box(
             modifier = if (immersive || archiveEntryOpen) {
                 Modifier.fillMaxSize()
@@ -774,6 +807,17 @@ fun LocalPreviewScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
+                // vc269: clear slider+toolbar on the image page.
+                .padding(
+                    bottom = if (content is PreviewContent.Image && controlsVisible) {
+                        imageSnackbarBottomPaddingDp(
+                            filmstripShown = false,
+                            isLandscape = false
+                        ).dp
+                    } else {
+                        0.dp
+                    }
+                )
         )
     }
     }

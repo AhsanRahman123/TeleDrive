@@ -11,7 +11,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -26,7 +35,10 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -40,6 +52,8 @@ import androidx.test.uiautomator.UiDevice
 import com.drdisagree.teledrive.domain.model.BackupState
 import com.drdisagree.teledrive.domain.model.DriveFile
 import com.drdisagree.teledrive.domain.model.FileCategory
+import com.drdisagree.teledrive.presentation.components.LoadingStage
+import com.drdisagree.teledrive.presentation.components.SwipeDismissSnackbarHost
 import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.launch
@@ -367,5 +381,135 @@ class ImageFilmstripTest {
         assertTrue("hug tray width ${dp(tray.width)}dp != ${expectedDp}dp",
             abs(dp(tray.width) - expectedDp) < 2f)
         screenshot("filmstrip-two.png")
+    }
+    // ---- vc269 restore evidence ----
+
+    @Test(timeout = 180_000)
+    fun vc269ChromeHiddenLeavesCleanImage_darkPortrait() {
+        composeRule.setContent {
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                Box(Modifier.fillMaxSize()) {
+                    ZoomableImage(
+                        model = bitmap(),
+                        contentDescription = "test image",
+                        controlsVisible = false,
+                        bottomChromeInset = filmstripBottomInsetDp(true, false).dp
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(800)
+        composeRule.waitForIdle()
+        // Auto-hidden state: no slider, no toolbar, no tray over image.
+        composeRule.onNodeWithTag(ZOOM_SLIDER_TAG).assertDoesNotExist()
+        composeRule.onNodeWithTag(FILMSTRIP_TRAY_TAG).assertDoesNotExist()
+        screenshot("vc269-clean-image-dark.png")
+    }
+
+    @Test(timeout = 180_000)
+    fun vc269FavouriteSnackbarClearsWholeStack() {
+        composeRule.setContent {
+            MaterialTheme {
+                val hostState = remember { SnackbarHostState() }
+                LaunchedEffect(Unit) {
+                    hostState.showSnackbar("Added to favorites")
+                }
+                Scaffold(
+                    contentWindowInsets = WindowInsets(0),
+                    snackbarHost = {
+                        SwipeDismissSnackbarHost(
+                            hostState,
+                            modifier = Modifier
+                                .windowInsetsPadding(WindowInsets.navigationBars)
+                                .padding(
+                                    bottom = imageSnackbarBottomPaddingDp(
+                                        filmstripShown = true,
+                                        isLandscape = false
+                                    ).dp
+                                )
+                        )
+                    }
+                ) { _ ->
+                    Box(Modifier.fillMaxSize()) {
+                        ZoomableImage(
+                            model = bitmap(),
+                            contentDescription = "test image",
+                            bottomChromeInset = filmstripBottomInsetDp(true, false).dp
+                        )
+                        ImageFilmstrip(
+                            entries = entries(20),
+                            selectedIndex = 2,
+                            listState = rememberLazyListState(initialFirstVisibleItemIndex = 2),
+                            isLandscape = false,
+                            onSelect = {},
+                            modifier = Modifier.align(Alignment.BottomCenter)
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(1_000)
+        composeRule.waitForIdle()
+        val message = composeRule.onNodeWithText("Added to favorites")
+            .fetchSemanticsNode().boundsInRoot
+        val slider = composeRule.onNodeWithTag(ZOOM_SLIDER_TAG)
+            .fetchSemanticsNode().boundsInRoot
+        val tray = composeRule.onNodeWithTag(FILMSTRIP_TRAY_TAG)
+            .fetchSemanticsNode().boundsInRoot
+        println("ImageFilmstrip[vc269-snackbar] message=$message slider=$slider tray=$tray")
+        assertTrue(
+            "snackbar bottom ${message.bottom} must clear slider top ${slider.top}",
+            message.bottom <= slider.top + 2f
+        )
+        assertTrue("snackbar must not cover filmstrip", message.bottom <= tray.top)
+        screenshot("vc269-snackbar-above-stack.png")
+    }
+
+    @Test(timeout = 180_000)
+    fun vc269ImageBackdropHasNoOpeningPage_longName() {
+        val longName = "a-very-long-image-file-name-that-keeps-going-and-going-2026-12-25.jpg"
+        composeRule.setContent {
+            MaterialTheme {
+                ImageLoadingBackdrop(
+                    file = driveFile(longName),
+                    stage = LoadingStage.OPENING,
+                    blackBackground = false
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(900)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(IMAGE_LOADING_BACKDROP_TAG).assertIsDisplayed()
+        composeRule.onAllNodesWithText("Opening", substring = true)
+            .assertCountEquals(0)
+        screenshot("vc269-backdrop-no-opening.png")
+    }
+
+    @Test(timeout = 180_000)
+    fun vc269FirstImageArrows_lastImageArrows() {
+        composeRule.setContent {
+            MaterialTheme {
+                Box(Modifier.fillMaxSize()) {
+                    ZoomableImage(model = bitmap(), contentDescription = "test image")
+                    ViewerSideArrows(
+                        visible = true,
+                        hasPrevious = false,
+                        hasNext = true,
+                        onPrevious = {},
+                        onNext = {}
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        Thread.sleep(800)
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithContentDescription("Previous file")
+            .assertCountEquals(0)
+        composeRule.onNodeWithContentDescription("Next file").assertIsDisplayed()
+        screenshot("vc269-first-image-arrows.png")
     }
 }
