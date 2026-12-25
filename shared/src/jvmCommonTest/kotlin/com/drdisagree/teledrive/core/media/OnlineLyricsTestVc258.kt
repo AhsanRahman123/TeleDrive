@@ -150,10 +150,24 @@ class OnlineLyricsTestVc258 {
 
     @Test
     fun durationGapOverTenSecondsStillRejected() {
-        val far = candidate(duration = 185.0)
-        val assessment = LyricsCandidateScorer.assess(far, sheeshQuery)
+        // vc265: drifting SYNCED-only is rejected outright; plain
+        // text has no timestamps to drift and stays as the held
+        // fallback (plain-over-drifting, never dead).
+        val syncedOnly = candidate(
+            duration = 185.0,
+            plain = null,
+            synced = (1..16).joinToString("\n") {
+                "[00:%02d.00] Real lyric line number %d".format(it, it)
+            }
+        )
+        val assessment = LyricsCandidateScorer.assess(syncedOnly, sheeshQuery)
         assertFalse(assessment.acceptable)
         assertTrue("duration" in assessment.rejectReasons)
+        val plainFar = LyricsCandidateScorer.assess(
+            candidate(duration = 185.0), sheeshQuery
+        )
+        assertTrue(plainFar.acceptable)
+        assertFalse(plainFar.syncedProven)
     }
 
     @Test
@@ -189,9 +203,9 @@ class OnlineLyricsTestVc258 {
 
     @Test
     fun cacheVersionBumpedToThree() {
-        // vc263 bumped v3 -> v4 (duration-priority selection);
-        // the vc263 fixture pins the current version.
-        assertEquals(4, OnlineLyricsCacheKey.VERSION)
+        // vc263 bumped v3 -> v4; vc265 bumped v4 -> v5 (5s gate,
+        // plain-over-drifting, matched-metadata revalidation).
+        assertEquals(5, OnlineLyricsCacheKey.VERSION)
     }
 
     // ---- rejection + cache ----
